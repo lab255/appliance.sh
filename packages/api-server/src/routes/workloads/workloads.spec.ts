@@ -233,6 +233,7 @@ describe('Workloads + pod-logs routes', () => {
             try {
               expect(res.statusCode).toBe(200);
               expect(res.headers['content-type']).toMatch(/text\/plain/);
+              expect(res.headers['x-content-type-options']).toBe('nosniff');
             } catch (assertion) {
               reject(assertion);
               return;

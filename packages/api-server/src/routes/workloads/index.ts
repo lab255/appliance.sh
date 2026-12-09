@@ -104,6 +104,10 @@ podLogsRoutes.get('/:name/logs', async (req, res) => {
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       // Defeat reverse-proxy buffering so lines arrive promptly.
       res.setHeader('X-Accel-Buffering', 'no');
+      // Defeat client-side MIME sniffing: Apple's URLSession holds back the
+      // first ~512 bytes of a text/plain body to sniff it, so a quiet pod's
+      // short tail never reaches a streaming reader without this.
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       // streamPodLogs resolves once k8s returns 200 and piping has
       // started; a bad pod rejects here (before any write) → caught and
       // reported with a real status. Auth was already verified at
