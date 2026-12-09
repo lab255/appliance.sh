@@ -1,3 +1,13 @@
+## 1.64.3 (2026-12-09)
+
+### Bug Fixes
+
+- **api-server:** send nosniff on pod log streams ([#194](https://github.com/lab255/appliance.sh/pull/194))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.64.2 (2026-11-26)
 
 ### Bug Fixes
