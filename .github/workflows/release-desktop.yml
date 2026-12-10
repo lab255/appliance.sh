@@ -325,8 +325,9 @@ jobs:
     # the Azure Trusted Signing credentials (AZURE_TENANT_ID / AZURE_CLIENT_ID
     # / AZURE_CLIENT_SECRET secrets + AZURE_SIGNING_ENDPOINT / _ACCOUNT /
     # _PROFILE variables — the Lab255 profile OpenBook also signs with).
-    # Branch smoke tests skip the protected environment, so they build
-    # unsigned and skip the Authenticode guards.
+    # Under `publish` the preflight fails fast if any of the six Azure values
+    # is absent. Branch smoke tests skip the protected environment, so they
+    # build unsigned and skip the Authenticode guards.
     environment: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish) && 'publish' || '' }}
     steps:
       - name: Checkout
@@ -412,6 +413,9 @@ jobs:
           CONFIG_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           CONFIG_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
           WINDOWS_SIGNING_REQUIRED: ${{ vars.WINDOWS_SIGNING_REQUIRED }}
+          # Same expression as the job's `environment:` — true exactly when
+          # this job runs under `publish`, where all six values must exist.
+          PUBLISH_ENVIRONMENT: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
         run: |
           set -euo pipefail
           present=0
@@ -423,6 +427,10 @@ jobs:
           done
           if [ "$present" -gt 0 ] && [ "$missing" -gt 0 ]; then
             echo "::error::Windows signing configuration is partial ($present of 6 values set); refusing to build unsigned." >&2
+            exit 1
+          fi
+          if [ "$missing" -gt 0 ] && [ "$PUBLISH_ENVIRONMENT" = "true" ]; then
+            echo "::error::Windows signing configuration is absent under environment: publish ($missing of 6 values missing: AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET secrets, AZURE_SIGNING_ENDPOINT / _ACCOUNT / _PROFILE variables); refusing to publish unsigned Windows bundles." >&2
             exit 1
           fi
           if [ "$missing" -eq 6 ]; then
@@ -567,6 +575,59 @@ jobs:
             exit 1
           fi
           echo "Updater signature present: $SIG"
+
+      # Post-build Authenticode backstop (OpenBook's "Guard — Windows
+      # installers have Authenticode signatures", widened to every PE the
+      # build produced): the main exe, the externalBin sidecars signed in
+      # place, the vm-bin resource, every .msi and every NSIS .exe. signtool
+      # /pa checks against the default Authenticode policy (chain + timestamp),
+      # so an unsigned or broken signature fails the job before staging.
+      - name: Guard — Windows artifacts pass signtool verify
+        if: env.win_signing == '1'
+        shell: pwsh
+        run: |
+          $signtoolPath = $env:SIGNTOOL_PATH
+          if (-not $signtoolPath) {
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Where-Object { $_.Directory.Parent.Name -match '^\d+(\.\d+)+$' } | Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+            if (-not $signtool) {
+              Write-Error "signtool.exe not found"
+              exit 1
+            }
+            $signtoolPath = $signtool.FullName
+          }
+
+          $tauri = 'packages/desktop/src-tauri'
+          $base = "$tauri/target/release/bundle"
+          $msiInstallers = @(Get-ChildItem "$base/msi" -Filter '*.msi' -File -ErrorAction SilentlyContinue)
+          $nsisInstallers = @(Get-ChildItem "$base/nsis" -Filter '*.exe' -File -ErrorAction SilentlyContinue)
+          if ($msiInstallers.Count -lt 1 -or $nsisInstallers.Count -lt 1) {
+            Write-Error "Expected at least 1 MSI and 1 NSIS installer under $base; found $($msiInstallers.Count) MSI and $($nsisInstallers.Count) NSIS."
+            exit 1
+          }
+          # Only the main exe from target/release: tauri-build also drops
+          # pre-signing copies of the sidecars there, which never ship — the
+          # bundler signs (and packages) the originals in src-tauri/binaries.
+          $mainExe = Get-Item -LiteralPath "$tauri/target/release/appliance-desktop.exe" -ErrorAction SilentlyContinue
+          if (-not $mainExe) {
+            Write-Error "appliance-desktop.exe not found under $tauri/target/release."
+            exit 1
+          }
+          $binaries = @($mainExe) +
+            @(Get-ChildItem "$tauri/binaries" -Filter '*.exe' -File -ErrorAction SilentlyContinue) +
+            @(Get-ChildItem "$tauri/vm-bin" -Filter '*.exe' -File -ErrorAction SilentlyContinue)
+
+          $artifacts = @($binaries) + @($msiInstallers) + @($nsisInstallers)
+          $failed = @()
+          foreach ($artifact in $artifacts) {
+            & $signtoolPath verify /pa /v $artifact.FullName
+            if ($LASTEXITCODE -ne 0) { $failed += $artifact.FullName }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Error "Authenticode verification failed for $($failed.Count) artifact(s): $($failed -join ', ')"
+            exit 1
+          }
+          Write-Host "Verified $($artifacts.Count) Authenticode-signed Windows artifact(s)."
+          "signtool verify /pa: $($artifacts.Count) Windows artifacts (incl. $($msiInstallers.Count) MSI + $($nsisInstallers.Count) NSIS) are signed." >> $env:GITHUB_STEP_SUMMARY
 
       - name: Install NSIS bundle silently
         id: install

@@ -10,7 +10,8 @@
 //
 // Same contract as OpenBook's packages/app/scripts/win-sign.mjs, which signs
 // with the same Lab255 certificate profile:
-//   - all six Azure values absent  -> skip (unsigned dev / fork / dry-run build)
+//   - all six Azure values absent  -> loud warning + exit 0 (unsigned dev build;
+//                                    CI publish runs fail earlier in preflight)
 //   - WINDOWS_SIGNING_REQUIRED=1    -> absence is fatal instead of a skip
 //   - partially configured          -> fatal (never ship a half-signed bundle)
 //   - trusted-signing-cli failure   -> fatal (the bundler aborts the build)
@@ -64,7 +65,11 @@ const missing = REQUIRED.filter((name) => !env(name));
 const signingRequired = env('WINDOWS_SIGNING_REQUIRED') === '1';
 
 if (missing.length === REQUIRED.length && !signingRequired) {
-  info('Azure Trusted Signing not configured; leaving the file unsigned.');
+  record(
+    process.stderr,
+    `[win-sign] WARNING: Azure Trusted Signing is NOT configured (missing ${missing.join(', ')}); ` +
+      `${process.argv[2] ?? 'this file'} is left UNSIGNED. Fine for dev builds; never ship it.`
+  );
   process.exit(0);
 }
 if (missing.length > 0) {
