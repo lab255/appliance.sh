@@ -1,0 +1,15 @@
+[package]
+name = "appliance-companion-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Throwaway spike: an Appliance companion window on Aluminium (wave2-done)"
+
+[dependencies]
+# Pinned to the Aluminium wave tag this spike targets. For a local checkout:
+#   cargo build --config 'patch."https://github.com/lab255/aluminium".aluminium.path="<alu>/crates/aluminium"'
+aluminium = { git = "https://github.com/lab255/aluminium", tag = "wave2-done" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace]
