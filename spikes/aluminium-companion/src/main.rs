@@ -1,31 +1,19 @@
-//! Appliance companion — wave-2 Aluminium spike.
+//! Appliance companion — Aluminium spike, re-run at `wave3-done`.
 //!
 //! A native window that lists this machine's microVMs and cluster profiles,
 //! starts/stops VMs, and refreshes in the background. Purpose: find API
 //! friction early (see README.md), not ship.
 //!
-//! Threading: all host work runs on std threads and reports over an mpsc
-//! channel. At wave2-done no native backend installs a waker, so
-//! `UiHandle::run_on_ui` posts are never drained on macOS; the UI thread
-//! instead polls the channel from an `interval`. Set
-//! `COMPANION_USE_UI_HANDLE=1` to route results through `UiHandle` instead
-//! and observe the stall.
+//! Threading (wave 3): workers hold `SignalSetter`s made on the UI thread and
+//! write through them; the core applies the writes in its drain, which the
+//! native waker now triggers. No channel, no polling, no `unsafe`.
 
 mod host;
 
 use aluminium::prelude::*;
-use aluminium::{ui_handle, UiHandle};
 use host::{Cluster, Vm};
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::mpsc::{channel, Receiver, Sender};
 
-enum Msg {
-    Vms(Result<Vec<Vm>, String>),
-    Clusters(Result<Vec<Cluster>, String>),
-    ActionDone { vm: String, result: Result<(), String> },
-}
-
+/// UI-thread state. Signals are `!Send`; workers get `Setters`.
 #[derive(Clone, Copy)]
 struct State {
     vms: Signal<Vec<Vm>>,
@@ -34,113 +22,109 @@ struct State {
     busy: Signal<Vec<String>>,
     refreshing: Signal<bool>,
     refreshes: Signal<u64>,
+    selected: Signal<Option<String>>,
+}
+
+/// The worker-side half: `Send + Sync + Clone`.
+#[derive(Clone)]
+struct Setters {
+    vms: SignalSetter<Vec<Vm>>,
+    clusters: SignalSetter<Vec<Cluster>>,
+    error: SignalSetter<Option<String>>,
+    busy: SignalSetter<Vec<String>>,
+    refreshing: SignalSetter<bool>,
+    refreshes: SignalSetter<u64>,
 }
 
 impl State {
-    fn apply(&self, msg: Msg) {
-        match msg {
-            Msg::Vms(Ok(v)) => {
-                if self.vms.get() != v {
-                    self.vms.set(v)
-                }
-                self.refreshing.set(false);
-                self.refreshes.update(|n| *n += 1);
-            }
-            Msg::Vms(Err(e)) => {
-                self.error.set(Some(e));
-                self.refreshing.set(false);
-            }
-            Msg::Clusters(Ok(c)) => {
-                if self.clusters.get() != c {
-                    self.clusters.set(c)
-                }
-            }
-            Msg::Clusters(Err(e)) => self.error.set(Some(e)),
-            Msg::ActionDone { vm, result } => {
-                self.busy.update(|b| b.retain(|n| n != &vm));
-                if let Err(e) = result {
-                    self.error.set(Some(e));
-                }
-            }
+    fn new() -> Self {
+        State {
+            vms: signal(Vec::new()),
+            clusters: signal(Vec::new()),
+            error: signal(None),
+            busy: signal(Vec::new()),
+            refreshing: signal(true),
+            refreshes: signal(0),
+            selected: signal(None),
+        }
+    }
+
+    fn setters(&self) -> Setters {
+        Setters {
+            vms: self.vms.setter(),
+            clusters: self.clusters.setter(),
+            error: self.error.setter(),
+            busy: self.busy.setter(),
+            refreshing: self.refreshing.setter(),
+            refreshes: self.refreshes.setter(),
         }
     }
 }
 
-/// Where worker results go: an mpsc channel polled by the UI, or UiHandle.
-#[derive(Clone)]
-enum Sink {
-    Channel(Sender<Msg>),
-    Handle(UiHandle, State),
-}
-
-// State holds only Copy signal handles that must not cross threads; the
-// Handle variant moves them into a `run_on_ui` closure that executes on the
-// UI thread. This is exactly the ergonomics question the spike reports on.
-unsafe impl Send for Sink {}
-
-impl Sink {
-    fn send(&self, msg: Msg) {
-        match self {
-            Sink::Channel(tx) => {
-                let _ = tx.send(msg);
-            }
-            Sink::Handle(h, state) => {
-                let state = SendState(*state);
-                let msg = SendMsg(msg);
-                let _ = h.run_on_ui(move || {
-                    let (state, msg) = (state, msg);
-                    state.0.apply(msg.0)
-                });
-            }
-        }
-    }
-}
-struct SendState(State);
-unsafe impl Send for SendState {}
-struct SendMsg(Msg);
-unsafe impl Send for SendMsg {}
-
-fn refresh(sink: &Sink) {
-    let sink = sink.clone();
+fn refresh(s: &Setters) {
+    let s = s.clone();
     std::thread::spawn(move || {
-        sink.send(Msg::Vms(host::list_vms()));
-        let clusters = host::list_clusters().map(|cs| {
-            cs.into_iter()
-                .map(|mut c| {
-                    c.reachable = Some(host::probe(&c.api_url));
-                    c
-                })
-                .collect()
-        });
-        sink.send(Msg::Clusters(clusters));
+        match host::list_vms() {
+            // COMPANION_FAKE_PHASE: mutate a field under a stable key each refresh,
+            // to check that List rows re-render (spike-only test hook).
+            Ok(mut v) if std::env::var_os("COMPANION_FAKE_PHASE").is_some() => {
+                let n = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() % 1000)
+                    .unwrap_or(0);
+                for vm in &mut v {
+                    vm.running = true;
+                    vm.phase = Some(format!("fake phase t={n}"));
+                }
+                s.vms.set(v)
+            }
+            Ok(v) => s.vms.set(v),
+            Err(e) => s.error.set(Some(e)),
+        }
+        s.refreshing.set(false);
+        s.refreshes.update(|n| *n += 1);
+        match host::list_clusters() {
+            Ok(cs) => s.clusters.set(
+                cs.into_iter()
+                    .map(|mut c| {
+                        c.reachable = Some(host::probe(&c.api_url));
+                        c
+                    })
+                    .collect(),
+            ),
+            Err(e) => s.error.set(Some(e)),
+        }
     });
 }
 
-fn toggle(sink: &Sink, state: State, vm: Vm) {
+fn toggle(s: &Setters, state: State, vm: Vm) {
     state.busy.update(|b| b.push(vm.name.clone()));
-    let sink = sink.clone();
+    let s = s.clone();
     std::thread::spawn(move || {
         let result = if vm.running {
             host::stop_vm(&vm.name)
         } else {
             host::start_vm(&vm.name)
         };
-        sink.send(Msg::ActionDone { vm: vm.name.clone(), result });
-        sink.send(Msg::Vms(host::list_vms()));
+        let name = vm.name.clone();
+        s.busy.update(move |b| b.retain(|n| n != &name));
+        if let Err(e) = result {
+            s.error.set(Some(e));
+        }
+        if let Ok(v) = host::list_vms() {
+            s.vms.set(v);
+        }
     });
 }
 
 fn main() -> Result<(), aluminium::AluError> {
-    // One sink + receiver per process; the window builder captures them.
-    let (tx, rx) = channel::<Msg>();
-    let rx: Rc<RefCell<Option<Receiver<Msg>>>> = Rc::new(RefCell::new(Some(rx)));
-    let sink_slot: Rc<RefCell<Option<Sink>>> = Rc::new(RefCell::new(None));
-    let use_handle = std::env::var_os("COMPANION_USE_UI_HANDLE").is_some();
-
-    let refresh_from_menu = sink_slot.clone();
+    // The menu bar is built outside the window, before any setter exists, so
+    // its Refresh item reaches the window through a shared slot.
+    let slot: std::rc::Rc<std::cell::RefCell<Option<(Setters, State)>>> = Default::default();
+    let menu_slot = slot.clone();
     App::new()
         .menu_bar(move || {
-            let slot = refresh_from_menu.clone();
+            let slot = menu_slot.clone();
             MenuBar::new()
                 .menu(
                     Menu::new("Appliance Companion")
@@ -151,7 +135,8 @@ fn main() -> Result<(), aluminium::AluError> {
                 )
                 .menu(Menu::new("View").item(
                     MenuItem::new("Refresh", move || {
-                        if let Some(s) = slot.borrow().as_ref() {
+                        if let Some((s, state)) = slot.borrow().as_ref() {
+                            state.refreshing.set(true);
                             refresh(s)
                         }
                     })
@@ -160,50 +145,25 @@ fn main() -> Result<(), aluminium::AluError> {
         })
         .window(
             Window::new("Appliance", move || {
-                let state = State {
-                    vms: signal(Vec::new()),
-                    clusters: signal(Vec::new()),
-                    error: signal(None),
-                    busy: signal(Vec::new()),
-                    refreshing: signal(true),
-                    refreshes: signal(0),
-                };
-                let sink = if use_handle {
-                    Sink::Handle(ui_handle().expect("ui handle inside window build"), state)
-                } else {
-                    Sink::Channel(tx.clone())
-                };
-                *sink_slot.borrow_mut() = Some(sink.clone());
-
-                if let Some(rx) = rx.borrow_mut().take() {
-                    interval(150, move || {
-                        while let Ok(msg) = rx.try_recv() {
-                            state.apply(msg);
-                        }
-                    })
-                    .detach();
-                }
-                let periodic = sink.clone();
+                let state = State::new();
+                let setters = state.setters();
+                *slot.borrow_mut() = Some((setters.clone(), state));
+                let periodic = setters.clone();
                 interval(5000, move || refresh(&periodic)).detach();
-                refresh(&sink);
-
-                ui(state, sink)
+                refresh(&setters);
+                ui(state, setters)
             })
-            .size(560.0, 520.0)
-            .min_size(420.0, 360.0),
+            .size(560.0, 560.0)
+            .min_size(420.0, 380.0),
         )
         .run()
 }
 
-fn ui(state: State, sink: Sink) -> View {
-    let refresh_sink = sink.clone();
-    Column::new()
-        .padding(20.0)
-        .gap(14.0)
-        .grow()
+fn ui(state: State, setters: Setters) -> View {
+    let refresh_setters = setters.clone();
+    Page::new()
         .child(
-            Row::new()
-                .gap(8.0)
+            HStack::new()
                 .align(Align::Center)
                 .child(Text::new("This Mac").text_style(TextRole::Title2))
                 .child(Spacer::new())
@@ -220,100 +180,84 @@ fn ui(state: State, sink: Sink) -> View {
                 )
                 .child(Button::new("Refresh").on_click(move || {
                     state.refreshing.set(true);
-                    refresh(&refresh_sink)
+                    refresh(&refresh_setters)
                 })),
         )
         .child(show(
             move || state.error.get().is_some(),
-            move || Row::new()
-                .gap(8.0)
-                .align(Align::Center)
-                .child(
-                    Text::dynamic(move || state.error.get().unwrap_or_default())
-                        .color(ColorToken::Danger)
-                        .grow(),
-                )
-                .child(Button::new("Dismiss").on_click(move || state.error.set(None)))
-                .into(),
+            move || {
+                Banner::new(Severity::Error, "Something went wrong")
+                    .message(state.error.get().unwrap_or_default())
+                    .on_dismiss(move || state.error.set(None))
+                    .into()
+            },
         ))
         .child(Text::new("Machines").text_style(TextRole::Headline))
-        .child(vm_list(state, sink))
-        .child(Divider::new())
+        .child(vm_list(state, setters))
         .child(Text::new("Clusters").text_style(TextRole::Headline))
         .child(cluster_list(state))
         .into()
 }
 
-fn vm_list(state: State, sink: Sink) -> View {
-    list_keyed(
+/// Machines: the design-system `List` (WS-10A). Its row builder gets a `&Vm`
+/// snapshot; the accessory button looks the VM up again by key when clicked.
+fn vm_list(state: State, setters: Setters) -> View {
+    List::new(
         move || state.vms.get(),
         |vm: &Vm| vm.name.clone(),
-        move |_, vm| {
-            // Keyed rows keep their subtree while the key is stable, so every
-            // field that can change must be re-read by key, not taken from `vm`.
+        move |vm: &Vm| {
             let name = vm.name.clone();
-            let live = move || {
-                state
-                    .vms
-                    .with(|vms| vms.iter().find(|v| v.name == name).cloned())
+            let busy = state.busy.with(|b| b.contains(&name));
+            let setters = setters.clone();
+            let label = if busy {
+                "Working…"
+            } else if vm.running {
+                "Stop"
+            } else {
+                "Start"
             };
-            let (l1, l2, l3, l4) = (live.clone(), live.clone(), live.clone(), live.clone());
-            let busy_name = vm.name.clone();
-            let busy = move || state.busy.with(|b| b.contains(&busy_name));
-            let busy2 = busy.clone();
-            let sink = sink.clone();
-            Row::new()
-                .gap(10.0)
-                .align(Align::Center)
-                .child(
-                    Column::new()
-                        .gap(2.0)
-                        .grow()
-                        .child(Text::new(vm.name.clone()).text_style(TextRole::Body).bold())
-                        .child(
-                            Text::dynamic(move || {
-                                l1().map(|v| status_line(&v)).unwrap_or_default()
-                            })
-                            .text_style(TextRole::Footnote)
-                            .color(ColorToken::SecondaryLabel),
-                        ),
+            ListRow::new(vm.name.clone())
+                .subtitle(status_line(vm))
+                .icon(if vm.running { "play.circle" } else { "stop.circle" })
+                .accessory(
+                    Button::new(label)
+                        .enabled(!busy)
+                        .on_click(move || {
+                            let Some(vm) = state
+                                .vms
+                                .with(|vms| vms.iter().find(|v| v.name == name).cloned())
+                            else {
+                                return;
+                            };
+                            confirm_toggle(&setters, state, vm)
+                        }),
                 )
-                .child(
-                    Button::dynamic(move || {
-                        if busy() {
-                            "Working…".into()
-                        } else if l2().is_some_and(|v| v.running) {
-                            "Stop".into()
-                        } else {
-                            "Start".into()
-                        }
-                    })
-                    .enabled(move || !busy2() && l3().is_some())
-                    .on_click(move || {
-                        let Some(vm) = l4() else { return };
-                        if vm.running {
-                            let sink = sink.clone();
-                            let target = vm.clone();
-                            show_alert(
-                                AlertOptions::new(format!("Stop “{}”?", vm.name))
-                                    .message("Running apps and agent sessions in this machine will stop.")
-                                    .style(AlertStyle::Warning)
-                                    .button(AlertButton::new("Stop").role(ButtonRole::Destructive))
-                                    .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
-                                move |choice| {
-                                    if choice == Some(0) {
-                                        toggle(&sink, state, target)
-                                    }
-                                },
-                            );
-                        } else {
-                            toggle(&sink, state, vm)
-                        }
-                    }),
-                )
-                .into()
         },
     )
+    .label("Machines")
+    .selection(state.selected)
+    .empty(|| EmptyState::new("No machines").message("Create one with `appliance vm create`."))
+    .into()
+}
+
+fn confirm_toggle(setters: &Setters, state: State, vm: Vm) {
+    if !vm.running {
+        return toggle(setters, state, vm);
+    }
+    let setters = setters.clone();
+    let target = vm.clone();
+    show_alert(
+        AlertOptions::new(format!("Stop “{}”?", vm.name))
+            .message("Running apps and agent sessions in this machine will stop.")
+            .style(AlertStyle::Warning)
+            .button(AlertButton::new("Stop").role(ButtonRole::Destructive))
+            .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+        move |choice| {
+            if choice == Some(0) {
+                toggle(&setters, state, target)
+            }
+        },
+    );
 }
 
 fn status_line(v: &Vm) -> String {
@@ -330,35 +274,36 @@ fn status_line(v: &Vm) -> String {
     format!("{state} · {kind} · :{} / api :{}", v.host_port, v.api_port)
 }
 
+/// Clusters: `list_keyed_with` (WS-3A2) — each row gets a `Memo<Cluster>`.
 fn cluster_list(state: State) -> View {
-    list_keyed(
+    list_keyed_with(
         move || state.clusters.get(),
         |c: &Cluster| c.id.clone(),
-        move |_, c| {
-            let id = c.id.clone();
-            let live = move || state.clusters.with(|cs| cs.iter().find(|x| x.id == id).cloned());
-            Row::new()
-                .gap(10.0)
+        |c: Memo<Cluster>| {
+            HStack::new()
                 .align(Align::Center)
-                .child(Text::new(c.id.clone()).text_style(TextRole::Body).bold())
+                .child(Text::dynamic(move || c.with(|c| c.id.clone())).bold())
                 .child(
-                    Text::new(c.api_url.clone())
+                    Text::dynamic(move || c.with(|c| c.api_url.clone()))
                         .text_style(TextRole::Footnote)
                         .font_family(FontFamily::Mono)
                         .color(ColorToken::SecondaryLabel)
                         .grow(),
                 )
                 .child(
-                    Text::dynamic(move || match live() {
-                        Some(c) => {
+                    Text::dynamic(move || {
+                        c.with(|c| {
                             let reach = match c.reachable {
                                 Some(true) => "reachable",
                                 Some(false) => "unreachable",
                                 None => "…",
                             };
-                            if c.active { format!("active · {reach}") } else { reach.into() }
-                        }
-                        None => String::new(),
+                            if c.active {
+                                format!("active · {reach}")
+                            } else {
+                                reach.into()
+                            }
+                        })
                     })
                     .text_style(TextRole::Footnote),
                 )

@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "aluminium"
 version = "0.1.0"
-source = "git+https://github.com/lab255/aluminium?tag=wave2-done#4739d43d9d1ec830171171a0cf126c8899012c3b"
+source = "git+https://github.com/lab255/aluminium?tag=wave3-done#3fb05a7b828f4ab15c9762223254d83576b709d3"
 dependencies = [
  "aluminium-core",
  "aluminium-gtk",
@@ -16,7 +16,7 @@ dependencies = [
 [[package]]
 name = "aluminium-core"
 version = "0.1.0"
-source = "git+https://github.com/lab255/aluminium?tag=wave2-done#4739d43d9d1ec830171171a0cf126c8899012c3b"
+source = "git+https://github.com/lab255/aluminium?tag=wave3-done#3fb05a7b828f4ab15c9762223254d83576b709d3"
 dependencies = [
  "slotmap",
  "taffy",
@@ -26,7 +26,7 @@ dependencies = [
 [[package]]
 name = "aluminium-gtk"
 version = "0.1.0"
-source = "git+https://github.com/lab255/aluminium?tag=wave2-done#4739d43d9d1ec830171171a0cf126c8899012c3b"
+source = "git+https://github.com/lab255/aluminium?tag=wave3-done#3fb05a7b828f4ab15c9762223254d83576b709d3"
 dependencies = [
  "aluminium-core",
  "gtk4",
@@ -35,23 +35,27 @@ dependencies = [
 [[package]]
 name = "aluminium-macos"
 version = "0.1.0"
-source = "git+https://github.com/lab255/aluminium?tag=wave2-done#4739d43d9d1ec830171171a0cf126c8899012c3b"
+source = "git+https://github.com/lab255/aluminium?tag=wave3-done#3fb05a7b828f4ab15c9762223254d83576b709d3"
 dependencies = [
  "aluminium-core",
  "block2",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
+ "objc2-quartz-core",
 ]
 
 [[package]]
 name = "aluminium-windows"
 version = "0.1.0"
-source = "git+https://github.com/lab255/aluminium?tag=wave2-done#4739d43d9d1ec830171171a0cf126c8899012c3b"
+source = "git+https://github.com/lab255/aluminium?tag=wave3-done#3fb05a7b828f4ab15c9762223254d83576b709d3"
 dependencies = [
  "aluminium-core",
  "windows",
  "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]
@@ -570,7 +574,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
  "bitflags",
+ "block2",
  "dispatch2",
+ "libc",
  "objc2",
 ]
 
@@ -660,6 +666,8 @@ checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
 dependencies = [
  "bitflags",
  "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
 ]
 

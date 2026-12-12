@@ -1,7 +1,8 @@
-# Appliance companion — Aluminium wave-2 spike
+# Appliance companion — Aluminium spike (wave 2, re-run at wave 3)
 
-Throwaway spike (2026-12-12): a native Appliance window on
-[lab255/aluminium](https://github.com/lab255/aluminium) at tag `wave2-done`,
+Throwaway spike (2026-12-12, re-run 2026-12-13): a native Appliance window on
+[lab255/aluminium](https://github.com/lab255/aluminium), now at tag `wave3-done`
+(first run: `wave2-done`),
 to surface API friction before the Bun bindings (Aluminium wave 4) make
 TypeScript on Bun the real native-client language.
 
@@ -10,25 +11,49 @@ cluster profiles in `~/.appliance/profiles.json` (`apiUrl` only — secrets are
 never read out), probes each cluster URL, refreshes every 5 s on worker
 threads, and offers Start/Stop per VM (Stop asks via a native alert).
 
-![companion](docs/companion-macos.png)
+![companion at wave 3](docs/companion-macos-wave3.png)
+
+Wave-2 version: [docs/companion-macos.png](docs/companion-macos.png).
 
 ## Build & run
 
-`lab255/aluminium` is public (since 2026-12-12), so a plain `cargo run` resolves
-the pinned `wave2-done` git dependency.
+The dependency is the private `lab255/aluminium` repo at `wave2-done`. With a
+local clone at `$ALU`:
 
-`COMPANION_USE_UI_HANDLE=1` routes worker results through `UiHandle::run_on_ui`
-instead of the polled channel (see finding 2).
+```sh
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.$ALU.insteadOf \
+GIT_CONFIG_VALUE_0=https://github.com/lab255/aluminium \
+CARGO_NET_GIT_FETCH_WITH_CLI=true cargo run
+```
 
-## Findings (sent to the Aluminium manager thread)
+`COMPANION_FAKE_PHASE=1` rewrites every VM's phase and running state on each
+refresh (keys unchanged), to check that `List` rows re-render.
 
-Aluminium's answers (2026-12-12): native menus and wakers were never in wave 2
-(core + headless only); they land in wave 3b backend phases (#19 Windows, #20
-macOS, #22 GTK). WS-3A2 adds drain-after-every-event, `UiHandle::setter` /
-`signal.setter()` (`SignalSetter<T>`, Send+Sync for `T: Send`),
-`list_keyed_with(items, key, |row: Memo<T>| …)` and the prelude exports;
-WS-10A `List` / WS-9B `Grid` cover 6–7; activation-on-first-window in #20;
-testkit `run_until` in WS-7C. All expected in `wave3-done`.
+## Wave-3 re-run (2026-12-13, `wave3-done` 3fb05a7)
+
+The port replaced the mpsc channel and the 150 ms poll with `SignalSetter`s
+(workers write, the native waker drains): no `unsafe`, no polling. Machines use
+the design-system `List`, clusters use `list_keyed_with` rows, and errors use
+`Banner` inside a `Page`. It compiled first time against the public git dependency.
+
+Wave-2 findings now fixed: 1 (the native menu bar works:
+[screenshot](docs/menubar-macos-wave3.png)), 2 and 3 (`SignalSetter`), 4
+(`list_keyed_with`; `List` rows also re-render under a stable key:
+[screenshot](docs/list-rows-update-wave3.png)), 5, 8 (the window opens active)
+and 10.
+
+New at wave 3:
+
+| # | Finding | Severity for us |
+|---|---|---|
+| W3-1 | `ListRow::icon("play.circle")` draws a blurry raster about 80 pt across, which makes every row about 100 pt tall. The icon isn't clamped to the row's icon size, whether the name resolved or fell back. | High (visual) |
+| W3-2 | AppKit prints `unhandled Prop AccessibilitySelected ignored`, so VoiceOver isn't told about the `List` selection. | Medium (a11y) |
+| W3-3 | `Form`/`Section` rows are fixed when the form is built. There's no keyed, data-driven section, so a varying set of machines can't use the grouped System Settings look. The spike uses `List` instead. | Medium |
+| W3-4 | A growing `List` fills the `Page`, so two machines take about 350 pt and push Clusters to the bottom. We want a fit-content or max-rows option. | Medium |
+| W3-5 | An unbundled binary's app menu shows the process name, not the first `Menu`'s title (macOS takes it from the bundle). Expected until `alu package`. | Low |
+| W3-6 | `list_keyed_with` rows have no spacing; you need your own stack around them. | Low |
+
+## Wave-2 findings (sent to the Aluminium manager thread)
 
 | # | Finding | Severity for us |
 |---|---|---|
