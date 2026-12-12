@@ -14,19 +14,21 @@ threads, and offers Start/Stop per VM (Stop asks via a native alert).
 
 ## Build & run
 
-The dependency is the private `lab255/aluminium` repo at `wave2-done`. With a
-local clone at `$ALU`:
-
-```sh
-GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.$ALU.insteadOf \
-GIT_CONFIG_VALUE_0=https://github.com/lab255/aluminium \
-CARGO_NET_GIT_FETCH_WITH_CLI=true cargo run
-```
+`lab255/aluminium` is public (since 2026-12-12), so a plain `cargo run` resolves
+the pinned `wave2-done` git dependency.
 
 `COMPANION_USE_UI_HANDLE=1` routes worker results through `UiHandle::run_on_ui`
 instead of the polled channel (see finding 2).
 
 ## Findings (sent to the Aluminium manager thread)
+
+Aluminium's answers (2026-12-12): native menus and wakers were never in wave 2
+(core + headless only); they land in wave 3b backend phases (#19 Windows, #20
+macOS, #22 GTK). WS-3A2 adds drain-after-every-event, `UiHandle::setter` /
+`signal.setter()` (`SignalSetter<T>`, Send+Sync for `T: Send`),
+`list_keyed_with(items, key, |row: Memo<T>| …)` and the prelude exports;
+WS-10A `List` / WS-9B `Grid` cover 6–7; activation-on-first-window in #20;
+testkit `run_until` in WS-7C. All expected in `wave3-done`.
 
 | # | Finding | Severity for us |
 |---|---|---|
