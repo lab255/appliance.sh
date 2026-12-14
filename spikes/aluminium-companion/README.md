@@ -1,4 +1,4 @@
-# Appliance companion — Aluminium spike (wave 2, re-run at wave 3)
+# Appliance companion — Aluminium spike (wave 2, wave 3, early wave 4)
 
 Throwaway spike (2026-12-12, re-run 2026-12-13): a native Appliance window on
 [lab255/aluminium](https://github.com/lab255/aluminium), now at tag `wave3-done`
@@ -28,6 +28,40 @@ CARGO_NET_GIT_FETCH_WITH_CLI=true cargo run
 
 `COMPANION_FAKE_PHASE=1` rewrites every VM's phase and running state on each
 refresh (keys unchanged), to check that `List` rows re-render.
+
+## Early wave-4 run (2026-12-14, lab255 main d834827, macOS only)
+
+Owner-approved early test of the macOS Appliance kinds (#48), ahead of
+`wave4-done`. With no way to click inside the app (no computer-use), a
+`COMPANION_SELFTEST=1` mode drives each feature on its own. Serve the test
+page with `python3 -m http.server 8765 --bind 127.0.0.1` from `webtest/`. The
+status-item menu was read and triggered through the macOS accessibility API.
+
+| Feature | Result |
+|---|---|
+| `App::on_start` + `SignalSetter`s before any window | ✅ The refresh loop, status item and windows all start from `on_start`; the shared-slot workaround is gone. |
+| Status item (menu-bar extra) | ✅ Present (`Icon::Power`, tooltip "Appliance"). Its menu is rebuilt from the VM signal: "Start appliance", "Start appliance-runtime", Show Machines, Copy Active Cluster URL, Quit. |
+| Clipboard | ✅ `set_clipboard_text` works at start and from the tray menu item (checked with `pbpaste`). |
+| LogView ([screenshot](docs/console-logview-wave4-early.png)) | ✅ `appliance-vm console appliance` (4.2 MiB, ~92k lines) was read in 9 ms and appended in 68 chunks. `max_lines(5000)` caps it and `follow_tail` stays on the newest line. Long lines soft-wrap. |
+| WebView behaviour | ✅ Load, title change, and the navigation lock (same origin only, new windows denied): `window.open` external → DENY (`window.open` returns null); external `location.href` → DENY; same-origin `/page2.html` → ALLOW. Messages flow both ways. A 2,000-message burst from host to page took 1 ms to post and 38–44 ms to arrive, all acknowledged. |
+| WebView painting ([screenshot](docs/runtime-webview-wave4-early.png)) | ⚠️ Unverified. Page content never appeared in a window capture across six setups, including Aluminium's own screenshot-test app shape with this URL and a `file://` URL. The screen was locked the whole time (`CGSSessionScreenIsLocked=1`), which also refused activation. But Aluminium's own `screenshots` scenario painted on the same machine under the same lock, so this needs a check by them or on an unlocked screen. |
+| `Icon::Play` / `Icon::Stop` in List rows | ✅ Row-sized now. Nit: the outlined `Stop` square reads like a checkbox. |
+
+New findings:
+
+| # | Finding | Severity for us |
+|---|---|---|
+| W4-1 | `LogHandle` is `Rc` (`!Send`) and has no `Send` appender. A worker streaming console output has to queue chunks into a `SignalSetter<Vec<String>>` and drain them with an `effect` that appends and clears. We want `LogHandle::sender()` (`Send + Clone`, appending in the drain), the same shape as `SignalSetter`. It's the pattern for logs, build output and the PTY. | High |
+| W4-2 | WebView content didn't paint in our window captures (above). Likely the locked screen, but unexplained, since their harness painted. | Medium (unverified) |
+| W4-3 | LogView soft-wraps long lines. Logs usually want no-wrap with horizontal scrolling, as an option. | Low |
+| W4-4 | In later runs, a window built with `.size(720, 560)` came up 560 pt wide. A restored frame or autosave may be silently overriding `size()`. Not isolated. | Low (unconfirmed) |
+
+Probe switches kept in `src/main.rs`: `COMPANION_WEB_ONLY`, `COMPANION_WEB_BARE`,
+`COMPANION_WEB_PLAIN_APP`, `COMPANION_WEB_MIN_HEIGHT`, `COMPANION_ACTIVATE`.
+
+Not exercised: Start/Stop on a live VM, `on_reopen` (needs a Dock click),
+`request_quit` veto, popover, `open_url` (it would open the browser), and
+Windows and Linux (#52 and #58 are still in review).
 
 ## Wave-3 re-run (2026-12-13, `wave3-done` 3fb05a7)
 

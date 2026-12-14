@@ -1,39 +1,49 @@
-//! Appliance companion — Aluminium spike, re-run at `wave3-done`.
+//! Appliance companion — Aluminium spike, early wave-4 run (lab255 main
+//! d834827: macOS WebView, LogView, status items, clipboard, open-url).
 //!
-//! A native window that lists this machine's microVMs and cluster profiles,
-//! starts/stops VMs, and refreshes in the background. Purpose: find API
-//! friction early (see README.md), not ship.
+//! - `App::on_start` makes the setters and starts refreshing before any
+//!   window exists; the status item (menu-bar extra) reads the same signals.
+//! - Machines list + per-VM "Console" (LogView fed by `appliance-vm
+//!   console`) and a "Runtime app" window (WebView locked to one origin,
+//!   like the Tauri shell's `runtime_app_navigation_allowed`).
 //!
-//! Threading (wave 3): workers hold `SignalSetter`s made on the UI thread and
-//! write through them; the core applies the writes in its drain, which the
-//! native waker now triggers. No channel, no polling, no `unsafe`.
+//! `COMPANION_SELFTEST=1` drives everything without clicks (for automated
+//! runs): opens the console and web windows, copies a URL to the
+//! clipboard, and prints every navigation decision and page message.
+//! `COMPANION_WEB_URL` sets the web window's origin (default
+//! http://127.0.0.1:8765/).
 
 mod host;
 
 use aluminium::prelude::*;
 use host::{Cluster, Vm};
+use std::io::Read;
+use std::time::Instant;
 
-/// UI-thread state. Signals are `!Send`; workers get `Setters`.
 #[derive(Clone, Copy)]
 struct State {
     vms: Signal<Vec<Vm>>,
     clusters: Signal<Vec<Cluster>>,
     error: Signal<Option<String>>,
     busy: Signal<Vec<String>>,
-    refreshing: Signal<bool>,
     refreshes: Signal<u64>,
-    selected: Signal<Option<String>>,
+    /// Console text a worker produced and the UI hasn't appended yet.
+    /// (A `LogHandle` is `Rc`: workers can't append to it directly.)
+    log_pending: Signal<Vec<String>>,
+    log_status: Signal<String>,
+    web_title: Signal<String>,
+    web_events: Signal<Vec<String>>,
 }
 
-/// The worker-side half: `Send + Sync + Clone`.
 #[derive(Clone)]
 struct Setters {
     vms: SignalSetter<Vec<Vm>>,
     clusters: SignalSetter<Vec<Cluster>>,
     error: SignalSetter<Option<String>>,
     busy: SignalSetter<Vec<String>>,
-    refreshing: SignalSetter<bool>,
     refreshes: SignalSetter<u64>,
+    log_pending: SignalSetter<Vec<String>>,
+    log_status: SignalSetter<String>,
 }
 
 impl State {
@@ -43,56 +53,58 @@ impl State {
             clusters: signal(Vec::new()),
             error: signal(None),
             busy: signal(Vec::new()),
-            refreshing: signal(true),
             refreshes: signal(0),
-            selected: signal(None),
+            log_pending: signal(Vec::new()),
+            log_status: signal(String::new()),
+            web_title: signal(String::new()),
+            web_events: signal(Vec::new()),
         }
     }
-
-    fn setters(&self) -> Setters {
+    fn setters(&self, h: &UiHandle) -> Setters {
         Setters {
-            vms: self.vms.setter(),
-            clusters: self.clusters.setter(),
-            error: self.error.setter(),
-            busy: self.busy.setter(),
-            refreshing: self.refreshing.setter(),
-            refreshes: self.refreshes.setter(),
+            vms: h.setter(&self.vms),
+            clusters: h.setter(&self.clusters),
+            error: h.setter(&self.error),
+            busy: h.setter(&self.busy),
+            refreshes: h.setter(&self.refreshes),
+            log_pending: h.setter(&self.log_pending),
+            log_status: h.setter(&self.log_status),
         }
     }
+}
+
+fn selftest() -> bool {
+    std::env::var_os("COMPANION_SELFTEST").is_some()
+}
+
+fn web_url() -> String {
+    std::env::var("COMPANION_WEB_URL").unwrap_or_else(|_| "http://127.0.0.1:8765/".into())
+}
+
+/// `scheme://host:port` of a URL, for the same-origin navigation lock.
+fn origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    Some(format!("{scheme}://{authority}"))
 }
 
 fn refresh(s: &Setters) {
     let s = s.clone();
     std::thread::spawn(move || {
         match host::list_vms() {
-            // COMPANION_FAKE_PHASE: mutate a field under a stable key each refresh,
-            // to check that List rows re-render (spike-only test hook).
-            Ok(mut v) if std::env::var_os("COMPANION_FAKE_PHASE").is_some() => {
-                let n = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() % 1000)
-                    .unwrap_or(0);
-                for vm in &mut v {
-                    vm.running = true;
-                    vm.phase = Some(format!("fake phase t={n}"));
-                }
-                s.vms.set(v)
-            }
             Ok(v) => s.vms.set(v),
             Err(e) => s.error.set(Some(e)),
         }
-        s.refreshing.set(false);
         s.refreshes.update(|n| *n += 1);
-        match host::list_clusters() {
-            Ok(cs) => s.clusters.set(
+        if let Ok(cs) = host::list_clusters() {
+            s.clusters.set(
                 cs.into_iter()
                     .map(|mut c| {
                         c.reachable = Some(host::probe(&c.api_url));
                         c
                     })
                     .collect(),
-            ),
-            Err(e) => s.error.set(Some(e)),
+            );
         }
     });
 }
@@ -101,11 +113,7 @@ fn toggle(s: &Setters, state: State, vm: Vm) {
     state.busy.update(|b| b.push(vm.name.clone()));
     let s = s.clone();
     std::thread::spawn(move || {
-        let result = if vm.running {
-            host::stop_vm(&vm.name)
-        } else {
-            host::start_vm(&vm.name)
-        };
+        let result = if vm.running { host::stop_vm(&vm.name) } else { host::start_vm(&vm.name) };
         let name = vm.name.clone();
         s.busy.update(move |b| b.retain(|n| n != &name));
         if let Err(e) = result {
@@ -117,46 +125,150 @@ fn toggle(s: &Setters, state: State, vm: Vm) {
     });
 }
 
+/// Stream `appliance-vm console <vm>` on a worker, in ~64 KiB chunks.
+fn stream_console(s: &Setters, vm: String) {
+    let s = s.clone();
+    std::thread::spawn(move || {
+        let Some(bin) = host::vm_binary() else {
+            s.log_status.set("appliance-vm not installed".into());
+            return;
+        };
+        let t0 = Instant::now();
+        let mut child = match std::process::Command::new(bin)
+            .args(["console", &vm])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => return s.log_status.set(format!("spawn failed: {e}")),
+        };
+        let mut out = child.stdout.take().unwrap();
+        let (mut bytes, mut chunks, mut buf) = (0usize, 0usize, vec![0u8; 64 * 1024]);
+        loop {
+            match out.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    bytes += n;
+                    chunks += 1;
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    s.log_pending.update(move |q| q.push(text));
+                }
+            }
+        }
+        let _ = child.wait();
+        let msg = format!(
+            "{vm}: {:.1} MiB in {chunks} chunks, read in {} ms",
+            bytes as f64 / 1048576.0,
+            t0.elapsed().as_millis()
+        );
+        println!("[selftest] console {msg}");
+        s.log_status.set(msg);
+    });
+}
+
 fn main() -> Result<(), aluminium::AluError> {
-    // The menu bar is built outside the window, before any setter exists, so
-    // its Refresh item reaches the window through a shared slot.
-    let slot: std::rc::Rc<std::cell::RefCell<Option<(Setters, State)>>> = Default::default();
-    let menu_slot = slot.clone();
+    if std::env::var_os("COMPANION_WEB_PLAIN_APP").is_some() {
+        // Probe: Aluminium's screenshot-test shape (App::window, no status
+        // item, no on_start), with this spike's URL.
+        let url = web_url();
+        return App::new()
+            .window(Window::new("Runtime app", move || {
+                if std::env::var_os("COMPANION_ACTIVATE").is_some() {
+                    interval(1500, front_all).detach();
+                }
+                WebView::new(url.clone()).into()
+            }).size(720.0, 560.0))
+            .run();
+    }
+    let state = State::new();
+    // Setters exist only once the core runs; the status-item menu and the
+    // window builders read them from here.
+    let setters: std::rc::Rc<std::cell::OnceCell<Setters>> = Default::default();
+
+    let (start_setters, menu_setters) = (setters.clone(), setters.clone());
     App::new()
-        .menu_bar(move || {
-            let slot = menu_slot.clone();
-            MenuBar::new()
-                .menu(
-                    Menu::new("Appliance Companion")
-                        .item(MenuItem::role(MenuRole::About))
-                        .separator()
-                        .item(MenuItem::role(MenuRole::Hide))
-                        .item(MenuItem::role(MenuRole::Quit)),
-                )
-                .menu(Menu::new("View").item(
-                    MenuItem::new("Refresh", move || {
-                        if let Some((s, state)) = slot.borrow().as_ref() {
-                            state.refreshing.set(true);
-                            refresh(s)
-                        }
-                    })
-                    .shortcut(Shortcut::primary('r')),
-                ))
+        .quit_on_last_window_closed(false)
+        .menu_bar(|| {
+            MenuBar::new().menu(
+                Menu::new("Appliance Companion")
+                    .item(MenuItem::role(MenuRole::About))
+                    .separator()
+                    .item(MenuItem::role(MenuRole::Quit)),
+            )
         })
-        .window(
-            Window::new("Appliance", move || {
-                let state = State::new();
-                let setters = state.setters();
-                *slot.borrow_mut() = Some((setters.clone(), state));
-                let periodic = setters.clone();
-                interval(5000, move || refresh(&periodic)).detach();
-                refresh(&setters);
-                ui(state, setters)
-            })
-            .size(560.0, 560.0)
-            .min_size(420.0, 380.0),
-        )
+        .status_item(move || {
+            let vms = state.vms.get();
+            let running = vms.iter().filter(|v| v.running).count();
+            let mut menu = Menu::new("");
+            for vm in &vms {
+                let (vm, s) = (vm.clone(), menu_setters.clone());
+                let title = format!("{} {}", if vm.running { "Stop" } else { "Start" }, vm.name);
+                menu = menu.item(MenuItem::new(title, move || {
+                    if let Some(s) = s.get() {
+                        toggle(s, state, vm.clone())
+                    }
+                }));
+            }
+            let s2 = menu_setters.clone();
+            menu = menu
+                .separator()
+                .item(MenuItem::new("Show Machines", move || {
+                    if let Some(s) = s2.get() {
+                        open_window(main_window(state, s.clone()));
+                    }
+                }))
+                .item(MenuItem::new("Copy Active Cluster URL", move || {
+                    if let Some(c) = state.clusters.with(|cs| cs.iter().find(|c| c.active).cloned()) {
+                        let ok = set_clipboard_text(c.api_url.clone());
+                        println!("[selftest] clipboard set from tray: {ok}");
+                    }
+                }))
+                .separator()
+                .item(MenuItem::role(MenuRole::Quit));
+            StatusItem::new(if running > 0 { format!("{running} running") } else { String::new() })
+                .icon(Icon::Power)
+                .tooltip("Appliance")
+                .menu(menu)
+        })
+        .on_reopen(move |visible| {
+            println!("[selftest] reopen (windows visible: {visible})");
+        })
+        .on_start(move |cx| {
+            if std::env::var_os("COMPANION_ACTIVATE").is_some() {
+                activate_app();
+            }
+            let s = state.setters(&cx.ui_handle());
+            let _ = start_setters.set(s.clone());
+            let periodic = s.clone();
+            interval(5000, move || refresh(&periodic)).detach();
+            refresh(&s);
+            if std::env::var_os("COMPANION_WEB_BARE").is_some() {
+                let url = web_url();
+                cx.open_window(
+                    Window::new("Runtime app", move || WebView::new(url.clone()).into())
+                        .size(720.0, 560.0),
+                );
+                return;
+            }
+            if std::env::var_os("COMPANION_WEB_ONLY").is_some() {
+                cx.open_window(web_window(state));
+                return;
+            }
+            cx.open_window(main_window(state, s.clone()));
+            if selftest() {
+                cx.open_window(console_window(state, s.clone(), "appliance".into()));
+                cx.open_window(web_window(state));
+                let ok = set_clipboard_text("http://api.appliance.localhost:8081");
+                println!("[selftest] clipboard set at start: {ok}");
+            }
+        })
         .run()
+}
+
+fn main_window(state: State, s: Setters) -> Window {
+    Window::new("Appliance", move || ui(state, s.clone()))
+        .size(560.0, 420.0)
+        .min_size(420.0, 320.0)
 }
 
 fn ui(state: State, setters: Setters) -> View {
@@ -168,20 +280,11 @@ fn ui(state: State, setters: Setters) -> View {
                 .child(Text::new("This Mac").text_style(TextRole::Title2))
                 .child(Spacer::new())
                 .child(
-                    Text::dynamic(move || {
-                        if state.refreshing.get() {
-                            "Refreshing…".into()
-                        } else {
-                            format!("Refreshed ×{}", state.refreshes.get())
-                        }
-                    })
-                    .text_style(TextRole::Footnote)
-                    .color(ColorToken::SecondaryLabel),
+                    Text::dynamic(move || format!("Refreshed ×{}", state.refreshes.get()))
+                        .text_style(TextRole::Footnote)
+                        .color(ColorToken::SecondaryLabel),
                 )
-                .child(Button::new("Refresh").on_click(move || {
-                    state.refreshing.set(true);
-                    refresh(&refresh_setters)
-                })),
+                .child(Button::new("Refresh").on_click(move || refresh(&refresh_setters))),
         )
         .child(show(
             move || state.error.get().is_some(),
@@ -194,74 +297,38 @@ fn ui(state: State, setters: Setters) -> View {
         ))
         .child(Text::new("Machines").text_style(TextRole::Headline))
         .child(vm_list(state, setters))
-        .child(Text::new("Clusters").text_style(TextRole::Headline))
-        .child(cluster_list(state))
         .into()
 }
 
-/// Machines: the design-system `List` (WS-10A). Its row builder gets a `&Vm`
-/// snapshot; the accessory button looks the VM up again by key when clicked.
 fn vm_list(state: State, setters: Setters) -> View {
     List::new(
         move || state.vms.get(),
         |vm: &Vm| vm.name.clone(),
         move |vm: &Vm| {
-            let name = vm.name.clone();
-            let busy = state.busy.with(|b| b.contains(&name));
-            let setters = setters.clone();
-            let label = if busy {
-                "Working…"
-            } else if vm.running {
-                "Stop"
-            } else {
-                "Start"
-            };
+            let busy = state.busy.with(|b| b.contains(&vm.name));
+            let (s1, s2, v1, v2) = (setters.clone(), setters.clone(), vm.clone(), vm.name.clone());
             ListRow::new(vm.name.clone())
                 .subtitle(status_line(vm))
-                .icon(if vm.running { "play.circle" } else { "stop.circle" })
+                .icon(if vm.running { Icon::Play } else { Icon::Stop })
                 .accessory(
-                    Button::new(label)
-                        .enabled(!busy)
-                        .on_click(move || {
-                            let Some(vm) = state
-                                .vms
-                                .with(|vms| vms.iter().find(|v| v.name == name).cloned())
-                            else {
-                                return;
-                            };
-                            confirm_toggle(&setters, state, vm)
-                        }),
+                    HStack::new()
+                        .child(Button::new("Console").on_click(move || {
+                            open_window(console_window(state, s2.clone(), v2.clone()));
+                        }))
+                        .child(
+                            Button::new(if busy { "Working…" } else if vm.running { "Stop" } else { "Start" })
+                                .enabled(!busy)
+                                .on_click(move || toggle(&s1, state, v1.clone())),
+                        ),
                 )
         },
     )
     .label("Machines")
-    .selection(state.selected)
-    .empty(|| EmptyState::new("No machines").message("Create one with `appliance vm create`."))
     .into()
 }
 
-fn confirm_toggle(setters: &Setters, state: State, vm: Vm) {
-    if !vm.running {
-        return toggle(setters, state, vm);
-    }
-    let setters = setters.clone();
-    let target = vm.clone();
-    show_alert(
-        AlertOptions::new(format!("Stop “{}”?", vm.name))
-            .message("Running apps and agent sessions in this machine will stop.")
-            .style(AlertStyle::Warning)
-            .button(AlertButton::new("Stop").role(ButtonRole::Destructive))
-            .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
-        move |choice| {
-            if choice == Some(0) {
-                toggle(&setters, state, target)
-            }
-        },
-    );
-}
-
 fn status_line(v: &Vm) -> String {
-    let state = if !v.running {
+    let st = if !v.running {
         "Stopped".to_string()
     } else if let Some(p) = &v.phase {
         format!("Starting — {p}")
@@ -271,43 +338,137 @@ fn status_line(v: &Vm) -> String {
         "Running".into()
     };
     let kind = if v.dev { "Dev Machine" } else { "Runtime" };
-    format!("{state} · {kind} · :{} / api :{}", v.host_port, v.api_port)
+    format!("{st} · {kind} · :{} / api :{}", v.host_port, v.api_port)
 }
 
-/// Clusters: `list_keyed_with` (WS-3A2) — each row gets a `Memo<Cluster>`.
-fn cluster_list(state: State) -> View {
-    list_keyed_with(
-        move || state.clusters.get(),
-        |c: &Cluster| c.id.clone(),
-        |c: Memo<Cluster>| {
-            HStack::new()
-                .align(Align::Center)
-                .child(Text::dynamic(move || c.with(|c| c.id.clone())).bold())
-                .child(
-                    Text::dynamic(move || c.with(|c| c.api_url.clone()))
-                        .text_style(TextRole::Footnote)
-                        .font_family(FontFamily::Mono)
-                        .color(ColorToken::SecondaryLabel)
-                        .grow(),
-                )
-                .child(
-                    Text::dynamic(move || {
-                        c.with(|c| {
-                            let reach = match c.reachable {
-                                Some(true) => "reachable",
-                                Some(false) => "unreachable",
-                                None => "…",
-                            };
-                            if c.active {
-                                format!("active · {reach}")
-                            } else {
-                                reach.into()
-                            }
-                        })
-                    })
-                    .text_style(TextRole::Footnote),
-                )
-                .into()
-        },
-    )
+fn console_window(state: State, s: Setters, vm: String) -> Window {
+    let title = format!("Console — {vm}");
+    Window::new(title, move || {
+        let log = LogHandle::new();
+        let feed = log.clone();
+        let appended = signal(0usize);
+        // Drain what the worker queued into the log view.
+        effect(move || {
+            let chunks = state.log_pending.get();
+            if chunks.is_empty() {
+                return;
+            }
+            let n = chunks.len();
+            for c in chunks {
+                feed.append(c);
+            }
+            untrack(|| appended.update(|a| *a += n));
+            state.log_pending.set(Vec::new());
+        });
+        stream_console(&s, vm.clone());
+        VStack::new()
+            .grow()
+            .child(
+                Text::dynamic(move || {
+                    let st = state.log_status.get();
+                    format!("{} chunks appended · {}", appended.get(), if st.is_empty() { "streaming…".into() } else { st })
+                })
+                .text_style(TextRole::Footnote)
+                .color(ColorToken::SecondaryLabel),
+            )
+            .child(LogView::new(&log).max_lines(5000).follow_tail(true).grow())
+            .into()
+    })
+    .size(720.0, 420.0)
 }
+
+/// Spike probe: `COMPANION_WEB_MIN_HEIGHT=<pt>` (default 0) to tell a
+/// zero-height layout from a drawing problem.
+fn web_min_height() -> f32 {
+    std::env::var("COMPANION_WEB_MIN_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
+}
+
+fn web_window(state: State) -> Window {
+    let url = web_url();
+    let allowed_origin = origin(&url);
+    Window::new("Runtime app", move || {
+        let handle = WebViewHandle::new();
+        let h2 = handle.clone();
+        let allowed = allowed_origin.clone();
+        let note = move |m: String| {
+            println!("[selftest] web: {m}");
+            state.web_events.update(|e| {
+                e.push(m);
+                if e.len() > 8 {
+                    e.remove(0);
+                }
+            });
+        };
+        let (n1, n2, n3) = (note.clone(), note.clone(), note);
+        VStack::new()
+            .grow()
+            .child(
+                Text::dynamic(move || format!("title: {}", state.web_title.get()))
+                    .text_style(TextRole::Footnote),
+            )
+            .child(
+                Text::dynamic(move || state.web_events.get().join("\n"))
+                    .text_style(TextRole::Caption)
+                    .font_family(FontFamily::Mono)
+                    .color(ColorToken::SecondaryLabel),
+            )
+            .child(
+                WebView::new(url.clone())
+                    .handle(&handle)
+                    .on_navigation(move |req| {
+                        let ok = !req.new_window && origin(&req.url) == allowed;
+                        n1(format!(
+                            "nav {} {}{} -> {}",
+                            req.url,
+                            if req.new_window { "(new window) " } else { "" },
+                            format!("{:?}", req.kind),
+                            if ok { "ALLOW" } else { "DENY" }
+                        ));
+                        ok
+                    })
+                    .on_title_changed(move |t| state.web_title.set(t))
+                    .on_message(move |m| {
+                        if m == "burst?" {
+                            let t0 = Instant::now();
+                            h2.post_message("burst-start");
+                            for i in 0..2000 {
+                                h2.post_message(format!("line {i} ........................................"));
+                            }
+                            h2.post_message("burst-end");
+                            n3(format!("host posted 2000 msgs in {} ms", t0.elapsed().as_millis()));
+                        } else {
+                            n2(format!("page says: {m}"));
+                        }
+                    })
+                    .min_height(web_min_height())
+                    .grow(),
+            )
+            .into()
+    })
+    .size(720.0, 560.0)
+}
+
+/// Spike probe (`COMPANION_ACTIVATE=1`): activate the app as Aluminium's
+/// screenshot test does, to check whether an inactive app's WKWebView paints.
+#[cfg(target_os = "macos")]
+fn activate_app() {
+    let mtm = objc2::MainThreadMarker::new().expect("main thread");
+    #[allow(deprecated)]
+    objc2_app_kit::NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+}
+#[cfg(not(target_os = "macos"))]
+fn activate_app() {}
+
+/// Spike probe: what Aluminium's screenshot harness does before capturing.
+#[cfg(target_os = "macos")]
+fn front_all() {
+    let mtm = objc2::MainThreadMarker::new().expect("main thread");
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    for w in app.windows().iter() {
+        w.makeKeyAndOrderFront(None);
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn front_all() {}

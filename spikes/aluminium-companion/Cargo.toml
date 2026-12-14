@@ -3,12 +3,17 @@ name = "appliance-companion-spike"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Throwaway spike: an Appliance companion window on Aluminium (wave3-done)"
+description = "Throwaway spike: an Appliance companion window on Aluminium (lab255 main d834827, pre-wave4)"
 
 [dependencies]
-# Pinned to the Aluminium wave tag this spike targets (lab255/aluminium is public).
-aluminium = { git = "https://github.com/lab255/aluminium", tag = "wave3-done" }
+# Pinned to lab255/aluminium main after #48 (macOS WebView/LogView/status items), before wave4-done.
+aluminium = { git = "https://github.com/lab255/aluminium", rev = "d83482781164a899379f5d2028bbcf1e472cfaab" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Spike probe only: activate the app the way Aluminium's own screenshot test does.
+objc2 = "0.6"
+objc2-app-kit = "0.3"
 
 [workspace]

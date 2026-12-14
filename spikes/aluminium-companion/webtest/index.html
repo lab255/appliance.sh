@@ -1,0 +1,21 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Runtime app (test)</title>
+<style>body{font:14px -apple-system,sans-serif;background:#1e1e1e;color:#ddd;padding:16px}code{color:#8cf}</style></head>
+<body><h2>Fake Runtime app</h2><p>Served from <code id="o"></code></p><pre id="log"></pre>
+<script>
+const log = (m) => { document.getElementById('log').textContent += m + "\n"; };
+document.getElementById('o').textContent = location.origin;
+const post = (m) => { try { window.aluminium.postMessage(m); } catch (e) { log('postMessage failed: ' + e); } };
+let got = 0, t0 = 0;
+window.aluminium && (window.aluminium.onmessage = (m) => {
+  const s = typeof m === 'string' ? m : (m && m.data);
+  if (s === 'burst-start') { got = 0; t0 = performance.now(); return; }
+  if (s === 'burst-end') { const ms = (performance.now() - t0).toFixed(1); log('burst received ' + got + ' msgs in ' + ms + 'ms'); post('burst-ack ' + got + ' ' + ms + 'ms'); return; }
+  got++;
+});
+log('aluminium bridge: ' + (typeof window.aluminium));
+post('loaded ' + location.pathname);
+setTimeout(() => { log('try: window.open external'); const w = window.open('https://example.com/popup'); post('window.open returned ' + (w ? 'window' : 'null')); }, 400);
+setTimeout(() => { post('burst?'); }, 700);
+setTimeout(() => { log('try: navigate external'); location.href = 'https://example.com/escape'; }, 1500);
+setTimeout(() => { log('try: navigate same-origin'); location.href = '/page2.html'; }, 2500);
+</script></body></html>
