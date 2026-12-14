@@ -1,4 +1,4 @@
-# Appliance companion — Aluminium spike (wave 2, wave 3, early wave 4)
+# Appliance companion — Aluminium spike (waves 2, 3 and 4)
 
 Throwaway spike (2026-12-12, re-run 2026-12-13): a native Appliance window on
 [lab255/aluminium](https://github.com/lab255/aluminium), now at tag `wave3-done`
@@ -29,10 +29,10 @@ CARGO_NET_GIT_FETCH_WITH_CLI=true cargo run
 `COMPANION_FAKE_PHASE=1` rewrites every VM's phase and running state on each
 refresh (keys unchanged), to check that `List` rows re-render.
 
-## Early wave-4 run (2026-12-14, lab255 main d834827, macOS only)
+## Wave-4 run (2026-12-14, `wave4-done` = lab255 main d834827, macOS only)
 
-Owner-approved early test of the macOS Appliance kinds (#48), ahead of
-`wave4-done`. With no way to click inside the app (no computer-use), a
+Owner-approved test of the macOS Appliance kinds (#48). It started as an early
+run, but the pinned commit turned out to be exactly what `wave4-done` points to. With no way to click inside the app (no computer-use), a
 `COMPANION_SELFTEST=1` mode drives each feature on its own. Serve the test
 page with `python3 -m http.server 8765 --bind 127.0.0.1` from `webtest/`. The
 status-item menu was read and triggered through the macOS accessibility API.
