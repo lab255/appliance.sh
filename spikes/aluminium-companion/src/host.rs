@@ -1,11 +1,28 @@
 //! The host half: everything here runs on worker threads and only shells out
 //! to the same binaries the Tauri shell uses (`appliance-vm`) or reads the
-//! shared CLI profile file. No Tauri, no UI types.
+//! same files the CLI reads (`~/.appliance/profiles.json`, the Runtime
+//! registry and installed-app store). No Tauri, no UI types.
+//!
+//! Fakes for running without an Appliance install (all env-driven, so the
+//! UI layer never branches on them):
+//!
+//! - `COMPANION_FAKE_VMS=1`: two in-memory VMs (`appliance` running,
+//!   `appliance-runtime` stopped). Start/Stop flip their state after a
+//!   short delay, like the real command.
+//! - `COMPANION_FAKE_PHASE=1`: rewrites every running VM's phase on each
+//!   list (keys unchanged), to check that rows re-render.
+//! - `COMPANION_FAKE_CONSOLE=1`: the console is a shell loop printing a
+//!   line every 200 ms instead of `appliance-vm console -f`.
+//! - `COMPANION_FAKE_RUNTIME_URL=http://127.0.0.1:<port>/`: adds one
+//!   running Runtime app ("Webtest") whose web UI is that URL.
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -34,10 +51,48 @@ pub struct Cluster {
     pub reachable: Option<bool>,
 }
 
+/// An installed Runtime app, described the way
+/// `appliance runtime open <app> --describe` does
+/// (`packages/cli/src/appliance-runtime-open.ts`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeApp {
+    pub app_id: String,
+    pub name: String,
+    pub version: String,
+    /// `starting`, `running`, `degraded`, `stopped`, `exited` or `failed`.
+    pub state: String,
+    /// The manifest's `ui.type`: `web`, `native` or `none`.
+    pub ui_type: String,
+    /// The host port published for the manifest's UI port, if any.
+    pub host_port: Option<u16>,
+    /// `http://127.0.0.1:<hostPort><ui.path>`, when the UI port is published.
+    pub url: Option<String>,
+}
+
+impl RuntimeApp {
+    /// `isWarmRuntimeState` in `packages/cli/src/utils/runtime-reconcile.ts`.
+    pub fn warm(&self) -> bool {
+        matches!(self.state.as_str(), "starting" | "running" | "degraded")
+    }
+
+    /// Running, with a web UI the companion can open.
+    pub fn openable(&self) -> bool {
+        self.warm() && self.ui_type == "web" && self.url.is_some()
+    }
+}
+
+fn flag(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
+}
+
+fn appliance_dir() -> Option<PathBuf> {
+    Some(home()?.join(".appliance"))
 }
 
 pub fn vm_binary() -> Option<PathBuf> {
@@ -45,7 +100,7 @@ pub fn vm_binary() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     let exe = if cfg!(windows) { "appliance-vm.exe" } else { "appliance-vm" };
-    let p = home()?.join(".appliance").join("bin").join(exe);
+    let p = appliance_dir()?.join("bin").join(exe);
     p.is_file().then_some(p)
 }
 
@@ -65,18 +120,115 @@ fn run_vm(args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+// ---------------------------------------------------------------- VMs
+
+static FAKE_VMS: Mutex<Option<Vec<Vm>>> = Mutex::new(None);
+static FAKE_TICK: Mutex<u64> = Mutex::new(0);
+
+fn fake_vms() -> Vec<Vm> {
+    let mut slot = FAKE_VMS.lock().unwrap();
+    slot.get_or_insert_with(|| {
+        vec![
+            Vm {
+                name: "appliance".into(),
+                running: true,
+                cluster_ready: true,
+                phase: None,
+                host_port: 8081,
+                api_port: 6443,
+                dev: true,
+            },
+            Vm {
+                name: "appliance-runtime".into(),
+                running: false,
+                cluster_ready: false,
+                phase: None,
+                host_port: 8082,
+                api_port: 6444,
+                dev: false,
+            },
+        ]
+    })
+    .clone()
+}
+
+fn set_fake_running(name: &str, running: bool) -> Result<(), String> {
+    std::thread::sleep(Duration::from_millis(1200));
+    let mut slot = FAKE_VMS.lock().unwrap();
+    let vms = slot.as_mut().ok_or("no fake VMs")?;
+    let vm = vms.iter_mut().find(|v| v.name == name).ok_or(format!("no VM {name}"))?;
+    vm.running = running;
+    vm.cluster_ready = running;
+    Ok(())
+}
+
 pub fn list_vms() -> Result<Vec<Vm>, String> {
-    let stdout = run_vm(&["list"])?;
-    serde_json::from_str(stdout.trim()).map_err(|e| format!("appliance-vm list: bad JSON: {e}"))
+    let mut vms = if flag("COMPANION_FAKE_VMS") {
+        fake_vms()
+    } else {
+        let stdout = run_vm(&["list"])?;
+        serde_json::from_str(stdout.trim())
+            .map_err(|e| format!("appliance-vm list: bad JSON: {e}"))?
+    };
+    if flag("COMPANION_FAKE_PHASE") {
+        let mut tick = FAKE_TICK.lock().unwrap();
+        *tick += 1;
+        for v in vms.iter_mut().filter(|v| v.running) {
+            v.phase = Some(format!("fake phase {}", *tick));
+        }
+    }
+    Ok(vms)
 }
 
 pub fn start_vm(name: &str) -> Result<(), String> {
+    if flag("COMPANION_FAKE_VMS") {
+        return set_fake_running(name, true);
+    }
     run_vm(&["start", name]).map(|_| ())
 }
 
 pub fn stop_vm(name: &str) -> Result<(), String> {
+    if flag("COMPANION_FAKE_VMS") {
+        return set_fake_running(name, false);
+    }
     run_vm(&["stop", name]).map(|_| ())
 }
+
+/// `appliance-vm console -f <vm>` with stdout piped (stderr is merged by
+/// the caller reading only stdout; the VM's console goes to stdout).
+pub fn spawn_console(vm: &str) -> Result<Child, String> {
+    let mut cmd = if flag("COMPANION_FAKE_CONSOLE") {
+        let mut c = Command::new("/bin/sh");
+        c.args([
+            "-c",
+            "i=0; while :; do echo \"[fake console $1] line $i: the quick brown fox jumps over the lazy dog\"; i=$((i+1)); sleep 0.2; done",
+            "sh",
+            vm,
+        ]);
+        c
+    } else {
+        let bin = vm_binary().ok_or("appliance-vm is not installed (~/.appliance/bin)")?;
+        let mut c = Command::new(bin);
+        c.args(["console", "-f", vm]);
+        c
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("console {vm}: {e}"))
+}
+
+/// Whether a process id is still alive (for the self-test's kill check).
+pub fn pid_alive(pid: u32) -> bool {
+    Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+// ---------------------------------------------------------------- clusters
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,20 +238,24 @@ struct ProfilesFile {
     profiles: serde_json::Map<String, serde_json::Value>,
 }
 
+fn read_profiles() -> Result<Option<ProfilesFile>, String> {
+    let path = appliance_dir().ok_or("no home directory")?.join("profiles.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Cluster ids + API URLs from `~/.appliance/profiles.json`. Only `apiUrl`
 /// is read; secrets in the file are never copied out.
 pub fn list_clusters() -> Result<Vec<Cluster>, String> {
-    let path = home()
-        .ok_or("no home directory")?
-        .join(".appliance")
-        .join("profiles.json");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+    let Some(file) = read_profiles()? else {
+        return Ok(Vec::new());
     };
-    let file: ProfilesFile =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut out: Vec<Cluster> = file
         .profiles
         .iter()
@@ -118,24 +274,353 @@ pub fn list_clusters() -> Result<Vec<Cluster>, String> {
     Ok(out)
 }
 
-/// TCP reachability of a cluster API URL (a spike stand-in for the SDK's
-/// health call: the native client has no TS SDK until Bun bindings land).
+/// TCP reachability of a cluster API URL (a stand-in for the SDK's health
+/// call: the native client has no TS SDK until Bun bindings land).
 pub fn probe(api_url: &str) -> bool {
-    let (default_port, rest) = if let Some(r) = api_url.strip_prefix("https://") {
-        (443, r)
-    } else if let Some(r) = api_url.strip_prefix("http://") {
-        (80, r)
-    } else {
+    let Some(u) = parse_url(api_url) else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or("");
-    let addr = if authority.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) {
-        authority.to_string()
-    } else {
-        format!("{authority}:{default_port}")
-    };
-    let Ok(mut addrs) = addr.to_socket_addrs() else {
+    let Ok(mut addrs) = (u.host.as_str(), u.effective_port()).to_socket_addrs() else {
         return false;
     };
     addrs.any(|a| TcpStream::connect_timeout(&a, Duration::from_millis(800)).is_ok())
+}
+
+// ---------------------------------------------------------------- Runtime apps
+
+/// `currentWorkspaceTarget()` in `packages/cli/src/utils/installed-apps.ts`:
+/// `APPLIANCE_PROFILE`, else the active profile, else `local`.
+pub fn current_workspace_target() -> String {
+    if let Ok(p) = std::env::var("APPLIANCE_PROFILE") {
+        if !p.trim().is_empty() {
+            return p.trim().to_string();
+        }
+    }
+    read_profiles()
+        .ok()
+        .flatten()
+        .and_then(|f| f.active_profile)
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| "local".into())
+}
+
+/// `installedTargetDirectory()`'s directory name for a target.
+pub fn installed_target_dir_name(target: &str) -> String {
+    let t = target.trim();
+    let simple = !t.is_empty()
+        && t.len() <= 128
+        && t.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && t != "."
+        && t != "..";
+    if simple {
+        t.to_string()
+    } else {
+        let hex: String = Sha256::digest(t.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        format!("target-{}", &hex[..24])
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstalledApp {
+    app_id: String,
+    name: String,
+    version: String,
+    digest: String,
+    bundle_path: String,
+}
+
+#[derive(Deserialize)]
+struct InstalledStore {
+    apps: Vec<InstalledApp>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HostPort {
+    name: String,
+    host: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeRecord {
+    app_id: String,
+    state: String,
+    #[serde(default)]
+    host_ports: Vec<HostPort>,
+}
+
+#[derive(Deserialize)]
+struct Registry {
+    version: u32,
+    #[serde(default)]
+    apps: Vec<RuntimeRecord>,
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+pub struct ManifestUi {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub port: Option<String>,
+    pub service: Option<String>,
+    pub path: Option<String>,
+}
+
+impl ManifestUi {
+    /// `runtimeUiPortName()`: `service.port` for a compound app, else `port`.
+    pub fn port_name(&self) -> Option<String> {
+        if self.kind != "web" {
+            return None;
+        }
+        let port = self.port.clone()?;
+        Some(match &self.service {
+            Some(s) => format!("{s}.{port}"),
+            None => port,
+        })
+    }
+}
+
+/// The `ui` object of a bundle's `appliance.json` (None: no UI).
+fn read_manifest_ui(bundle: &Path) -> Result<Option<ManifestUi>, String> {
+    let file = std::fs::File::open(bundle).map_err(|e| format!("{}: {e}", bundle.display()))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", bundle.display()))?;
+    let mut entry = zip
+        .by_name("appliance.json")
+        .map_err(|e| format!("{}: appliance.json: {e}", bundle.display()))?;
+    // DEFAULT_BUNDLE_LIMITS.maxManifestBytes is far below this.
+    if entry.size() > 4 * 1024 * 1024 {
+        return Err(format!("{}: appliance.json too large", bundle.display()));
+    }
+    let mut text = String::new();
+    entry.read_to_string(&mut text).map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    match v.get("ui") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(ui) => serde_json::from_value(ui.clone()).map(Some).map_err(|e| e.to_string()),
+    }
+}
+
+/// `resolveImmutableBundlePath()`: the canonical then legacy bundle file
+/// for a digest, else the recorded path.
+fn bundle_path(runtime: &Path, app: &InstalledApp) -> PathBuf {
+    if let Some(hex) = app.digest.strip_prefix("sha256:") {
+        let bundles = runtime.join("bundles");
+        for name in [format!("sha256-{hex}.appliance.zip"), format!("{}.appliance.zip", app.digest)] {
+            let p = bundles.join(name);
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    PathBuf::from(&app.bundle_path)
+}
+
+pub fn runtime_open_url(host_port: u16, path: Option<&str>) -> String {
+    format!("http://127.0.0.1:{host_port}{}", path.unwrap_or("/"))
+}
+
+/// Installed Runtime apps in the current workspace target, with their state
+/// and web UI URL. A broken bundle is skipped (logged), not fatal.
+pub fn list_runtime_apps() -> Result<Vec<RuntimeApp>, String> {
+    let mut out = Vec::new();
+    if let Ok(url) = std::env::var("COMPANION_FAKE_RUNTIME_URL") {
+        let host_port = parse_url(&url).map(|u| u.effective_port());
+        out.push(RuntimeApp {
+            app_id: "dev.appliance.webtest".into(),
+            name: "Webtest".into(),
+            version: "0.0.0".into(),
+            state: "running".into(),
+            ui_type: "web".into(),
+            host_port,
+            url: Some(url),
+        });
+    }
+    let Some(dir) = appliance_dir() else {
+        return Ok(out);
+    };
+    let runtime = dir.join("runtime");
+    let store = runtime
+        .join("installed")
+        .join(installed_target_dir_name(&current_workspace_target()))
+        .join("apps.json");
+    let installed: Vec<InstalledApp> = match std::fs::read_to_string(&store) {
+        Ok(t) => serde_json::from_str::<InstalledStore>(&t)
+            .map_err(|e| format!("{}: {e}", store.display()))?
+            .apps,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(format!("{}: {e}", store.display())),
+    };
+    let records: Vec<RuntimeRecord> = std::fs::read_to_string(runtime.join("registry.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Registry>(&t).ok())
+        .filter(|r| r.version == 1)
+        .map(|r| r.apps)
+        .unwrap_or_default();
+    for app in installed {
+        let ui = match read_manifest_ui(&bundle_path(&runtime, &app)) {
+            Ok(ui) => ui,
+            Err(e) => {
+                eprintln!("[host] skipping {}: {e}", app.app_id);
+                continue;
+            }
+        };
+        let record = records.iter().find(|r| r.app_id == app.app_id);
+        let host_port = ui
+            .as_ref()
+            .and_then(|u| u.port_name())
+            .and_then(|name| record?.host_ports.iter().find(|p| p.name == name).map(|p| p.host));
+        let ui_type = ui.as_ref().map_or("none", |u| u.kind.as_str()).to_string();
+        let path = ui.as_ref().filter(|u| u.kind == "web").and_then(|u| u.path.clone());
+        out.push(RuntimeApp {
+            url: host_port.map(|p| runtime_open_url(p, path.as_deref())),
+            app_id: app.app_id,
+            name: app.name,
+            version: app.version,
+            state: record.map_or("stopped".into(), |r| r.state.clone()),
+            ui_type,
+            host_port,
+        });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- URLs
+
+#[derive(Debug, PartialEq)]
+pub struct Url {
+    pub scheme: String,
+    pub host: String,
+    /// The explicit port, as `url::Url::port()` reports it (None when it is
+    /// absent or the scheme's default).
+    pub port: Option<u16>,
+}
+
+impl Url {
+    pub fn effective_port(&self) -> u16 {
+        self.port.unwrap_or(if self.scheme == "https" { 443 } else { 80 })
+    }
+}
+
+/// Enough of a URL parser for origin checks: scheme, host (lowercased,
+/// IPv6 brackets kept) and port. Userinfo is dropped.
+pub fn parse_url(url: &str) -> Option<Url> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = if let Some(end) = authority.find(']') {
+        let host = &authority[..=end];
+        let port = authority[end + 1..].strip_prefix(':');
+        (host, port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = match port {
+        None | Some("") => None,
+        Some(p) => Some(p.parse::<u16>().ok()?),
+    };
+    let default = match scheme.as_str() {
+        "http" | "ws" => Some(80),
+        "https" | "wss" => Some(443),
+        _ => None,
+    };
+    Some(Url {
+        scheme,
+        host: host.to_ascii_lowercase(),
+        port: port.filter(|p| Some(*p) != default),
+    })
+}
+
+/// `runtime_app_navigation_allowed` in
+/// `packages/desktop/src-tauri/src/lib.rs`, minus the Tauri shell's own
+/// `tauri://localhost` / `tauri.localhost` / dev-server origins (the
+/// companion has no bundled frontend to navigate back to): only the app's
+/// published loopback port.
+pub fn runtime_app_navigation_allowed(url: &str, host_port: u16) -> bool {
+    parse_url(url).is_some_and(|u| u.host == "127.0.0.1" && u.port == Some(host_port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_policy_matches_tauri_shell() {
+        // The same cases as the Tauri shell's test, minus tauri://.
+        assert!(runtime_app_navigation_allowed("http://127.0.0.1:20421/next", 20421));
+        assert!(!runtime_app_navigation_allowed("http://127.0.0.1:20422/", 20421));
+        assert!(!runtime_app_navigation_allowed("https://example.com/", 20421));
+        assert!(!runtime_app_navigation_allowed("http://localhost:20421/", 20421));
+        assert!(!runtime_app_navigation_allowed("http://127.0.0.1.evil.test:20421/", 20421));
+        assert!(!runtime_app_navigation_allowed("http://evil@127.0.0.2:20421/", 20421));
+        assert!(runtime_app_navigation_allowed("http://user@127.0.0.1:20421/x?y#z", 20421));
+        assert!(!runtime_app_navigation_allowed("about:blank", 20421));
+        assert!(!runtime_app_navigation_allowed("tauri://localhost/index.html", 20421));
+    }
+
+    #[test]
+    fn default_ports_are_not_explicit() {
+        assert_eq!(parse_url("http://127.0.0.1:80/").unwrap().port, None);
+        assert_eq!(parse_url("http://127.0.0.1:8765/").unwrap().port, Some(8765));
+        assert_eq!(parse_url("https://a.test").unwrap().effective_port(), 443);
+        assert_eq!(parse_url("http://[::1]:9/").unwrap().host, "[::1]");
+        assert!(parse_url("http://h:notaport/").is_none());
+    }
+
+    #[test]
+    fn target_dir_names_match_cli() {
+        assert_eq!(installed_target_dir_name("local"), "local");
+        assert_eq!(installed_target_dir_name(" prod.eu-1 "), "prod.eu-1");
+        // `printf 'a b' | shasum -a 256 | cut -c1-24`
+        assert_eq!(installed_target_dir_name("a b"), "target-c8687a08aa5d6ed2044328fa");
+        assert!(installed_target_dir_name("..").starts_with("target-"));
+        assert!(installed_target_dir_name(&"x".repeat(129)).starts_with("target-"));
+    }
+
+    #[test]
+    fn port_name_follows_runtime_ui_port_name() {
+        let ui = |service: Option<&str>| ManifestUi {
+            kind: "web".into(),
+            port: Some("http".into()),
+            service: service.map(Into::into),
+            path: Some("/".into()),
+        };
+        assert_eq!(ui(None).port_name().as_deref(), Some("http"));
+        assert_eq!(ui(Some("web")).port_name().as_deref(), Some("web.http"));
+        let native = ManifestUi { kind: "native".into(), port: None, service: None, path: None };
+        assert_eq!(native.port_name(), None);
+        assert_eq!(runtime_open_url(20421, None), "http://127.0.0.1:20421/");
+        assert_eq!(runtime_open_url(20421, Some("/app")), "http://127.0.0.1:20421/app");
+    }
+
+    #[test]
+    fn reads_ui_from_a_bundle() {
+        let dir = std::env::temp_dir().join(format!("companion-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.appliance.zip");
+        {
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            w.start_file("appliance.json", zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(
+                &mut w,
+                br#"{"name":"x","ui":{"path":"/app","port":"http","service":"web","type":"web"}}"#,
+            )
+            .unwrap();
+            w.finish().unwrap();
+        }
+        let ui = read_manifest_ui(&path).unwrap().unwrap();
+        assert_eq!(ui.port_name().as_deref(), Some("web.http"));
+        assert_eq!(ui.path.as_deref(), Some("/app"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

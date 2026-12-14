@@ -1,19 +1,23 @@
 [package]
-name = "appliance-companion-spike"
+name = "appliance-companion"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Throwaway spike: an Appliance companion window on Aluminium (wave4-done)"
+description = "Appliance companion v0: a native macOS menu-bar app on Aluminium (wave4-done)"
 
 [dependencies]
 # Pinned to lab255/aluminium d834827 (= tag wave4-done).
 aluminium = { git = "https://github.com/lab255/aluminium", rev = "d83482781164a899379f5d2028bbcf1e472cfaab" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Spike probe only: activate the app the way Aluminium's own screenshot test does.
+# Workarounds for what Aluminium has no API for yet: activating an accessory
+# app when it opens a window, and raising an already-open window.
 objc2 = "0.6"
 objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
 
 [workspace]

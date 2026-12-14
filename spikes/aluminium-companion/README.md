@@ -1,33 +1,139 @@
-# Appliance companion — Aluminium spike (waves 2, 3 and 4)
+# Appliance companion v0 — native macOS menu-bar app on Aluminium
+
+A windowless menu-bar companion for Appliance, written in Rust on
+[lab255/aluminium](https://github.com/lab255/aluminium) pinned to
+`wave4-done` (d8348278). It grew out of the spike recorded below (waves 2–4).
+
+| | |
+|---|---|
+| ![status menu](docs/v0-status-menu.png) | ![machines](docs/v0-machines.png) |
+
+- **Status item.** `ActivationPolicy::Accessory`, `quit_on_last_window_closed(false)`,
+  set up from `App::on_start` with `SignalSetter`s. The title is the number of
+  running VMs. The menu has Start/Stop per VM (Stop opens a small confirm
+  window: [screenshot](docs/v0-stop-confirm.png)), Show Machines, Console ▸ per
+  VM, Open Runtime App ▸ per running app with a web UI, Copy Active Cluster
+  URL, Open API URL in Browser (`open_url`) and Quit.
+- **Machines window.** VMs are in a design-system `List` (`ListSizing::FitContent`,
+  `Icon::Code` for dev machines and `Icon::Grid` for runtime ones). Runtime apps
+  and Clusters are grouped `Form` sections built with `Section::rows_keyed`
+  (`NavigableRow` and `LabeledContent` rows). Stop asks with a sheet
+  ([screenshot](docs/v0-stop-sheet.png)).
+- **Console window** ([screenshot](docs/v0-console.png)). A `LogView` fed by
+  `appliance-vm console -f <vm>` on a worker thread, through a
+  `SignalSetter<Vec<String>>` relay (`LogHandle` isn't `Send`). Closing the
+  window kills the child (`on_cleanup`).
+- **Runtime app window** ([screenshot](docs/v0-runtime-app-webview.png)). A
+  `WebView` titled "<name> — Appliance" at 1100×720 (min 640×480), like the
+  Tauri shell's `open_runtime_app_window`. Navigation is locked to the app's
+  loopback port (`host::runtime_app_navigation_allowed`, mirroring the Tauri
+  shell's), and new windows are denied.
+- **Host layer** (`src/host.rs`, no UI types). VMs via `appliance-vm`. Clusters
+  come from `profiles.json` (`apiUrl` only; secrets are never read out).
+  Runtime apps are discovered the way `appliance runtime open --describe` does
+  it: workspace target, then `runtime/installed/<target>/apps.json`, then
+  `appliance.json` `ui` from the bundle zip, then `runtime/registry.json`
+  `hostPorts`, giving `http://127.0.0.1:<port><path>`. Unit-tested with `cargo test`.
+- `src/macos.rs` holds three AppKit workarounds for missing Aluminium API
+  (below).
+
+## Build, run, self-test
+
+```sh
+cargo run                          # the menu-bar app (no window until you use the menu)
+cargo test                         # host-layer tests
+```
+
+`COMPANION_SELFTEST=1` drives everything without clicks and logs `[companion]`
+lines. It opens Machines, then the first VM's Console, the first openable
+Runtime app and a Stop confirm for the first running VM. It asks for Machines
+again (which must raise it, not open another), and copies the active cluster
+URL. `COMPANION_SELFTEST_CLOSE_CONSOLE=<ms>` also closes the console and logs
+whether its child is gone.
+
+Fakes for a Mac without Appliance (`host.rs`): `COMPANION_FAKE_VMS=1` (two
+in-memory VMs whose Start/Stop flip state), `COMPANION_FAKE_PHASE=1`,
+`COMPANION_FAKE_CONSOLE=1` (a line every 200 ms) and
+`COMPANION_FAKE_RUNTIME_URL=http://127.0.0.1:8765/` (one running "Webtest"
+app; serve `webtest/` with `python3 -m http.server 8765 --bind 127.0.0.1`).
+Probes: `COMPANION_NO_ACTIVATE=1` skips the activation workaround, and
+`COMPANION_REGULAR=1` uses the Regular activation policy.
+
+```sh
+COMPANION_SELFTEST=1 COMPANION_FAKE_VMS=1 COMPANION_FAKE_CONSOLE=1 \
+COMPANION_FAKE_RUNTIME_URL=http://127.0.0.1:8765/ cargo run
+```
+
+## v0 verification (2026-12-14, macOS, unlocked screen)
+
+The screen was checked first: `CGSSessionScreenIsLocked` was absent from
+`CGSessionCopyCurrentDictionary()`. Windows were captured with
+`screencapture -x -o -l<CGWindowNumber>`. The status menu was read and driven
+through `AXExtrasMenuBar`, and window buttons through AX.
+
+This Mac has `~/.appliance/vm/appliance`, but no `appliance-vm` binary and no
+`~/.appliance/runtime`. **Start/Stop were exercised only against the fakes**,
+and the Runtime app window only against `webtest/`.
+
+| Check | Result |
+|---|---|
+| Windowless start | ✅ No windows; the status item shows `1` and its tooltip says "Appliance — 1 of 2 machines running". |
+| Status menu via AX | ✅ Every item is present and fires. Show Machines a second time raises the open window instead of opening another. |
+| Stop from the menu | ✅ Confirm window → Stop → VM stopped. The count drops to empty and the item reads "Start appliance". |
+| Stop from Machines | ✅ The sheet alert answers Cancel with `Some(1)`. |
+| Start | ✅ The fake VM starts and the count goes back to `1`. |
+| Console | ✅ Streams. After the window is closed through its AX close button, the child pid no longer exists (`kill -0` fails). |
+| Copy Active Cluster URL | ✅ `pbpaste` shows the URL about 1 s after the press (it lands after menu tracking ends). |
+| Quit | ✅ The process exits. |
+| WebView nav lock | ✅ `window.open` external → DENY, external `location.href` → DENY, same-origin `/page2.html` → ALLOW. |
+| **WebView paints** | ✅ **Yes, on an unlocked screen, with or without activation.** With `COMPANION_NO_ACTIVATE=1` the frontmost app stayed Activity Monitor and the page still painted (including after same-origin navigation). Aluminium's own `screenshots` scene painted too. The wave-4 blank captures were the locked screen. |
+| Window sizes | ✅ Every window opened at its `.size()`, once autosaved frames are forgotten at launch (W5-1). |
+| AppKit warnings | ✅ None on stderr in any run (W3-2's `unhandled Prop AccessibilitySelected` is gone). |
+
+Not exercised: real Start/Stop and a real `appliance-vm console -f` (no
+binary here), a real Runtime app (none installed), `open_url` (it would open
+the user's browser), `on_reopen` (an accessory, unbundled binary has no Dock
+icon to click), and Windows and Linux.
+
+### `rows_keyed` vs `List`
+
+`Section::rows_keyed` fits Runtime apps and Clusters well. It gives the
+grouped System Settings look, inset separators and a `NavigableRow` chevron.
+Machines stay a `List`. The form rows (`LabeledContent`, `NavigableRow`) have
+no icon or subtitle slot, and a machine row needs both plus two trailing
+buttons. `rows_keyed` rows are built from a `&T` snapshot, so the keys include
+every displayed field (state, URL, reachability) to rebuild changed rows.
+
+### New findings (wave 4, macOS)
+
+| # | Finding | Severity for us | Minimal repro |
+|---|---|---|---|
+| W5-1 | Autosaved window frames are keyed by **open order** (`NSWindow Frame aluminium-window-<n>`) and restored over `Window::size`. In a menu-bar app, where the order varies, a window opens in another window's frame. Workaround: `macos::forget_window_frames()` at launch, which also loses position memory. Wanted: autosave keyed by a stable window id (`Window::autosave_name`), or no restore over an explicit `size`. | High | Open A `.size(1100,720)` then B `.size(380,150)`, quit. Relaunch and open B, then A. B comes up at 1100×720 (seen: Webtest at 640×592 = Machines' frame clamped to its min, and the 380×150 confirm at 760×492 = the Console's frame). |
+| W5-2 | An `Accessory` app is never activated (`activate_for_first_window` returns early unless the policy is Regular), and `WindowHandle` has no `focus`/`show`. A window opened from the status menu comes up behind the frontmost app, and asking again can't raise it. Workaround: `activateIgnoringOtherApps` plus `makeKeyAndOrderFront` found by title (`src/macos.rs`). Wanted: `WindowHandle::focus()` (activates the app), and activation for windows an accessory app opens. | High | `App::new().activation_policy(Accessory).status_item(…menu item → open_window(w))`: the window opens inactive with grey traffic lights, and another app stays frontmost. |
+| W5-3 | `WebView` and `LogView` keep their 320 pt default width (`ControlMetrics::fixed(320, …)`) even as a window's root with `.grow()`, or with `.align_self(Align::Stretch)` in a `VStack`. Aluminium's own `screenshots` `web-view.png` shows the same 320 pt page in a 520 pt window. Workaround: `.width_percent(100.0)`. | Medium | `Window::new("w", || WebView::new(url).grow().into()).size(720.0, 560.0)`: the page is 320 pt wide. |
+| W5-4 | The status item's menu is rebuilt by its effect even while it is open. A press that lands across a rebuild is dropped: 2 of 12 AX presses were lost with one data change per 5 s, against 0 of 10 with no changes. Our 5 s poll also re-set equal values, so every poll rebuilt the menu. Workaround: setters that skip equal values (`Changed<T>`). Wanted: defer the menu swap while it is tracking, or diff items in place. | Medium | A status item reading a signal that an `interval(1000)` bumps: open the menu and choose an item. Selections that land around a rebuild do nothing. |
+| W5-5 | `AlertOptions` defaults to `DialogPresentation::Modal` (`runModal`). In a menu-bar app that silently kills the status menu (Copy and Quit did nothing) until the alert is answered. Use `.presentation(DialogPresentation::Sheet)`. Suggest: default to `Sheet` when the window can host one, or document it on `show_alert`. | Low (our bug, easy trap) | `show_alert(AlertOptions::new("x").button(…), …)` from a window button, then use the status menu: nothing fires. |
+| W5-6 | `.padding(..)` on a `Text` leaf isn't applied. The text sits flush at x=0. Workaround: pad an `HStack` around it. | Low | `VStack::new().child(Text::new("x").padding(Insets::all(6.0)))` |
+| W5-7 | `HStack`/`VStack` spell gap `spacing`, while `List` spells it `gap` (`.gap()` on a stack doesn't compile). | Nit | — |
+
+Still open from wave 4: W4-1 (`LogHandle` isn't `Send`; the relay is still
+used), W4-3 (LogView soft-wraps). W4-2 is answered (the locked screen; the WebView
+paints, see above). W4-4 is W5-1.
+
+---
+
+# History: the spike (waves 2–4)
 
 Throwaway spike (2026-12-12, re-run 2026-12-13): a native Appliance window on
-[lab255/aluminium](https://github.com/lab255/aluminium), now at tag `wave3-done`
-(first run: `wave2-done`),
-to surface API friction before the Bun bindings (Aluminium wave 4) make
-TypeScript on Bun the real native-client language.
-
-What it does: lists this machine's microVMs (`appliance-vm list`) and the
-cluster profiles in `~/.appliance/profiles.json` (`apiUrl` only — secrets are
-never read out), probes each cluster URL, refreshes every 5 s on worker
-threads, and offers Start/Stop per VM (Stop asks via a native alert).
+[lab255/aluminium](https://github.com/lab255/aluminium), at the time at tag `wave3-done`
+(first run: `wave2-done`), to surface API friction before the Bun bindings
+(Aluminium wave 4) make TypeScript on Bun the real native-client language.
+The code described in these sections has been replaced by v0 above; the
+probe switches they mention (`COMPANION_WEB_ONLY` …) are gone.
 
 ![companion at wave 3](docs/companion-macos-wave3.png)
 
 Wave-2 version: [docs/companion-macos.png](docs/companion-macos.png).
-
-## Build & run
-
-The dependency is the private `lab255/aluminium` repo at `wave2-done`. With a
-local clone at `$ALU`:
-
-```sh
-GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.$ALU.insteadOf \
-GIT_CONFIG_VALUE_0=https://github.com/lab255/aluminium \
-CARGO_NET_GIT_FETCH_WITH_CLI=true cargo run
-```
-
-`COMPANION_FAKE_PHASE=1` rewrites every VM's phase and running state on each
-refresh (keys unchanged), to check that `List` rows re-render.
 
 ## Wave-4 run (2026-12-14, `wave4-done` = lab255 main d834827, macOS only)
 
