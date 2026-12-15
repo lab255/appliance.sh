@@ -102,7 +102,9 @@ lines; a cluster was "reachable" while only its port forward was up.
 | V-6 | Every stop takes about 11 s and ends in a hard power-off: the guest ignores the stop request.                                                                                                           | appliance-vm                             | Low      |
 | V-7 | `console -f` holds back a last line with no newline when its output is a pipe.                                                                                                                          | appliance-vm                             | Low      |
 | V-8 | Just after `start`, `list` can show `clusterReady: true` with `phase: media`, left over from the last boot.                                                                                             | appliance-vm                             | Low      |
-| V-9 | A `ListRow`'s subtitle isn't in the accessibility tree, so a machine's state isn't read out.                                                                                                            | Aluminium                                | Low      |
+
+Until V-5 is fixed, a row only says "Failed to start"; a banner above the list
+gives the full reason, also for a VM the companion did not start.
 
 ## Workarounds removed (2026-12-15, Aluminium 87314f8b)
 

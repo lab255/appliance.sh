@@ -380,6 +380,16 @@ fn machines_ui(state: State) -> View {
                     .into()
             },
         ))
+        // From the machines themselves, so it also shows when this companion
+        // did not start them. It goes when the machine stops or recovers.
+        .child(show(
+            move || failures(state).is_some(),
+            move || {
+                Banner::new(Severity::Error, "A machine failed to start")
+                    .message(failures(state).unwrap_or_default())
+                    .into()
+            },
+        ))
         .child(Text::new("Machines").text_style(TextRole::Headline))
         .child(vm_list(state))
         .child(
@@ -432,6 +442,15 @@ fn machines_ui(state: State) -> View {
                 )),
         )
         .into()
+}
+
+/// Why running machines failed to start, unless the error banner says it.
+fn failures(state: State) -> Option<String> {
+    let shown = state.error.get();
+    let why: Vec<String> = state.vms.with(|vms| {
+        vms.iter().filter_map(Vm::failure).filter(|f| shown.as_ref() != Some(f)).collect()
+    });
+    (!why.is_empty()).then(|| why.join("\n"))
 }
 
 fn app_status(a: &RuntimeApp) -> String {

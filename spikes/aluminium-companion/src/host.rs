@@ -65,6 +65,15 @@ impl Vm {
             _ => "Running".into(),
         }
     }
+
+    /// Why a running VM's bring-up failed, in full.
+    pub fn failure(&self) -> Option<String> {
+        if !self.running || self.phase.as_deref() != Some("failed") {
+            return None;
+        }
+        let why = self.phase_detail.as_deref().unwrap_or("no reason given");
+        Some(format!("{} failed to start: {why}", self.name))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -231,11 +240,10 @@ pub fn watch_start(name: &str, mut seen: impl FnMut(Vec<Vm>)) -> Result<(), Stri
             Some("ready") if vm.running => return Ok(()),
             // No phase at all: an older appliance-vm, or one just launched.
             None if vm.running && vm.cluster_ready => return Ok(()),
-            Some("failed") if vm.running => {
-                let why = vm.phase_detail.as_deref().unwrap_or("no reason given");
-                return Err(format!("{name} failed to start: {why}"));
-            }
             _ => {}
+        }
+        if let Some(why) = vm.failure() {
+            return Err(why);
         }
         if !vm.running {
             let log = appliance_dir().map(|d| d.join("vm").join(name).join("host.log"));
@@ -850,6 +858,14 @@ mod tests {
             vm(&format!(r#"{on}":false,"phase":"failed","phaseDetail":"no network""#)),
             "Failed to start"
         );
+        let failure = |running: bool| {
+            let json = format!(
+                r#"{{"name":"x","running":{running},"phase":"failed","phaseDetail":"no network"}}"#
+            );
+            serde_json::from_str::<Vm>(&json).unwrap().failure()
+        };
+        assert_eq!(failure(true).as_deref(), Some("x failed to start: no network"));
+        assert_eq!(failure(false), None);
     }
 
     #[test]
