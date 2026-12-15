@@ -11,7 +11,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 [[package]]
 name = "aluminium"
 version = "0.1.0"
-source = "git+https://github.com/lab255/aluminium?rev=f35ae70a0c432fd2992a9eb285cf64a0c988efdb#f35ae70a0c432fd2992a9eb285cf64a0c988efdb"
+source = "git+https://github.com/lab255/aluminium?rev=87314f8b7c4635d33919153df57fdf5778eb5e86#87314f8b7c4635d33919153df57fdf5778eb5e86"
 dependencies = [
  "aluminium-core",
  "aluminium-gtk",
@@ -22,7 +22,7 @@ dependencies = [
 [[package]]
 name = "aluminium-core"
 version = "0.1.0"
-source = "git+https://github.com/lab255/aluminium?rev=f35ae70a0c432fd2992a9eb285cf64a0c988efdb#f35ae70a0c432fd2992a9eb285cf64a0c988efdb"
+source = "git+https://github.com/lab255/aluminium?rev=87314f8b7c4635d33919153df57fdf5778eb5e86#87314f8b7c4635d33919153df57fdf5778eb5e86"
 dependencies = [
  "aluminium-taffy",
  "slotmap",
@@ -32,7 +32,7 @@ dependencies = [
 [[package]]
 name = "aluminium-gtk"
 version = "0.1.0"
-source = "git+https://github.com/lab255/aluminium?rev=f35ae70a0c432fd2992a9eb285cf64a0c988efdb#f35ae70a0c432fd2992a9eb285cf64a0c988efdb"
+source = "git+https://github.com/lab255/aluminium?rev=87314f8b7c4635d33919153df57fdf5778eb5e86#87314f8b7c4635d33919153df57fdf5778eb5e86"
 dependencies = [
  "aluminium-core",
  "gtk4",
@@ -43,7 +43,7 @@ dependencies = [
 [[package]]
 name = "aluminium-macos"
 version = "0.1.0"
-source = "git+https://github.com/lab255/aluminium?rev=f35ae70a0c432fd2992a9eb285cf64a0c988efdb#f35ae70a0c432fd2992a9eb285cf64a0c988efdb"
+source = "git+https://github.com/lab255/aluminium?rev=87314f8b7c4635d33919153df57fdf5778eb5e86#87314f8b7c4635d33919153df57fdf5778eb5e86"
 dependencies = [
  "aluminium-core",
  "block2",
@@ -59,7 +59,7 @@ dependencies = [
 [[package]]
 name = "aluminium-taffy"
 version = "0.12.2-alu.1"
-source = "git+https://github.com/lab255/aluminium?rev=f35ae70a0c432fd2992a9eb285cf64a0c988efdb#f35ae70a0c432fd2992a9eb285cf64a0c988efdb"
+source = "git+https://github.com/lab255/aluminium?rev=87314f8b7c4635d33919153df57fdf5778eb5e86#87314f8b7c4635d33919153df57fdf5778eb5e86"
 dependencies = [
  "arrayvec",
  "grid",
@@ -70,7 +70,7 @@ dependencies = [
 [[package]]
 name = "aluminium-windows"
 version = "0.1.0"
-source = "git+https://github.com/lab255/aluminium?rev=f35ae70a0c432fd2992a9eb285cf64a0c988efdb#f35ae70a0c432fd2992a9eb285cf64a0c988efdb"
+source = "git+https://github.com/lab255/aluminium?rev=87314f8b7c4635d33919153df57fdf5778eb5e86#87314f8b7c4635d33919153df57fdf5778eb5e86"
 dependencies = [
  "aluminium-core",
  "url",
@@ -85,9 +85,6 @@ name = "appliance-companion"
 version = "0.0.0"
 dependencies = [
  "aluminium",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
  "serde",
  "serde_json",
  "sha2",

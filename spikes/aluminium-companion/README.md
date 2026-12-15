@@ -2,7 +2,7 @@
 
 A windowless menu-bar companion for Appliance, written in Rust on
 [lab255/aluminium](https://github.com/lab255/aluminium) pinned to main
-f35ae70a (PR #80, untagged; v0 was first built on `wave4-done`). It grew out of the spike recorded below (waves 2–4).
+87314f8b (PRs #80–#82, untagged; v0 was first built on `wave4-done`). It grew out of the spike recorded below (waves 2–4).
 
 | | |
 |---|---|
@@ -22,8 +22,10 @@ f35ae70a (PR #80, untagged; v0 was first built on `wave4-done`). It grew out of 
 - **Console window** ([screenshot](docs/v0-console.png)). A `LogView` fed by
   `appliance-vm console -f <vm>` on a worker thread through a `LogSender`,
   capped at 5,000 lines, without wrapping
-  ([long lines](docs/v0-console-long-lines.png)). Closing the window kills the
-  child (`on_cleanup`), which ends the worker's read.
+  ([long lines](docs/v0-console-long-lines.png)). Closing the window stops the
+  child (`on_cleanup`), which ends the worker's read. The child runs under a
+  small `/bin/sh` supervisor, so it also ends if the companion crashes or is
+  killed ([below](#workarounds-removed-2026-12-15-aluminium-87314f8b)).
 - **Runtime app window** ([screenshot](docs/v0-runtime-app-webview.png)). A
   `WebView` titled "<name> — Appliance" at 1100×720 (min 640×480), like the
   Tauri shell's `open_runtime_app_window`. Navigation is locked to the app's
@@ -35,8 +37,9 @@ f35ae70a (PR #80, untagged; v0 was first built on `wave4-done`). It grew out of 
   it: workspace target, then `runtime/installed/<target>/apps.json`, then
   `appliance.json` `ui` from the bundle zip, then `runtime/registry.json`
   `hostPorts`, giving `http://127.0.0.1:<port><path>`. Unit-tested with `cargo test`.
-- `src/macos.rs` holds three AppKit workarounds for missing Aluminium API
-  (below).
+- **Windows** are raised with `WindowHandle::focus()`. Machines, each Console and
+  each Runtime app window remember their frame (`Window::autosave`); the Stop
+  confirm doesn't.
 
 ## Build, run, self-test
 
@@ -57,15 +60,47 @@ in-memory VMs whose Start/Stop flip state), `COMPANION_FAKE_PHASE=1`,
 `COMPANION_FAKE_CONSOLE=1` (a line every 200 ms; `burst:<n>` and `long` too) and
 `COMPANION_FAKE_RUNTIME_URL=http://127.0.0.1:8765/` (one running "Webtest"
 app; serve `webtest/` with `python3 -m http.server 8765 --bind 127.0.0.1`).
-Probes: `COMPANION_NO_ACTIVATE=1` skips the activation workaround, and
-`COMPANION_REGULAR=1` uses the Regular activation policy.
+Probe: `COMPANION_REGULAR=1` uses the Regular activation policy.
 
 ```sh
 COMPANION_SELFTEST=1 COMPANION_FAKE_VMS=1 COMPANION_FAKE_CONSOLE=1 \
 COMPANION_FAKE_RUNTIME_URL=http://127.0.0.1:8765/ cargo run
 ```
 
+## Workarounds removed (2026-12-15, Aluminium 87314f8b)
+
+The LogSender-era code compiled unchanged. `src/macos.rs` (forgetting saved
+frames, activating, raising by title) and its `objc2` dependencies are gone.
+`Changed<T>`, which skips setting equal values, stays: without it every 5 s
+poll would rebuild the status item, lists and rows for nothing.
+
+| Was | Now | Checked on macOS |
+|---|---|---|
+| W5-1 frames keyed by open order | ✅ Fixed | Old `aluminium-window-<n>` keys planted, windows opened in a different order in each of two launches: every window at its `.size()`, or at its own saved size. |
+| W5-2 no focus or activation | ✅ Fixed | Windows opened from the status menu come up in front of Terminal; asking again raises the same window. |
+| W5-4 clicks lost to a menu rebuild | ✅ Fixed, but see A-1 | 30 of 30 presses handled with a change every 5 s (2 of 12 lost before). |
+| W5-5 an alert kills the status menu | ✅ Fixed | Items ran under a sheet and under an alert with no window. Escape closes an alert with or without a Cancel button. |
+| L-1 following resets the column | ✅ Fixed | Horizontal position stayed at 1 and at 0.5 as lines arrived. |
+| L-2 late-mounted log not followed | ✅ Fixed | `log_sender -- held 100` opens at the end, and stays there with `MORE=1`. |
+
+**The console child.** macOS can't tie a child's life to its parent's, and
+`appliance-vm console -f` writes only when there is new text, so on a quiet VM
+it never noticed that its reader had died. The companion now starts it through
+a short shell script that blocks reading a pipe only the companion holds. The
+kernel closes that pipe however the companion ends, and the script then kills
+the child. Checked with the real `appliance-vm` (on a scratch `HOME` with a
+`console.log`) and with a silent fake: neither the child nor the shell is left
+after SIGKILL; with the real one also after SIGTERM, Ctrl-C, closing the window and
+Quit. Not covered: killing the shell itself with SIGKILL, and Windows, which
+would need a job object.
+
+| # | Finding | Severity for us | Repro |
+|---|---|---|---|
+| A-1 | An open status menu is updated in place, and that goes on between the click and its action, which AppKit sends about 0.5 s later, after the menu closes. The handler that runs is the newest one for that position, not the one for the title clicked, although the contract says a click runs the item the user saw. For us, a poll that lands in that half second can turn a click on "Stop x" into "Start x". Adding or removing items should be safe, as that menu waits for the close (from the code, not tested). Wanted: resolve the item at the click, or hold in-place updates once an item is chosen. | Medium (rare with a 5 s poll) | `cargo run --example status_menu_click`: in 15 of 15 real mouse clicks the handler was 5–6 updates (of 100 ms) newer than the title. |
+
 ## v0 verification (2026-12-14, macOS, unlocked screen)
+
+Results from v0; the workarounds and `COMPANION_NO_ACTIVATE` they mention are gone.
 
 The screen was checked first: `CGSSessionScreenIsLocked` was absent from
 `CGSessionCopyCurrentDictionary()`. Windows were captured with
@@ -107,6 +142,8 @@ every displayed field (state, URL, reachability) to rebuild changed rows.
 
 ### New findings (wave 4, macOS)
 
+W5-1, W5-2, W5-4 and W5-5 are fixed at 87314f8b (above).
+
 | # | Finding | Severity for us | Minimal repro |
 |---|---|---|---|
 | W5-1 | Autosaved window frames are keyed by **open order** (`NSWindow Frame aluminium-window-<n>`) and restored over `Window::size`. In a menu-bar app, where the order varies, a window opens in another window's frame. Workaround: `macos::forget_window_frames()` at launch, which also loses position memory. Wanted: autosave keyed by a stable window id (`Window::autosave_name`), or no restore over an explicit `size`. | High | Open A `.size(1100,720)` then B `.size(380,150)`, quit. Relaunch and open B, then A. B comes up at 1100×720 (seen: Webtest at 640×592 = Machines' frame clamped to its min, and the 380×150 confirm at 760×492 = the Console's frame). |
@@ -136,7 +173,8 @@ in full through AX and checked for order, gaps and U+FFFD.
 | Flood: 400,000 lines from 4 threads | ✅ Longest gap between UI ticks 37–70 ms in release (25–31 ms idle), 208–253 ms in debug. |
 | Long lines | ⚠️ One row each, and they scroll sideways, but see L-1. |
 
-`examples/log_sender.rs` is a probe with no companion code in it.
+`examples/log_sender.rs` is a probe with no companion code in it. L-1 and L-2
+are fixed at 87314f8b (above).
 
 | # | Finding | Severity for us | Repro |
 |---|---|---|---|

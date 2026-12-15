@@ -6,18 +6,11 @@ publish = false
 description = "Appliance companion v0: a native macOS menu-bar app on Aluminium"
 
 [dependencies]
-# Pinned to lab255/aluminium main f35ae70a (PR #80, LogSender; untagged).
-aluminium = { git = "https://github.com/lab255/aluminium", rev = "f35ae70a0c432fd2992a9eb285cf64a0c988efdb" }
+# Pinned to lab255/aluminium main 87314f8b (PRs #80-#82; untagged).
+aluminium = { git = "https://github.com/lab255/aluminium", rev = "87314f8b7c4635d33919153df57fdf5778eb5e86" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-# Workarounds for what Aluminium has no API for yet: activating an accessory
-# app when it opens a window, and raising an already-open window.
-objc2 = "0.6"
-objc2-app-kit = "0.3"
-objc2-foundation = "0.3"
 
 [workspace]

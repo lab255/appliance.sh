@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -196,10 +196,66 @@ pub fn stop_vm(name: &str) -> Result<(), String> {
     run_vm(&["stop", name]).map(|_| ())
 }
 
-/// `appliance-vm console -f <vm>` with stdout piped (stderr is merged by
-/// the caller reading only stdout; the VM's console goes to stdout).
-pub fn spawn_console(vm: &str) -> Result<Child, String> {
-    let mut cmd = if flag("COMPANION_FAKE_CONSOLE") {
+/// Runs `"$@"` and kills it when stdin reaches EOF, then exits with its
+/// status.
+///
+/// Stdin is a pipe whose other end only the companion holds, so the kernel
+/// closes it however the companion goes: `stop`, a crash or SIGKILL. The
+/// command itself needs no change and may ignore signals or never write.
+/// The shell gives up its own stdout so that the reader sees EOF when the
+/// command ends, and survives Ctrl-C in a terminal to finish the job (the
+/// command, started in the background, ignores it).
+#[cfg(unix)]
+const SUPERVISOR: &str = r#"
+"$@" </dev/null &
+child=$!
+trap : HUP INT TERM
+exec >/dev/null
+read -r _
+kill -9 "$child" 2>/dev/null
+wait "$child" 2>/dev/null
+"#;
+
+/// A running console. It ends when this is stopped or dropped, or (on Unix)
+/// when the companion dies.
+pub struct Console(Child);
+
+impl Console {
+    /// Start `command` with its stdout piped.
+    fn spawn(command: Command) -> std::io::Result<(Console, ChildStdout)> {
+        #[cfg(unix)]
+        let mut command = {
+            let mut sh = Command::new("/bin/sh");
+            sh.args(["-c", SUPERVISOR, "companion-console"])
+                .arg(command.get_program())
+                .args(command.get_args())
+                .stdin(Stdio::piped());
+            sh
+        };
+        // Windows would need a job object to survive a crash.
+        #[cfg(not(unix))]
+        let mut command = {
+            let mut command = command;
+            command.stdin(Stdio::null());
+            command
+        };
+        let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let out = child.stdout.take().expect("piped stdout");
+        Ok((Console(child), out))
+    }
+
+    /// Kill it if it still runs, and reap it.
+    pub fn stop(mut self) -> Option<ExitStatus> {
+        #[cfg(not(unix))]
+        let _ = self.0.kill();
+        // Closes stdin first, which is the supervisor's cue.
+        self.0.wait().ok()
+    }
+}
+
+/// `appliance-vm console -f <vm>`, and its stdout.
+pub fn spawn_console(vm: &str) -> Result<(Console, ChildStdout), String> {
+    let cmd = if flag("COMPANION_FAKE_CONSOLE") {
         let mode = std::env::var("COMPANION_FAKE_CONSOLE").unwrap_or_default();
         let mut c = Command::new("/bin/sh");
         if let Some(n) = mode.strip_prefix("burst:") {
@@ -233,11 +289,7 @@ pub fn spawn_console(vm: &str) -> Result<Child, String> {
         c.args(["console", "-f", vm]);
         c
     };
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("console {vm}: {e}"))
+    Console::spawn(cmd).map_err(|e| format!("console {vm}: {e}"))
 }
 
 /// Decodes a byte stream read in arbitrary chunks, holding back a
@@ -271,15 +323,6 @@ impl Utf8Stream {
     pub fn finish(&mut self) -> String {
         String::from_utf8_lossy(&std::mem::take(&mut self.tail)).into_owned()
     }
-}
-
-/// Whether a process id is still alive (for the self-test's kill check).
-pub fn pid_alive(pid: u32) -> bool {
-    Command::new("/bin/kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
 }
 
 // ---------------------------------------------------------------- clusters
@@ -655,6 +698,44 @@ mod tests {
         assert_eq!(native.port_name(), None);
         assert_eq!(runtime_open_url(20421, None), "http://127.0.0.1:20421/");
         assert_eq!(runtime_open_url(20421, Some("/app")), "http://127.0.0.1:20421/app");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_console_ends_when_stopped_dropped_or_finished() {
+        fn start(script: &str) -> (Console, ChildStdout, String) {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", script]);
+            let (console, mut out) = Console::spawn(cmd).unwrap();
+            let (mut pid, mut byte) = (String::new(), [0]);
+            while out.read(&mut byte).unwrap() == 1 && byte[0] != b'\n' {
+                pid.push(byte[0] as char);
+            }
+            (console, out, pid)
+        }
+        fn alive(pid: &str) -> bool {
+            let status = Command::new("/bin/kill").args(["-0", pid]).stderr(Stdio::null()).status();
+            status.unwrap().success()
+        }
+        // Silent, and deaf to every catchable signal.
+        let silent = "trap '' HUP INT TERM; echo $$; exec sleep 1000";
+
+        let (console, mut out, pid) = start(silent);
+        assert!(alive(&pid));
+        console.stop().unwrap();
+        assert!(!alive(&pid));
+        assert_eq!(out.read(&mut [0]).unwrap(), 0, "the reader sees EOF");
+
+        // Dropping only closes the lifeline, as the companion's death does.
+        let (console, mut out, pid) = start(silent);
+        drop(console);
+        assert_eq!(out.read(&mut [0]).unwrap(), 0);
+        assert!(!alive(&pid));
+
+        // It ends by itself: EOF at once, and its own status.
+        let (console, mut out, _) = start("echo $$; exit 7");
+        assert_eq!(out.read(&mut [0]).unwrap(), 0);
+        assert_eq!(console.stop().unwrap().code(), Some(7));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Appliance companion v0 — a windowless macOS menu-bar app on Aluminium
-//! (main f35ae70a).
+//! (main 87314f8b).
 //!
 //! - The status item shows how many VMs are running; its menu starts and
 //!   stops VMs (stop asks first, in a small confirm window), opens the
@@ -18,7 +18,6 @@
 //! in `host.rs`.
 
 mod host;
-mod macos;
 
 use aluminium::components::content::{ListSizing, NavigableRow};
 use aluminium::prelude::*;
@@ -26,7 +25,6 @@ use host::{Cluster, RuntimeApp, Vm};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::io::Read;
-use std::process::Child;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -42,9 +40,9 @@ struct State {
     refreshes: Signal<u64>,
 }
 
-/// A setter that skips values equal to the last one it set: every set
-/// re-runs the status-item builder, which replaces the menu, even while it
-/// is open. Workers poll every 5 s, and most polls change nothing.
+/// A setter that skips values equal to the last one it set. Workers poll
+/// every 5 s and most polls change nothing: without this, each would still
+/// rebuild the status item, the lists and their rows.
 #[derive(Clone)]
 struct Changed<T: Clone + PartialEq + Send + 'static> {
     setter: SignalSetter<T>,
@@ -106,7 +104,7 @@ struct Ctx {
     /// Open windows by role (`machines`, `console:<vm>`, `app:<id>`,
     /// `stop:<vm>`), so a second request raises the window instead of
     /// opening another.
-    windows: RefCell<HashMap<String, (WindowHandle, String)>>,
+    windows: RefCell<HashMap<String, WindowHandle>>,
 }
 
 thread_local! {
@@ -180,26 +178,22 @@ fn active_cluster(state: State) -> Option<Cluster> {
 
 // ---------------------------------------------------------------- windows
 
-/// Open the window for `key`, or raise it if it is already open. An
-/// accessory app is never activated by Aluminium, so activate it here.
+/// Open the window for `key`, or bring it to the front if it is open.
 fn show_window(key: &str, build: impl FnOnce() -> Window) {
     let cx = ctx();
-    macos::activate();
-    let existing = cx.windows.borrow().get(key).filter(|(h, _)| h.is_open()).cloned();
-    if let Some((_, title)) = existing {
-        let raised = macos::raise_window(&title);
-        log(format!("window {key}: already open, raised={raised}"));
+    let existing = cx.windows.borrow().get(key).filter(|h| h.is_open()).cloned();
+    if let Some(handle) = existing {
+        handle.focus();
+        log(format!("window {key}: already open, focused"));
         return;
     }
-    let window = build();
-    let title = window.title.clone();
-    let handle = open_window(window);
-    log(format!("window {key}: opened \"{title}\""));
-    cx.windows.borrow_mut().insert(key.to_string(), (handle, title));
+    let handle = open_window(build());
+    log(format!("window {key}: opened"));
+    cx.windows.borrow_mut().insert(key.to_string(), handle);
 }
 
 fn close_window(key: &str) {
-    if let Some((h, _)) = ctx().windows.borrow_mut().remove(key) {
+    if let Some(h) = ctx().windows.borrow_mut().remove(key) {
         h.close();
     }
 }
@@ -218,8 +212,7 @@ fn show_runtime_app(app: &RuntimeApp) {
     show_window(&format!("app:{}", app.app_id), move || runtime_app_window(app));
 }
 
-/// Stop from the status menu: confirm in a small window (an alert needs a
-/// window to hang off).
+/// Stop from the status menu: confirm in a small window.
 fn confirm_stop(vm: &Vm) {
     let vm = vm.clone();
     show_window(&format!("stop:{}", vm.name), move || stop_confirm_window(vm));
@@ -228,10 +221,6 @@ fn confirm_stop(vm: &Vm) {
 // ---------------------------------------------------------------- app
 
 fn main() -> Result<(), aluminium::AluError> {
-    let forgot = macos::forget_window_frames();
-    if forgot > 0 {
-        log(format!("forgot {forgot} autosaved window frames"));
-    }
     let state = State::new();
     App::new()
         .activation_policy(if flag("COMPANION_REGULAR") {
@@ -354,6 +343,7 @@ fn status_item(state: State) -> StatusItem {
 
 fn machines_window() -> Window {
     Window::new("Appliance", move || machines_ui(ctx().state))
+        .autosave("machines")
         .size(600.0, 560.0)
         .min_size(460.0, 380.0)
 }
@@ -497,9 +487,6 @@ fn stop_alert(name: &str) -> AlertOptions {
     AlertOptions::new(format!("Stop {name}?"))
         .message("Apps and clusters running in this machine stop with it.")
         .style(AlertStyle::Warning)
-        // The default, `Modal`, runs `runModal`: the status menu would be
-        // dead until the alert is answered.
-        .presentation(DialogPresentation::Sheet)
         .button(AlertButton::new("Stop").role(ButtonRole::Destructive))
         .button(AlertButton::new("Cancel").role(ButtonRole::Cancel))
 }
@@ -559,31 +546,31 @@ fn stop_confirm_window(vm: Vm) -> Window {
 
 // ---------------------------------------------------------------- Console
 
-/// The console child, shared by the reader thread and the window's cleanup.
+/// The console process, shared by the reader thread and the window's
+/// cleanup.
 ///
-/// Closing the window kills the child, which ends the reader's blocking
-/// `read` with EOF. That is the stop signal, not `LogSender::is_alive`: it
-/// works while the child is silent, and `is_alive` can turn true again.
+/// Closing the window stops it, which ends the reader's blocking `read`
+/// with EOF. That is the stop signal, not `LogSender::is_alive`: it works
+/// while the console is silent, and `is_alive` can turn true again. If the
+/// companion dies instead, `host::Console` stops it.
 #[derive(Clone, Default)]
 struct ConsoleProc {
-    child: Arc<Mutex<Option<Child>>>,
+    console: Arc<Mutex<Option<host::Console>>>,
     closed: Arc<AtomicBool>,
 }
 
 impl ConsoleProc {
-    /// Kill and reap the child (window closed). Returns its pid if it was
-    /// still running.
-    fn kill(&self) -> Option<u32> {
+    /// Stop and reap the console (window closed). False if it had ended.
+    fn close(&self) -> bool {
         self.closed.store(true, Ordering::SeqCst);
-        let mut child = self.child.lock().unwrap().take()?;
-        let pid = child.id();
-        let _ = child.kill();
-        let _ = child.wait();
-        Some(pid)
+        let console = self.console.lock().unwrap().take();
+        console.map(host::Console::stop).is_some()
     }
 }
 
 fn console_window(vm: String) -> Window {
+    // Per VM: two consoles can be open at once, and names must be unique.
+    let frame = format!("console:{vm}");
     Window::new(format!("Console — {vm}"), move || {
         let cx = ctx();
         let log_handle = LogHandle::new();
@@ -596,19 +583,17 @@ fn console_window(vm: String) -> Window {
         let name = vm.clone();
         std::thread::spawn(move || {
             let t0 = Instant::now();
-            let mut child = match host::spawn_console(&name) {
+            let (console, mut out) = match host::spawn_console(&name) {
                 Ok(c) => c,
                 Err(e) => return status_set.set(e),
             };
-            let pid = child.id();
-            let mut out = child.stdout.take().expect("piped stdout");
-            *reader.child.lock().unwrap() = Some(child);
+            *reader.console.lock().unwrap() = Some(console);
             if reader.closed.load(Ordering::SeqCst) {
-                reader.kill();
+                reader.close();
                 return;
             }
-            log(format!("console {name}: pid {pid}"));
-            status_set.set(format!("following (pid {pid})"));
+            log(format!("console {name}: following"));
+            status_set.set("following".into());
             let (mut bytes, mut buf) = (0usize, vec![0u8; 64 * 1024]);
             let mut decoder = host::Utf8Stream::default();
             loop {
@@ -624,7 +609,8 @@ fn console_window(vm: String) -> Window {
                 return;
             }
             sender.append(decoder.finish());
-            let code = reader.child.lock().unwrap().take().and_then(|mut c| c.wait().ok());
+            let console = reader.console.lock().unwrap().take();
+            let code = console.and_then(host::Console::stop);
             status_set.set(format!(
                 "ended ({}) after {:.1} KiB in {:.1}s",
                 code.map_or("?".into(), |c| c.to_string()),
@@ -635,13 +621,8 @@ fn console_window(vm: String) -> Window {
 
         let closing = vm.clone();
         on_cleanup(move || {
-            match proc.kill() {
-                Some(pid) => log(format!(
-                    "console {closing}: window closed, killed pid {pid} (still alive: {})",
-                    host::pid_alive(pid)
-                )),
-                None => log(format!("console {closing}: window closed, no child running")),
-            }
+            let state = if proc.close() { "stopped" } else { "had already ended" };
+            log(format!("console {closing}: window closed, console {state}"));
         });
 
         VStack::new()
@@ -665,6 +646,7 @@ fn console_window(vm: String) -> Window {
             )
             .into()
     })
+    .autosave(frame)
     .size(760.0, 460.0)
     .min_size(420.0, 240.0)
 }
@@ -680,6 +662,8 @@ fn runtime_app_window(app: RuntimeApp) -> Window {
     let url = app.url.clone().expect("openable app has a URL");
     let port = app.host_port.expect("openable app has a host port");
     let id = app.app_id.clone();
+    // The Tauri shell remembers each app window's size too.
+    let frame = format!("app:{id}");
     Window::new(title, move || {
         let (id1, id2, id3) = (id.clone(), id.clone(), id.clone());
         WebView::new(url.clone())
@@ -700,6 +684,7 @@ fn runtime_app_window(app: RuntimeApp) -> Window {
             .width_percent(100.0)
             .into()
     })
+    .autosave(frame)
     .size(1100.0, 720.0)
     .min_size(640.0, 480.0)
 }
@@ -724,7 +709,7 @@ fn after(ms: u64, f: impl FnOnce() + Send + 'static) {
 /// Runtime app, and (for the first running VM) the stop confirm window;
 /// t=2s a second "Show Machines" (must raise, not open); t=2.5s copy the
 /// active cluster URL; `COMPANION_SELFTEST_CLOSE_CONSOLE=<ms>` closes the
-/// console then (its cleanup kills the child and logs whether it is gone).
+/// console then (its cleanup stops the child).
 fn selftest() {
     show_machines();
     after(1500, move || {
@@ -753,7 +738,7 @@ fn selftest() {
                 return;
             };
             let key = format!("console:{vm}");
-            let open = cx.windows.borrow().get(&key).is_some_and(|(h, _)| h.is_open());
+            let open = cx.windows.borrow().get(&key).is_some_and(|h| h.is_open());
             log(format!("selftest: closing {key} (open: {open})"));
             close_window(&key);
         });
