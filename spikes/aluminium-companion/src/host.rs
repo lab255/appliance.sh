@@ -20,12 +20,12 @@
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,14 +35,36 @@ pub struct Vm {
     pub running: bool,
     #[serde(default)]
     pub cluster_ready: bool,
+    /// Whether the VM runs a cluster at all. `cluster_ready` is also true
+    /// for a ready VM without one.
+    #[serde(default)]
+    pub cluster: bool,
+    /// Bring-up phase of the current boot. It stays `ready` (or `failed`)
+    /// for as long as the VM runs.
     #[serde(default)]
     pub phase: Option<String>,
+    #[serde(default)]
+    pub phase_detail: Option<String>,
     #[serde(default)]
     pub host_port: u16,
     #[serde(default)]
     pub api_port: u16,
     #[serde(default)]
     pub dev: bool,
+}
+
+impl Vm {
+    pub fn status(&self) -> String {
+        match self.phase.as_deref() {
+            _ if !self.running => "Stopped".into(),
+            // Without the reason: a list row does not truncate its subtitle,
+            // and a long one pushes the buttons out of the window.
+            Some("failed") => "Failed to start".into(),
+            Some(phase) if phase != "ready" => format!("Starting — {}", phase.replace('-', " ")),
+            _ if self.cluster && self.cluster_ready => "Running · cluster ready".into(),
+            _ => "Running".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +157,9 @@ fn fake_vms() -> Vec<Vm> {
                 name: "appliance".into(),
                 running: true,
                 cluster_ready: true,
+                cluster: true,
                 phase: None,
+                phase_detail: None,
                 host_port: 8081,
                 api_port: 6443,
                 dev: true,
@@ -144,7 +168,9 @@ fn fake_vms() -> Vec<Vm> {
                 name: "appliance-runtime".into(),
                 running: false,
                 cluster_ready: false,
+                cluster: true,
                 phase: None,
+                phase_detail: None,
                 host_port: 8082,
                 api_port: 6444,
                 dev: false,
@@ -187,6 +213,50 @@ pub fn start_vm(name: &str) -> Result<(), String> {
         return set_fake_running(name, true);
     }
     run_vm(&["start", name]).map(|_| ())
+}
+
+/// After `start_vm`: wait until the VM is ready, calling `seen` with every
+/// listing. `start` only launches the process that hosts the VM, so a boot
+/// that fails later shows up as the VM not running, with the reason in its
+/// `host.log`. A VM stopped meanwhile is not an error.
+pub fn watch_start(name: &str, mut seen: impl FnMut(Vec<Vm>)) -> Result<(), String> {
+    let t0 = Instant::now();
+    let mut ran = false;
+    while t0.elapsed() < Duration::from_secs(15 * 60) {
+        let vms = list_vms()?;
+        let vm = vms.iter().find(|v| v.name == name).cloned();
+        seen(vms);
+        let Some(vm) = vm else { return Ok(()) };
+        match vm.phase.as_deref() {
+            Some("ready") if vm.running => return Ok(()),
+            // No phase at all: an older appliance-vm, or one just launched.
+            None if vm.running && vm.cluster_ready => return Ok(()),
+            Some("failed") if vm.running => {
+                let why = vm.phase_detail.as_deref().unwrap_or("no reason given");
+                return Err(format!("{name} failed to start: {why}"));
+            }
+            _ => {}
+        }
+        if !vm.running {
+            let log = appliance_dir().map(|d| d.join("vm").join(name).join("host.log"));
+            let log = log.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+            if let Some(error) = last_error(&log) {
+                return Err(format!("{name} failed to start: {error}"));
+            }
+            // It may not have written its pid file yet.
+            if ran || t0.elapsed() > Duration::from_secs(15) {
+                return Ok(());
+            }
+        }
+        ran |= vm.running;
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
+/// The error a VM's host process ended with: its log's last line.
+fn last_error(host_log: &str) -> Option<&str> {
+    host_log.trim_end().lines().last()?.trim().strip_prefix("error: ")
 }
 
 pub fn stop_vm(name: &str) -> Result<(), String> {
@@ -294,12 +364,40 @@ pub fn spawn_console(vm: &str) -> Result<(Console, ChildStdout), String> {
 
 /// Decodes a byte stream read in arbitrary chunks, holding back a
 /// character split across two reads. Invalid bytes become U+FFFD.
+///
+/// A serial console writes `\r\n`, `\r\r\n` and `\r` before text, which a
+/// text view shows as extra blank lines. Each becomes one `\n` or nothing;
+/// a `\r` in the middle of a line starts a new one.
 #[derive(Default)]
-pub struct Utf8Stream {
+pub struct ConsoleText {
     tail: Vec<u8>,
+    /// Held back until the next character shows what it means.
+    cr: bool,
+    in_line: bool,
 }
 
-impl Utf8Stream {
+impl ConsoleText {
+    fn line_breaks(&mut self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            match c {
+                '\r' => self.cr = true,
+                '\n' => {
+                    out.push(c);
+                    (self.cr, self.in_line) = (false, false);
+                }
+                _ => {
+                    if self.cr && self.in_line {
+                        out.push('\n');
+                    }
+                    out.push(c);
+                    (self.cr, self.in_line) = (false, true);
+                }
+            }
+        }
+        out
+    }
+
     pub fn push(&mut self, bytes: &[u8]) -> String {
         self.tail.extend_from_slice(bytes);
         // An incomplete character is at most the last 3 bytes.
@@ -316,12 +414,13 @@ impl Utf8Stream {
         let rest = self.tail.split_off(self.tail.len() - keep);
         let text = String::from_utf8_lossy(&self.tail).into_owned();
         self.tail = rest;
-        text
+        self.line_breaks(&text)
     }
 
     /// What is left at the end of the stream.
     pub fn finish(&mut self) -> String {
-        String::from_utf8_lossy(&std::mem::take(&mut self.tail)).into_owned()
+        let text = String::from_utf8_lossy(&std::mem::take(&mut self.tail)).into_owned();
+        self.line_breaks(&text)
     }
 }
 
@@ -371,16 +470,38 @@ pub fn list_clusters() -> Result<Vec<Cluster>, String> {
     Ok(out)
 }
 
-/// TCP reachability of a cluster API URL (a stand-in for the SDK's health
-/// call: the native client has no TS SDK until Bun bindings land).
+/// Whether a cluster's API answers (a stand-in for the SDK's health call:
+/// the native client has no TS SDK until Bun bindings land).
+///
+/// Over plain HTTP it must answer `/bootstrap/status`, as `appliance-vm`
+/// requires of a ready VM: a VM's port forward accepts connections while
+/// nothing behind it runs. An HTTPS URL is only checked for a TCP connection.
 pub fn probe(api_url: &str) -> bool {
     let Some(u) = parse_url(api_url) else {
         return false;
     };
-    let Ok(mut addrs) = (u.host.as_str(), u.effective_port()).to_socket_addrs() else {
+    let port = u.effective_port();
+    let Ok(addrs) = (u.host.as_str(), port).to_socket_addrs() else {
         return false;
     };
-    addrs.any(|a| TcpStream::connect_timeout(&a, Duration::from_millis(800)).is_ok())
+    addrs.into_iter().any(|a| match TcpStream::connect_timeout(&a, Duration::from_millis(800)) {
+        Ok(stream) => u.scheme != "http" || answers(stream, &format!("{}:{port}", u.host)),
+        Err(_) => false,
+    })
+}
+
+fn answers(mut stream: TcpStream, host: &str) -> bool {
+    let limit = Some(Duration::from_secs(2));
+    let request =
+        format!("GET /bootstrap/status HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    // `HTTP/1.1 200`
+    let mut status = [0; 12];
+    stream.set_read_timeout(limit).is_ok()
+        && stream.set_write_timeout(limit).is_ok()
+        && stream.write_all(request.as_bytes()).is_ok()
+        && stream.read_exact(&mut status).is_ok()
+        && status.starts_with(b"HTTP/1.")
+        && status[8..10] == *b" 2"
 }
 
 // ---------------------------------------------------------------- Runtime apps
@@ -700,6 +821,62 @@ mod tests {
         assert_eq!(runtime_open_url(20421, Some("/app")), "http://127.0.0.1:20421/app");
     }
 
+    #[test]
+    fn serial_line_breaks_are_normalised_across_any_split() {
+        let raw = b" [ ok ]\r\r\n\r\r\nWelcome\r\n\rKernel\r\n10%\r20%\r\n\rlogin: ";
+        let want = " [ ok ]\n\nWelcome\nKernel\n10%\n20%\nlogin: ";
+        for size in 1..=raw.len() {
+            let mut text = ConsoleText::default();
+            let mut got: String = raw.chunks(size).map(|c| text.push(c)).collect();
+            got.push_str(&text.finish());
+            assert_eq!(got, want, "chunks of {size}");
+        }
+    }
+
+    #[test]
+    fn vm_status_follows_appliance_vm_list() {
+        // As printed by `appliance-vm list`, without the ports.
+        let status = |json: &str| serde_json::from_str::<Vm>(json).unwrap().status();
+        let vm = |rest: &str| status(&format!(r#"{{"name":"x",{rest}}}"#));
+        assert_eq!(vm(r#""running":false,"clusterReady":false,"cluster":true"#), "Stopped");
+        let on = r#""running":true,"clusterReady"#;
+        assert_eq!(vm(&format!(r#"{on}":false,"phase":"cluster-node""#)), "Starting — cluster node");
+        assert_eq!(vm(&format!(r#"{on}":true,"cluster":false,"phase":"ready""#)), "Running");
+        assert_eq!(
+            vm(&format!(r#"{on}":true,"cluster":true,"phase":"ready""#)),
+            "Running · cluster ready"
+        );
+        assert_eq!(
+            vm(&format!(r#"{on}":false,"phase":"failed","phaseDetail":"no network""#)),
+            "Failed to start"
+        );
+    }
+
+    #[test]
+    fn a_cluster_is_reachable_only_when_its_api_answers() {
+        let serve = |reply: &'static str| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let _ = s.read(&mut [0; 1024]);
+                let _ = s.write_all(reply.as_bytes());
+            });
+            url
+        };
+        assert!(probe(&serve("HTTP/1.1 200 OK\r\n\r\n")));
+        assert!(!probe(&serve("HTTP/1.1 404 Not Found\r\n\r\n")));
+        // A port forward with nothing behind it accepts, then closes.
+        assert!(!probe(&serve("")));
+    }
+
+    #[test]
+    fn a_failed_start_is_told_from_a_stop() {
+        assert_eq!(last_error("[+0.0s] media\nerror: too many CPUs\n"), Some("too many CPUs"));
+        assert_eq!(last_error("stop requested — shutting down VM 'x'\n"), None);
+        assert_eq!(last_error(""), None);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_console_ends_when_stopped_dropped_or_finished() {
@@ -742,12 +919,12 @@ mod tests {
     fn utf8_stream_survives_any_split() {
         let text = "a é → ✓ 🚀 z\n";
         for size in 1..=text.len() {
-            let mut d = Utf8Stream::default();
+            let mut d = ConsoleText::default();
             let mut out: String = text.as_bytes().chunks(size).map(|c| d.push(c)).collect();
             out += &d.finish();
             assert_eq!(out, text, "chunks of {size}");
         }
-        let mut d = Utf8Stream::default();
+        let mut d = ConsoleText::default();
         assert_eq!(d.push(b"a\xffb"), "a\u{fffd}b");
         assert_eq!(d.push(b"c\xe2\x86"), "c");
         assert_eq!(d.finish(), "\u{fffd}");

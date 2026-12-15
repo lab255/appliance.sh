@@ -157,18 +157,27 @@ fn toggle(vm: &Vm) {
         return;
     }
     cx.state.busy.update(|b| b.push(vm.name.clone()));
-    let (s, name, stop) = (cx.setters.clone(), vm.name.clone(), vm.running);
+    let (s, ui, name, stop) = (cx.setters.clone(), cx.ui.clone(), vm.name.clone(), vm.running);
     log(format!("{} {name}", if stop { "stopping" } else { "starting" }));
     std::thread::spawn(move || {
-        let result = if stop { host::stop_vm(&name) } else { host::start_vm(&name) };
+        // An error from an earlier attempt says nothing about this one.
+        s.error.set(None);
+        let mut result = if stop { host::stop_vm(&name) } else { host::start_vm(&name) };
         log(format!("{} {name}: {result:?}", if stop { "stop" } else { "start" }));
-        if let Err(e) = result {
-            s.error.set(Some(e));
-        }
         if let Ok(v) = host::list_vms() {
             s.vms.set(v);
         }
-        s.busy.update(move |b| b.retain(|n| n != &name));
+        let done = name.clone();
+        s.busy.update(move |b| b.retain(|n| n != &done));
+        if !stop && result.is_ok() {
+            result = host::watch_start(&name, |v| s.vms.set(v));
+            log(format!("boot of {name}: {result:?}"));
+        }
+        if let Err(e) = result {
+            s.error.set(Some(e));
+            // The banner is there, and the start may come from the status menu.
+            let _ = ui.run_on_ui(show_machines);
+        }
     });
 }
 
@@ -492,17 +501,8 @@ fn stop_alert(name: &str) -> AlertOptions {
 }
 
 fn status_line(v: &Vm) -> String {
-    let st = if !v.running {
-        "Stopped".to_string()
-    } else if let Some(p) = &v.phase {
-        format!("Starting — {p}")
-    } else if v.cluster_ready {
-        "Running · cluster ready".into()
-    } else {
-        "Running".into()
-    };
     let kind = if v.dev { "Dev Machine" } else { "Runtime" };
-    format!("{st} · {kind} · :{} / api :{}", v.host_port, v.api_port)
+    format!("{} · {kind} · :{} / api :{}", v.status(), v.host_port, v.api_port)
 }
 
 // ---------------------------------------------------------------- Stop confirm
@@ -595,7 +595,7 @@ fn console_window(vm: String) -> Window {
             log(format!("console {name}: following"));
             status_set.set("following".into());
             let (mut bytes, mut buf) = (0usize, vec![0u8; 64 * 1024]);
-            let mut decoder = host::Utf8Stream::default();
+            let mut decoder = host::ConsoleText::default();
             loop {
                 match out.read(&mut buf) {
                     Ok(0) | Err(_) => break,
