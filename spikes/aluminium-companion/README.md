@@ -2,7 +2,7 @@
 
 A windowless menu-bar companion for Appliance, written in Rust on
 [lab255/aluminium](https://github.com/lab255/aluminium) pinned to main
-87314f8b (PRs #80–#82, untagged; v0 was first built on `wave4-done`). It grew out of the spike recorded below (waves 2–4).
+e2b15389 (PR #84, untagged; v0 was first built on `wave4-done`). It grew out of the spike recorded below (waves 2–4).
 
 |                                         |                                   |
 | --------------------------------------- | --------------------------------- |
@@ -66,6 +66,23 @@ Probe: `COMPANION_REGULAR=1` uses the Regular activation policy.
 COMPANION_SELFTEST=1 COMPANION_FAKE_VMS=1 COMPANION_FAKE_CONSOLE=1 \
 COMPANION_FAKE_RUNTIME_URL=http://127.0.0.1:8765/ cargo run
 ```
+
+## Open menus (2026-12-15, Aluminium e2b15389)
+
+A-1 (below) is fixed: an open menu keeps what it opened with, and changes show
+the next time it opens. The companion compiled unchanged. Checked on macOS with
+real mouse clicks, not counting tries where another app's window closed the menu:
+
+| Check | Result |
+|---|---|
+| `status_menu_click`, a change every 100 ms | ✅ 30 of 30 ran the title clicked. |
+| Items added, removed or disabled before the click or just after it | ✅ 56 of 56 ran the item shown. |
+| Next open after changes | ✅ Shows the latest state. |
+| Companion: a VM starts or stops while its menu is open | ✅ 8 of 8 did what the menu said. |
+| Status item removed while its menu is open | Only through Aluminium's own tests: the public API has no way to remove one. Quitting closes the menu. |
+
+A stale Start runs `appliance-vm start`, which leaves a running VM alone. A stale
+Stop opens Machines instead of asking about a VM that has already stopped.
 
 ## Live VM test (2026-12-15, macOS 27.2.1, Apple M6)
 
@@ -135,7 +152,7 @@ would need a job object.
 
 | #   | Finding                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Severity for us               | Repro                                                                                                                                |
 | --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| A-1 | An open status menu is updated in place, and that goes on between the click and its action, which AppKit sends about 0.5 s later, after the menu closes. The handler that runs is the newest one for that position, not the one for the title clicked, although the contract says a click runs the item the user saw. For us, a poll that lands in that half second can turn a click on "Stop x" into "Start x". Adding or removing items should be safe, as that menu waits for the close (from the code, not tested). Wanted: resolve the item at the click, or hold in-place updates once an item is chosen. | Medium (rare with a 5 s poll) | `cargo run --example status_menu_click`: in 15 of 15 real mouse clicks the handler was 5–6 updates (of 100 ms) newer than the title. |
+| A-1 | Fixed at e2b15389. An open status menu is updated in place, and that goes on between the click and its action, which AppKit sends about 0.5 s later, after the menu closes. The handler that runs is the newest one for that position, not the one for the title clicked, although the contract says a click runs the item the user saw. For us, a poll that lands in that half second can turn a click on "Stop x" into "Start x". Adding or removing items should be safe, as that menu waits for the close (from the code, not tested). Wanted: resolve the item at the click, or hold in-place updates once an item is chosen. | Medium (rare with a 5 s poll) | `cargo run --example status_menu_click`: in 15 of 15 real mouse clicks the handler was 5–6 updates (of 100 ms) newer than the title. |
 
 ## v0 verification (2026-12-14, macOS, unlocked screen)
 

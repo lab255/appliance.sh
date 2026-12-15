@@ -6,8 +6,8 @@ publish = false
 description = "Appliance companion v0: a native macOS menu-bar app on Aluminium"
 
 [dependencies]
-# Pinned to lab255/aluminium main 87314f8b (PRs #80-#82; untagged).
-aluminium = { git = "https://github.com/lab255/aluminium", rev = "87314f8b7c4635d33919153df57fdf5778eb5e86" }
+# Pinned to lab255/aluminium main e2b15389 (PR #84; untagged).
+aluminium = { git = "https://github.com/lab255/aluminium", rev = "e2b15389307b626827d87475fae25aa6c2cff6f0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

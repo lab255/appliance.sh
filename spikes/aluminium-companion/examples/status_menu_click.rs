@@ -3,9 +3,9 @@
 //! action?
 //!
 //! `cargo run --example status_menu_click`, open "Probe" in the menu bar and
-//! click its item. The title is a counter that changes every 100 ms, updated
-//! in the open menu. At Aluminium 87314f8b on macOS the handler that runs is
-//! 5 or 6 counts newer than the title clicked.
+//! click its item. The title is a counter that changes every 100 ms; an open
+//! menu must keep the one it opened with, and the click must run it. Before
+//! Aluminium e2b15389 the handler was 5 or 6 counts newer than the title.
 
 use aluminium::prelude::*;
 

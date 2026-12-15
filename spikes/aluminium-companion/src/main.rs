@@ -222,7 +222,15 @@ fn show_runtime_app(app: &RuntimeApp) {
 }
 
 /// Stop from the status menu: confirm in a small window.
+///
+/// An open menu keeps what it showed, so the machine may have stopped since.
+/// Then there is nothing to ask: show the machines as they are. (A stale
+/// Start needs no check: `appliance-vm start` leaves a running VM alone.)
 fn confirm_stop(vm: &Vm) {
+    if !ctx().state.vms.with(|vms| vms.iter().any(|v| v.name == vm.name && v.running)) {
+        log(format!("stop {}: no longer running", vm.name));
+        return show_machines();
+    }
     let vm = vm.clone();
     show_window(&format!("stop:{}", vm.name), move || stop_confirm_window(vm));
 }
