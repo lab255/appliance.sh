@@ -3,11 +3,11 @@ name = "appliance-companion"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Appliance companion v0: a native macOS menu-bar app on Aluminium (wave4-done)"
+description = "Appliance companion v0: a native macOS menu-bar app on Aluminium"
 
 [dependencies]
-# Pinned to lab255/aluminium d834827 (= tag wave4-done).
-aluminium = { git = "https://github.com/lab255/aluminium", rev = "d83482781164a899379f5d2028bbcf1e472cfaab" }
+# Pinned to lab255/aluminium main f35ae70a (PR #80, LogSender; untagged).
+aluminium = { git = "https://github.com/lab255/aluminium", rev = "f35ae70a0c432fd2992a9eb285cf64a0c988efdb" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

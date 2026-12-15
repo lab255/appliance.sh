@@ -1,5 +1,5 @@
 //! Appliance companion v0 — a windowless macOS menu-bar app on Aluminium
-//! (`wave4-done`).
+//! (main f35ae70a).
 //!
 //! - The status item shows how many VMs are running; its menu starts and
 //!   stops VMs (stop asks first, in a small confirm window), opens the
@@ -560,6 +560,10 @@ fn stop_confirm_window(vm: Vm) -> Window {
 // ---------------------------------------------------------------- Console
 
 /// The console child, shared by the reader thread and the window's cleanup.
+///
+/// Closing the window kills the child, which ends the reader's blocking
+/// `read` with EOF. That is the stop signal, not `LogSender::is_alive`: it
+/// works while the child is silent, and `is_alive` can turn true again.
 #[derive(Clone, Default)]
 struct ConsoleProc {
     child: Arc<Mutex<Option<Child>>>,
@@ -583,25 +587,9 @@ fn console_window(vm: String) -> Window {
     Window::new(format!("Console — {vm}"), move || {
         let cx = ctx();
         let log_handle = LogHandle::new();
-        // `LogHandle` is `Rc`: the worker queues chunks into a signal and
-        // this effect appends them (wave-5 request: `LogHandle::sender()`).
-        let pending = signal(Vec::<String>::new());
+        let sender = log_handle.sender();
         let status = signal(String::from("starting…"));
-        let appended = signal(0usize);
-        let (pending_set, status_set) = (cx.ui.setter(&pending), cx.ui.setter(&status));
-        let feed = log_handle.clone();
-        effect(move || {
-            let chunks = pending.get();
-            if chunks.is_empty() {
-                return;
-            }
-            let n = chunks.len();
-            for c in chunks {
-                feed.append(c);
-            }
-            untrack(|| appended.update(|a| *a += n));
-            pending.set(Vec::new());
-        });
+        let status_set = cx.ui.setter(&status);
 
         let proc = ConsoleProc::default();
         let reader = proc.clone();
@@ -622,19 +610,20 @@ fn console_window(vm: String) -> Window {
             log(format!("console {name}: pid {pid}"));
             status_set.set(format!("following (pid {pid})"));
             let (mut bytes, mut buf) = (0usize, vec![0u8; 64 * 1024]);
+            let mut decoder = host::Utf8Stream::default();
             loop {
                 match out.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         bytes += n;
-                        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                        pending_set.update(move |q| q.push(text));
+                        sender.append(decoder.push(&buf[..n]));
                     }
                 }
             }
             if reader.closed.load(Ordering::SeqCst) {
                 return;
             }
+            sender.append(decoder.finish());
             let code = reader.child.lock().unwrap().take().and_then(|mut c| c.wait().ok());
             status_set.set(format!(
                 "ended ({}) after {:.1} KiB in {:.1}s",
@@ -660,7 +649,7 @@ fn console_window(vm: String) -> Window {
             .child(
                 // `.padding` on the `Text` itself is not applied; pad a stack.
                 HStack::new().padding(Insets::all(6.0)).child(
-                    Text::dynamic(move || format!("{} chunks · {}", appended.get(), status.get()))
+                    Text::dynamic(move || status.get())
                         .text_style(TextRole::Footnote)
                         .color(ColorToken::SecondaryLabel),
                 ),
@@ -669,6 +658,7 @@ fn console_window(vm: String) -> Window {
                 LogView::new(&log_handle)
                     .max_lines(5000)
                     .follow_tail(true)
+                    .wrap(false)
                     .grow()
                     // Without this it keeps its 320 pt default width.
                     .width_percent(100.0),

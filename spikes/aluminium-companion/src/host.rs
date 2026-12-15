@@ -12,7 +12,9 @@
 //! - `COMPANION_FAKE_PHASE=1`: rewrites every running VM's phase on each
 //!   list (keys unchanged), to check that rows re-render.
 //! - `COMPANION_FAKE_CONSOLE=1`: the console is a shell loop printing a
-//!   line every 200 ms instead of `appliance-vm console -f`.
+//!   line every 200 ms instead of `appliance-vm console -f`. `burst:<n>`
+//!   prints n lines as fast as it can, then stays open and silent; `long`
+//!   prints a 400-column line every 200 ms.
 //! - `COMPANION_FAKE_RUNTIME_URL=http://127.0.0.1:<port>/`: adds one
 //!   running Runtime app ("Webtest") whose web UI is that URL.
 
@@ -198,13 +200,32 @@ pub fn stop_vm(name: &str) -> Result<(), String> {
 /// the caller reading only stdout; the VM's console goes to stdout).
 pub fn spawn_console(vm: &str) -> Result<Child, String> {
     let mut cmd = if flag("COMPANION_FAKE_CONSOLE") {
+        let mode = std::env::var("COMPANION_FAKE_CONSOLE").unwrap_or_default();
         let mut c = Command::new("/bin/sh");
-        c.args([
-            "-c",
-            "i=0; while :; do echo \"[fake console $1] line $i: the quick brown fox jumps over the lazy dog\"; i=$((i+1)); sleep 0.2; done",
-            "sh",
-            vm,
-        ]);
+        if let Some(n) = mode.strip_prefix("burst:") {
+            // Multibyte text, so reads split characters.
+            c.args([
+                "-c",
+                "awk -v n=\"$2\" 'BEGIN{for(i=0;i<n;i++) print \"[burst] line \" i \": héllo → wörld ✓\"}'; exec sleep 86400",
+                "sh",
+                vm,
+                n,
+            ]);
+        } else if mode == "long" {
+            c.args([
+                "-c",
+                "pad=$(printf '%0360d' 0); i=0; while :; do echo \"[long] line $i: $pad END$i\"; i=$((i+1)); sleep 0.2; done",
+                "sh",
+                vm,
+            ]);
+        } else {
+            c.args([
+                "-c",
+                "i=0; while :; do echo \"[fake console $1] line $i: the quick brown fox jumps over the lazy dog\"; i=$((i+1)); sleep 0.2; done",
+                "sh",
+                vm,
+            ]);
+        }
         c
     } else {
         let bin = vm_binary().ok_or("appliance-vm is not installed (~/.appliance/bin)")?;
@@ -217,6 +238,39 @@ pub fn spawn_console(vm: &str) -> Result<Child, String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("console {vm}: {e}"))
+}
+
+/// Decodes a byte stream read in arbitrary chunks, holding back a
+/// character split across two reads. Invalid bytes become U+FFFD.
+#[derive(Default)]
+pub struct Utf8Stream {
+    tail: Vec<u8>,
+}
+
+impl Utf8Stream {
+    pub fn push(&mut self, bytes: &[u8]) -> String {
+        self.tail.extend_from_slice(bytes);
+        // An incomplete character is at most the last 3 bytes.
+        let keep = match std::str::from_utf8(&self.tail[self.tail.len().saturating_sub(4)..]) {
+            Ok(_) => 0,
+            Err(_) => (1..=self.tail.len().min(3))
+                .find(|n| {
+                    let end = &self.tail[self.tail.len() - n..];
+                    end[0] >= 0xC0
+                        && std::str::from_utf8(end).is_err_and(|e| e.error_len().is_none())
+                })
+                .unwrap_or(0),
+        };
+        let rest = self.tail.split_off(self.tail.len() - keep);
+        let text = String::from_utf8_lossy(&self.tail).into_owned();
+        self.tail = rest;
+        text
+    }
+
+    /// What is left at the end of the stream.
+    pub fn finish(&mut self) -> String {
+        String::from_utf8_lossy(&std::mem::take(&mut self.tail)).into_owned()
+    }
 }
 
 /// Whether a process id is still alive (for the self-test's kill check).
@@ -601,6 +655,21 @@ mod tests {
         assert_eq!(native.port_name(), None);
         assert_eq!(runtime_open_url(20421, None), "http://127.0.0.1:20421/");
         assert_eq!(runtime_open_url(20421, Some("/app")), "http://127.0.0.1:20421/app");
+    }
+
+    #[test]
+    fn utf8_stream_survives_any_split() {
+        let text = "a é → ✓ 🚀 z\n";
+        for size in 1..=text.len() {
+            let mut d = Utf8Stream::default();
+            let mut out: String = text.as_bytes().chunks(size).map(|c| d.push(c)).collect();
+            out += &d.finish();
+            assert_eq!(out, text, "chunks of {size}");
+        }
+        let mut d = Utf8Stream::default();
+        assert_eq!(d.push(b"a\xffb"), "a\u{fffd}b");
+        assert_eq!(d.push(b"c\xe2\x86"), "c");
+        assert_eq!(d.finish(), "\u{fffd}");
     }
 
     #[test]

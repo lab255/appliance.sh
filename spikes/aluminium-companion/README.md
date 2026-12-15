@@ -1,8 +1,8 @@
 # Appliance companion v0 — native macOS menu-bar app on Aluminium
 
 A windowless menu-bar companion for Appliance, written in Rust on
-[lab255/aluminium](https://github.com/lab255/aluminium) pinned to
-`wave4-done` (d8348278). It grew out of the spike recorded below (waves 2–4).
+[lab255/aluminium](https://github.com/lab255/aluminium) pinned to main
+f35ae70a (PR #80, untagged; v0 was first built on `wave4-done`). It grew out of the spike recorded below (waves 2–4).
 
 | | |
 |---|---|
@@ -20,9 +20,10 @@ A windowless menu-bar companion for Appliance, written in Rust on
   (`NavigableRow` and `LabeledContent` rows). Stop asks with a sheet
   ([screenshot](docs/v0-stop-sheet.png)).
 - **Console window** ([screenshot](docs/v0-console.png)). A `LogView` fed by
-  `appliance-vm console -f <vm>` on a worker thread, through a
-  `SignalSetter<Vec<String>>` relay (`LogHandle` isn't `Send`). Closing the
-  window kills the child (`on_cleanup`).
+  `appliance-vm console -f <vm>` on a worker thread through a `LogSender`,
+  capped at 5,000 lines, without wrapping
+  ([long lines](docs/v0-console-long-lines.png)). Closing the window kills the
+  child (`on_cleanup`), which ends the worker's read.
 - **Runtime app window** ([screenshot](docs/v0-runtime-app-webview.png)). A
   `WebView` titled "<name> — Appliance" at 1100×720 (min 640×480), like the
   Tauri shell's `open_runtime_app_window`. Navigation is locked to the app's
@@ -53,7 +54,7 @@ whether its child is gone.
 
 Fakes for a Mac without Appliance (`host.rs`): `COMPANION_FAKE_VMS=1` (two
 in-memory VMs whose Start/Stop flip state), `COMPANION_FAKE_PHASE=1`,
-`COMPANION_FAKE_CONSOLE=1` (a line every 200 ms) and
+`COMPANION_FAKE_CONSOLE=1` (a line every 200 ms; `burst:<n>` and `long` too) and
 `COMPANION_FAKE_RUNTIME_URL=http://127.0.0.1:8765/` (one running "Webtest"
 app; serve `webtest/` with `python3 -m http.server 8765 --bind 127.0.0.1`).
 Probes: `COMPANION_NO_ACTIVATE=1` skips the activation workaround, and
@@ -116,9 +117,32 @@ every displayed field (state, URL, reachability) to rebuild changed rows.
 | W5-6 | `.padding(..)` on a `Text` leaf isn't applied. The text sits flush at x=0. Workaround: pad an `HStack` around it. | Low | `VStack::new().child(Text::new("x").padding(Insets::all(6.0)))` |
 | W5-7 | `HStack`/`VStack` spell gap `spacing`, while `List` spells it `gap` (`.gap()` on a stack doesn't compile). | Nit | — |
 
-Still open from wave 4: W4-1 (`LogHandle` isn't `Send`; the relay is still
-used), W4-3 (LogView soft-wraps). W4-2 is answered (the locked screen; the WebView
+W4-1 (`LogHandle` isn't `Send`) and W4-3 (LogView soft-wraps) are fixed by
+`LogSender` and `wrap(false)` (next section). W4-2 is answered (the locked screen; the WebView
 paints, see above). W4-4 is W5-1.
+
+## LogSender port (2026-12-15, Aluminium f35ae70a)
+
+v0 compiled unchanged against f35ae70a. The Console's signal-and-effect relay
+is gone: the worker appends straight to a `LogSender`. Log contents were read
+in full through AX and checked for order, gaps and U+FFFD.
+
+| Check | Result |
+|---|---|
+| Fake console stream; close, reopen | ✅ From line 0, no gaps; the child dies on close; the reopened Console starts a new one at line 0. |
+| Burst | ✅ 4,000 of 4,000 lines; of 200,000, exactly the last 5,000. A silent child is killed on close too. |
+| Sent before the mount | ✅ All of it, in order. Of 2 MiB, the newest lines up to 1 MiB, with no gaps. |
+| Unmount, remount the same handle | ✅ Text sent while unmounted is dropped, then delivery resumes. |
+| Flood: 400,000 lines from 4 threads | ✅ Longest gap between UI ticks 37–70 ms in release (25–31 ms idle), 208–253 ms in debug. |
+| Long lines | ⚠️ One row each, and they scroll sideways, but see L-1. |
+
+`examples/log_sender.rs` is a probe with no companion code in it.
+
+| # | Finding | Severity for us | Repro |
+|---|---|---|---|
+| L-1 | With `wrap(false)` and follow-tail, every append scrolls back to column 0 (`follow_log` calls `scrollRangeToVisible` on the end of the text). The right side of a live log can't be read unless you first scroll up, which stops following. Wanted: keep the horizontal offset. | Medium | `COMPANION_FAKE_CONSOLE=long`, open the Console, scroll right. |
+| L-2 | Text held before the mount isn't followed when the view mounts later in an open window (through `show`): the log opens at the top and stays there as more arrives. It is followed when the view mounts with its window, as our Console does. | Medium (not hit in v0) | `cargo run --example log_sender -- held 100`, against the same with `MOUNT_NOW=1`. `MORE=1` keeps sending. |
+| L-3 | The `LogView` docs example stops its worker on `!is_alive()`, checked once per line. A silent child then outlives its window, and the `is_alive` docs advise against stopping on false. Wanted: an example that kills the child from `on_cleanup`. | Low (docs) | Run the docs example with `sleep 1000` as the child and close the window. |
 
 ---
 
