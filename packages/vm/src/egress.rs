@@ -392,10 +392,7 @@ pub fn netstack_policy(name: &str) -> EgressPolicy {
 }
 
 fn appliance_home() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = crate::store::user_home().unwrap_or_else(|| PathBuf::from("."));
     home.join(".appliance")
 }
 
@@ -1928,10 +1925,7 @@ pub fn runtime_no_proxy() -> &'static str {
 fn which_kubectl() -> Option<PathBuf> {
     // HOME on Unix; USERPROFILE for PowerShell/desktop launches on
     // Windows, which don't set HOME (same fallback as store::vm_root).
-    if let Some(home) = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-    {
+    if let Some(home) = crate::store::user_home() {
         let managed = home.join(".appliance").join("bin").join("kubectl");
         if managed.is_file() {
             return Some(managed);

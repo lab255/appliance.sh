@@ -1,5 +1,6 @@
 mod backend;
 mod bringup;
+mod console_follow;
 mod control_plane;
 mod creds;
 mod doctor;
@@ -1357,23 +1358,7 @@ fn run() -> Result<()> {
             if !path.exists() {
                 bail!("no console log at {} — has the VM been started?", path.display());
             }
-            let mut file = std::fs::File::open(&path)?;
-            let mut buf = String::new();
-            file.read_to_string(&mut buf)?;
-            print!("{buf}");
-            if follow {
-                loop {
-                    std::thread::sleep(std::time::Duration::from_millis(500));
-                    let mut chunk = String::new();
-                    file.read_to_string(&mut chunk)?;
-                    if !chunk.is_empty() {
-                        print!("{chunk}");
-                        use std::io::Write;
-                        std::io::stdout().flush().ok();
-                    }
-                }
-            }
-            Ok(())
+            console_follow::run(&path, follow)
         }
 
         Cmd::Delete { name } => {
@@ -2778,9 +2763,8 @@ mod tests {
 
     #[test]
     fn mount_of_home_is_rejected_when_it_contains_vm_root() {
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .expect("test process has a home directory");
+        let home = store::test_home();
+        std::fs::create_dir_all(&home).unwrap();
         let error = resolve_mount(&home.to_string_lossy()).unwrap_err();
         assert!(error.to_string().contains("--mount path must not contain the appliance state dir"));
     }

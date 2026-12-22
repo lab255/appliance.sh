@@ -15,17 +15,36 @@ fn parse_spec_for_backend(raw: &str, backend: &str) -> serde_json::Result<(VmSpe
 /// helper-managed binaries so `rm -rf ~/.appliance` remains the one
 /// true uninstall.
 pub fn vm_root() -> PathBuf {
-    // HOME first (every Unix shell, and Git Bash on Windows), then
-    // USERPROFILE — PowerShell and the desktop don't set HOME on
-    // Windows, and falling through to "." would scatter VM state into
-    // whatever directory the process happened to start in.
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    // Falling through to "." would scatter VM state into whatever
+    // directory the process happened to start in.
+    let home = user_home().unwrap_or_else(|| PathBuf::from("."));
     let root = home.join(".appliance").join("vm");
     migrate_legacy_root(&home.join(".appliance").join("vmm"), &root);
     root
+}
+
+/// The user's home directory: HOME first (every Unix shell, and Git Bash
+/// on Windows), then USERPROFILE (PowerShell and the desktop don't set
+/// HOME on Windows). Every `~/.appliance` path goes through here.
+///
+/// Unit tests get a private per-process directory instead, so `cargo test`
+/// never writes VM state, egress journals or profiles into the real
+/// `~/.appliance`, and no test has to mutate HOME (racy across threads).
+pub fn user_home() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        Some(test_home())
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+    }
+}
+
+/// The home `user_home` returns under `cargo test`.
+#[cfg(test)]
+pub fn test_home() -> PathBuf {
+    std::env::temp_dir().join(format!("appliance-vm-test-home-{}", std::process::id()))
 }
 
 /// Canonicalize as much of `path` as currently exists, then append any
@@ -278,6 +297,17 @@ pub fn clear_pidfile(name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `cargo test` must never write to the real `~/.appliance`.
+    #[test]
+    fn tests_use_a_private_home() {
+        let home = user_home().unwrap();
+        assert!(home.starts_with(std::env::temp_dir()), "{}", home.display());
+        assert!(vm_root().starts_with(&home));
+        if let Some(real) = std::env::var_os("HOME") {
+            assert!(!vm_root().starts_with(real), "vm_root escaped to the real HOME");
+        }
+    }
     use crate::spec::NetLink;
 
     #[test]
