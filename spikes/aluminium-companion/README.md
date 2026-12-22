@@ -1,71 +1,207 @@
 # Appliance companion v0 — native macOS menu-bar app on Aluminium
 
 A windowless menu-bar companion for Appliance, written in Rust on
-[lab255/aluminium](https://github.com/lab255/aluminium) pinned to main
-e2b15389 (PR #84, untagged; v0 was first built on `wave4-done`). It grew out of the spike recorded below (waves 2–4).
+[lab255/aluminium](https://github.com/lab255/aluminium). It lists and starts or
+stops Appliance VMs, streams their serial console, opens runtime apps in a
+WebView and copies cluster URLs. It began as the spike recorded at the end of
+this file (waves 2–4).
 
 |                                         |                                   |
 | --------------------------------------- | --------------------------------- |
 | ![status menu](docs/v0-status-menu.png) | ![machines](docs/v0-machines.png) |
 
-- **Status item.** `ActivationPolicy::Accessory`, `quit_on_last_window_closed(false)`,
-  set up from `App::on_start` with `SignalSetter`s. The title is the number of
-  running VMs. The menu has Start/Stop per VM (Stop opens a small confirm
-  window: [screenshot](docs/v0-stop-confirm.png)), Show Machines, Console ▸ per
-  VM, Open Runtime App ▸ per running app with a web UI, Copy Active Cluster
-  URL, Open API URL in Browser (`open_url`) and Quit.
-- **Machines window.** VMs are in a design-system `List` (`ListSizing::FitContent`,
-  `Icon::Code` for dev machines and `Icon::Grid` for runtime ones). Runtime apps
-  and Clusters are grouped `Form` sections built with `Section::rows_keyed`
-  (`NavigableRow` and `LabeledContent` rows). Stop asks with a sheet
-  ([screenshot](docs/v0-stop-sheet.png)).
-- **Console window** ([screenshot](docs/v0-console.png)). A `LogView` fed by
-  `appliance-vm console -f <vm>` on a worker thread through a `LogSender`,
-  capped at 5,000 lines, without wrapping
-  ([long lines](docs/v0-console-long-lines.png)). Closing the window stops the
-  child (`on_cleanup`), which ends the worker's read. The child runs under a
-  small `/bin/sh` supervisor, so it also ends if the companion crashes or is
-  killed ([below](#workarounds-removed-2026-12-15-aluminium-87314f8b)).
-- **Runtime app window** ([screenshot](docs/v0-runtime-app-webview.png)). A
-  `WebView` titled "<name> — Appliance" at 1100×720 (min 640×480), like the
-  Tauri shell's `open_runtime_app_window`. Navigation is locked to the app's
-  loopback port (`host::runtime_app_navigation_allowed`, mirroring the Tauri
-  shell's), and new windows are denied.
-- **Host layer** (`src/host.rs`, no UI types). VMs via `appliance-vm`. Clusters
-  come from `profiles.json` (`apiUrl` only; secrets are never read out).
-  Runtime apps are discovered the way `appliance runtime open --describe` does
-  it: workspace target, then `runtime/installed/<target>/apps.json`, then
-  `appliance.json` `ui` from the bundle zip, then `runtime/registry.json`
-  `hostPorts`, giving `http://127.0.0.1:<port><path>`. Unit-tested with `cargo test`.
-- **Windows** are raised with `WindowHandle::focus()`. Machines, each Console and
-  each Runtime app window remember their frame (`Window::autosave`); the Stop
-  confirm doesn't.
+## Handoff (2026-12-22)
 
-## Build, run, self-test
+**State.** v0 is feature-complete for macOS and has been run against a real
+cluster VM. It is a spike directory, not a shipped product: there is no
+packaging, signing, installer or auto-start, and nothing in the repo builds or
+tests it in CI. Windows and Linux compile paths exist in places but were never
+run.
+
+**Aluminium pin.** `Cargo.toml` pins lab255/aluminium main **e2b15389**
+(PR #84, untagged) by `rev`. Bumping it means changing that `rev`, running
+`cargo update -p aluminium`, then the checks under
+[Build, run, self-test](#build-run-self-test) and the open-menu check in
+[Open menus](#open-menus-2026-12-15-aluminium-e2b15389).
+
+**Who owns what (Aluminium's decisions).**
+
+- Appliance owns packaging, signing and distribution of the companion, not
+  Aluminium.
+- Form-row icons (an icon slot on `LabeledContent`/`NavigableRow`) and a
+  terminal grid view are planned for Aluminium's wave 6. Until then Machines
+  stay a `List` (see [`rows_keyed` vs `List`](#rows_keyed-vs-list)) and the
+  Console is a plain `LogView`, not a terminal.
+- V-5 (list-row subtitle truncation) is scheduled for Aluminium's phase 5b.
+
+### Code map
+
+- `src/main.rs` — the UI: status item and menu, Machines, Console, Runtime app
+  and Stop-confirm windows, the 5 s poll and `COMPANION_SELFTEST`.
+- `src/host.rs` — no UI types. VMs through the `appliance-vm` binary, clusters
+  from `~/.appliance/profiles.json` (`apiUrl` only; secrets are never read),
+  runtime apps, the console supervisor, the fakes, and all unit tests.
+- `examples/status_menu_click.rs`, `examples/log_sender.rs` — Aluminium probes
+  with no companion code, kept as repros.
+- `webtest/` — a static page for the Runtime app window and its navigation lock.
+
+### Build, run, self-test
+
+Needs Rust stable and Xcode command-line tools on macOS. Nothing else is
+installed; the build writes only `target/` (several GiB: delete it when done).
 
 ```sh
+cargo test                         # host-layer unit tests
 cargo run                          # the menu-bar app (no window until you use the menu)
-cargo test                         # host-layer tests
 ```
 
-`COMPANION_SELFTEST=1` drives everything without clicks and logs `[companion]`
-lines. It opens Machines, then the first VM's Console, the first openable
-Runtime app and a Stop confirm for the first running VM. It asks for Machines
-again (which must raise it, not open another), and copies the active cluster
-URL. `COMPANION_SELFTEST_CLOSE_CONSOLE=<ms>` also closes the console and logs
-whether its child is gone.
+`appliance-vm` is found at `$APPLIANCE_VM_BIN`, else
+`~/.appliance/bin/appliance-vm`. Clusters and runtime apps are read from
+`$HOME/.appliance`, so setting `HOME` points the whole app at another tree.
 
-Fakes for a Mac without Appliance (`host.rs`): `COMPANION_FAKE_VMS=1` (two
-in-memory VMs whose Start/Stop flip state), `COMPANION_FAKE_PHASE=1`,
-`COMPANION_FAKE_CONSOLE=1` (a line every 200 ms; `burst:<n>` and `long` too) and
-`COMPANION_FAKE_RUNTIME_URL=http://127.0.0.1:8765/` (one running "Webtest"
-app; serve `webtest/` with `python3 -m http.server 8765 --bind 127.0.0.1`).
-Probe: `COMPANION_REGULAR=1` uses the Regular activation policy.
+**Self-test.** `COMPANION_SELFTEST=1` drives everything without clicks and logs
+`[companion]` lines. It opens Machines, then the first VM's Console, the first
+openable Runtime app and a Stop confirm for the first running VM. It asks for
+Machines again (which must raise it, not open another) and copies the active
+cluster URL. `COMPANION_SELFTEST_CLOSE_CONSOLE=<ms>` also closes the console and
+logs whether its child is gone.
+
+**Fakes** (no Appliance needed; see the top of `src/host.rs`):
+
+| Variable                                         | Effect                                                                                                                    |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `COMPANION_FAKE_VMS=1`                           | Two in-memory VMs whose Start/Stop flip state after 1.2 s.                                                                |
+| `COMPANION_FAKE_PHASE=1`                         | Rewrites every running VM's phase on each poll.                                                                           |
+| `COMPANION_FAKE_CONSOLE=1`, `burst:<n>`, `long`  | The console is a shell loop: a line every 200 ms, `n` lines at once, or very long lines.                                  |
+| `COMPANION_FAKE_RUNTIME_URL=http://127.0.0.1:8765/` | One running "Webtest" app. Serve it with `python3 -m http.server 8765 --bind 127.0.0.1` from `webtest/`.               |
+| `COMPANION_REGULAR=1`                            | Regular activation policy (a Dock icon) instead of Accessory, for probing.                                                |
 
 ```sh
 COMPANION_SELFTEST=1 COMPANION_FAKE_VMS=1 COMPANION_FAKE_CONSOLE=1 \
 COMPANION_FAKE_RUNTIME_URL=http://127.0.0.1:8765/ cargo run
 ```
+
+**Stand-in `appliance-vm`.** To exercise the real code paths (process spawning,
+`list` JSON, error text) without a VM, point `APPLIANCE_VM_BIN` at a script.
+The real binary prints "already running" / "is not running" and exits 0 for a
+redundant start or stop; a non-zero exit shows its stderr as the error.
+
+```sh
+mkdir -p /tmp/standin && cat > /tmp/standin/appliance-vm <<'SH'
+#!/bin/sh
+state=/tmp/standin/running
+case "$1" in
+  list) r=false; [ -f "$state" ] && r=true
+        echo "[{\"name\":\"demo\",\"running\":$r,\"clusterReady\":$r,\"cluster\":true,\"phase\":$( $r && echo '"ready"' || echo null),\"hostPort\":8081,\"apiPort\":6443,\"dev\":true}]" ;;
+  start) touch "$state" ;;
+  stop) rm -f "$state" ;;
+  console) while :; do date; sleep 1; done ;;
+  *) echo "unknown: $1" >&2; exit 2 ;;
+esac
+SH
+chmod +x /tmp/standin/appliance-vm
+APPLIANCE_VM_BIN=/tmp/standin/appliance-vm cargo run
+```
+
+**Live VM in a scratch `HOME`.** This is how the live results below were
+produced without touching the user's own VM or profiles. It needs about 30 GiB
+free and creates nothing outside the scratch directory and the repo's build
+outputs.
+
+```sh
+SH=/tmp/claude/live/home; mkdir -p $SH/.appliance/vm
+# appliance-vm, built from this repo and ad-hoc signed for Virtualization.framework
+(cd packages/vm && CARGO_TARGET_DIR=/tmp/claude/live/vt cargo build --locked)
+VMB=/tmp/claude/live/vt/debug/appliance-vm
+codesign --force --sign - --entitlements packages/vm/vz.entitlements $VMB
+# reuse downloaded guest images as APFS clones (or let the VM download them)
+cp -Rc ~/.appliance/vm/images $SH/.appliance/vm/images
+# the CLI, for cluster VMs (Node 24 expected; add --config.engine-strict=false on newer Node)
+pnpm install --frozen-lockfile --filter "@appliance.sh/cli..."
+pnpm --filter "@appliance.sh/sdk" --filter "@appliance.sh/infra" --filter "@appliance.sh/bootstrap" run build
+(cd packages/cli && npx --no-install tsc && bun build src/appliance.ts --compile --outfile=/tmp/claude/live/appliance)
+HOME=$SH APPLIANCE_VM=$VMB /tmp/claude/live/appliance vm up --name companion-live-test --cluster
+# the companion, seeing only the scratch tree
+env -i PATH=/usr/bin:/bin HOME=$SH APPLIANCE_VM_BIN=$VMB ./target/debug/appliance-companion
+```
+
+Afterwards: `HOME=$SH $VMB stop companion-live-test`, delete `/tmp/claude/live`,
+`target/`, and the `node_modules`/`dist` directories and `.husky/_` that the
+install created. **Don't** run `appliance runtime install` this way: it writes
+to the login keychain (`sh.appliance.desktop`) even under a scratch `HOME`.
+
+### What works
+
+Checked on macOS 27 (Apple M6) on an unlocked screen, with real clicks and AX:
+
+- **Status item.** Title is the number of running VMs. Menu: Start/Stop per VM
+  (Stop opens a small [confirm window](docs/v0-stop-confirm.png)), Show
+  Machines, Console ▸ per VM, Open Runtime App ▸ per running app with a web UI,
+  Copy Active Cluster URL, Open API URL in Browser, Quit. An open menu acts on
+  what it showed (A-1, fixed at e2b15389).
+- **Machines window.** VMs in a `List` with Start/Stop/Console buttons and a
+  status line from `appliance-vm list` ("Starting — cluster api", "Running ·
+  cluster ready", "Failed to start"). Runtime apps and Clusters are `Form`
+  sections. Stop asks with a [sheet](docs/v0-stop-sheet.png). A failed start —
+  also one the companion didn't start — shows its full reason in a banner.
+- **Console window** ([screenshot](docs/v0-console.png)). `appliance-vm console
+  -f` through a `LogSender`, 5,000 lines, no wrapping. Closing it kills the
+  child; a small `/bin/sh` supervisor also kills it if the companion crashes or
+  is SIGKILLed.
+- **Runtime app window** ([screenshot](docs/v0-runtime-app-webview.png)). A
+  `WebView` locked to the app's loopback port; new windows are denied.
+- **Windows** come to the front from the menu, are raised instead of
+  duplicated, and remember their frames (except the Stop confirm).
+
+Live VM results (2026-12-15, [details](#live-vm-test-2026-12-15-macos-2721-apple-m6)):
+Start/Stop/Cancel matched `list` within 5 s; the console matched `console.log`;
+SIGKILL left no console process and the VM running; failing starts showed
+their reason; the cluster URL copied, opened and was reachable. A cluster VM
+started with the companion's Start **fails because of V-1**; started with
+`appliance vm up` it was ready in about a minute.
+
+### Open issues
+
+**Until V-1 is fixed, start cluster VMs with `appliance vm up`.** The
+companion's Start runs `appliance-vm start`, whose cluster bring-up never
+completes. A proposed appliance-vm fix (branch `fix/vm-start-release-key`) is
+with the owner for review.
+
+| #   | Finding                                                                                                                                                                                                 | Where                                    | Severity |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | -------- |
+| V-1 | `appliance-vm start` on a cluster VM doesn't pass the pinned release key (`up --release-key-id` does, from the CLI), so the guest refuses its signed api-server. The boot waits 10 minutes, then fails. | appliance-vm                             | High     |
+| V-2 | The guest kernel often crashes about 5.4 s into boot, differently each time. Seen only on VMs with a cluster: at least 5 of about 22 such boots, with the Mac's load at 50–100. Cause unknown. Logs in thread storage `live-test/guest-crashes`. | guest kernel or Virtualization.framework | High     |
+| V-3 | `console -f` keeps its offset when the next boot truncates `console.log`, so it skips that much of the new boot. Workaround: reopen the Console after a restart.                                       | appliance-vm                             | Medium   |
+| V-4 | `console -f` exits with an error when a poll ends inside a UTF-8 character.                                                                                                                             | appliance-vm                             | Medium   |
+| V-5 | A long `ListRow` subtitle isn't truncated and pushes the row's buttons out of the window. Worked around: rows say only "Failed to start", a banner has the reason. Scheduled for Aluminium phase 5b.    | Aluminium                                | Medium   |
+| V-6 | Every stop takes about 11 s and ends in a hard power-off: the guest ignores the stop request.                                                                                                           | appliance-vm, guest                      | Low      |
+| V-7 | `console -f` holds back a last line with no newline when its output is a pipe.                                                                                                                          | appliance-vm                             | Low      |
+| V-8 | Just after `start`, `list` can show `clusterReady: true` with `phase: media`, left over from the last boot.                                                                                             | appliance-vm                             | Low      |
+| V-9 | Withdrawn: the list-row subtitle is exposed to accessibility as AXHelp; the original check read only AXRole, AXTitle, AXDescription and AXValue.                                                       | —                                        | —        |
+
+Older findings (W5-x, L-x, A-1) are fixed in Aluminium; W5-3 (WebView/LogView
+default width, worked around with `.width_percent(100.0)`), W5-6 (`Text`
+padding) and W5-7 (naming) are still open — see the records below.
+
+### Not tested
+
+- A real runtime app (installing one writes to the login keychain); only
+  `webtest/` in the Runtime app window.
+- `Open API URL in Browser` (`open_url` would open the user's browser) and
+  `on_reopen` (an unbundled accessory app has no Dock icon to click).
+- Several VMs at once in real use, non-cluster VMs on a real `appliance-vm`, and
+  long-running sessions (sleep/wake, a VM running for days).
+- Windows and Linux, a packaged/signed `.app`, login-item start, and macOS
+  versions other than 27.
+- VoiceOver use beyond reading attributes through AX.
+- Killing the console supervisor shell itself with SIGKILL (the child would
+  outlive it).
+
+---
+
+# Records
+
+Dated results, newest first. Earlier sections describe behaviour since fixed.
 
 ## Open menus (2026-12-15, Aluminium e2b15389)
 
@@ -89,9 +225,6 @@ Stop opens Machines instead of asking about a VM that has already stopped.
 Run against a throwaway VM in a scratch `HOME`, with `appliance-vm` and the CLI
 built from this repo. The UI was compared with `appliance-vm list` at each step.
 
-**Use `appliance vm up` for cluster VMs until V-1 is fixed.** The companion's
-Start runs `appliance-vm start`, which never finishes bringing up a cluster.
-
 | Check                                                     | Result                                                                            |
 | --------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | Start, Stop, Cancel (sheet and menu confirm), Start again | ✅ Matches `list`, up to 5 s behind it.                                           |
@@ -108,20 +241,6 @@ ready"; a VM without a cluster would have read "cluster ready"; failures after
 `start` returned were silent; an old error outlived a good start; errors from the
 status menu were invisible with Machines closed; serial `\r`s showed as blank
 lines; a cluster was "reachable" while only its port forward was up.
-
-| #   | Finding                                                                                                                                                                                                 | Where                                    | Severity |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | -------- |
-| V-1 | `appliance-vm start` on a cluster VM doesn't pass the pinned release key (`up --release-key-id` does, from the CLI), so the guest refuses its signed api-server. The boot waits 10 minutes, then fails. | appliance-vm, and our use of `start`     | High     |
-| V-2 | The guest kernel often crashes about 5.4 s into boot, differently each time. Seen only once the VM had a cluster, on a heavily loaded Mac; cause unknown.                                               | guest kernel or Virtualization.framework | High     |
-| V-3 | `console -f` keeps its offset when the next boot truncates `console.log`, so it skips that much of the new boot.                                                                                        | appliance-vm                             | Medium   |
-| V-4 | `console -f` exits with an error when a poll ends inside a UTF-8 character.                                                                                                                             | appliance-vm                             | Medium   |
-| V-5 | A long `ListRow` subtitle isn't truncated and pushes the row's buttons out of the window.                                                                                                               | Aluminium                                | Medium   |
-| V-6 | Every stop takes about 11 s and ends in a hard power-off: the guest ignores the stop request.                                                                                                           | appliance-vm                             | Low      |
-| V-7 | `console -f` holds back a last line with no newline when its output is a pipe.                                                                                                                          | appliance-vm                             | Low      |
-| V-8 | Just after `start`, `list` can show `clusterReady: true` with `phase: media`, left over from the last boot.                                                                                             | appliance-vm                             | Low      |
-
-Until V-5 is fixed, a row only says "Failed to start"; a banner above the list
-gives the full reason, also for a VM the companion did not start.
 
 ## Workarounds removed (2026-12-15, Aluminium 87314f8b)
 
