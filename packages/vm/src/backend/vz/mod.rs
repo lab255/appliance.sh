@@ -79,7 +79,7 @@ impl VmBackend for VzBackend {
         crate::bringup::set(&paths.dir, crate::bringup::Phase::Media, None);
         let image = crate::images::ensure_image(&spec.image)?;
         crate::bringup::hostlog("assembling boot media");
-        let pinned_release_key_id = crate::guest::pinned_release_key_id_from_env()?;
+        let pinned_release_key_id = crate::release_pin::for_host_process(&paths.dir)?;
         let boot_media = crate::guest::build_boot_media(
             &paths.dir,
             spec.registry_port,

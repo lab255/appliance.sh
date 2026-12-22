@@ -200,7 +200,7 @@ impl VmBackend for WslBackend {
         } else {
             String::new()
         };
-        let pinned_release_key_id = crate::guest::pinned_release_key_id_from_env()?;
+        let pinned_release_key_id = crate::release_pin::for_host_process(&paths.dir)?;
         let release_gate = crate::guest::ReleaseGate::from_assets(
             &pinned_release_key_id,
             apiserver.as_ref(),

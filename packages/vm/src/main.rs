@@ -23,6 +23,7 @@ mod net;
 #[cfg_attr(windows, allow(dead_code))]
 mod netstack;
 mod profiles;
+mod release_pin;
 mod runtime_forward;
 mod shell;
 mod spec;
@@ -835,7 +836,16 @@ fn run() -> Result<()> {
             store::ensure_disk(&spec)?;
             store::ensure_control_plane_disk(&spec)?;
             prefetch_boot_artifacts(&spec)?;
-            let release_key_id = guest::pinned_release_key_id_from_env()?;
+            // The CLI may pass the pin in the environment (it wins and is
+            // stored); otherwise reuse the one stored by the last `vm up`.
+            let vm_dir = VmPaths::for_name(&name).dir;
+            let release_key_id =
+                release_pin::resolve(&vm_dir, &guest::pinned_release_key_id_from_env()?)?;
+            release_pin::check_start(
+                &name,
+                &release_key_id,
+                release_pin::staged_release_key_id(&spec).as_deref(),
+            )?;
 
             // Re-exec ourselves detached to host the VM: the hypervisor
             // session lives inside a process, so something must stay
@@ -868,6 +878,10 @@ fn run() -> Result<()> {
             release_key_id,
         } => {
             guest::validate_pinned_release_key_id(&release_key_id)?;
+            // A supplied pin replaces the stored one (key rotation); without
+            // one, `up` boots with the stored pin like `start` does.
+            let release_key_id =
+                release_pin::resolve(&VmPaths::for_name(&name).dir, &release_key_id)?;
             let up_started = std::time::Instant::now();
             reject_unsupported_windows_sizing(cfg!(windows), cpus, memory, None)?;
             backend.availability()?;

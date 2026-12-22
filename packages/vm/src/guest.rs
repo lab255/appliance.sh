@@ -299,6 +299,17 @@ pub(crate) fn pinned_release_key_id_from_env() -> Result<String> {
     Ok(value)
 }
 
+/// The keyId a staged release's sidecar names (the one the guest compares
+/// with its pin). `evidence` has passed `classify_release_evidence`.
+pub(crate) fn release_key_id(evidence: &ApiServerReleaseEvidence) -> Option<String> {
+    let properties = fs::read_to_string(&evidence.properties).ok()?;
+    properties
+        .lines()
+        .find_map(|line| line.strip_prefix("keyId="))
+        .filter(|key| !key.is_empty() && validate_pinned_release_key_id(key).is_ok())
+        .map(str::to_string)
+}
+
 fn release_evidence_well_formed(evidence: &ApiServerReleaseEvidence) -> bool {
     let Ok(checksums) = fs::read_to_string(&evidence.checksums) else { return false };
     let mut binary_row = None;
@@ -4763,6 +4774,27 @@ mod tests {
             !body.contains('`'),
             "the unquoted APIMANIFEST heredoc must not contain backticks (they run as commands)"
         );
+    }
+
+    #[test]
+    fn release_key_id_reads_the_sidecar_key() {
+        let dir = std::env::temp_dir().join(format!("appliance-release-key-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let evidence = ApiServerReleaseEvidence {
+            checksums: dir.join("appliance-api-server.sha256"),
+            properties: dir.join("control-plane-release.properties"),
+            payload: dir.join("control-plane-release.json"),
+            envelope: dir.join("control-plane-release.sig.json"),
+        };
+        let key = format!("ed25519:sha256:{}", "ab".repeat(32));
+        fs::write(&evidence.properties, format!("version=1.2.3\nkeyId={key}\ngeneration=4\narch=arm64\n")).unwrap();
+        assert_eq!(release_key_id(&evidence).as_deref(), Some(key.as_str()));
+        fs::write(&evidence.properties, "version=1.2.3\nkeyId=not-a-pin\n").unwrap();
+        assert_eq!(release_key_id(&evidence), None);
+        fs::remove_file(&evidence.properties).unwrap();
+        assert_eq!(release_key_id(&evidence), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
