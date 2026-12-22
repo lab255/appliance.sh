@@ -3169,7 +3169,10 @@ fn build_apkovl_for_readiness(
     )?;
     // Packages the diskless init installs from the network repo while
     // building the root. alpine-base brings openrc + busybox userland;
-    // e2fsprogs provides mkfs.ext4 for the data disk; ca-certificates
+    // e2fsprogs provides mkfs.ext4 for the data disk; e2fsprogs-extra
+    // provides resize2fs, which grows the control-plane volume online
+    // after the host enlarges control-plane.img (Alpine ships resize2fs
+    // only there, and busybox has none; ~240 KB download). ca-certificates
     // lets containerd pull from TLS registries.
     // socat backs the vsock shell agent (appliance-vm shell); it's tiny
     // and gives every VM a k3s-independent host shell.
@@ -3186,7 +3189,7 @@ fn build_apkovl_for_readiness(
     let world = if runtime {
         format!("{}\n", crate::images::RUNTIME_WORLD.join("\n"))
     } else {
-        "alpine-base\ne2fsprogs\nca-certificates\nbusybox-extras\nsocat\nsudo\ntmux\nlibstdc++\nlibgcc\nunzip\n".to_string()
+        "alpine-base\ne2fsprogs\ne2fsprogs-extra\nca-certificates\nbusybox-extras\nsocat\nsudo\ntmux\nlibstdc++\nlibgcc\nunzip\n".to_string()
     };
     file("etc/apk/world", 0o644, world.as_bytes())?;
     let apk_repositories = if runtime {
@@ -5538,6 +5541,22 @@ printf %s "$label" > "$STATE/${dev##*/}""#),
         );
         assert!(mounts.is_empty() && !capable, "{mounts}");
         assert!(stderr.contains("isolated control-plane volume unavailable"), "{stderr}");
+    }
+
+    /// The control-plane block grows its filesystem with resize2fs, which
+    /// Alpine ships only in e2fsprogs-extra. Without it every boot logged
+    /// "filesystem resize failed" and the volume never grew.
+    #[test]
+    fn cluster_guests_install_the_tool_the_volume_resize_needs() {
+        let key = format!("ed25519:sha256:{}", "a".repeat(64));
+        let overlay = build_apkovl_for_readiness(
+            5052, None, false, false, false, 5053, HostReadiness::K3s,
+            "", 8081, "token", Some(ReleaseGate { pinned_key_id: &key, evidence: None, poison: false }),
+        ).unwrap();
+        let start = apkovl_file(&overlay, "etc/local.d/appliance.start").unwrap();
+        assert!(start.contains("resize2fs \"$CONTROL_PLANE_DEVICE\""));
+        let world = apkovl_file(&overlay, "etc/apk/world").unwrap();
+        assert!(world.lines().any(|package| package == "e2fsprogs-extra"), "{world}");
     }
 
     #[test]
