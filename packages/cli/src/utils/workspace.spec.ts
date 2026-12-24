@@ -133,31 +133,35 @@ describe('guest scripts', () => {
     for (const script of scripts) execFileSync('bash', ['-n'], { input: script });
   });
 
-  it('setup stops at the first failure, says which, and is not repeated once done', () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-'));
-    fs.mkdirSync(path.join(home, 'demo'));
-    fs.mkdirSync(path.join(home, '.appliance/workspaces'), { recursive: true });
-    const run = (setup: string[], force = false) => {
-      const script = setupScript('demo', setup, force).replaceAll('/persist/workspace', home);
-      try {
-        const sum = `sha256sum() { shasum -a 256; }\n`;
-        return { code: 0, out: execFileSync('bash', [], { input: sum + script, encoding: 'utf8' }) };
-      } catch (error) {
-        const { status, stdout } = error as { status: number; stdout: string };
-        return { code: status, out: stdout };
-      }
-    };
-    const failed = run(['echo one', 'exit 3', 'echo never']);
-    expect(failed.code).toBe(1);
-    expect(failed.out).toContain('This step failed (exit 3): exit 3');
-    expect(failed.out.split('\n')).not.toContain('never');
+  // The script runs in the Linux guest; a Windows path cannot stand in for one.
+  it.skipIf(process.platform === 'win32')(
+    'setup stops at the first failure, says which, and is not repeated once done',
+    () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-'));
+      fs.mkdirSync(path.join(home, 'demo'));
+      fs.mkdirSync(path.join(home, '.appliance/workspaces'), { recursive: true });
+      const run = (setup: string[], force = false) => {
+        const script = setupScript('demo', setup, force).replaceAll('/persist/workspace', home);
+        try {
+          const sum = `sha256sum() { shasum -a 256; }\n`;
+          return { code: 0, out: execFileSync('bash', [], { input: sum + script, encoding: 'utf8' }) };
+        } catch (error) {
+          const { status, stdout } = error as { status: number; stdout: string };
+          return { code: status, out: stdout };
+        }
+      };
+      const failed = run(['echo one', 'exit 3', 'echo never']);
+      expect(failed.code).toBe(1);
+      expect(failed.out).toContain('This step failed (exit 3): exit 3');
+      expect(failed.out.split('\n')).not.toContain('never');
 
-    expect(run(['echo one >> log']).code).toBe(0);
-    expect(run(['echo one >> log']).out).toContain('Already set up');
-    run(['echo one >> log'], true);
-    fs.writeFileSync(path.join(home, 'demo/yarn.lock'), 'changed');
-    run(['echo one >> log']);
-    expect(fs.readFileSync(path.join(home, 'demo/log'), 'utf8')).toBe('one\none\none\n');
-    fs.rmSync(home, { recursive: true });
-  });
+      expect(run(['echo one >> log']).code).toBe(0);
+      expect(run(['echo one >> log']).out).toContain('Already set up');
+      run(['echo one >> log'], true);
+      fs.writeFileSync(path.join(home, 'demo/yarn.lock'), 'changed');
+      run(['echo one >> log']);
+      expect(fs.readFileSync(path.join(home, 'demo/log'), 'utf8')).toBe('one\none\none\n');
+      fs.rmSync(home, { recursive: true });
+    }
+  );
 });

@@ -11,7 +11,8 @@ afterEach(() => cleanups.splice(0).forEach((clean) => clean()));
 /** A stand-in for the VM's port agent, with the same replies. */
 async function agent(files: Map<string, Buffer>, cut = 0): Promise<{ dir: string; socket: string }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vmf-'));
-  const socket = path.join(dir, 's');
+  // Windows has named pipes where others have socket files.
+  const socket = process.platform === 'win32' ? `\\\\.\\pipe\\${path.basename(dir)}` : path.join(dir, 's');
   const server = net.createServer((client) => {
     let seen = Buffer.alloc(0);
     let done = false;
