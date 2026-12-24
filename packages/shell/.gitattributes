@@ -1,0 +1,2 @@
+aluminium/aluminium.patch -text
+spike/native.sh text eol=lf
