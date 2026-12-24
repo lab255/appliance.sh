@@ -39,6 +39,11 @@ $script:N = 0
 $OldHome = $env:HOME
 $Here = $PSScriptRoot
 
+# Written before each step, so that a hang names what it was waiting for.
+function Trace([string]$text) {
+  if ($text.Length -gt 200) { $text = $text.Substring(0, 200) }
+  [IO.File]::AppendAllText((Join-Path $Out 'trace.txt'), "$((Get-Date).ToUniversalTime().ToString('HH:mm:ss')) $($text -replace '\s+', ' ')`n")
+}
 function Say([string]$text) {
   Write-Host $text
   [IO.File]::AppendAllText($Results, "$text`n")
@@ -70,6 +75,7 @@ function Decode([string]$path) {
 # keep a pipe open.
 function Launch([string]$file, [string[]]$arguments, [string]$stdin) {
   $script:N++
+  Trace "$file $arguments"
   $base = Join-Path $Work ("run-{0:d4}" -f $script:N)
   if (-not $stdin) { $stdin = "$base.in"; [IO.File]::WriteAllText($stdin, '') }
   $opt = @{ FilePath = $file; PassThru = $true; NoNewWindow = $true; RedirectStandardInput = $stdin
@@ -122,7 +128,14 @@ function Rootfs {
   } else { 'x86_64', '1a694899e406ce55d32334c47ac0b2efb6c06d7e878102d1840892ad44cd5239' }
   $f = Join-Path $Work 'rootfs.tar.gz'
   if (-not (Test-Path $f)) {
-    Invoke-WebRequest -UseBasicParsing "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/$arch/alpine-minirootfs-3.21.3-$arch.tar.gz" -OutFile $f
+    # Without -TimeoutSec, PowerShell 5.1 can wait for ever.
+    for ($try = 1; $try -le 4; $try++) {
+      Trace "download, attempt $try"
+      try {
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/$arch/alpine-minirootfs-3.21.3-$arch.tar.gz" -OutFile $f
+        break
+      } catch { Row 'download' 'info' "attempt $try failed: $_"; if ($try -eq 4) { throw } }
+    }
   }
   if ((Get-FileHash $f -Algorithm SHA256).Hash -ne $sha) { throw 'the Alpine download does not match its checksum' }
   $f
@@ -166,12 +179,14 @@ function Fetch([string]$address, [int]$port) {
 
 function Part-facts {
   Heading 'This computer'
+  Trace 'asking Windows about itself'
   $os = Get-CimInstance Win32_OperatingSystem; $cs = Get-CimInstance Win32_ComputerSystem
   $cpu = @(Get-CimInstance Win32_Processor)[0]
   Row 'Windows' 'info' "$($os.Caption), build $($os.Version), $env:PROCESSOR_ARCHITECTURE"
   Row 'Hardware' 'info' "$($cpu.Name), $($cs.NumberOfLogicalProcessors) logical CPUs, $([math]::Round($cs.TotalPhysicalMemory / 1GB, 1)) GiB memory, model $($cs.Model)"
   Row 'Hypervisor present' 'info' "$($cs.HypervisorPresent); virtualization enabled in firmware: $($cpu.VirtualizationFirmwareEnabled); second level address translation: $($cpu.SecondLevelAddressTranslationExtensions)"
   Row 'Free disk' 'info' "$(FreeMb) MiB"
+  Trace 'reading Windows features'
   try {
     $f = 'VirtualMachinePlatform', 'Microsoft-Windows-Subsystem-Linux', 'Microsoft-Hyper-V' | ForEach-Object {
       "$_ $((Get-WindowsOptionalFeature -Online -FeatureName $_).State)" }

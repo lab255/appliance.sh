@@ -66,7 +66,7 @@ jobs:
     name: ${{ matrix.part }} (${{ matrix.runner }}, ${{ matrix.engine }}, machine ${{ matrix.machine }})
     needs: build
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -82,7 +82,12 @@ jobs:
           - { runner: windows-2025, part: engine, engine: appliance-vm-exec, machine: 3, cycles: 5 }
           - { runner: windows-2022, part: engine, engine: appliance-vm-exec, machine: 2, cycles: 5 }
           - { runner: windows-2022, part: engine, engine: appliance-vm-exec, machine: 3, cycles: 5 }
-          # In run 3 one transport job never came back; does that repeat?
+          # One transport job (run 3) and one raw job (run 4) never came back.
+          - { runner: windows-2025, part: raw, engine: appliance-vm-exec, machine: 2, cycles: 5 }
+          - { runner: windows-2025, part: raw, engine: appliance-vm-exec, machine: 3, cycles: 5 }
+          - { runner: windows-2022, part: raw, engine: appliance-vm-exec, machine: 2, cycles: 5 }
+          - { runner: windows-2022, part: raw, engine: appliance-vm-exec, machine: 3, cycles: 5 }
+          - { runner: windows-2022, part: raw, engine: appliance-vm-exec, machine: 4, cycles: 5 }
           - { runner: windows-2025, part: transport, engine: appliance-vm-exec, machine: 2, cycles: 5 }
           - { runner: windows-2025, part: transport, engine: appliance-vm-exec, machine: 3, cycles: 5 }
           - { runner: windows-2022, part: transport, engine: appliance-vm-exec, machine: 2, cycles: 5 }
@@ -122,14 +127,17 @@ jobs:
         run: |
           New-NetFirewallRule -DisplayName wslproof -Direction Inbound -Action Allow -Protocol TCP `
             -Program (Resolve-Path 'bin/${{ matrix.engine }}.exe').Path | Out-Null
+      # Shorter than the job's limit, so that the trace is still uploaded.
       - name: Prove
         shell: powershell
+        timeout-minutes: 15
         run: >-
           ./experiments/windows-wsl/prove.ps1 -Part facts,${{ matrix.part }}
           -Cycles ${{ matrix.cycles }} -Vm bin/${{ matrix.engine }}.exe -Probe bin/wslprobe.exe -GuestProbe bin/wslprobe -Out results
       - name: Does "wsl --update" work, and does WSL2 still boot after it?
         if: ${{ !cancelled() && matrix.part == 'raw' }}
         shell: powershell
+        timeout-minutes: 5
         run: |
           $env:WSL_UTF8 = '1'
           $t = Measure-Command { wsl.exe --update | Out-Host }
