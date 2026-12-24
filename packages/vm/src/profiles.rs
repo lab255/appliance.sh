@@ -30,8 +30,7 @@ const LOCK_STALE: Duration = Duration::from_secs(10);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn appliance_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".appliance"))
+    Some(crate::store::user_home()?.join(".appliance"))
 }
 
 /// The credential upsert `mint_profile` persists.

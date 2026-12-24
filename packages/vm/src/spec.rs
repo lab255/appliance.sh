@@ -502,10 +502,7 @@ impl VmSpec {
 }
 
 fn global_wsl_mode() -> WslMode {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = crate::store::user_home().unwrap_or_else(|| PathBuf::from("."));
     wsl_mode_from_settings_path(&home.join(".appliance").join("settings.json"))
 }
 
