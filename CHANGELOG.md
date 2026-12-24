@@ -1,3 +1,18 @@
+## 1.65.0 (2026-12-24)
+
+### Features
+
+- run and package projects in Appliance workspaces, and add the Aluminium shell ([#202](https://github.com/lab255/appliance.sh/pull/202))
+- **vm:** open VMs and cluster apps at appliance.localhost without a port number ([#204](https://github.com/lab255/appliance.sh/pull/204))
+
+### Bug Fixes
+
+- **release:** don't signtool-verify the raw main exe the bundler restores unsigned ([#203](https://github.com/lab255/appliance.sh/pull/203))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.64.4 (2026-12-24)
 
 ### Bug Fixes
