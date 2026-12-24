@@ -19,6 +19,9 @@
 //! here. Binds `127.0.0.1` only, never a privileged port, and never a
 //! port something on this computer already answers on.
 
+// Only macOS mirrors ports so far; the rules are tested everywhere.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,7 +143,6 @@ fn pick_local(guest: u16, mut free: impl FnMut(u16) -> bool) -> Option<u16> {
 
 /// Try until it works, the error is not worth another go, or `patience`
 /// runs out. Only for steps that have not sent anything yet.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn keep_trying<T, E>(patience: Duration, again: impl Fn(&E) -> bool, mut attempt: impl FnMut() -> Result<T, E>) -> Result<T, E> {
     let started = Instant::now();
     let mut pause = Duration::from_millis(5);
@@ -155,13 +157,11 @@ pub fn keep_trying<T, E>(patience: Duration, again: impl Fn(&E) -> bool, mut att
 
 /// A fixed number of places; `take` waits for one to come free.
 #[derive(Clone)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct Slots(Arc<(Mutex<usize>, Condvar)>);
 
 /// One place, given back when dropped.
 pub struct Slot(Slots);
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl Slots {
     pub fn new(most: usize) -> Self {
         Slots(Arc::new((Mutex::new(most), Condvar::new())))
