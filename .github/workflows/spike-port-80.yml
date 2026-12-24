@@ -1,0 +1,57 @@
+# Experiment, not for merging: can port 80 be safe and dependable on Windows
+# and Linux? See experiments/port-80.
+name: Spike port 80
+on:
+  push:
+    branches:
+      - spike/port-80
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-port-80
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04, windows-2025, windows-2022, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --locked --release --manifest-path experiments/port-80/Cargo.toml
+      - name: Probe Linux
+        if: runner.os == 'Linux'
+        run: sudo bash experiments/port-80/ci/linux.sh experiments/port-80/target/release/port80 "$PWD/out"
+      - name: Probe Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: experiments/port-80/ci/windows.ps1 -Bin experiments/port-80/target/release/port80.exe -Out out
+      # A finding of "it does not work" is a result, and shown as FAIL. The
+      # job itself fails only if the probe did not get to its end.
+      - name: Results
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### ${{ matrix.os }}"
+            echo "| | area | what | observed |"
+            echo "| --- | --- | --- | --- |"
+            grep '^RESULT' out/results.txt | tr -d '\r' | sed 's/^RESULT//; s/$/|/'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -q 'script finished' out/results.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: port-80-${{ matrix.os }}
+          path: out
+          retention-days: 30
