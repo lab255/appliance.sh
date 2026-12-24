@@ -363,6 +363,11 @@ pub fn run(opts: &Opts) -> io::Result<()> {
 
     report.line("| Way in | Test | Result | Detail |");
     report.line("| --- | --- | --- | --- |");
+    // On its own, so that prove.ps1 can check the distro just before it.
+    if let Some(distro) = opts.get("terminate") {
+        terminated(&report, port, &opts.launcher, distro);
+        finish(&report, server);
+    }
     let (watch, _watch_child) = start_mux(&opts.launcher)?;
     let watch = Transport::Mux(watch);
 
@@ -400,9 +405,10 @@ pub fn run(opts: &Opts) -> io::Result<()> {
         report.run(mode, "a stream idle for 75 s still works", 100, false, move || idler.join().unwrap());
     }
     kills(&report, &watch, port, &opts.launcher);
-    if let Some(distro) = opts.get("terminate") {
-        terminated(&report, port, &opts.launcher, distro);
-    }
+    finish(&report, server)
+}
+
+fn finish(report: &Report, mut server: std::process::Child) -> ! {
     let _ = server.kill();
     let failures = report.failures.load(std::sync::atomic::Ordering::SeqCst);
     println!("{failures} failed");

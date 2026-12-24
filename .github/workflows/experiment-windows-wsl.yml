@@ -72,28 +72,22 @@ jobs:
       matrix:
         runner: [windows-2025, windows-2022]
         part: [raw, engine, transport, shared, preview, cluster, runtime]
-        # The patched copy; run 1 showed that the unpatched one starts no VM.
+        # The patched copy; the unpatched one starts no VM (runs 1 to 5).
         engine: [appliance-vm-exec]
         machine: [1]
         cycles: [5]
         include:
-          # More fresh machines, to see how often a cold start goes wrong.
-          - { runner: windows-2025, part: engine, engine: appliance-vm-exec, machine: 2, cycles: 5 }
-          - { runner: windows-2025, part: engine, engine: appliance-vm-exec, machine: 3, cycles: 5 }
-          - { runner: windows-2022, part: engine, engine: appliance-vm-exec, machine: 2, cycles: 5 }
-          - { runner: windows-2022, part: engine, engine: appliance-vm-exec, machine: 3, cycles: 5 }
-          # One transport job (run 3) and one raw job (run 4) never came back.
-          - { runner: windows-2025, part: raw, engine: appliance-vm-exec, machine: 2, cycles: 5 }
-          - { runner: windows-2025, part: raw, engine: appliance-vm-exec, machine: 3, cycles: 5 }
-          - { runner: windows-2022, part: raw, engine: appliance-vm-exec, machine: 2, cycles: 5 }
-          - { runner: windows-2022, part: raw, engine: appliance-vm-exec, machine: 3, cycles: 5 }
-          - { runner: windows-2022, part: raw, engine: appliance-vm-exec, machine: 4, cycles: 5 }
-          - { runner: windows-2025, part: transport, engine: appliance-vm-exec, machine: 2, cycles: 5 }
-          - { runner: windows-2025, part: transport, engine: appliance-vm-exec, machine: 3, cycles: 5 }
-          - { runner: windows-2022, part: transport, engine: appliance-vm-exec, machine: 2, cycles: 5 }
-          # The engine exactly as it is on main, for comparison.
-          - { runner: windows-2025, part: engine, engine: appliance-vm, machine: 1, cycles: 2 }
-          - { runner: windows-2022, part: engine, engine: appliance-vm, machine: 1, cycles: 2 }
+          # prove.ps1 must leave alone what it did not make.
+          - { runner: windows-2025, part: refusals, engine: appliance-vm-exec, machine: 1, cycles: 1 }
+          - { runner: windows-2022, part: refusals, engine: appliance-vm-exec, machine: 1, cycles: 1 }
+          # Everything in one go, as on a real PC: does each part clean up?
+          - {
+              runner: windows-2025,
+              part: 'raw,engine,transport,shared,preview,cluster,runtime',
+              engine: appliance-vm-exec,
+              machine: 1,
+              cycles: 1,
+            }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -122,7 +116,7 @@ jobs:
       # Run 3 had no rule, and Docker in the VM could not reach the engine's
       # outbound proxy. Only this throwaway machine is changed, never by prove.ps1.
       - name: Let the engine accept connections from the VM
-        if: matrix.part == 'preview'
+        if: contains(matrix.part, 'preview')
         shell: powershell
         run: |
           New-NetFirewallRule -DisplayName wslproof -Direction Inbound -Action Allow -Protocol TCP `
@@ -134,16 +128,6 @@ jobs:
         run: >-
           ./experiments/windows-wsl/prove.ps1 -Part facts,${{ matrix.part }}
           -Cycles ${{ matrix.cycles }} -Vm bin/${{ matrix.engine }}.exe -Probe bin/wslprobe.exe -GuestProbe bin/wslprobe -Out results
-      - name: Does "wsl --update" work, and does WSL2 still boot after it?
-        if: ${{ !cancelled() && matrix.part == 'raw' }}
-        shell: powershell
-        timeout-minutes: 5
-        run: |
-          $env:WSL_UTF8 = '1'
-          $t = Measure-Command { wsl.exe --update | Out-Host }
-          "wsl --update: exit $LASTEXITCODE after $([int]$t.TotalSeconds) s"
-          $env:WSL_UTF8 = $null
-          ./experiments/windows-wsl/prove.ps1 -Part facts,raw -Cycles 1 -Out results-after-update
       - name: Summary
         if: ${{ !cancelled() }}
         shell: powershell
@@ -154,30 +138,3 @@ jobs:
           name: results-${{ matrix.runner }}-${{ matrix.part }}-${{ matrix.engine }}-${{ matrix.machine }}
           path: results*
           retention-days: 14
-
-  # Not asked for, but the only hosted runner that is Windows 11 itself.
-  windows-11-arm:
-    name: raw (windows-11-arm)
-    runs-on: windows-11-arm
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install WSL (the image has only the Windows features)
-        shell: powershell
-        run: |
-          $env:WSL_UTF8 = '1'
-          wsl.exe --install --no-distribution --web-download
-          "install: exit $LASTEXITCODE"
-          wsl.exe --update --web-download
-          "update: exit $LASTEXITCODE"
-          wsl.exe --version
-          exit 0
-      - name: Prove
-        shell: powershell
-        run: ./experiments/windows-wsl/prove.ps1 -Part facts,raw -Cycles 2 -Out results
-      - name: Summary
-        if: ${{ !cancelled() }}
-        shell: powershell
-        run: Get-Content results/results.md -Encoding UTF8 -ErrorAction SilentlyContinue | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

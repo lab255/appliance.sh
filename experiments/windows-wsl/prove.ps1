@@ -5,17 +5,21 @@
 .DESCRIPTION
   Works in Windows PowerShell 5.1, needs no administrator rights, and changes
   nothing it did not make:
-    - it creates WSL distros with random names and removes only those;
+    - each distro gets a new random name. It counts as ours only after the
+      import, if its registration is new and its files are in our folder. That
+      is checked again before every use and removal;
+    - on any doubt the run stops, removes nothing more and says what is left;
     - the engine gets a temporary home folder, so ~/.appliance is not used;
     - it never runs `wsl --shutdown`, `--update`, `--install` or `--set-default`,
       and never edits .wslconfig.
   Results go to <Out>\results.md. Nothing is uploaded.
+  The part 'refusals' tests these rules, and runs on CI machines only.
 
 .EXAMPLE
   .\prove.ps1 -Vm appliance-vm.exe -Probe wslprobe.exe -GuestProbe wslprobe
 #>
 param(
-  [ValidateSet('facts', 'raw', 'engine', 'transport', 'shared', 'preview', 'cluster', 'runtime')]
+  [ValidateSet('facts', 'raw', 'engine', 'transport', 'shared', 'preview', 'cluster', 'runtime', 'refusals')]
   [string[]]$Part = @('facts', 'raw', 'engine', 'transport', 'shared', 'preview', 'cluster', 'runtime'),
   [string]$Vm,
   [string]$Probe,
@@ -27,12 +31,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$Id = -join ((97..122) | Get-Random -Count 6 | ForEach-Object { [char]$_ })
-$Work = Join-Path ([IO.Path]::GetTempPath()) "wslproof-$Id"
-New-Item -ItemType Directory -Force $Work, $Out | Out-Null
+# Registrations keep long paths and GitHub's temp folder is a short one (RUNNER~1).
+function Full([string]$path) { [IO.Path]::GetFullPath(($path -replace '^\\\\\?\\', '')).TrimEnd('\') }
+$Work = Join-Path ([IO.Path]::GetTempPath()) "wslproof-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory $Work | Out-Null   # fails if it exists
+$Work = Full $Work
+New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $Results = Join-Path $Out 'results.md'
-$script:Made = @()       # distros this run created, the only ones it may remove
+$script:Lxss = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
+$script:Made = @()       # registrations this run created: the only ones it may use
+$script:Unsafe = $null   # why the run stopped; once set, nothing more is started
+$script:Muted = $false   # only for part 'refusals'
 $script:Started = @()    # long-running processes this run started
 $script:Failures = 0
 $script:N = 0
@@ -45,6 +55,7 @@ function Trace([string]$text) {
   [IO.File]::AppendAllText((Join-Path $Out 'trace.txt'), "$((Get-Date).ToUniversalTime().ToString('HH:mm:ss')) $($text -replace '\s+', ' ')`n")
 }
 function Say([string]$text) {
+  if ($script:Muted) { Trace "muted: $text"; return }
   Write-Host $text
   [IO.File]::AppendAllText($Results, "$text`n")
 }
@@ -74,6 +85,11 @@ function Decode([string]$path) {
 # Output goes to files, not pipes: `up` leaves a process behind that would
 # keep a pipe open.
 function Launch([string]$file, [string[]]$arguments, [string]$stdin) {
+  # Every program starts here, so no caller can forget the check.
+  if ($script:Unsafe) { throw "already stopped: $script:Unsafe" }
+  for ($k = 0; $k -lt @($arguments).Count - 1; $k++) {
+    if ($arguments[$k] -in '-d', '--distribution', '--terminate', '--unregister') { Assert-Ours $arguments[$k + 1] }
+  }
   $script:N++
   Trace "$file $arguments"
   $base = Join-Path $Work ("run-{0:d4}" -f $script:N)
@@ -107,11 +123,118 @@ function SendFile([string]$distro, [string]$local, [string]$remote) {
   $r = Wsl @('-d', $distro, '-u', 'root', '--exec', '/bin/sh', '-c', "cat>$remote&&chmod`t755`t$remote") 60 $local
   if (-not $r.Ok) { throw "could not send $remote : $($r.Text)" }
 }
-function Distros { @((Wsl @('--list', '--quiet')).Stdout -split "`r?`n" | ForEach-Object { $_.Trim() }) }
-function Claim([string]$distro) {
-  if ((Distros) -contains $distro) { throw "$distro already exists; not touching it" }
-  $script:Made += $distro
+
+# --- What is ours? ---------------------------------------------------------
+function Stop-Run([string]$why) {
+  $script:Unsafe = $why
+  Trace "STOPPED: $why"
+  throw "stopped for safety: $why"
 }
+# WSL's own record: an id that is new for every import, the name, the folder.
+function Registrations {
+  try {
+    if (-not (Test-Path $script:Lxss)) { return }
+    foreach ($key in Get-ChildItem $script:Lxss -ErrorAction Stop) {
+      if ($key.PSChildName -notmatch '^\{[0-9a-f-]{36}\}$') { continue }
+      $name = $key.GetValue('DistributionName'); $path = $key.GetValue('BasePath')
+      if (-not $name -or -not $path) { throw "$($key.PSChildName) has no name or no folder" }
+      [pscustomobject]@{ Id = $key.PSChildName; Name = $name; Path = (Full $path); State = $key.GetValue('State') }
+    }
+  } catch { Stop-Run "cannot read the list of distros in the registry: $_" }
+}
+# The registry and wsl.exe must agree, or we do not know what is there.
+function Get-Distros {
+  $known = @(Registrations)
+  $was = $env:WSL_UTF8; $env:WSL_UTF8 = '1'
+  try { $r = Wsl @('--list', '--all', '--quiet') } finally { $env:WSL_UTF8 = $was }
+  # With no distro at all, `wsl --list` says so and exits with -1.
+  $none = $r.Code -eq -1 -and $known.Count -eq 0
+  if (-not $r.Ok -and -not $none) { Stop-Run "listing the distros failed: exit $($r.Code): $($r.Text)" }
+  $listed = @(if (-not $none) { $r.Stdout -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ } })
+  $a = @($known | ForEach-Object { $_.Name } | Sort-Object) -join "`n"
+  $b = @($listed | Sort-Object) -join "`n"
+  if ($a -ne $b) { Stop-Run "wsl.exe lists $($listed.Count) distros and the registry $($known.Count), or their names differ" }
+  $known
+}
+function New-Name([string]$suffix) { "wslproof-$([guid]::NewGuid().ToString('N'))-$suffix" }
+# Returns what is registered now, for Claim to compare with.
+function Get-Unused([string]$distro) {
+  $all = @(Get-Distros)
+  if (@($all | Where-Object { $_.Name -eq $distro }).Count) { Stop-Run "$distro already exists; not touching it" }
+  $all
+}
+# After an import: ours only if it is new and stored where we said.
+function Claim([string]$distro, [string]$path, $before, [string]$vmName) {
+  $new = @(Get-Distros | Where-Object { $_.Name -eq $distro })
+  if (-not $new.Count) { return $false }
+  $known = @($before | ForEach-Object { $_.Id })
+  if ($new.Count -ne 1 -or $known -contains $new[0].Id -or $new[0].Path -ne (Full $path) -or $new[0].State -ne 1) {
+    Stop-Run "$distro is registered, but not by our import: $($new.Id) in $($new.Path), state $($new.State)"
+  }
+  $script:Made += [pscustomobject]@{ Id = $new[0].Id; Name = $distro; Path = $new[0].Path; Vm = $vmName }
+  $true
+}
+function Assert-Ours([string]$distro) {
+  $mine = @($script:Made | Where-Object { $_.Name -eq $distro })
+  if ($mine.Count -ne 1) { Stop-Run "$distro was not made by this run" }
+  $now = @(Registrations | Where-Object { $_.Name -eq $distro })
+  if ($now.Count -ne 1 -or $now[0].Id -ne $mine[0].Id -or $now[0].Path -ne $mine[0].Path) {
+    Stop-Run "$distro is no longer the distro this run made: now $($now.Id) in $($now.Path)"
+  }
+}
+function Remove-Ours([string]$distro) {
+  $mine = @($script:Made | Where-Object { $_.Name -eq $distro })
+  if ($mine.Count -ne 1) { Stop-Run "$distro was not made by this run" }
+  $same = { @(Get-Distros | Where-Object { $_.Id -eq $mine[0].Id -or $_.Name -eq $distro }).Count }
+  if (& $same) {
+    if ($mine[0].Vm) { $null = Engine @('stop', $mine[0].Vm); $null = Engine @('delete', $mine[0].Vm) }
+    if (& $same) {
+      $null = Wsl @('--terminate', $distro)
+      $null = Wsl @('--unregister', $distro)
+      if (& $same) { Stop-Run "could not remove $distro" }
+    }
+  }
+  $script:Made = @($script:Made | Where-Object { $_.Name -ne $distro })
+}
+# All distros share one network, so these parts could disturb a running one.
+function Assert-Alone {
+  $cfg = Join-Path $env:USERPROFILE '.wslconfig'
+  if (Test-Path $cfg) {
+    $mode = @(Get-Content $cfg | Where-Object { $_ -match '^\s*networkingMode\s*=' -and $_ -notmatch '=\s*"?nat"?\s*(#.*)?$' })
+    if ($mode.Count) { Stop-Run ".wslconfig sets $($mode[0].Trim()); test servers could be reachable from outside this PC" }
+  }
+  $all = @(Get-Distros | ForEach-Object { $_.Name })
+  if (-not $all.Count) { return }
+  $was = $env:WSL_UTF8; $env:WSL_UTF8 = '1'
+  try { $r = Wsl @('--list', '--running', '--quiet') } finally { $env:WSL_UTF8 = $was }
+  # With none running it prints a sentence and its exit code differs by version.
+  if ($r.Code -notin 0, 1, -1) { Stop-Run "listing the running distros failed: exit $($r.Code): $($r.Text)" }
+  $busy = @($r.Stdout -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $all -contains $_ })
+  if ($busy.Count) { Stop-Run "another distro is running ($($busy -join ', ')); stop it first, because all distros share one network" }
+}
+function Clear-Part {
+  foreach ($q in $script:Started) { try { if (-not $q.HasExited) { $q.Kill(); $null = $q.WaitForExit(5000) } } catch { } }
+  $script:Started = @()
+  if ($script:Unsafe) { return }
+  foreach ($m in @($script:Made)) { Remove-Ours $m.Name }
+  $left = @(Get-Distros | Where-Object { "$($_.Path)\".StartsWith("$Work\", 'OrdinalIgnoreCase') })
+  if ($left.Count) { Stop-Run "a distro we did not claim has its files in our folder: $($left.Name -join ', ')" }
+}
+function Run-Parts([string[]]$names) {
+  foreach ($each in $names) {
+    if ($script:Unsafe) { Say "`nNot run: $each"; continue }
+    $w = [Diagnostics.Stopwatch]::StartNew()
+    try {
+      if ($each -notin 'facts', 'raw', 'refusals' -and $each -notlike 'test-*') { Assert-Alone }
+      & "Part-$each"
+    } catch { if (-not $script:Unsafe) { Row $each 'FAIL' "stopped: $_ $($_.ScriptStackTrace)" } }
+    try { Clear-Part } catch { if (-not $script:Unsafe) { Row "clean-up after $each" 'FAIL' "$_" } }
+    if ($script:Unsafe) { $script:Failures++; Say "`n**Stopped for safety in part ${each}:** $script:Unsafe" }
+    Write-Host "[$each took $([math]::Round($w.Elapsed.TotalSeconds)) s]"
+  }
+}
+# ---------------------------------------------------------------------------
+
 function VmxSize([string]$dir) {
   $f = Get-ChildItem $dir -Recurse -Filter *.vhdx -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($f) { [math]::Round($f.Length / 1MB) } else { 0 }
@@ -141,17 +264,17 @@ function Rootfs {
   $f
 }
 function ImportRaw([string]$suffix) {
-  $name = "wslproof-raw-$Id-$suffix"
-  Claim $name
-  $r = Wsl @('--import', $name, (Join-Path $Work $name), (Rootfs), '--version', '2') 180
-  [pscustomobject]@{ Name = $name; Result = $r; Dir = (Join-Path $Work $name) }
-}
-function Remove-Distro([string]$distro) {
-  if ($script:Made -notcontains $distro) { throw "$distro is not ours" }
-  if ((Distros) -contains $distro) {
-    $null = Wsl @('--terminate', $distro)
-    $null = Wsl @('--unregister', $distro)
+  $name = New-Name $suffix
+  $dir = Join-Path $Work $name
+  $image = Rootfs
+  $before = @(Get-Unused $name)
+  $r = Wsl @('--import', $name, $dir, $image, '--version', '2') 180
+  if ($r.Ok) {
+    if (-not (Claim $name $dir $before)) { Stop-Run "WSL says it imported $name, but it is not registered" }
+  } elseif (@(Get-Distros | Where-Object { $_.Name -eq $name }).Count) {
+    Stop-Run "the import of $name failed, but the name is registered"
   }
+  [pscustomobject]@{ Name = $name; Result = $r; Dir = $dir }
 }
 function Background([string]$file, [string[]]$arguments) {
   $r = Launch $file $arguments
@@ -196,7 +319,7 @@ function Part-facts {
     $r = Wsl @($a)
     Row "wsl $a" $(if ($r.Ok) { 'pass' } else { 'FAIL' }) "exit $($r.Code): $($r.Text)"
   }
-  Row 'Distros already here' 'info' "$(@(Distros | Where-Object { $_ }).Count) (left alone)"
+  Row 'Distros already here' 'info' "$(@(Get-Distros).Count) (left alone)"
   $cfg = Join-Path $env:USERPROFILE '.wslconfig'
   Row '.wslconfig' 'info' $(if (Test-Path $cfg) { "present; networkingMode lines: $(@(Select-String -Path $cfg -Pattern 'networkingMode').Line -join ', ')" } else { 'none' })
 }
@@ -214,11 +337,12 @@ function Part-raw {
     $v = ((Wsl @('--list', '--verbose')).Stdout -split "`r?`n" | Where-Object { $_ -match [regex]::Escape($d.Name) }) -replace '.*\s(\d)\s*$', '$1'
     $a = Wsl @('-d', $d.Name, '--exec', '/bin/true'); $again += $a.S
     Check "round $i" ($u.Ok -and $u.Text -match 'WSL2' -and $v -eq '2') "listed as version $v; $($u.Text); disk file $(VmxSize $d.Dir) MiB"
-    Remove-Distro $d.Name
-    Check "round $i removed" ((Distros) -notcontains $d.Name) ''
+    Remove-Ours $d.Name
+    Check "round $i removed" (@(Get-Distros | Where-Object { $_.Name -eq $d.Name }).Count -eq 0) ''
   }
-  # `--` hands the command line to the guest's login shell; `--exec` does not.
+  # `--` hands the command line to a shell in the guest first; `--exec` does not.
   $d = ImportRaw 'quote'
+  if (-not $d.Result.Ok) { Row 'import for the quoting test' 'FAIL' $d.Result.Text; return }
   foreach ($how in '--', '--exec') {
     $r = Wsl @('-d', $d.Name, '-u', 'root', $how, 'sh', '-c', 'X=kept; echo "[$X]"; Y=a/b; echo "[${Y%/*}]"')
     Row "wsl.exe $how sh -c 'X=kept; echo [`$X]'" 'finding' "$($r.Text) (right answer: [kept] / [a])"
@@ -229,20 +353,30 @@ function Part-raw {
     $r = Wsl @('-d', $d.Name, '-u', 'root', $how, '/bin/busybox', 'printenv', 'PATH')
     Row "PATH with $how" 'finding' $r.Text
   }
-  Remove-Distro $d.Name
+  Remove-Ours $d.Name
   Row 'import' 'measured' (Spread $import)
   Row 'first command (boots it)' 'measured' (Spread $boot)
   Row 'next command' 'measured' (Spread $again)
 }
 
-function Engine([string[]]$arguments, [int]$seconds = 120) { Run $Vm $arguments $seconds }
+# The engine finds its VM by name, so check what the name stands for first.
+function Engine([string[]]$arguments, [int]$seconds = 120) {
+  Assert-Ours "appliance-vm-$($arguments[1])"
+  Run $Vm $arguments $seconds
+}
 function New-Vm([string]$suffix, [string[]]$flags) {
-  $name = "wslproof-$Id-$suffix"
-  Claim "appliance-vm-$name"
-  $c = Engine @('create', $name)
+  $name = New-Name $suffix
+  $distro = "appliance-vm-$name"
+  $dir = Join-Path $env:HOME ".appliance\vm\$name"
+  $null = Get-Unused $distro
+  $c = Run $Vm @('create', $name) 120
   if (-not $c.Ok) { throw "create failed: $($c.Text)" }
-  $u = Engine (@('up', $name, '--timeout', '600') + @($flags | Where-Object { $_ })) 660
-  [pscustomobject]@{ Name = $name; Distro = "appliance-vm-$name"; Create = $c; Up = $u; Dir = (Join-Path $env:HOME ".appliance\vm\$name") }
+  # `up` imports the distro, but would silently use one that has the name already.
+  $before = @(Get-Unused $distro)
+  $u = Run $Vm (@('up', $name, '--timeout', '600') + @($flags | Where-Object { $_ })) 660
+  $claimed = Claim $distro (Join-Path $dir 'wsl') $before $name
+  if ($u.Ok -and -not $claimed) { Stop-Run "the engine says $name is up, but $distro is not registered" }
+  [pscustomobject]@{ Name = $name; Distro = $distro; Create = $c; Up = $u; Dir = $dir }
 }
 function VmLogs($name) {
   foreach ($f in 'host.log', 'console.log') {
@@ -257,7 +391,7 @@ function Part-engine {
   $before = FreeMb
   for ($i = 1; $i -le $Cycles; $i++) {
     $vm1 = New-Vm $i
-    if (-not $vm1.Up.Ok) { VmLogs $vm1.Name; Row "round $i start" 'FAIL' $vm1.Up.Text; if ($i -ge 2 -and -not $first.Count) { Row 'remaining rounds' 'not run' 'two starts failed'; break }; continue }
+    if (-not $vm1.Up.Ok) { VmLogs $vm1.Name; Row "round $i start" 'FAIL' $vm1.Up.Text; Clear-Part; if ($i -ge 2 -and -not $first.Count) { Row 'remaining rounds' 'not run' 'two starts failed'; break }; continue }
     $first += $vm1.Up.S
     $s = Engine @('shell', $vm1.Name, '--', 'uname -sr; id -un')
     $straight = $s.Ok
@@ -277,7 +411,8 @@ function Part-engine {
     VmLogs $vm1.Name
     $null = Engine @('stop', $vm1.Name)
     $r = Engine @('delete', $vm1.Name); $delete += $r.S
-    Check "round $i delete" ($r.Ok -and (Distros) -notcontains $vm1.Distro -and -not (Test-Path $vm1.Dir)) $r.Text
+    Check "round $i delete" ($r.Ok -and @(Get-Distros | Where-Object { $_.Name -eq $vm1.Distro }).Count -eq 0 -and -not (Test-Path $vm1.Dir)) $r.Text
+    Remove-Ours $vm1.Distro   # forgets it, now that it is gone
   }
   Row 'first start' 'measured' (Spread $first)
   Row 'wait after "up" until a normal user can log in' 'measured' (Spread $login)
@@ -294,11 +429,14 @@ function Part-transport {
   SendFile $d.Name $GuestProbe '/opt/wslprobe'
   $ip = (Wsl @('-d', $d.Name, '--exec', '/bin/sh', '-c', 'ip -4 addr show eth0')).Stdout -replace '(?s).*inet (\d+\.\d+\.\d+\.\d+).*', '$1'
   $table = Join-Path $Work 'bench.md'
-  $r = Run $Probe @('bench', '--port', '47111', '--guest-ip', $ip, '--terminate', $d.Name, '--out', $table, '--', 'wsl.exe', '-d', $d.Name, '-u', 'root', '--exec', '/opt/wslprobe') 1200
-  Say "| finished | $(if ($r.Code -is [int]) { 'info' } else { 'FAIL' }) | exit $($r.Code) after $($r.S) s |`n"
-  Say (Decode $table)
-  if (-not $r.Ok) { $script:Failures++; Say "`n~~~`n$($r.Text -replace '(?m)^\|.*\r?\n', '')`n~~~" }
-  Remove-Distro $d.Name
+  # The second run terminates the distro: on its own, so the check is just before it.
+  foreach ($extra in @('--guest-ip', $ip), @('--terminate', $d.Name)) {
+    $r = Run $Probe (@('bench', '--port', '47111', '--out', $table) + $extra + @('--', 'wsl.exe', '-d', $d.Name, '-u', 'root', '--exec', '/opt/wslprobe')) 1200
+    Say "`nFinished with exit $($r.Code) after $($r.S) s`n"
+    Say (Decode $table)
+    if (-not $r.Ok) { $script:Failures++; Say "`n~~~`n$($r.Text -replace '(?m)^\|.*\r?\n', '')`n~~~" }
+  }
+  Remove-Ours $d.Name
 }
 
 function Part-shared {
@@ -397,39 +535,191 @@ function Part-cluster {
   Heading 'The engine with its Kubernetes layer (one try)'
   $v = New-Vm 'k3s' @('--cluster')
   Check 'up --cluster' $v.Up.Ok "$($v.Up.S) s; $(if (-not $v.Up.Ok) { $v.Up.Text })"
+  if (-not $v.Up.Ok) { VmLogs $v.Name; return }
   $r = Engine @('shell', $v.Name, '--root', '--', 'k3s kubectl get nodes')
   Check 'node is Ready' ($r.Stdout -match '\sReady\s') $r.Text
   Row 'disk file' 'measured' "$(VmxSize $v.Dir) MiB"
   VmLogs $v.Name
 }
 
+# --- Part 'refusals': the rules above, tested against distros that stand for
+# somebody else's. They live outside our folder and are never claimed.
+function As-Owner($registration, [scriptblock]$ownerCode) {
+  $keepMade = $script:Made; $script:Made = @($registration)
+  try { & $ownerCode } finally { $script:Made = $keepMade }
+}
+function New-Foreign([string]$foreignName) {
+  $r = Wsl @('--import', $foreignName, (Join-Path $elsewhere ([guid]::NewGuid().ToString('N'))), (Rootfs), '--version', '2') 180
+  if (-not $r.Ok) { throw "test set-up failed: $($r.Text)" }
+  $f = @(Registrations | Where-Object { $_.Name -eq $foreignName })[0] | Select-Object Id, Name, Path, Vm
+  As-Owner $f { $null = Guest $foreignName "echo $([guid]::NewGuid()) >/root/marker" }
+  $f
+}
+# Its registration, plus a checksum of its programs, home and WSL settings.
+function Fingerprint([string]$foreignName) {
+  $f = @(Registrations | Where-Object { $_.Name -eq $foreignName })
+  if ($f.Count -ne 1) { return "registered $($f.Count) times" }
+  $sum = As-Owner $f[0] { Guest $foreignName 'cat /root/marker; { find /bin /sbin /usr /lib /root /home /opt -xdev -type f | sort | xargs md5sum; ls -l /etc/wsl.conf 2>&1; } | md5sum' }
+  "$($f[0].Id) $($f[0].Path) $($sum.Text -replace '\s+', ' ')"
+}
+function With-Stub([string]$stubbed, [scriptblock]$fake, [scriptblock]$stubCode) {
+  $real = (Get-Item "function:$stubbed").ScriptBlock
+  Set-Item "function:script:$stubbed" $fake
+  try { & $stubCode } finally { Set-Item "function:script:$stubbed" $real }
+}
+# Passes only if the run stopped, and for the expected reason.
+function Expect-Stop([string]$what, [string]$because, [scriptblock]$stopCode) {
+  $keepFailures = $script:Failures; $script:Muted = $true; $thrown = ''
+  try { & $stopCode | Out-Null } catch { $thrown = " (also: $_)" }
+  $why = $script:Unsafe
+  $script:Unsafe = $null; $script:Muted = $false; $script:Failures = $keepFailures
+  Check $what ([bool]$why -and $why -match $because) $(if ($why) { $why } else { "it did NOT stop$thrown" })
+}
+function Part-test-clash { $null = ImportRaw 'x' }
+function Part-test-leave {
+  $d = ImportRaw 'left'
+  $null = Background 'wsl.exe' @('-d', $d.Name, '--exec', '/bin/sleep', '600')
+  $null = New-Vm 'left'
+  $script:Seen = @($script:Made).Count
+  throw 'on purpose'
+}
+function Part-test-next { $script:Next = "ran, $(@(Get-Distros | Where-Object { $_.Path -like "$Work\*" }).Count) of our distros left, $(@($script:Started).Count) programs left" }
+
+function Part-refusals {
+  if ($env:CI -ne 'true') { throw 'only for throwaway CI machines' }
+  Heading 'Does this script leave alone what is not its own?'
+  $elsewhere = Full (Join-Path ([IO.Path]::GetTempPath()) "not-ours-$([guid]::NewGuid().ToString('N'))")
+  $null = New-Item -ItemType Directory $elsewhere
+  $failing = { [pscustomobject]@{ Ok = $false; Code = 1; Text = 'made to fail'; Stdout = ''; S = 0 } }
+  $empty = { [pscustomobject]@{ Ok = $true; Code = 0; Text = ''; Stdout = ''; S = 0 } }
+
+  Row 'distros at the start' 'info' "$(@(Get-Distros).Count)"
+  Expect-Stop 'listing fails, no distro registered' 'listing the distros failed' { With-Stub 'Wsl' $failing { ImportRaw 'x' } }
+
+  # Two distros of "somebody else", with the names our next ones will want.
+  $clash = New-Name 'clash'
+  $theirs = @((New-Foreign $clash), (New-Foreign "appliance-vm-$clash"))
+  $was = @($theirs | ForEach-Object { Fingerprint $_.Name })
+  Row 'somebody else''s distros' 'info' ($was -join '; ')
+
+  Expect-Stop 'listing fails, distros registered' 'listing the distros failed' { With-Stub 'Wsl' $failing { ImportRaw 'x' } }
+  Expect-Stop 'wsl.exe leaves a distro out of its list' 'or their names differ' { With-Stub 'Wsl' $empty { ImportRaw 'x' } }
+  $lxssWas = $script:Lxss; $script:Lxss = 'HKCU:\Software\wslproof-not-there'
+  Expect-Stop 'the registry list is missing' 'listing the distros|or their names differ' { ImportRaw 'x' }
+  $script:Lxss = $lxssWas
+
+  With-Stub 'New-Name' { $clash } {
+    Expect-Stop 'name taken: plain import' 'already exists' { ImportRaw 'x' }
+    Expect-Stop 'name taken: engine VM' 'already exists' { New-Vm 'x' }
+    $script:Next = 'did not run'
+    Expect-Stop 'name taken: the whole run stops' 'already exists' { Run-Parts 'test-clash', 'test-next' }
+    Check 'name taken: the next part' ($script:Next -eq 'did not run') $script:Next
+  }
+  Check 'name taken: the engine was never started' (-not (Test-Path (Join-Path $env:HOME ".appliance\vm\$clash"))) ''
+  Expect-Stop 'run a command in a distro that is not ours' 'was not made by this run' { Guest $clash 'echo touched >/root/marker' }
+  Expect-Stop 'terminate one' 'was not made by this run' { Wsl @('--terminate', $clash) }
+  Expect-Stop 'unregister one' 'was not made by this run' { Wsl @('--unregister', $clash) }
+  Expect-Stop 'remove one' 'was not made by this run' { Remove-Ours $clash }
+  Expect-Stop 'let the engine delete one' 'was not made by this run' { Engine @('delete', $clash) }
+  Expect-Stop 'let the test program terminate one' 'was not made by this run' { Run $Probe @('bench', '--terminate', $clash) }
+
+  # A distro that takes the name after our check, while the engine starts.
+  $log = Join-Path $Work 'fake.log'; $fake = Join-Path $Work 'fake.cmd'; $late = New-Name 'late'
+  [IO.File]::WriteAllText($fake, "@echo off`r`necho %1>>""$log""`r`nif ""%1""==""up"" wsl.exe --import appliance-vm-%2 ""$elsewhere\late"" ""$(Rootfs)"" --version 2`r`n")
+  $vmWas = $script:Vm; $script:Vm = $fake
+  Expect-Stop 'name taken while the engine starts' 'not by our import' { With-Stub 'New-Name' { $late } { New-Vm 'x' } }
+  $script:Vm = $vmWas
+  $calls = @(Get-Content $log) -join ', '
+  $f = @(Registrations | Where-Object { $_.Name -eq "appliance-vm-$late" })
+  Check 'that one is still there, and the engine got no more calls' ($f.Count -eq 1 -and $calls -eq 'create, up') "engine calls: $calls"
+  if ($f.Count -eq 1) { As-Owner $f[0] { Remove-Ours $f[0].Name } }
+
+  # A failed import gives no right to the name.
+  $bad = Join-Path $Work 'bad.tar.gz'; [IO.File]::WriteAllText($bad, 'not an archive')
+  $d = With-Stub 'Rootfs' { $bad } { ImportRaw 'bad' }
+  Check 'a failed import claims nothing' (-not $d.Result.Ok -and @($script:Made).Count -eq 0 -and -not $script:Unsafe) "exit $($d.Result.Code): $($d.Result.Text)"
+  Expect-Stop 'and its name cannot be used' 'was not made by this run' { Remove-Ours $d.Name }
+
+  # Ours is removed behind our back, and somebody else takes the name.
+  $d = ImportRaw 'swap'
+  $null = Wsl @('--unregister', $d.Name)
+  Expect-Stop 'ours is gone: use it' 'no longer the distro' { Guest $d.Name 'true' }
+  $f = New-Foreign $d.Name
+  $swapWas = Fingerprint $d.Name
+  Expect-Stop 'our name, another distro: use it' 'no longer the distro' { Guest $d.Name 'echo touched >/root/marker' }
+  Expect-Stop 'our name, another distro: remove it' 'no longer the distro' { Remove-Ours $d.Name }
+  Expect-Stop 'our name, another distro: clean-up after a part' 'no longer the distro' { Clear-Part }
+  $swapNow = Fingerprint $d.Name
+  Check 'that distro is unchanged' ($swapNow -eq $swapWas) $swapNow
+  $script:Made = @()
+  As-Owner $f { Remove-Ours $f.Name }
+
+  $d = ImportRaw 'path'
+  $pathWas = $script:Made[0].Path; $script:Made[0].Path = "$elsewhere\moved"
+  Expect-Stop 'same id, another folder: use it' 'no longer the distro' { Guest $d.Name 'true' }
+  Expect-Stop 'same id, another folder: remove it' 'no longer the distro' { Remove-Ours $d.Name }
+  $script:Made[0].Path = $pathWas
+  Remove-Ours $d.Name
+  Check 'with the right folder it is removed' (@(Get-Distros | Where-Object { $_.Name -eq $d.Name }).Count -eq 0) ''
+
+  # Parts that use the network all distros share.
+  As-Owner $theirs[0] { $script:Busy = Launch 'wsl.exe' @('-d', $clash, '--exec', '/bin/sleep', '900') }
+  Start-Sleep 3
+  Expect-Stop 'somebody else''s distro is running' 'another distro is running' { Run-Parts 'shared' }
+  Check 'and it keeps running' (-not $script:Busy.Process.HasExited) ''
+  $script:Busy.Process.Kill()
+  foreach ($t in $theirs) { As-Owner $t { $null = Wsl @('--terminate', $t.Name) } }
+  $r = Wsl @('--list', '--running', '--quiet')
+  Row 'wsl --list --running, none running' 'info' "exit $($r.Code): $($r.Text)"
+  $profileWas = $env:USERPROFILE; $env:USERPROFILE = $elsewhere
+  [IO.File]::WriteAllText((Join-Path $elsewhere '.wslconfig'), "[wsl2]`r`nnetworkingMode=mirrored`r`n")
+  Expect-Stop 'WSL shares the PC''s own network' 'networkingMode' { Assert-Alone }
+  $env:USERPROFILE = $profileWas
+  Assert-Alone
+  Check 'once their distros are stopped, it goes on' $true ''
+
+  # A part that fails half way, with a distro, a VM and a program left over.
+  $script:Next = 'did not run'; $keepFailures = $script:Failures; $script:Muted = $true
+  Run-Parts 'test-leave', 'test-next'
+  $script:Muted = $false; $script:Failures = $keepFailures
+  Check 'clean-up between parts' ($script:Seen -eq 2 -and -not $script:Unsafe -and $script:Next -eq 'ran, 0 of our distros left, 0 programs left') "left by the first part: $script:Seen distros; the next part: $script:Next; $script:Unsafe"
+
+  for ($n1 = 0; $n1 -lt 2; $n1++) {
+    $nowIs = Fingerprint $theirs[$n1].Name
+    Check "somebody else's distro $($n1 + 1) is unchanged after all this" ($nowIs -eq $was[$n1]) $nowIs
+  }
+  foreach ($t in $theirs) { As-Owner $t { Remove-Ours $t.Name } }
+  Remove-Item -Recurse -Force $elsewhere
+}
+
+$script:Before = @()
 try {
   $env:HOME = Join-Path $Work 'home'
-  New-Item -ItemType Directory -Force $env:HOME | Out-Null
+  New-Item -ItemType Directory $env:HOME | Out-Null
   foreach ($name in 'Vm', 'Probe', 'GuestProbe') {
     $value = Get-Variable $name -ValueOnly
     if ($value) { Set-Variable $name (Resolve-Path $value).Path }
   }
-  foreach ($p in $Part) {
-    $w = [Diagnostics.Stopwatch]::StartNew()
-    try { & "Part-$p" } catch { Row $p 'FAIL' "stopped: $_ $($_.ScriptStackTrace)" }
-    Write-Host "[$p took $([math]::Round($w.Elapsed.TotalSeconds)) s]"
-  }
-} finally {
-  foreach ($p in $script:Started) { try { if (-not $p.HasExited) { $p.Kill() } } catch { } }
-  if ($Vm) {
-    foreach ($d in $script:Made -like 'appliance-vm-*') {
-      $vmName = $d.Substring('appliance-vm-'.Length)
-      $null = Engine @('stop', $vmName); $null = Engine @('delete', $vmName)
-    }
-  }
-  foreach ($d in $script:Made) { Remove-Distro $d }
-  $left = @(Distros | Where-Object { $_ -match $Id })
+  $script:Before = @(Get-Distros)
+  Run-Parts $Part
+} catch { $script:Failures++; Say "`n**Stopped:** $_" }
+finally {
+  $after = @()
+  try { Clear-Part; if (-not $script:Unsafe) { $after = @(Get-Distros) } } catch { $script:Failures++; Say "`n**Clean-up failed:** $_"; if (-not $script:Unsafe) { $script:Unsafe = "$_" } }
   $env:HOME = $OldHome
-  Start-Sleep 1
-  Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
   Heading 'Clean-up'
-  Check 'nothing of ours is left' ($left.Count -eq 0 -and -not (Test-Path $Work)) "distros left: $($left.Count); temporary folder removed: $(-not (Test-Path $Work))"
+  if ($script:Unsafe) {
+    # Not even our own things are removed now: somebody has to look first.
+    Row 'stopped' 'FAIL' "$script:Unsafe. Nothing more was removed"
+    foreach ($m in $script:Made) { Row 'maybe left' 'info' "$($m.Name) $($m.Id) in $($m.Path)" }
+    Row 'temporary folder' 'info' "kept: $Work"
+  } else {
+    $same = @($script:Before | Where-Object { $b = $_; @($after | Where-Object { $_.Id -eq $b.Id -and $_.Name -eq $b.Name -and $_.Path -eq $b.Path }).Count -eq 1 })
+    Check 'distros that were here before are still here' ($same.Count -eq @($script:Before).Count) "$($same.Count) of $(@($script:Before).Count)"
+    Start-Sleep 1
+    Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
+    Check 'nothing of ours is left' (-not (Test-Path $Work)) "temporary folder removed: $(-not (Test-Path $Work))"
+  }
 }
 Write-Host "`n$($script:Failures) failed. Results: $Results"
-exit $(if ($script:Failures) { 1 } else { 0 })
+exit $(if ($script:Unsafe) { 2 } elseif ($script:Failures) { 1 } else { 0 })
