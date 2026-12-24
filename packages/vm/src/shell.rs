@@ -282,18 +282,21 @@ fn parse_session_list(raw: &str) -> Vec<SessionInfo> {
 
 /// The legacy handshake every agent understands: `rows R cols C`, then an
 /// optional ` root` token and an optional verb (` attach <id>`, …).
+#[cfg_attr(windows, allow(dead_code))]
 fn size_line(rows: u16, cols: u16, root: bool, verb: &str) -> String {
     format!("rows {rows} cols {cols}{}{verb}", if root { " root" } else { "" })
 }
 
 /// The v2 session handshake: `v2 [term=<TERM>] winch=<key> <legacy line>`.
 /// Only sent over `shell-v2.sock`, i.e. to an agent known to parse it.
+#[cfg_attr(windows, allow(dead_code))]
 fn v2_session_line(key: &str, term: Option<&str>, legacy: &str) -> String {
     let term = term.map(|t| format!(" term={t}")).unwrap_or_default();
     format!("v2{term} winch={key} {legacy}")
 }
 
 /// The v2 resize request for the session registered under `key`.
+#[cfg_attr(windows, allow(dead_code))]
 fn v2_resize_line(key: &str, rows: u16, cols: u16) -> String {
     format!("v2 resize={key} rows {rows} cols {cols}")
 }
@@ -303,6 +306,7 @@ fn v2_resize_line(key: &str, rows: u16, cols: u16) -> String {
 /// terminfo name fits). Anything else is dropped and the guest keeps its
 /// default. The agent re-checks, and falls back to xterm-256color when it
 /// has no terminfo entry for the name.
+#[cfg_attr(windows, allow(dead_code))]
 fn guest_term(term: Option<&str>) -> Option<String> {
     let term = term?;
     let safe = !term.is_empty()
