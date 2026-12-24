@@ -98,7 +98,7 @@ function Launch([string]$file, [string[]]$arguments, [string]$stdin) {
     RedirectStandardOutput = "$base.out"; RedirectStandardError = "$base.err" }
   if ($arguments) { $opt.ArgumentList = (($arguments | ForEach-Object { Quote $_ }) -join ' ') }
   $p = Start-Process @opt
-  $null = $p.Handle   # PowerShell 5.1 loses the exit code without this
+  $null = $p.Handle   # without this, PowerShell 5.1 always loses the exit code
   [pscustomobject]@{ Process = $p; Out = "$base.out"; Err = "$base.err" }
 }
 function Run([string]$file, [string[]]$arguments, [int]$seconds = 60, [string]$stdin) {
@@ -107,8 +107,10 @@ function Run([string]$file, [string[]]$arguments, [int]$seconds = 60, [string]$s
   $done = $r.Process.WaitForExit($seconds * 1000)
   if (-not $done) { try { $r.Process.Kill() } catch { } }
   $text = ((Decode $r.Out) + "`n" + (Decode $r.Err)).Trim()
+  # Still lost now and then, if the program ended before we asked (run 7).
+  $code = if (-not $done) { 'timeout' } elseif ($null -eq $r.Process.ExitCode) { 'lost' } else { $r.Process.ExitCode }
   [pscustomobject]@{
-    Ok = ($done -and $r.Process.ExitCode -eq 0); Code = $(if ($done) { $r.Process.ExitCode } else { 'timeout' })
+    Ok = ($code -is [int] -and $code -eq 0); Code = $code
     Text = $text; Stdout = (Decode $r.Out).Trim(); S = [math]::Round($watch.Elapsed.TotalSeconds, 1)
   }
 }
@@ -142,11 +144,21 @@ function Registrations {
     }
   } catch { Stop-Run "cannot read the list of distros in the registry: $_" }
 }
+# Listing changes nothing, so it may be repeated if its exit code was lost.
+function List([string]$which) {
+  $was = $env:WSL_UTF8; $env:WSL_UTF8 = '1'
+  try {
+    for ($try = 1; $try -le 5; $try++) {
+      $r = Wsl @('--list', $which, '--quiet')
+      if ($r.Code -ne 'lost') { break }
+    }
+  } finally { $env:WSL_UTF8 = $was }
+  $r
+}
 # The registry and wsl.exe must agree, or we do not know what is there.
 function Get-Distros {
   $known = @(Registrations)
-  $was = $env:WSL_UTF8; $env:WSL_UTF8 = '1'
-  try { $r = Wsl @('--list', '--all', '--quiet') } finally { $env:WSL_UTF8 = $was }
+  $r = List '--all'
   # With no distro at all, `wsl --list` says so and exits with -1.
   $none = $r.Code -eq -1 -and $known.Count -eq 0
   if (-not $r.Ok -and -not $none) { Stop-Run "listing the distros failed: exit $($r.Code): $($r.Text)" }
@@ -205,8 +217,7 @@ function Assert-Alone {
   }
   $all = @(Get-Distros | ForEach-Object { $_.Name })
   if (-not $all.Count) { return }
-  $was = $env:WSL_UTF8; $env:WSL_UTF8 = '1'
-  try { $r = Wsl @('--list', '--running', '--quiet') } finally { $env:WSL_UTF8 = $was }
+  $r = List '--running'
   if (-not $r.Ok) { Stop-Run "listing the running distros failed: exit $($r.Code): $($r.Text)" }
   $busy = @($r.Stdout -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $all -contains $_ })
   if ($busy.Count) { Stop-Run "another distro is running ($($busy -join ', ')); stop it first, because all distros share one network" }
@@ -590,6 +601,7 @@ function Part-refusals {
   $elsewhere = Full (Join-Path ([IO.Path]::GetTempPath()) "not-ours-$([guid]::NewGuid().ToString('N'))")
   $null = New-Item -ItemType Directory $elsewhere
   $failing = { [pscustomobject]@{ Ok = $false; Code = 1; Text = 'made to fail'; Stdout = ''; S = 0 } }
+  $lost = { [pscustomobject]@{ Ok = $false; Code = 'lost'; Text = ''; Stdout = ''; S = 0 } }
   $empty = { [pscustomobject]@{ Ok = $true; Code = 0; Text = ''; Stdout = ''; S = 0 } }
 
   Row 'distros at the start' 'info' "$(@(Get-Distros).Count)"
@@ -603,6 +615,10 @@ function Part-refusals {
 
   Expect-Stop 'listing fails, distros registered' 'listing the distros failed' { With-Stub 'Wsl' $failing { ImportRaw 'x' } }
   Expect-Stop 'wsl.exe leaves a distro out of its list' 'or their names differ' { With-Stub 'Wsl' $empty { ImportRaw 'x' } }
+  Expect-Stop 'the exit code of the listing stays lost' 'listing the distros failed: exit lost' { With-Stub 'Wsl' $lost { ImportRaw 'x' } }
+  $script:Tries = 0; $realWsl = (Get-Item function:Wsl).ScriptBlock
+  $found = With-Stub 'Wsl' { param([string[]]$list) $script:Tries++; if ($script:Tries -le 2) { & $lost } else { & $realWsl $list } } { @(Get-Distros).Count }
+  Check 'lost twice, then read' ($found -eq 2 -and $script:Tries -eq 3 -and -not $script:Unsafe) "$found distros after $script:Tries tries"
   $lxssWas = $script:Lxss; $script:Lxss = 'HKCU:\Software\wslproof-not-there'
   Expect-Stop 'the registry list is missing' 'listing the distros|or their names differ' { ImportRaw 'x' }
   $script:Lxss = $lxssWas
