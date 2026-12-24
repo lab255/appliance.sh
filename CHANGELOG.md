@@ -1,3 +1,21 @@
+## 1.64.4 (2026-12-24)
+
+### Bug Fixes
+
+- **vm:** remember a VM's release key so a plain start can boot its control plane ([#196](https://github.com/lab255/appliance.sh/pull/196))
+- **vm:** mount the control-plane volume so in-place self-update works on macOS ([#197](https://github.com/lab255/appliance.sh/pull/197), [#120](https://github.com/lab255/appliance.sh/issues/120))
+- **vm:** follow the console across reboots and keep tests out of ~/.appliance ([#198](https://github.com/lab255/appliance.sh/pull/198))
+- **vm:** forward shell resizes, pass TERM, restore SIGPIPE, hang up sessions ([#200](https://github.com/lab255/appliance.sh/pull/200))
+- **vm:** install resize2fs so the control-plane volume can grow ([#201](https://github.com/lab255/appliance.sh/pull/201))
+
+### CI
+
+- **desktop:** require Azure signing under publish and signtool-verify Windows artifacts ([#195](https://github.com/lab255/appliance.sh/pull/195))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.64.3 (2026-12-09)
 
 ### Bug Fixes
