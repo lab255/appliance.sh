@@ -208,6 +208,12 @@ function Part-raw {
     $r = Wsl @('-d', $d.Name, '-u', 'root', $how, 'sh', '-c', 'X=kept; echo "[$X]"; Y=a/b; echo "[${Y%/*}]"')
     Row "wsl.exe $how sh -c 'X=kept; echo [`$X]'" 'finding' "$($r.Text) (right answer: [kept] / [a])"
   }
+  foreach ($how in '--', '--exec') {
+    $r = Wsl @('-d', $d.Name, '-u', 'root', $how, 'ip', 'route', 'show', 'default')
+    Row "wsl.exe $how ip route" 'finding' "exit $($r.Code): $($r.Text)"
+    $r = Wsl @('-d', $d.Name, '-u', 'root', $how, '/bin/busybox', 'printenv', 'PATH')
+    Row "PATH with $how" 'finding' $r.Text
+  }
   Remove-Distro $d.Name
   Row 'import' 'measured' (Spread $import)
   Row 'first command (boots it)' 'measured' (Spread $boot)
@@ -236,7 +242,7 @@ function Part-engine {
   $before = FreeMb
   for ($i = 1; $i -le $Cycles; $i++) {
     $vm1 = New-Vm $i
-    if (-not $vm1.Up.Ok) { VmLogs $vm1.Name; Row "round $i start" 'FAIL' $vm1.Up.Text; continue }
+    if (-not $vm1.Up.Ok) { VmLogs $vm1.Name; Row "round $i start" 'FAIL' $vm1.Up.Text; if ($i -ge 2 -and -not $first.Count) { Row 'remaining rounds' 'not run' 'two starts failed'; break }; continue }
     $first += $vm1.Up.S
     $s = Engine @('shell', $vm1.Name, '--', 'uname -sr; id -un')
     $straight = $s.Ok

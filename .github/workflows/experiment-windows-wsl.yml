@@ -37,14 +37,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --release --target x86_64-unknown-linux-musl
       # The engine starts guest commands with `wsl.exe ... -- sh -c`. This second
-      # copy uses `--exec` instead, to test that as the cause of a failure.
+      # copy uses `--exec sh -c` instead, to test that as the cause of a failure.
+      # Bare commands (`ip`) keep `--`: `--exec` did not find them in run 2.
       # Only this build is patched; the product source in the branch is not.
       - name: Build a second engine with one flag changed
         run: |
           mkdir bin | Out-Null
           copy packages/vm/target/release/appliance-vm.exe bin/appliance-vm.exe
           foreach ($f in 'packages/vm/src/shell.rs', 'packages/vm/src/backend/wsl.rs') {
-            (Get-Content $f -Raw).Replace('"--"', '"--exec"') | Set-Content $f -NoNewline
+            (Get-Content $f -Raw) -creplace '"--"(,\s*"sh",\s*"-l?c")', '"--exec"$1' | Set-Content $f -NoNewline
           }
           git diff --stat
           cargo build --release --locked --manifest-path packages/vm/Cargo.toml
@@ -148,7 +149,9 @@ jobs:
         run: |
           $env:WSL_UTF8 = '1'
           wsl.exe --install --no-distribution --web-download
-          "exit $LASTEXITCODE"
+          "install: exit $LASTEXITCODE"
+          wsl.exe --update --web-download
+          "update: exit $LASTEXITCODE"
           wsl.exe --version
           exit 0
       - name: Prove
