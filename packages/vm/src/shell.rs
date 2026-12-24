@@ -72,13 +72,19 @@ pub fn run_client(name: &str, command: Option<&str>, root: bool, session: Option
     };
     writeln!(stream, "rows {rows} cols {cols}{}{}", if root { " root" } else { "" }, verb)?;
     if let Some(cmd) = command {
+        check_command_length(cmd)?;
         // The vsock relay is a raw byte pipe with no status channel, so
         // carry the command's exit code back in-band: run it, print a
         // sentinel holding `$?`, then drop the login shell. The client
         // parses the sentinel below to propagate the real exit code (a
         // bare `exit` would only ever surface the login shell's status,
         // which the relay then discards).
-        writeln!(stream, "{}; printf '\\n{}%d__END__\\n' \"$?\"\nexit", cmd, RC_MARK)?;
+        // A marker line first, so the size line, `exit` and terminal codes the
+        // login shell prints before it never land in the command's output.
+        writeln!(
+            stream,
+            "printf '\\n%sSTART__\\n' {START_MARK}; {cmd}; printf '\\n{RC_MARK}%d__END__\\n' \"$?\"\nexit"
+        )?;
     }
 
     let interactive = command.is_none() && is_tty(libc::STDIN_FILENO);
@@ -116,7 +122,7 @@ pub fn run_client(name: &str, command: Option<&str>, root: bool, session: Option
     if command.is_some() {
         // One-shot: stream output through, but intercept the exit-code
         // sentinel and propagate the command's real exit code.
-        return Ok(pump_until_sentinel(&mut sock_to_out, &mut out));
+        return Ok(pump_until_sentinel(&mut sock_to_out, &mut out, true));
     }
     let _ = std::io::copy(&mut sock_to_out, &mut out);
     Ok(0)
@@ -132,6 +138,7 @@ pub fn run_client(name: &str, command: Option<&str>, root: bool, session: Option
 /// raw PTY output (echo included — callers delimit their payload).
 #[cfg(unix)]
 pub fn run_captured(name: &str, command: &str, root: bool) -> Result<(i32, String)> {
+    check_command_length(command)?;
     let mut stream = connect(name)?;
     writeln!(stream, "rows 24 cols 80{}", if root { " root" } else { "" })?;
     writeln!(stream, "{}; printf '\\n{}%d__END__\\n' \"$?\"\nexit", command, RC_MARK)?;
@@ -141,7 +148,7 @@ pub fn run_captured(name: &str, command: &str, root: bool) -> Result<(i32, Strin
     // above ends the shell once the command completes; drain to the
     // sentinel and let dropping the stream close the socket.
     let mut out: Vec<u8> = Vec::new();
-    let code = pump_until_sentinel(&mut stream, &mut out);
+    let code = pump_until_sentinel(&mut stream, &mut out, false);
     Ok((code, String::from_utf8_lossy(&out).to_string()))
 }
 
@@ -261,12 +268,28 @@ fn validate_session_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// The guest's terminal keeps 4096 bytes of a line and drops the rest, so a
+/// longer command would be cut short and never finish. This leaves room for
+/// the markers around it. A VM without bash stops sooner, at 2046.
+#[cfg(unix)]
+const MAX_COMMAND_BYTES: usize = 3900;
+
+#[cfg(unix)]
+fn check_command_length(command: &str) -> Result<()> {
+    if command.len() > MAX_COMMAND_BYTES {
+        bail!("the command is {} bytes; a VM shell takes at most {MAX_COMMAND_BYTES}", command.len());
+    }
+    Ok(())
+}
+
 /// Marker the one-shot command appends as `\n<RC_MARK><n>__END__\n`.
 /// (Unix relay only — on Windows `wsl.exe` propagates the guest exit
 /// code natively — but compiled everywhere so the parser tests run on
 /// every platform.)
 #[cfg_attr(windows, allow(dead_code))]
 const RC_MARK: &str = "__APPLIANCE_VM_RC__";
+#[cfg_attr(windows, allow(dead_code))]
+const START_MARK: &str = "__APPLIANCE_VM_";
 
 /// Stream guest output to `w`, watching for the exit-code sentinel. Lines
 /// carrying the marker are withheld — both the echoed command line (which
@@ -280,8 +303,11 @@ const RC_MARK: &str = "__APPLIANCE_VM_RC__";
 /// drop failed — so return a non-zero code (255) rather than a silent
 /// success-with-empty-output that would mask such breakage.
 #[cfg_attr(windows, allow(dead_code))]
-fn pump_until_sentinel(r: &mut impl Read, w: &mut impl Write) -> i32 {
+fn pump_until_sentinel(r: &mut impl Read, w: &mut impl Write, wait_for_start: bool) -> i32 {
     let mut buf: Vec<u8> = Vec::new();
+    // What came before the start marker: shown only if it never arrives,
+    // when it is the one clue to what went wrong.
+    let mut preamble: Option<Vec<u8>> = wait_for_start.then(Vec::new);
     let mut chunk = [0u8; 4096];
     loop {
         let n = match r.read(&mut chunk) {
@@ -298,9 +324,20 @@ fn pump_until_sentinel(r: &mut impl Read, w: &mut impl Write) -> i32 {
                 }
                 continue; // echoed command line — drop it
             }
+            if let Some(held) = preamble.as_mut() {
+                if text.trim_end() == format!("{START_MARK}START__") {
+                    preamble = None;
+                } else {
+                    held.extend_from_slice(&line);
+                }
+                continue;
+            }
             let _ = w.write_all(&line);
             let _ = w.flush();
         }
+    }
+    if let Some(held) = preamble {
+        let _ = w.write_all(&held);
     }
     if !buf.is_empty() {
         let text = String::from_utf8_lossy(&buf);
@@ -555,6 +592,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shell_chatter_before_the_command_never_reaches_its_output() {
+        let run = |input: &[u8]| {
+            let mut out = Vec::new();
+            let code = pump_until_sentinel(&mut &*input, &mut out, true);
+            (code, String::from_utf8(out).unwrap())
+        };
+        let echoed = "rows 24 cols 80\r\nprintf '\\n%sSTART__\\n' __APPLIANCE_VM_; ls; printf '\\n__APPLIANCE_VM_RC__%d__END__\\n' \"$?\"\r\nexit\r\n\x1b[?2004l\r\n";
+        let ran = format!("{echoed}__APPLIANCE_VM_START__\r\nREADME.md\r\n\r\n__APPLIANCE_VM_RC__0__END__\r\n");
+        assert_eq!(run(ran.as_bytes()), (0, "README.md\r\n\r\n".to_string()));
+        // The shell died first: say what it said.
+        let (code, said) = run(b"su: unknown user appliance\r\n");
+        assert_eq!(code, 255);
+        assert!(said.contains("unknown user"));
+    }
+
+    #[test]
     fn parses_expanded_exit_code() {
         assert_eq!(parse_rc("__APPLIANCE_VM_RC__0__END__\r\n"), Some(0));
         assert_eq!(parse_rc("__APPLIANCE_VM_RC__7__END__"), Some(7));
@@ -572,7 +625,7 @@ mod tests {
     fn pump_returns_code_and_withholds_sentinel() {
         let input = b"hello\n__APPLIANCE_VM_RC__3__END__\nlogout\n";
         let mut out: Vec<u8> = Vec::new();
-        let code = pump_until_sentinel(&mut &input[..], &mut out);
+        let code = pump_until_sentinel(&mut &input[..], &mut out, false);
         assert_eq!(code, 3);
         // The sentinel line (and anything after it) is withheld.
         assert_eq!(out, b"hello\n");
@@ -585,13 +638,13 @@ mod tests {
         // partial output is still flushed through.
         let input = b"partial output, no sentinel\n";
         let mut out: Vec<u8> = Vec::new();
-        let code = pump_until_sentinel(&mut &input[..], &mut out);
+        let code = pump_until_sentinel(&mut &input[..], &mut out, false);
         assert_eq!(code, 255);
         assert_eq!(out, b"partial output, no sentinel\n");
 
         // Empty stream (shell died immediately) is failure too.
         let mut out: Vec<u8> = Vec::new();
-        let code = pump_until_sentinel(&mut &b""[..], &mut out);
+        let code = pump_until_sentinel(&mut &b""[..], &mut out, false);
         assert_eq!(code, 255);
         assert!(out.is_empty());
     }

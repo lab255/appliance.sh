@@ -22,6 +22,7 @@ mod network_lease;
 mod net;
 #[cfg_attr(windows, allow(dead_code))]
 mod netstack;
+mod ports;
 mod profiles;
 mod release_pin;
 mod runtime_forward;
@@ -220,6 +221,19 @@ enum Cmd {
         #[command(subcommand)]
         action: SessionsCmd,
     },
+    /// Show the dev servers mirrored to this computer's localhost (JSON),
+    /// or turn mirroring on or off for a development VM.
+    Ports {
+        #[arg(default_value = DEFAULT_VM)]
+        name: String,
+        /// Mirror this VM's dev-server ports to localhost. Persisted;
+        /// takes effect right away on a running VM.
+        #[arg(long, default_value_t = false, conflicts_with = "off")]
+        on: bool,
+        /// Stop mirroring.
+        #[arg(long, default_value_t = false)]
+        off: bool,
+    },
     /// Print the VM's console log (boot log, kernel messages).
     Console {
         #[arg(default_value = DEFAULT_VM)]
@@ -292,6 +306,8 @@ enum RuntimeCmd {
     /// Start one app through the guest Runtime supervisor.
     Start { name: String, plan: String },
     Stop { name: String, app: String },
+    /// Delete a stopped app's stored data.
+    DeleteData { name: String, app: String },
     Status { name: String, app: String },
     Logs {
         name: String,
@@ -315,6 +331,18 @@ struct RuntimePlan {
     workload: RuntimePlanWorkload,
     ports: Vec<RuntimePlanPort>,
     resources: RuntimePlanResources,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mounts: Vec<RuntimeVolumeMount>,
+}
+
+/// Storage of the app's own that outlives its container. `name` is the
+/// one the user approved: `data`, or `<service>.data` in a compound app.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeVolumeMount {
+    name: String,
+    guest: String,
+    read_only: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -344,6 +372,8 @@ struct RuntimeServicePlan {
     restart: RuntimeServiceRestart,
     ports: Vec<RuntimeServicePort>,
     resources: RuntimePlanResources,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mounts: Vec<RuntimeVolumeMount>,
     #[serde(flatten)]
     workload: RuntimeServiceWorkload,
 }
@@ -1201,6 +1231,8 @@ fn run() -> Result<()> {
         }
 
         Cmd::Run { name } => {
+            #[cfg(target_os = "macos")]
+            ports::raise_file_limit();
             // Pin the bring-up clock before anything slow so hostlog
             // prefixes measure from the very top of the host process.
             bringup::init_host_clock();
@@ -1236,6 +1268,15 @@ fn run() -> Result<()> {
                 Some(pid) => {
                     request_stop(&name, pid)?;
                     println!("stop requested for VM '{name}' (pid {pid})");
+                    // Wait for it: a caller that goes straight on to `up`
+                    // would otherwise be told the dying VM is ready.
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+                    while store::read_live_pid(&name) == Some(pid) {
+                        if std::time::Instant::now() >= deadline {
+                            bail!("VM '{name}' is still shutting down after 45s (pid {pid})");
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
                 }
                 None => println!("VM '{name}' is not running"),
             }
@@ -1350,6 +1391,7 @@ fn run() -> Result<()> {
         }
 
         Cmd::Sessions { action } => run_sessions(action),
+        Cmd::Ports { name, on, off } => run_ports(&name, on, off),
 
         Cmd::Console { name, follow } => {
             let paths = VmPaths::for_name(&name);
@@ -1509,7 +1551,7 @@ fn run_runtime_command(action: RuntimeCmd, backend_name: &str) -> Result<()> {
                 bail!("runtime share tag does not match the principal/slot mount identity");
             }
             let guest_path = format!("/run/appliance/shares/{expected_tag}");
-            spec.runtime_mounts.retain(|mount| mount.principal != plan.app_id);
+            spec.runtime_mounts.retain(|mount| mount.principal != plan.app_id && mount.is_present());
             spec.runtime_mounts.push(RuntimeMount::granted(
                 &plan.app_id,
                 "payload",
@@ -1650,6 +1692,11 @@ fn run_runtime_command(action: RuntimeCmd, backend_name: &str) -> Result<()> {
             Ok(())
         }
         RuntimeCmd::Stop { name, app } => runtime_stop_request(&name, &app),
+        RuntimeCmd::DeleteData { name, app } => {
+            let response = runtime_lifecycle_request(&name, &app, "delete-data")?;
+            println!("{response}");
+            Ok(())
+        }
         RuntimeCmd::Status { name, app } => runtime_status_request(&name, &app),
         RuntimeCmd::Logs { name, app, offset, service } => runtime_logs_request(&name, &app, offset, service.as_deref()),
     }
@@ -1697,8 +1744,14 @@ fn validate_runtime_plan(plan: &RuntimePlan) -> Result<()> {
                 bail!("runtime binary arguments must not contain NUL bytes");
             }
         }
-        RuntimePlanWorkload::Compound { services } => validate_runtime_services(services)?,
+        RuntimePlanWorkload::Compound { services } => {
+            if !plan.mounts.is_empty() {
+                bail!("compound runtime plans declare storage on each service");
+            }
+            validate_runtime_services(services)?
+        }
     }
+    validate_runtime_mounts(&plan.mounts, &[])?;
     let ip: std::net::Ipv4Addr = plan.principal_ip.parse().context("parse runtime principal IP")?;
     let octets = ip.octets();
     if octets[..3] != [192, 168, 127] || !(10..=239).contains(&octets[3]) {
@@ -1759,6 +1812,7 @@ fn validate_runtime_services(services: &[RuntimeServicePlan]) -> Result<()> {
             bail!("service '{}' requests isolation: vm, which is not yet supported", service.name);
         }
         validate_runtime_service_workload(&service.workload, &service.name)?;
+        validate_runtime_mounts(&service.mounts, &service.path)?;
         validate_runtime_resources(&service.resources)?;
         validate_runtime_service_ports(service)?;
         validate_runtime_health(service)?;
@@ -1783,6 +1837,37 @@ fn validate_runtime_services(services: &[RuntimeServicePlan]) -> Result<()> {
         }
     }
     runtime_topological_order(services)?;
+    Ok(())
+}
+
+/// The guest turns each name into a directory and each path into a
+/// comma-separated `ctr --mount` value, so both are checked here.
+fn validate_runtime_mounts(mounts: &[RuntimeVolumeMount], service: &[String]) -> Result<()> {
+    use std::collections::HashSet;
+
+    if mounts.len() > 32 {
+        bail!("runtime workloads may have at most 32 volumes");
+    }
+    let mut names = HashSet::new();
+    let mut paths = HashSet::new();
+    for mount in mounts {
+        let parts: Vec<&str> = mount.name.split('.').collect();
+        let (volume, owner) = parts.split_last().expect("split always yields one part");
+        if validate_runtime_app_id(volume).is_err()
+            || !owner.iter().eq(service.iter())
+            || !names.insert(mount.name.as_str())
+        {
+            bail!("invalid or duplicate volume name '{}'", mount.name);
+        }
+        let inside = mount.guest.strip_prefix('/').unwrap_or_default();
+        if inside.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+            || inside.contains([',', '"', '\\', '\''])
+            || inside.chars().any(char::is_control)
+            || !paths.insert(mount.guest.as_str())
+        {
+            bail!("invalid or duplicate path '{}' for volume '{}'", mount.guest, mount.name);
+        }
+    }
     Ok(())
 }
 
@@ -2286,6 +2371,30 @@ fn run_runtime_policy(action: RuntimePolicyCmd) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn run_ports(name: &str, on: bool, off: bool) -> Result<()> {
+    if on || off {
+        ports::set_enabled(name, on)?;
+    }
+    let Some(spec) = store::load_spec(name)? else {
+        bail!("VM '{name}' does not exist");
+    };
+    let paths = VmPaths::for_name(name);
+    let running = store::read_live_pid(name).is_some();
+    let forwards = if running { ports::current(&paths.ports_status()) } else { Vec::new() };
+    println!(
+        "{}",
+        serde_json::json!({
+            "on": spec.forward_ports,
+            // A VM booted by an older engine has no port agent until it restarts.
+            "needsRestart": running && spec.dev && cfg!(target_os = "macos") && !paths.ports_sock().exists(),
+            // Where its `named` ports also answer, on their own numbers.
+            "host": ports::hostname(name),
+            "ports": forwards,
+        })
+    );
+    Ok(())
 }
 
 fn run_sessions(action: SessionsCmd) -> Result<()> {
@@ -2833,6 +2942,7 @@ mod tests {
                 protocol: "tcp".to_string(),
             }],
             resources: RuntimePlanResources { cpus: 1, memory_mib: 512, disk_gib: 2, pids: 256 },
+            mounts: Vec::new(),
         }
     }
 
@@ -3022,6 +3132,7 @@ mod tests {
                 primary: true,
             }],
             resources: RuntimePlanResources { cpus: 1, memory_mib: 512, disk_gib: 2, pids: 256 },
+            mounts: Vec::new(),
             workload: RuntimeServiceWorkload::Container {
                 image_path: format!("payload/{name}/{name}.oci.tar"),
                 env: std::collections::BTreeMap::new(),
@@ -3071,6 +3182,41 @@ mod tests {
     fn compound_restart_backoff_is_deterministic_and_capped() {
         assert_eq!((1..=7).map(|attempt| runtime_backoff_seconds(2, attempt)).collect::<Vec<_>>(), [2, 4, 8, 16, 30, 30, 30]);
         assert_eq!(runtime_backoff_seconds(60, 1), 30);
+    }
+
+    #[test]
+    fn runtime_volumes_are_named_for_their_service_and_mounted_at_plain_paths() {
+        let volume = |name: &str, guest: &str| RuntimeVolumeMount {
+            name: name.to_string(),
+            guest: guest.to_string(),
+            read_only: false,
+        };
+        let mut plan = valid_runtime_plan();
+        plan.mounts = vec![volume("data", "/data/db"), volume("cache", "/var/cache")];
+        validate_runtime_plan(&plan).expect("volumes on a single app");
+        for bad in [
+            volume("../data", "/data"),
+            volume("web.data", "/data"),
+            volume("", "/data"),
+            volume("data", "data"),
+            volume("data", "/"),
+            volume("data", "/data/../etc"),
+            volume("data", "/data,options=rw"),
+        ] {
+            plan.mounts = vec![bad.clone()];
+            assert!(validate_runtime_plan(&plan).is_err(), "{bad:?}");
+        }
+        plan.mounts = vec![volume("data", "/a"), volume("data", "/b")];
+        assert!(validate_runtime_plan(&plan).is_err());
+
+        let mut service = runtime_service("db", &[]);
+        service.mounts = vec![volume("db.data", "/data/db")];
+        plan.mounts = Vec::new();
+        plan.workload = RuntimePlanWorkload::Compound { services: vec![service.clone()] };
+        validate_runtime_plan(&plan).expect("volumes on a service");
+        service.mounts = vec![volume("web.data", "/data/db")];
+        plan.workload = RuntimePlanWorkload::Compound { services: vec![service] };
+        assert!(validate_runtime_plan(&plan).is_err());
     }
 
     #[test]

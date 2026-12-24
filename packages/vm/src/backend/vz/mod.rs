@@ -233,6 +233,10 @@ impl VmBackend for VzBackend {
         // independent of k3s.
         shell::spawn_relay(&queue, &vm, paths.shell_sock());
         shell::spawn_artifact_relay(&queue, &vm, paths.artifact_sock());
+        if spec.dev {
+            shell::spawn_ports_relay(&queue, &vm, paths.ports_sock());
+            crate::ports::spawn(spec.name.clone(), paths.ports_sock(), paths.ports_status());
+        }
 
         // Push host wall-clock time into the guest at bring-up and
         // periodically. The guest clock lags the host (no NTP), and the
@@ -281,7 +285,7 @@ impl VmBackend for VzBackend {
             }
             if STOP_REQUESTED.load(Ordering::SeqCst) {
                 eprintln!("stop requested — shutting down VM '{}'", spec.name);
-                return stop_vm(&queue, &vm);
+                return stop_vm(&spec.name, &queue, &vm);
             }
         }
     }
@@ -503,7 +507,7 @@ fn build_configuration(
         // Runtime payload shares are separate boot-configured devices,
         // each hash-tagged below VZ's 36-byte maximum. They are exported
         // read-only and mounted only by the guest supervisor.
-        for runtime_mount in &spec.runtime_mounts {
+        for runtime_mount in spec.runtime_mounts.iter().filter(|mount| mount.is_present()) {
             let shared = VZSharedDirectory::initWithURL_readOnly(
                 VZSharedDirectory::alloc(),
                 &file_url(Path::new(&runtime_mount.host)),
@@ -570,23 +574,21 @@ fn vm_state(
     rx.recv().unwrap_or(VZVirtualMachineState::Error)
 }
 
-/// Graceful-then-forceful shutdown. `requestStop` asks the guest to
-/// power down (it may not listen — our phase-1 initramfs has no ACPI
-/// handling); after a short grace window we hard-stop, which is fine
-/// for a guest whose persistent state is a journaled filesystem on
-/// the data disk.
-fn stop_vm(queue: &DispatchRetained<DispatchQueue>, vm: &Retained<VZVirtualMachine>) -> Result<()> {
-    let bound = QueueBound(vm.clone());
-    queue.exec_sync(move || {
-        let vm = bound;
-        unsafe {
-            if vm.0.canRequestStop() {
-                let _ = vm.0.requestStopWithError();
-            }
-        }
+/// Graceful-then-forceful shutdown. The guest is told to power off over
+/// its shell, because it does not listen for the power button: without
+/// this, everything it had not yet written to the data disk was lost. If
+/// it does not finish in time we hard-stop it.
+fn stop_vm(
+    name: &str,
+    queue: &DispatchRetained<DispatchQueue>,
+    vm: &Retained<VZVirtualMachine>,
+) -> Result<()> {
+    let guest = name.to_string();
+    std::thread::spawn(move || {
+        let _ = crate::shell::run_captured(&guest, "sync; poweroff", true);
     });
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(25);
     while Instant::now() < deadline {
         if vm_state(queue, vm) == VZVirtualMachineState::Stopped {
             return Ok(());

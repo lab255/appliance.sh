@@ -899,6 +899,9 @@ APPLIANCE_RUNTIME_SUPERVISOR
 cat > /usr/local/bin/appliance-runtime-compound-supervisor <<'APPLIANCE_RUNTIME_COMPOUND_SUPERVISOR'
 __RUNTIME_COMPOUND_SUPERVISOR__
 APPLIANCE_RUNTIME_COMPOUND_SUPERVISOR
+cat > /usr/local/bin/runtime-volumes <<'APPLIANCE_RUNTIME_VOLUMES'
+__RUNTIME_VOLUMES__
+APPLIANCE_RUNTIME_VOLUMES
 cat > /usr/local/bin/runtime-share-mount <<'APPLIANCE_RUNTIME_SHARE_MOUNT'
 __RUNTIME_SHARE_MOUNT__
 APPLIANCE_RUNTIME_SHARE_MOUNT
@@ -917,6 +920,7 @@ APPLIANCE_CONTROL_PLANE_UPDATE
 chmod 0755 \
   /usr/local/bin/appliance-runtime-supervisor \
   /usr/local/bin/appliance-runtime-compound-supervisor \
+  /usr/local/bin/runtime-volumes \
   /usr/local/bin/runtime-share-mount \
   /usr/local/bin/runtime-share-unmount \
   /usr/local/bin/runtime-principal-snat
@@ -1295,6 +1299,7 @@ fn build_bootstrap_with_inputs(spec: &VmSpec, inputs: BootstrapInputs<'_>) -> Re
             "__RUNTIME_COMPOUND_SUPERVISOR__",
             crate::guest::RUNTIME_COMPOUND_SUPERVISOR,
         )
+        .replace("__RUNTIME_VOLUMES__", crate::guest::RUNTIME_VOLUMES)
         .replace(
             "__RUNTIME_SHARE_MOUNT__",
             &runtime_share_mount,
@@ -1731,6 +1736,7 @@ mod tests {
             "__RUNTIME_BOOTSTRAP_GATE__",
             "__RUNTIME_SUPERVISOR__",
             "__RUNTIME_COMPOUND_SUPERVISOR__",
+            "__RUNTIME_VOLUMES__",
             "__RUNTIME_SHARE_MOUNT__",
             "__RUNTIME_SHARE_UNMOUNT__",
             "__RUNTIME_PRINCIPAL_SNAT__",
