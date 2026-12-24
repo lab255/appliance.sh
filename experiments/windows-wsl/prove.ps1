@@ -493,7 +493,7 @@ function Part-preview {
   $r = Guest $v.Distro 'i=0; until [ -f /persist/.dev-ready ]; do i=$((i+1)); [ $i -gt 280 ] && exit 1; sleep 1; done; node -v' 300
   Check 'development tools installed' $r.Ok "Node $($r.Stdout), $([math]::Round($w.Elapsed.TotalSeconds)) s after up; disk file $(VmxSize $v.Dir) MiB"
   if (-not $r.Ok) { VmLogs $v.Name; return }
-  $r = Guest $v.Distro 'i=0; until docker info >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 90 ] && break; sleep 1; done; timeout 90 docker run --rm public.ecr.aws/docker/library/alpine:3.21 uname -r 2>&1 | tail -5' 180
+  $r = Guest $v.Distro 'i=0; until docker info >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 90 ] && break; sleep 1; done; for image in public.ecr.aws/docker/library/alpine:3.21 alpine:3.21; do timeout 80 docker run --rm $image uname -r 2>&1 && break; done | tail -9' 270
   $port = (Get-Content (Join-Path $v.Dir 'vm.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json).egressPort
   if (-not $port) { $port = ((Engine @('status', $v.Name)).Stdout | ConvertFrom-Json).egressPort }
   $p = Guest $v.Distro "g=`$(ip route | sed -n 's/^default via \([0-9.]*\).*/\1/p'); nc -z -w 5 `$g $port && echo reached `$g:$port || echo cannot reach `$g:$port"
