@@ -21,6 +21,7 @@ import {
   readAgentCredential,
   writeAgentCredential,
 } from './credential-store.js';
+import { shQuote } from './sh-quote.js';
 
 // Agent runner + the pluggable agent-type adapter seam (Phase 5, A1).
 //
@@ -45,8 +46,10 @@ import {
 // ---- adapter seam (docs/agent-sandbox.md §8b) --------------------------
 
 export interface AgentLaunchOpts {
-  /** Interactive TTY (`claude`) or one-shot autonomous (`claude -p …`). */
-  mode: 'interactive' | 'autonomous';
+  /** Interactive TTY (`claude`), one-shot autonomous (`claude -p …`, its
+   *  result captured by a program), or `readable`: one-shot, printing for a
+   *  person who watches it. */
+  mode: 'interactive' | 'autonomous' | 'readable';
   /** Autonomous: the prompt. Interactive: the initial prompt the user lands
    *  on (passed as `claude "<task>"`), or just a tab label when omitted. */
   task?: string;
@@ -265,6 +268,9 @@ export const claudeCodeAdapter: AgentAdapter = {
       // (agents refuse it as root, docs/rootless-guest.md §0).
       return ['claude', '-p', opts.task ?? '', '--output-format', 'json', '--dangerously-skip-permissions'];
     }
+    // Someone is watching and other projects may share the machine: file edits
+    // only. `-p` refuses whatever else would have to ask.
+    if (opts.mode === 'readable') return ['claude', '-p', opts.task ?? '', '--permission-mode', 'acceptEdits'];
     // Interactive: `claude "<prompt>"` starts the interactive TTY seeded
     // with the user's task as the first prompt (verified against `claude
     // --help`: the positional `[prompt]` arg with no `-p` stays
@@ -341,7 +347,7 @@ export const copilotAdapter: AgentAdapter = {
   egressHosts: ['github.com', 'githubcopilot.com', 'githubusercontent.com'],
   captureMode: 'text', // NO JSON output mode — capture stdout, classify by exit code (§3)
   launchArgv(opts: AgentLaunchOpts): string[] {
-    if (opts.mode === 'autonomous') {
+    if (opts.mode !== 'interactive') {
       // autonomous: one task to completion, all tools allowed, no interactive
       // prompts. Flag spellings owed-live re-verify on 1.0.65 (§6/§8).
       return ['copilot', '-p', opts.task ?? '', '-s', '--allow-all-tools', '--no-ask-user'];
@@ -385,14 +391,14 @@ export const codexAdapter: AgentAdapter = {
   egressHosts: ['api.openai.com'], // NEW bake — §5
   captureMode: 'json',
   launchArgv(opts: AgentLaunchOpts): string[] {
-    if (opts.mode === 'autonomous') {
+    if (opts.mode !== 'interactive') {
       // The microVM IS the sandbox → disable Codex's own sandbox + approvals.
       // --skip-git-repo-check so a non-git workspace still runs. Flag spelling
       // owed-live re-verify on 0.142.0 (§6/§8).
       return [
         'codex',
         'exec',
-        '--json',
+        ...(opts.mode === 'autonomous' ? ['--json'] : []),
         '--skip-git-repo-check',
         '--dangerously-bypass-approvals-and-sandbox',
         opts.task ?? '',
@@ -653,16 +659,6 @@ export function targetVm(): string {
   return readSandboxVm() ?? DEFAULT_SANDBOX_VM;
 }
 
-/** POSIX-single-quote a token for safe embedding in an `sh -c` command.
- *  Wraps in single quotes and rewrites any embedded single quote as the
- *  classic `'\''` sequence (close-quote, escaped quote, reopen) so the
- *  token can neither be split on whitespace nor break out of the quoting
- *  — and so a wrapper that itself single-quotes the whole line (runAgent →
- *  `tmux new-session`) nests correctly. */
-function shQuote(token: string): string {
-  return `'${token.replace(/'/g, `'\\''`)}'`;
-}
-
 /** The runnable agent subcommand entry (`appliance-agent.js`), resolved
  *  relative to THIS module so it's stable no matter how the process was
  *  launched. The umbrella dispatcher (appliance.ts) rewrites
@@ -751,8 +747,45 @@ export function composeLaunchLine(
   opts: AgentLaunchOpts,
   exec = true
 ): string {
+  return `cd ${GUEST_WORKSPACE}; ${exec ? 'exec ' : ''}${composeAgentCommand(adapter, mode, proxyUrl, opts)}`;
+}
+
+/** The agent under its proxy/CA/placeholder env, in whatever folder the
+ *  shell is in. */
+function composeAgentCommand(adapter: AgentAdapter, mode: AuthMode, proxyUrl: string, opts: AgentLaunchOpts): string {
   const argv = adapter.launchArgv(opts).map(shQuote).join(' ');
-  return `cd ${GUEST_WORKSPACE}; ${exec ? 'exec ' : ''}env ${launchEnvAssigns(adapter, mode, proxyUrl)} ${argv}`;
+  return `env ${launchEnvAssigns(adapter, mode, proxyUrl)} ${argv}`;
+}
+
+/**
+ * Wire a running VM's broker for `adapter`, and return the command that has
+ * the agent do `task`, for the caller to run in a guest shell. Unlike
+ * {@link runAgent} it neither mounts a folder nor restarts the VM, so other
+ * projects on the machine are left alone. The command holds a placeholder,
+ * never the credential.
+ */
+export function prepareAgent(
+  vm: string,
+  adapter: AgentAdapter,
+  task: string,
+  cred: StoredCred | null = readAgentKey(adapter.provider)
+): string {
+  return connectAgent(vm, adapter, { mode: 'readable', task }, cred);
+}
+
+/** {@link prepareAgent} for any way of launching, such as a terminal the
+ *  user talks to (`{ mode: 'interactive' }`). */
+export function connectAgent(
+  vm: string,
+  adapter: AgentAdapter,
+  opts: AgentLaunchOpts,
+  cred: StoredCred | null = readAgentKey(adapter.provider)
+): string {
+  if (!cred) throw new Error(`${adapter.type} is not connected. Run \`appliance agent login --type ${adapter.type}\`.`);
+  const authMode = resolveAuthMode(adapter, cred.kind);
+  configureBroker(vm, adapter, authMode, vmBackend(vm));
+  const command = composeAgentCommand(adapter, authMode, resolveProxyUrl(vm), opts);
+  return `(${installCommandFor(adapter.install)}) && ${command}`;
 }
 
 // ---- autonomous result capture (A6) ------------------------------------

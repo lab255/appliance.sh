@@ -32,6 +32,7 @@ import { ApplianceType } from '@appliance.sh/sdk';
 import type { ApplianceFullInput, ApplianceV2, ApplianceV2Service } from '@appliance.sh/sdk';
 import { verifyBundle } from './bundle-read.js';
 import { writeBundle, type BundleFileInput, type WriteBundleResult } from './bundle-write.js';
+import { imageBuilder, type BuildImage, type ImageSource } from './image-build.js';
 
 export interface BuildResult {
   outputPath: string;
@@ -58,10 +59,15 @@ export interface RunnablePackageOptions {
   signingKeyPath?: string;
   /**
    * A selector can be `linux/amd64=<tar-or-ref>`,
-   * `<payload/image/path>=<tar-or-ref>`, or a bare value when the manifest
+   * `<payload/image/path>=<tar-or-ref>`, `<service>=<ref>` for every
+   * platform of a compound service, or a bare value when the manifest
    * contains exactly one image.
    */
   images?: string[];
+  /** Folders to build images from: `<selector>=<folder>[#<Dockerfile>]`. */
+  builds?: string[];
+  /** Defaults to this computer's Docker, or the VM's when it has none. */
+  buildImage?: BuildImage;
   onStage?: (message: string) => void;
 }
 
@@ -126,35 +132,34 @@ export async function packageRunnableAppliance(options: RunnablePackageOptions):
   const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-package-'));
   const files: BundleFileInput[] = [];
   const imageLeaves = collectImageLeaves(options.manifest);
-  const selectedImages = resolveImageSelections(options.images ?? [], imageLeaves);
+  const selectedImages = resolveSelections('--image', options.images ?? [], imageLeaves);
+  const selectedBuilds = resolveSelections('--build', options.builds ?? [], imageLeaves);
+  let buildImage = options.buildImage;
 
   try {
     options.onStage?.('Staging runnable payloads…');
     for (const leaf of imageLeaves) {
-      const selected = selectedImages.get(leaf.path);
-      const staged = path.join(stagingDir, `${files.length}.oci.tar`);
-      if (selected) {
-        if (isImageTarPath(selected)) {
-          const localPath = path.resolve(projectDir, selected);
-          if (!fs.existsSync(localPath)) throw new Error(`image tar not found: ${selected}`);
-          const stat = fs.lstatSync(localPath);
-          if (!stat.isFile() || stat.isSymbolicLink())
-            throw new Error(`--image tar must be a regular file: ${selected}`);
-          files.push({ path: leaf.path, sourcePath: localPath });
-        } else {
-          buildOciTar(projectDir, leaf.platform, staged, selected);
-          files.push({ path: leaf.path, sourcePath: staged });
-        }
-      } else {
-        if (options.manifest.type === 'compound') {
-          throw new Error(
-            `Compound container leaf ${leaf.path} needs --image ${leaf.platform}=<ref-or-tar>; ` +
-              'compound manifests do not declare per-leaf build contexts.'
-          );
-        }
-        buildOciTar(projectDir, leaf.platform, staged);
-        files.push({ path: leaf.path, sourcePath: staged });
+      const image = selectedImages.get(leaf.path);
+      const build = selectedBuilds.get(leaf.path);
+      if (image && build) throw new Error(`${leaf.path} has both --image and --build; use one.`);
+      if (image && isImageTarPath(projectDir, image)) {
+        const localPath = path.resolve(projectDir, image);
+        if (!fs.existsSync(localPath)) throw new Error(`image tar not found: ${image}`);
+        const stat = fs.lstatSync(localPath);
+        if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`--image tar must be a regular file: ${image}`);
+        files.push({ path: leaf.path, sourcePath: localPath });
+        continue;
       }
+      if (!image && !build && options.manifest.type === 'compound') {
+        const name = leaf.service.join('.');
+        throw new Error(
+          `Service '${name}' needs an image: --build ${name}=<folder with its Dockerfile>, or --image ${name}=<ref>.`
+        );
+      }
+      const staged = path.join(stagingDir, `${files.length}.oci.tar`);
+      buildImage ??= hostContexts(projectDir, imageBuilder(projectDir));
+      await buildImage(image ? { ref: image } : buildSource(build ?? '.'), leaf.platform, staged);
+      files.push({ path: leaf.path, sourcePath: staged });
     }
 
     collectBinaryPayloads(options.manifest, projectDir, files);
@@ -176,87 +181,80 @@ export async function packageRunnableAppliance(options: RunnablePackageOptions):
   }
 }
 
-function isImageTarPath(value: string): boolean {
-  return value.includes('/') || value.includes('\\') || value.endsWith('.tar');
+/** `<folder>[#<Dockerfile>]`, both relative to the project. */
+function buildSource(value: string): ImageSource {
+  const [context, dockerfile] = value.split('#');
+  return { context: context || '.', ...(dockerfile ? { dockerfile } : {}) };
+}
+
+/** Find build folders under the project on this computer. */
+export function hostContexts(projectDir: string, build: BuildImage): BuildImage {
+  return (source, platform, destination) => {
+    if ('ref' in source) return build(source, platform, destination);
+    const context = path.resolve(projectDir, source.context);
+    if (!fs.existsSync(path.join(context, source.dockerfile ?? 'Dockerfile'))) {
+      throw new Error('Container runnable packaging needs a Dockerfile or --image <ref-or-tar>.');
+    }
+    return build({ ...source, context }, platform, destination);
+  };
+}
+
+/** A file, unless it can only be an image name: `org/name:tag` has a
+ *  slash too, but nothing by that name is on disk. */
+function isImageTarPath(projectDir: string, value: string): boolean {
+  return /\.tar$|\\|^\.{0,2}\//.test(value) || fs.existsSync(path.resolve(projectDir, value));
 }
 
 interface ImageLeaf {
   platform: string;
   path: string;
+  service: string[];
 }
 
 function collectImageLeaves(manifest: ApplianceV2): ImageLeaf[] {
   const leaves: ImageLeaf[] = [];
-  const visit = (node: ApplianceV2 | ApplianceV2Service) => {
+  const visit = (node: ApplianceV2 | ApplianceV2Service, service: string[]) => {
     if (node.type === 'container') {
       for (const [platform, image] of Object.entries(node.payload.images)) {
-        leaves.push({ platform, path: image.path });
+        leaves.push({ platform, path: image.path, service });
       }
     } else if (node.type === 'compound') {
-      for (const service of Object.values(node.services)) visit(service);
+      for (const [name, child] of Object.entries(node.services)) visit(child, [...service, name]);
     }
   };
-  visit(manifest);
+  visit(manifest, []);
   return leaves;
 }
 
-function resolveImageSelections(values: string[], leaves: ImageLeaf[]): Map<string, string> {
+function resolveSelections(flag: '--image' | '--build', values: string[], leaves: ImageLeaf[]): Map<string, string> {
   const selected = new Map<string, string>();
   for (const value of values) {
     const equals = value.indexOf('=');
     if (equals < 0) {
-      if (leaves.length !== 1) throw new Error('A bare --image value requires exactly one image in the manifest.');
+      if (leaves.length !== 1) throw new Error(`A bare ${flag} value requires exactly one image in the manifest.`);
       selected.set(leaves[0].path, value);
       continue;
     }
     const selector = value.slice(0, equals);
-    const image = value.slice(equals + 1);
-    if (!image) throw new Error(`--image has no ref or tar path: ${value}`);
+    const target = value.slice(equals + 1);
+    if (!target) throw new Error(`${flag} has nothing after '=': ${value}`);
+    const byService = leaves.filter((leaf) => leaf.service.length > 0 && leaf.service.join('.') === selector);
+    if (byService.length > 0) {
+      if (byService.length > 1 && target.endsWith('.tar')) {
+        throw new Error(`${flag} ${selector} covers several platforms; select each payload image path instead.`);
+      }
+      for (const leaf of byService) selected.set(leaf.path, target);
+      continue;
+    }
     const byPath = leaves.filter((leaf) => leaf.path === selector);
     const matches = byPath.length > 0 ? byPath : leaves.filter((leaf) => leaf.platform === selector);
-    if (matches.length === 0) throw new Error(`--image selector does not match the manifest: ${selector}`);
+    if (matches.length === 0) throw new Error(`${flag} selector does not match the manifest: ${selector}`);
     if (matches.length > 1) {
-      throw new Error(`--image selector ${selector} is ambiguous; select the full payload image path instead.`);
+      throw new Error(`${flag} selector ${selector} is ambiguous; select the full payload image path instead.`);
     }
-    selected.set(matches[0].path, image);
+    selected.set(matches[0].path, target);
   }
   return selected;
-}
-
-function buildOciTar(projectDir: string, platform: string, destination: string, imageRef?: string): void {
-  const args = ['buildx', 'build', '--platform', platform, '--output', `type=oci,dest=${destination}`];
-  let input: string | undefined;
-  if (imageRef) {
-    args.push('--file', '-', projectDir);
-    input = `FROM ${imageRef}\n`;
-    console.log(chalk.dim(`Exporting ${imageRef} for ${platform} as an OCI image tar.`));
-  } else {
-    if (!fs.existsSync(path.join(projectDir, 'Dockerfile'))) {
-      throw new Error('Container runnable packaging needs a Dockerfile or --image <ref-or-tar>.');
-    }
-    args.push(projectDir);
-    console.log(chalk.dim(`Building ${platform} as an OCI image tar with the local Docker/buildkit engine.`));
-  }
-  try {
-    execFileSync('docker', args, {
-      cwd: projectDir,
-      input,
-      stdio: input === undefined ? 'inherit' : ['pipe', 'inherit', 'inherit'],
-    });
-  } catch (error) {
-    if (isErrnoException(error) && error.code === 'ENOENT') {
-      throw new Error('docker is not installed or not on PATH');
-    }
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `OCI image build failed for ${platform}: ${detail}. Start a local Docker/buildkit engine, ` +
-        `or pass --image ${platform}=<prebuilt-ref-or-tar>.`
-    );
-  }
-}
-
-function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error && 'code' in error;
 }
 
 function collectBinaryPayloads(manifest: ApplianceV2, projectDir: string, files: BundleFileInput[]): void {

@@ -486,6 +486,31 @@ describe('runtime uninstall/list', () => {
     expect(fs.existsSync(legacy)).toBe(false);
   });
 
+  it('deletes stored data with the app, unless told to keep it or it cannot be deleted', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-uninstall-'));
+    roots.push(directory);
+    const root = path.join(directory, 'runtime');
+    const base = app(root, 'local');
+    const mounts = [{ name: 'data', source: 'volume' as const, guest: '/data', readOnly: false }];
+    const install = () =>
+      upsertInstalledApp('local', { ...base, controlsSummary: { ...base.controlsSummary, mounts } }, root);
+    const deleted: string[] = [];
+    const deleteData = (appId: string) => void deleted.push(appId);
+    install();
+    await uninstallInstalledApp('journal', { target: 'local', root, deleteData, keepData: true });
+    expect(deleted).toEqual([]);
+    install();
+    const broken = () => {
+      throw new Error('VM is off');
+    };
+    await expect(uninstallInstalledApp('journal', { target: 'local', root, deleteData: broken })).rejects.toThrow(
+      /still installed: VM is off/
+    );
+    expect(readInstalledApps('local', root)).toHaveLength(1);
+    await uninstallInstalledApp('journal', { target: 'local', root, deleteData });
+    expect(deleted).toEqual(['journal']);
+  });
+
   it('never deletes a non-canonical bundle path during uninstall', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-uninstall-'));
     roots.push(directory);

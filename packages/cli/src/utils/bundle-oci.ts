@@ -34,11 +34,15 @@ export function validateOciImageTar(data: Uint8Array, declaredPlatform: string):
       throw new Error('OCI image config must declare os and architecture.');
     }
     const actualPlatform = `${config.os}/${config.architecture}${typeof config.variant === 'string' ? `/${config.variant}` : ''}`;
-    if (actualPlatform === declaredPlatform) return;
+    if (plainPlatform(actualPlatform) === plainPlatform(declaredPlatform)) return;
   }
   if (!sawImageManifest) throw new Error('OCI tar contains no readable image manifest.');
   throw new Error(`OCI image config platform does not match ${declaredPlatform}.`);
 }
+
+/** `v8` is what arm64 means when no variant is given, and official images
+ *  spell it out. */
+const plainPlatform = (platform: string): string => platform.replace(/^linux\/arm64\/v8$/, 'linux/arm64');
 
 function parseTar(data: Buffer): Map<string, TarEntry> {
   const entries = new Map<string, TarEntry>();

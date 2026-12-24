@@ -45,12 +45,16 @@ export async function searchCatalogue(
 
 export async function runRuntimeSearch(argv = process.argv.slice(2)): Promise<void> {
   if (argv.includes('--help') || argv.includes('-h')) {
-    console.log('Usage: appliance runtime search <query>');
+    console.log('Usage: appliance runtime search <query> [--json]');
     console.log('Search the verified free-app catalogue. APPLIANCE_CATALOGUE_URL overrides the origin.');
     return;
   }
   const query = argv.filter((argument) => !argument.startsWith('-')).join(' ');
   const result = await searchCatalogue(query);
+  if (argv.includes('--json')) {
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (result.stale) {
     console.error('Warning: catalogue index is stale; results are read-only and cannot be installed.');
   }

@@ -94,7 +94,7 @@ describe('runnable payload packaging', () => {
     expect(verified.manifest.type).toBe('compound');
   });
 
-  it.each(['missing.tar', 'images/missing', 'images\\missing'])(
+  it.each(['missing.tar', './images/missing', 'images\\missing'])(
     'treats a missing path-shaped --image value as a tar error: %s',
     async (image) => {
       const dir = projectDir();
@@ -120,7 +120,7 @@ describe('runnable payload packaging', () => {
     }
   );
 
-  it('reports when docker is not installed for an image reference', async () => {
+  it('says where to build when this computer has no Docker', async () => {
     const dir = projectDir();
     const emptyPath = path.join(dir, 'empty-path');
     fs.mkdirSync(emptyPath);
@@ -142,9 +142,9 @@ describe('runnable payload packaging', () => {
           manifest,
           projectDir: dir,
           outputPath: path.join(dir, 'missing-docker.appliance.zip'),
-          images: ['fixture:latest'],
+          images: ['org/fixture:latest'],
         })
-      ).rejects.toThrow('docker is not installed or not on PATH');
+      ).rejects.toThrow('Building the images needs Docker');
     } finally {
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;

@@ -547,14 +547,24 @@ dev
   .option('--cpus <n>', 'virtual CPUs for the VM (persisted; takes effect on next boot)', parsePositiveInt)
   .option('--memory <MiB>', 'guest memory in MiB (persisted; takes effect on next boot)', parsePositiveInt)
   .option('--mount <path>', 'share a host folder into /persist/workspace (edit on host, run in VM)')
+  .option('--docker', 'run Docker inside the VM, for projects with containers (applies when it next starts)', false)
   .action(
-    async (opts: { name: string; image?: string; timeout: string; cpus?: number; memory?: number; mount?: string }) => {
+    async (opts: {
+      name: string;
+      image?: string;
+      timeout: string;
+      cpus?: number;
+      memory?: number;
+      mount?: string;
+      docker: boolean;
+    }) => {
       try {
         await runUp(opts.name, opts.image, Number.parseInt(opts.timeout, 10), {
           cpus: opts.cpus,
           memory: opts.memory,
           dev: true,
           mount: opts.mount,
+          docker: opts.docker,
         });
       } catch (err) {
         console.error(chalk.red(err instanceof Error ? err.message : String(err)));

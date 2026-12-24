@@ -96,12 +96,13 @@ export function vmRunScript(vm: string, script: string): { status: number; stdou
 // ---- VM spec / state ---------------------------------------------------
 
 interface VmSpecOnDisk {
+  dev?: boolean;
   devMount?: string;
   docker?: boolean;
 }
 
 /** The persisted spec of a VM (`vm.json`), or null when undefined. */
-function readVmSpec(name: string): VmSpecOnDisk | null {
+export function readVmSpec(name: string): VmSpecOnDisk | null {
   try {
     return JSON.parse(fs.readFileSync(path.join(vmDir(name), 'vm.json'), 'utf8')) as VmSpecOnDisk;
   } catch {

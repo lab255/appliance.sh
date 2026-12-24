@@ -9,7 +9,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { inflateRawSync } from 'node:zlib';
+import { crc32, inflateRawSync } from 'node:zlib';
 import { applianceV2Input, type ApplianceV2, type ApplianceV2Service } from '@appliance.sh/sdk';
 import { canonicalJsonBytes, computeBundleDigest } from './bundle-digest.js';
 import { validateEnvelope, verifyEnvelope, type DevSigningKey } from './bundle-sign.js';
@@ -79,7 +79,6 @@ const EOCD_SIGNATURE = 0x06054b50;
 const CENTRAL_SIGNATURE = 0x02014b50;
 const LOCAL_SIGNATURE = 0x04034b50;
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
-const CRC_TABLE = makeCrcTable();
 
 export function readBundleManifest(filePath: string, limits: Partial<BundleLimits> = {}): ReadBundleManifestResult {
   const zip = inspectZip(filePath, limits, 'strict');
@@ -151,7 +150,7 @@ export function verifyBundle(filePath: string, options: VerifyBundleOptions = {}
   if (actualDigest !== recordedDigest) {
     throw new Error(`Bundle digest mismatch: expected ${recordedDigest}, computed ${actualDigest}.`);
   }
-  validateReferencedPayloads(parsed.data, zip);
+  validateReferencedPayloads(parsed.data, zip, new Map(digestEntries.map(({ path, data }) => [path, data])));
 
   const result: VerifyBundleResult = { digest: actualDigest, manifest: parsed.data };
   const signatureEntry = zip.byName.get('signature.sig');
@@ -376,7 +375,7 @@ function readEntry(zip: InspectedZip, entry: ZipEntry): Buffer {
   }
 }
 
-function validateReferencedPayloads(manifest: ApplianceV2, zip: InspectedZip): void {
+function validateReferencedPayloads(manifest: ApplianceV2, zip: InspectedZip, contents: Map<string, Buffer>): void {
   const entries = zip.byName;
   const requireFile = (entryPath: string) => {
     const entry = entries.get(entryPath);
@@ -393,7 +392,7 @@ function validateReferencedPayloads(manifest: ApplianceV2, zip: InspectedZip): v
     if (node.type === 'container') {
       for (const [platform, image] of Object.entries(node.payload.images)) {
         requireFile(image.path);
-        validateOciImageTar(readEntry(zip, entries.get(image.path)!), platform);
+        validateOciImageTar(contents.get(image.path)!, platform);
       }
     } else if (node.type === 'binary') {
       for (const target of Object.values(node.payload.targets)) requireTarget(target.root, target.entrypoint);
@@ -499,22 +498,6 @@ function sameFileSystemPath(a: string, b: string, platform: NodeJS.Platform = pr
 
 function normalizeFileSystemPath(value: string, platform: NodeJS.Platform): string {
   return platform === 'win32' ? value.toLowerCase() : value;
-}
-
-function makeCrcTable(): Uint32Array {
-  const table = new Uint32Array(256);
-  for (let index = 0; index < 256; index += 1) {
-    let value = index;
-    for (let bit = 0; bit < 8; bit += 1) value = (value & 1) !== 0 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-    table[index] = value >>> 0;
-  }
-  return table;
-}
-
-function crc32(data: Uint8Array): number {
-  let value = 0xffffffff;
-  for (const byte of data) value = CRC_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8);
-  return (value ^ 0xffffffff) >>> 0;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

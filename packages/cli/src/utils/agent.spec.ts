@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 
 const runVmMock = vi.hoisted(() => vi.fn<(_args: string[]) => number>());
+const runVmCaptureMock = vi.hoisted(() => vi.fn<(_args: string[]) => { status: number; stdout: string }>());
 const homeState = vi.hoisted(() => ({ home: undefined as string | undefined }));
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
@@ -12,7 +13,7 @@ vi.mock('node:os', async (importOriginal) => {
 });
 vi.mock('./sandbox.js', async () => {
   const actual = await vi.importActual<typeof import('./sandbox.js')>('./sandbox.js');
-  return { ...actual, runVm: runVmMock };
+  return { ...actual, runVm: runVmMock, runVmCapture: runVmCaptureMock };
 });
 
 import {
@@ -37,6 +38,7 @@ import {
   installCommandFor,
   looksLikeOpenAiKey,
   parseStoredCred,
+  prepareAgent,
   printKeyHelperCommand,
   readAutonomousResultFromFiles,
   resolveAuthMode,
@@ -723,5 +725,35 @@ describe('parseStoredCred accepts the pat kind (Copilot)', () => {
       kind: 'pat',
       value: 'github_pat_abc',
     });
+  });
+});
+
+describe('prepareAgent', () => {
+  it('wires the broker and returns a command that holds no secret and stays in the current folder', () => {
+    runVmMock.mockReset().mockReturnValue(0);
+    runVmCaptureMock
+      .mockReset()
+      .mockImplementation((args) =>
+        args[0] === 'egress' ? { status: 0, stdout: `HTTPS_PROXY=${PROXY}` } : { status: 0, stdout: '{"backend":"vz"}' }
+      );
+    const run = prepareAgent('shared', codexAdapter, "do what's asked", { kind: 'api-key', value: 'sk-real' });
+    expect(run).toContain(`(${installCommandFor(codexAdapter.install)}) && env HTTP_PROXY=${PROXY}`);
+    expect(run).toContain(`OPENAI_API_KEY=${OPENAI_PLACEHOLDER_KEY}`);
+    expect(run).toMatch(/'codex' 'exec' '--skip-git-repo-check' .* 'do what'\\''s asked'$/);
+    expect(run).not.toContain('sk-real');
+    expect(run).not.toContain('cd ');
+    // Only the broker is touched: nothing is mounted, booted or stopped.
+    expect(runVmMock.mock.calls.map(([args]) => args[0])).toEqual(['creds', 'egress']);
+  });
+
+  it('lets Claude Code edit files but not skip its other questions', () => {
+    const run = prepareAgent('shared', claudeCodeAdapter, 'go', { kind: 'oauth', value: 'sk-ant-oat01-real' });
+    expect(run).toMatch(/'claude' '-p' 'go' '--permission-mode' 'acceptEdits'$/);
+  });
+
+  it('refuses before touching the VM when the agent is not connected', () => {
+    runVmMock.mockReset();
+    expect(() => prepareAgent('shared', codexAdapter, 'go', null)).toThrow('agent login --type codex');
+    expect(runVmMock).not.toHaveBeenCalled();
   });
 });

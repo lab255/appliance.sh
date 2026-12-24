@@ -531,6 +531,8 @@ export interface UninstallOptions {
   keepData?: boolean;
   stop?: (appId: string) => void | Promise<void>;
   revokePolicy?: (appId: string) => void | Promise<void>;
+  /** Deletes what the app stored in the VM. */
+  deleteData?: (appId: string) => void | Promise<void>;
 }
 
 export async function uninstallInstalledApp(input: string, options: UninstallOptions = {}): Promise<InstalledApp> {
@@ -562,6 +564,19 @@ export async function uninstallInstalledApp(input: string, options: UninstallOpt
     ({ target: candidateTarget, apps }) =>
       candidateTarget !== target && apps.some((candidate) => candidate.appId === app.appId)
   );
+  // Before anything is removed, so a failure leaves the app installed and
+  // the uninstall can be run again.
+  if (!options.keepData && !remainsInstalledElsewhere && app.controlsSummary.mounts.length > 0) {
+    try {
+      await options.deleteData?.(app.appId);
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(
+        `Could not delete the data ${app.name} stored, so it is still installed: ${detail}\n` +
+          'Use --keep-data to uninstall it and leave its data.'
+      );
+    }
+  }
   if (!remainsInstalledElsewhere) {
     markEntitlementUninstalled(app.appId, { home: entitlementHomeForRuntimeRoot(root) });
   }
@@ -679,7 +694,8 @@ export async function runRuntimeInstallCommand(args: string[]): Promise<void> {
 export async function runRuntimeUninstallCommand(
   args: string[],
   stop: (appId: string) => void | Promise<void>,
-  revokePolicy: (appId: string) => void | Promise<void>
+  revokePolicy: (appId: string) => void | Promise<void>,
+  deleteData: (appId: string) => void | Promise<void>
 ): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log('Usage: appliance runtime uninstall <app> [--keep-data]');
@@ -692,6 +708,7 @@ export async function runRuntimeUninstallCommand(
     keepData: args.includes('--keep-data'),
     stop,
     revokePolicy,
+    deleteData,
   });
   console.log(
     `${chalk.green('✓')} uninstalled ${removed.name}${args.includes('--keep-data') ? '; app data kept' : ''}`

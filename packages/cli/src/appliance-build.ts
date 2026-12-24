@@ -5,7 +5,8 @@ import * as path from 'node:path';
 import { ensureHelperBinOnPath } from '@appliance.sh/helper';
 import { applianceV2Input } from '@appliance.sh/sdk';
 import { extractApplianceFile, registerManifestOptions, resolveApplianceDir } from './utils/common.js';
-import { buildApplianceZip, packageRunnableAppliance } from './utils/build-package.js';
+import { buildApplianceZip, hostContexts, packageRunnableAppliance } from './utils/build-package.js';
+import { imageBuilder } from './utils/image-build.js';
 import chalk from 'chalk';
 
 // When invoked directly (commander dispatch covers this too), make
@@ -18,7 +19,7 @@ const program = new Command();
 const packageMode = process.argv[1]?.endsWith('appliance-package') ?? false;
 
 if (packageMode) {
-  const collectImage = (value: string, previous: string[]) => [...previous, value];
+  const collect = (value: string, previous: string[]) => [...previous, value];
   registerManifestOptions(program)
     .description('package a manifest v2 project as a runnable .appliance.zip bundle')
     .option('-o, --out <file>', 'output file (defaults to <manifest-name>.appliance.zip)')
@@ -26,15 +27,24 @@ if (packageMode) {
     .option('--json', 'emit package stage/error/result events for the desktop bridge')
     .option(
       '--image <selector=ref-or-tar>',
-      'use a prebuilt image ref/tar (repeatable; selector is platform or payload path)',
-      collectImage,
+      'use a prebuilt image ref/tar (repeatable; selector is a service, platform or payload path)',
+      collect,
       []
     )
+    .option(
+      '--build <selector=folder[#Dockerfile]>',
+      'build an image from a folder (repeatable; same selectors as --image)',
+      collect,
+      []
+    )
+    .option('--vm <name>', 'build the images in this VM instead of with Docker on this computer')
     .action(async () => {
       const opts = program.opts<{
         out?: string;
         sign?: string;
         image: string[];
+        build: string[];
+        vm?: string;
         json?: boolean;
         file?: string;
         directory?: string;
@@ -76,6 +86,8 @@ if (packageMode) {
           outputPath,
           signingKeyPath: opts.sign ? path.resolve(opts.sign) : undefined,
           images: opts.image,
+          builds: opts.build,
+          buildImage: opts.vm ? hostContexts(projectDir, imageBuilder(projectDir, opts.vm)) : undefined,
           onStage: stage,
         });
         if (opts.json) {

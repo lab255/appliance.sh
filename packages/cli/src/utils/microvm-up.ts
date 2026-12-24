@@ -346,7 +346,7 @@ export async function ensureVmRuntime(
   name: string = DEFAULT_VM_NAME,
   opts: {
     timeout?: number;
-    resources?: { cpus?: number; memory?: number; dev?: boolean; mount?: string };
+    resources?: { cpus?: number; memory?: number; dev?: boolean; docker?: boolean; mount?: string };
   } = {}
 ): Promise<VmRuntimeInfo> {
   // New engines gate `vm up` on the WHOLE platform (kubeconfig +
@@ -365,6 +365,7 @@ export async function ensureVmRuntime(
   if (resources.cpus !== undefined) upArgs.push('--cpus', String(resources.cpus));
   if (resources.memory !== undefined) upArgs.push('--memory', String(resources.memory));
   if (resources.dev) upArgs.push('--dev');
+  if (resources.docker) upArgs.push('--docker');
   // Resolve --mount to an absolute path so it's unambiguous to the
   // engine regardless of its working directory (it canonicalizes too).
   if (resources.mount) upArgs.push('--mount', path.resolve(resources.mount));
@@ -404,7 +405,7 @@ export async function runUp(
   name: string,
   imageOverride: string | undefined,
   timeout: number,
-  resources: { cpus?: number; memory?: number; dev?: boolean; mount?: string } = {},
+  resources: { cpus?: number; memory?: number; dev?: boolean; docker?: boolean; mount?: string } = {},
   // `showDeployHint` controls the banner's closing `Deploy:` line.
   // `appliance vm up` leaves it on; `appliance init` suppresses it so its
   // own hand-off prints the single, unambiguous next command.
@@ -420,6 +421,7 @@ export async function runUp(
     if (resources.cpus !== undefined) upArgs.push('--cpus', String(resources.cpus));
     if (resources.memory !== undefined) upArgs.push('--memory', String(resources.memory));
     if (resources.dev) upArgs.push('--dev');
+    if (resources.docker) upArgs.push('--docker');
     if (resources.mount) upArgs.push('--mount', path.resolve(resources.mount));
     const status = runVm(upArgs);
     if (status !== 0) {
@@ -621,7 +623,7 @@ function persistVmCredentials(
  * entry point shares the exact same bring-up.
  */
 export async function ensureLocalRuntime(
-  resources: { cpus?: number; memory?: number; dev?: boolean; mount?: string } = {}
+  resources: { cpus?: number; memory?: number; dev?: boolean; docker?: boolean; mount?: string } = {}
 ): Promise<void> {
   await runUp(DEFAULT_VM_NAME, undefined, 900, resources, { showDeployHint: false, cluster: true });
 }
