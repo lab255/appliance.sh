@@ -604,16 +604,14 @@ jobs:
             Write-Error "Expected at least 1 MSI and 1 NSIS installer under $base; found $($msiInstallers.Count) MSI and $($nsisInstallers.Count) NSIS."
             exit 1
           }
-          # Only the main exe from target/release: tauri-build also drops
-          # pre-signing copies of the sidecars there, which never ship — the
-          # bundler signs (and packages) the originals in src-tauri/binaries.
-          $mainExe = Get-Item -LiteralPath "$tauri/target/release/appliance-desktop.exe" -ErrorAction SilentlyContinue
-          if (-not $mainExe) {
-            Write-Error "appliance-desktop.exe not found under $tauri/target/release."
-            exit 1
-          }
-          $binaries = @($mainExe) +
-            @(Get-ChildItem "$tauri/binaries" -Filter '*.exe' -File -ErrorAction SilentlyContinue) +
+          # The main exe is NOT checked here: the bundler patches + signs
+          # target/release/appliance-desktop.exe in place, packs that signed
+          # copy into the MSI/NSIS, then restores the unpatched original — so
+          # the raw file is always unsigned (v1.64.4 failed on exactly this).
+          # The shipped copy is verified after install by the AP-202 guard in
+          # "Verify installed binaries". Sidecars here are the originals the
+          # bundler signs in place and packages.
+          $binaries = @(Get-ChildItem "$tauri/binaries" -Filter '*.exe' -File -ErrorAction SilentlyContinue) +
             @(Get-ChildItem "$tauri/vm-bin" -Filter '*.exe' -File -ErrorAction SilentlyContinue)
 
           $artifacts = @($binaries) + @($msiInstallers) + @($nsisInstallers)
