@@ -2149,6 +2149,7 @@ mod tests {
         // pre-lease fallback would admit) is refused injection even if it
         // stalls its CONNECT until the victim's lease lands mid-window.
         let name = "egress-intercept-exact-lease";
+        let _cleanup = crate::creds::CredentialTestDir::new(name);
         let dir = VmPaths::for_name(name).dir;
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);

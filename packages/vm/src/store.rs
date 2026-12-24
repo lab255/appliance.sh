@@ -37,13 +37,36 @@ pub fn user_home() -> Option<PathBuf> {
     }
     #[cfg(not(test))]
     {
-        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
     }
 }
 
 /// The home `user_home` returns under `cargo test`.
+///
+/// The directory is shared by every test in the process, so no single test
+/// can remove it. Instead an exit hook removes it when the test harness exits
+/// (libtest calls `process::exit` after the run, whether tests passed,
+/// failed or panicked), so a full run leaves no temp directory behind.
 #[cfg(test)]
 pub fn test_home() -> PathBuf {
+    static CLEANUP: std::sync::Once = std::sync::Once::new();
+    CLEANUP.call_once(|| {
+        extern "C" fn remove_test_home() {
+            let _ = fs::remove_dir_all(test_home_path());
+        }
+        // SAFETY: registers a plain `extern "C"` function with no captured
+        // state; `atexit` is available on every target this crate builds for.
+        unsafe {
+            libc::atexit(remove_test_home);
+        }
+    });
+    test_home_path()
+}
+
+#[cfg(test)]
+fn test_home_path() -> PathBuf {
     std::env::temp_dir().join(format!("appliance-vm-test-home-{}", std::process::id()))
 }
 
