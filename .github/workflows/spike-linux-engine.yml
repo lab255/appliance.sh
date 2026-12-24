@@ -87,6 +87,7 @@ jobs:
           set -eux
           cargo build --release --locked --manifest-path "$LAB/lab/Cargo.toml"
           cp "$LAB/lab/target/release/engine-lab" ~/tools/
+          gcc -O2 -Wall -static -pthread -o ~/tools/guest-peer "$LAB/guest-peer.c"
           gcc -O2 -Wall -I ~/tools/include -o ~/tools/krun-launch "$LAB/krun-launch.c" -L ~/tools -lkrun -Wl,-rpath,'$ORIGIN'
       - name: Sizes and dependencies
         run: |

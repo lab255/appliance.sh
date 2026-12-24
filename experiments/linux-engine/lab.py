@@ -6,19 +6,23 @@
 Engines: krun, krun-pci, ch, qemu, qemu-kvsock. Run it without root and with
 no_new_privs set, so nothing it starts can gain privileges.
 """
-import hashlib, json, os, re, shutil, signal, socket, statistics, subprocess, sys, threading, time
+import hashlib, json, os, re, resource, shutil, signal, socket, statistics, subprocess, sys, threading, time
 from pathlib import Path
 
 ENGINE, WORK, MEDIA, OUT = sys.argv[1], Path(sys.argv[2]), json.load(open(sys.argv[3])), Path(sys.argv[4])
 BIN = Path(os.environ["LAB_BIN"])
 CID = 3
-SHELL = 1024
-ECHO, HASH, GCLOSE, SINK = 5001, 5002, 5003, 5004
-PORTS = [SHELL, ECHO, HASH, GCLOSE, SINK, 5999]
+SHELL, PRODUCT_PORTS = 1024, 1026
+ECHO, WHOLE, GCLOSE, SINK = 5001, 5002, 5003, 5004
+PORTS = [SHELL, PRODUCT_PORTS, ECHO, WHOLE, GCLOSE, SINK, 5999]
 RESULTS = []
 OUT.mkdir(parents=True, exist_ok=True)
 WORK.mkdir(parents=True, exist_ok=True)
 os.chmod(WORK, 0o700)
+# The usual soft limit is 1024 files. virtiofsd raises it for itself, libkrun
+# leaves that to its host process, so raise it once here for everything.
+FILES = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (FILES[1], FILES[1]))
 
 
 def record(name, ok, detail=""):
@@ -157,11 +161,12 @@ class Vm:
             s.connect((CID, port))
             return s
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        # Connect blocking, like the product would: libkrun's listener queues 5,
+        # and a non-blocking connect gets EAGAIN when that queue is full.
+        s.connect(f"{self.dir}/v{port}" if ENGINE.startswith("krun") else f"{self.dir}/vsock.sock")
         s.settimeout(timeout)
         if ENGINE.startswith("krun"):
-            s.connect(f"{self.dir}/v{port}")
             return s
-        s.connect(f"{self.dir}/vsock.sock")
         s.sendall(f"CONNECT {port}\n".encode())
         line = b""
         while not line.endswith(b"\n"):
@@ -229,6 +234,9 @@ class Vm:
             os.kill(self.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        end = time.monotonic() + 10  # QEMU holds its disk locks until it is gone
+        while Path(f"/proc/{self.pid}").exists() and time.monotonic() < end:
+            time.sleep(0.005)
         shutil.copy(self.console, OUT / f"{self.tag}.console.log")
         self.log.close()
 
@@ -289,14 +297,20 @@ def boot_loop():
     return swap
 
 
-@guarded("vsock: 50 at once, binary, half-close")
-def many(vm, count, size, name):
+def many(vm, count, size, name, port=ECHO, hello=b""):
     payloads = [os.urandom(size) for _ in range(count)]
     barrier, errors, done = threading.Barrier(count), [], []
 
     def one(i):
         try:
-            with vm.connect(ECHO, 30) as s:
+            with vm.connect(port, 30) as s:
+                if hello:  # the product's own port agent: "tcp <port>" -> "ok"
+                    s.sendall(hello)
+                    answer = b""
+                    while not answer.endswith(b"\n"):
+                        answer += s.recv(1) or b"closed\n"
+                    if answer != b"ok\n":
+                        raise RuntimeError(f"agent said {answer!r}")
                 s.sendall(b"\x00")
                 if s.recv(1) != b"\x00":
                     raise RuntimeError("no first byte")
@@ -329,13 +343,16 @@ def many(vm, count, size, name):
 
 
 def vsock_tests(vm):
-    listen = "setsid socat -b 262144 -t 30 VSOCK-LISTEN:{},backlog=1024,reuseaddr,fork {} >/dev/null 2>&1 &"
-    vm.sh("printf '#!/bin/sh\\nsha256sum\\nsleep 1\\nhead -c 1000000 /dev/zero | sha256sum\\necho tail\\n' > /tmp/hash; "
-          "printf '#!/bin/sh\\necho hi\\nexec >&-\\nsha256sum > /tmp/late\\n' > /tmp/gclose; chmod +x /tmp/hash /tmp/gclose")
-    vm.sh(" ".join([listen.format(ECHO, "EXEC:cat"), listen.format(HASH, "EXEC:/tmp/hash,pipes"),
-                    listen.format(GCLOSE, "EXEC:/tmp/gclose,pipes"),
-                    listen.format(SINK, "'SYSTEM:cat >/dev/null; echo ok'")]))
-    time.sleep(0.5)
+    peer = (BIN / "guest-peer").read_bytes()
+    vm.sh("setsid socat -u VSOCK-LISTEN:5999 CREATE:/tmp/peer >/dev/null 2>&1 &")
+    time.sleep(0.3)
+    with vm.connect(5999) as s:
+        s.sendall(peer)
+        s.shutdown(socket.SHUT_WR)
+        time.sleep(1)
+    _, out = vm.sh("sha256sum /tmp/peer; chmod +x /tmp/peer; setsid /tmp/peer >/dev/null 2>&1 & sleep 1")
+    if hashlib.sha256(peer).hexdigest() not in out:
+        raise RuntimeError(f"test peer did not arrive intact: {out}")
 
     @guarded("vsock: connect and first byte")
     def latency():
@@ -350,18 +367,18 @@ def vsock_tests(vm):
     latency()
     many(vm, 50, 1 << 20, "vsock: 50 at once, binary, half-close")
     many(vm, 300, 1 << 14, "vsock: 300 at once (vz dies at 256)")
+    many(vm, 50, 1 << 16, "vsock: 50 at once through the product's port agent", PRODUCT_PORTS, b"tcp 7000\n")
 
     @guarded("vsock: host half-closes, guest still answers")
     def host_half():
         data = os.urandom(3 << 20)
-        with vm.connect(HASH, 20) as s:
+        with vm.connect(WHOLE, 20) as s:
             s.sendall(data)
             s.shutdown(socket.SHUT_WR)
             got = b""
             while b := s.recv(65536):
                 got += b
-        ok = hashlib.sha256(data).hexdigest().encode() in got and got.endswith(b"tail\n")
-        record("vsock: host half-closes, guest still answers", ok, f"{len(got)} bytes received, later output arrived={got.endswith(b'tail' + bytes([10]))}")
+        record("vsock: host half-closes, guest still answers", got == data + b"tail\n", f"{len(data)} bytes out, {len(got)} back, all after the host's end of stream")
     host_half()
 
     @guarded("vsock: guest half-closes, host still sends")
@@ -375,7 +392,7 @@ def vsock_tests(vm):
             s.shutdown(socket.SHUT_WR)
             time.sleep(1)
         want = hashlib.sha256(data).hexdigest()
-        _, out = vm.sh("cat /tmp/late")
+        _, out = vm.sh("sha256sum /tmp/late")
         record("vsock: guest half-closes, host still sends", got == b"hi\n" and want in out, f"host read {got!r} then EOF; guest hash matches={want in out}")
     guest_half()
 
@@ -454,7 +471,10 @@ def fs_tests(vm):
     _, out = vm.sh("T(){ a=$(cut -d' ' -f1 /proc/uptime); sh -c \"$1\"; b=$(cut -d' ' -f1 /proc/uptime); echo $a $b | awk '{print $2-$1}'; }; "
                    "T 'dd if=/dev/zero of=/w/big bs=1M count=512 conv=fsync 2>/dev/null'; echo 3 > /proc/sys/vm/drop_caches; "
                    "T 'cat /w/big >/dev/null'; T 'mkdir /w/m; for i in $(seq 1 2000); do echo $i > /w/m/$i; done'; "
-                   "echo 3 > /proc/sys/vm/drop_caches; T 'cat /w/m/* >/dev/null'; rm -rf /w/m /w/big", 120)
+                   "echo 3 > /proc/sys/vm/drop_caches; T 'cat /w/m/* >/dev/null'", 120)
+    server = vm.pid if ENGINE.startswith("krun") else vm.helpers["virtiofsd-workspace"].pid
+    record("virtiofs: files held open for 2000 the guest has seen", None, f"{len(os.listdir(f'/proc/{server}/fd'))} (usual soft limit {FILES[0]}, raised to {FILES[1]})")
+    vm.sh("rm -rf /w/m /w/big", 60)
     try:
         w, r, sw, sr = [float(x) for x in out.split()[-4:]]
         record("virtiofs speed", None, f"write {512 / w:.0f} MiB/s, read {512 / max(r, 0.01):.0f} MiB/s, 2000 small files: write {sw:.2f}s, read {sr:.2f}s")
@@ -468,11 +488,15 @@ def net_tests(vm):
     _, out = vm.sh("ip -4 -o addr show eth0; ip route; cat /sys/class/net/eth0/address; cat /etc/resolv.conf")
     record("net: address from the product netstack", "192.168.127.2/24" in out and "via 192.168.127.1" in out and MEDIA["mac"] in out, out.replace("\n", " | "))
     url = "dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot-3.21.3"
-    _, out = vm.sh(f"wget -q -T 15 -O- http://{url}/vmlinuz-virt | sha256sum; wget -q -T 15 -O- https://{url}/vmlinuz-virt | sha256sum", 60)
     want = MEDIA["kernelRawSha256"]
-    lines = out.splitlines()
-    record("net: allowed site over http, bytes intact", want in lines[0], lines[0][:80])
-    record("net: allowed site over https, bytes intact", len(lines) > 1 and want in lines[-1], lines[-1][:80])
+    for scheme in ("http", "https"):
+        # Five tries, so that a flaky download is seen as flaky.
+        _, out = vm.sh(f"for i in 1 2 3 4 5; do a=$(cut -d' ' -f1 /proc/uptime); wget -T 10 -O /tmp/dl {scheme}://{url}/vmlinuz-virt 2>/tmp/dl.err; c=$?; "
+                       "b=$(cut -d' ' -f1 /proc/uptime); echo \"$(sha256sum < /tmp/dl | cut -c1-64) $c $a $b $(tail -n 1 /tmp/dl.err | tr '\\r' ' ' | cut -c1-90)\"; rm -f /tmp/dl; done", 90)
+        tries = [l.split(" ", 4) for l in out.splitlines()]
+        good = [round(float(t[3]) - float(t[2]), 2) for t in tries if t[0] == want]
+        bad = [f"wget exit {t[1]}: {t[4]}" for t in tries if t[0] != want]
+        record(f"net: 12 MB from an allowed site over {scheme}, bytes intact", len(good) == 5, f"{len(good)}/5, seconds {good}; {bad}")
     _, out = vm.sh("wget -q -T 6 -O- http://example.com >/dev/null 2>&1 && echo REACHED; wget -q -T 6 -O- http://1.1.1.1 >/dev/null 2>&1 && echo REACHED; "
                    "wget -q -T 6 -O- http://169.254.169.254/ >/dev/null 2>&1 && echo REACHED; echo end", 40)
     record("net: the host's policy blocks everything else", "REACHED" not in out, out)

@@ -134,6 +134,9 @@ int main(int argc, char **argv) {
       KrunFsDevice f = ro ? krun_fs_device_new_read_only(KRUN_STR(value), KRUN_PATH(path), &err)
                           : krun_fs_device_new(KRUN_STR(value), KRUN_PATH(path), &err);
       check("fs");
+      // Same as virtiofsd's default; libkrun's own default is 5 seconds.
+      krun_fs_device_set_cache_timeouts(f, 1000, 1000, &err);
+      check("fs timeouts");
       ADD(f);
     } else if (!strcmp(key, "--vsock")) {
       char *path = strchr(value, '=');
