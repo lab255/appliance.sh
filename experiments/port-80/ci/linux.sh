@@ -97,7 +97,7 @@ begin bob bob.log $P hold ::1 plain bob --secs 30
 begin alice gw.log $P serve --state $ST
 want 'port=7480' fallback "only ::1 is taken: the gateway takes neither half and moves" "$(grep LISTENING "$OUT/gw.log")"
 stop
-begin bob bob.log $P hold 0.0.0.0 plain bob --secs 30
+begin bob bob.log $P hold 0.0.0.0 reuse bob --secs 30
 begin alice gw.log $P serve --state $ST
 want 'port=7480' fallback "another server listens on every address: the gateway moves aside" "$(grep LISTENING "$OUT/gw.log")"
 want '^bob$' fallback "  and that server keeps answering on 127.0.0.1" "$(as alice $P ask 127.0.0.1)"

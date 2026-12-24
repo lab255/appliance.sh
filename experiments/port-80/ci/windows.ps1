@@ -193,10 +193,11 @@ Set-Content "$root\run\basic.cmd" "@whoami /groups > `"$Out\basic-groups.txt`"",
 runas.exe /trustlevel:0x20000 "$env:SystemRoot\System32\cmd.exe /d /c $root\run\basic.cmd" | Out-Host
 for ($i = 0; $i -lt 50 -and (Read-Log "$Out\basic.log") -notmatch 'LISTENING'; $i++) { Start-Sleep -Milliseconds 100 }
 $level = [regex]::Match((Read-Log "$Out\basic-groups.txt"), 'Mandatory Label\\\w+').Value
-if ((Read-Log "$Out\basic.log") -match 'port=80') {
+$what = 'a program with administrator rights opens an app of the same user without them'
+if ((Read-Log "$Out\basic.log") -match 'port=80' -and $level -match 'Medium') {
   $answer = curl.exe -s --max-time 5 $url
-  Row 'INFO' access "a gateway without administrator rights ($level), opened by a program of the same user with them" "$answer; $([regex]::Match((Read-Log "$Out\basic.log"), 'peer_user=\S+').Value)"
-} else { Row 'NOT TESTED' access 'a program with administrator rights opening an app of the same user without' "the gateway did not start: $(Read-Log "$Out\basic.log")" }
+  Row 'INFO' access $what "$answer; $([regex]::Match((Read-Log "$Out\basic.log"), 'peer_user=\S+').Value)"
+} else { Row 'NOT TESTED' access $what "could not start a gateway of this user without administrator rights: $level; $(Read-Log "$Out\basic.log")" }
 Stop-Ours
 foreach ($who in 'bob', 'alice') {
   $null = Start-As $who 'fake.log' "$p relay --to 7480"
