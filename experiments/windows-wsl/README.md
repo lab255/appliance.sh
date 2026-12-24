@@ -46,5 +46,6 @@ read them before sharing.
 - It makes WSL distros with random names (`wslproof-raw-…`, `appliance-vm-wslproof-…`) and removes only those.
 - The engine gets a temporary home folder, so `~/.appliance` is not used.
 - It never runs `wsl --shutdown`, `--update`, `--install` or `--set-default`, and never edits `.wslconfig`.
-- Windows may ask whether `appliance-vm.exe` may accept network connections. Either answer works.
+- Windows may ask whether `appliance-vm.exe` may accept network connections. If you refuse, the Docker check fails and
+  everything else still works.
 - If it is stopped half way, `wsl --list` shows what is left; `wsl --unregister <name>` removes it.
