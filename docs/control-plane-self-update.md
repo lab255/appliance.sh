@@ -394,7 +394,8 @@ same-open-handle hash/stream contract but changes api-server/console from `expec
 
 VZ gains a root-only persistent control-plane volume mounted at `/var/lib/appliance-control-plane`, separate from `/persist`
 (the agent HOME/data disk) and never exposed by hostPath. It is appended after the contractual vda data, vdb boot-media, and optional
-vdc agent devices, resolved by the `appliance-control-plane` filesystem label, and sized from three copies of the signed artifact sizes
+vdc agent devices, resolved with busybox `findfs` by the `appliance-api` filesystem label (ext4 keeps 16 bytes of label; volumes
+formatted before that fix carry `appliance-contro` and are adopted as-is), and sized from three copies of the signed artifact sizes
 plus headroom with a 1 GiB minimum. When host staging grows the sparse disk, the provisioner runs online `resize2fs` after mounting so
 the guest filesystem gains the capacity. Formatting is allowed only for a device on which `blkid` reports neither type nor label. The mount
 tries `nodev,nosuid,nosymfollow`, logs and falls back to `nodev,nosuid` only when the guest mount implementation rejects `nosymfollow`.

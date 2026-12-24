@@ -545,16 +545,26 @@ __K3S_PROVISION__
 __APISERVER_PROVISION__
 "#;
 
+/// Filesystem label of the VZ control-plane volume. ext4 keeps at most 16
+/// bytes of label, and the guest resolves it with busybox `findfs`
+/// (busybox `blkid` has no `-L`: it prints nothing and exits 0).
+pub(crate) const CONTROL_PLANE_VOLUME_LABEL: &str = "appliance-api";
+/// What `mkfs.ext4 -L appliance-control-plane` actually wrote on volumes
+/// formatted before the label fit: the first 16 bytes. Those volumes were
+/// never mounted, so they hold no releases, but they are no longer blank
+/// either, so the guest must recognise them rather than skip them.
+pub(crate) const LEGACY_CONTROL_PLANE_VOLUME_LABEL: &str = "appliance-contro";
+
 const VZ_CONTROL_PLANE_PROVISION: &str = r#"CONTROL_PLANE_ROOT=/var/lib/appliance-control-plane
 mkdir -p "$CONTROL_PLANE_ROOT"
-CONTROL_PLANE_DEVICE=$(blkid -L appliance-control-plane 2>/dev/null || true)
+CONTROL_PLANE_DEVICE=$(findfs LABEL=__CONTROL_PLANE_LABEL__ 2>/dev/null || findfs LABEL=__LEGACY_CONTROL_PLANE_LABEL__ 2>/dev/null || true)
 if [ -z "$CONTROL_PLANE_DEVICE" ]; then
   for DEVICE in /dev/vd?; do
     [ -b "$DEVICE" ] || continue
     DEVICE_INFO=$(blkid "$DEVICE" 2>/dev/null || true)
     case "$DEVICE_INFO" in *'TYPE='*|*'LABEL='*) continue;; esac
-    if mkfs.ext4 -q -L appliance-control-plane "$DEVICE"; then
-      CONTROL_PLANE_DEVICE=$(blkid -L appliance-control-plane 2>/dev/null || true)
+    if mkfs.ext4 -q -L __CONTROL_PLANE_LABEL__ "$DEVICE"; then
+      CONTROL_PLANE_DEVICE=$(findfs LABEL=__CONTROL_PLANE_LABEL__ 2>/dev/null || true)
       break
     fi
   done
@@ -574,6 +584,13 @@ else
   CONTROL_PLANE_ROOT=
 fi
 "#;
+
+/// The VZ control-plane volume block with its labels filled in.
+fn vz_control_plane_provision() -> String {
+    VZ_CONTROL_PLANE_PROVISION
+        .replace("__CONTROL_PLANE_LABEL__", CONTROL_PLANE_VOLUME_LABEL)
+        .replace("__LEGACY_CONTROL_PLANE_LABEL__", LEGACY_CONTROL_PLANE_VOLUME_LABEL)
+}
 
 const VZ_ARTIFACT_PROVISION: &str = r#"if [ -n "${CONTROL_PLANE_ROOT:-}" ] && command -v socat >/dev/null 2>&1; then
   socat -t 30 VSOCK-LISTEN:__ARTIFACT_VSOCK_PORT__,reuseaddr,fork \
@@ -3247,7 +3264,7 @@ fn build_apkovl_for_readiness(
             )
             .replace(
                 "__CONTROL_PLANE_PROVISION__",
-                if cluster && release_gate.is_some() { VZ_CONTROL_PLANE_PROVISION } else { "" },
+                &if cluster && release_gate.is_some() { vz_control_plane_provision() } else { String::new() },
             )
             .replace(
                 "__ARTIFACT_PROVISION__",
@@ -5424,6 +5441,105 @@ done >> "$CTR_ARGV"
         );
     }
 
+    /// Run the VZ control-plane volume block against fake devices with
+    /// busybox semantics: `blkid -L` prints nothing and exits 0, `findfs`
+    /// resolves exact labels, and `mkfs.ext4` keeps 16 bytes of label.
+    #[cfg(unix)]
+    fn run_control_plane_provision(tag: &str, devices: &[(&str, &str)]) -> (String, String, bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("appliance-cp-volume-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (bin, dev, state, run) = (root.join("bin"), root.join("dev"), root.join("state"), root.join("run"));
+        for dir in [&bin, &dev, &state, &run] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for (name, label) in devices {
+            fs::write(dev.join(name), "").unwrap();
+            if !label.is_empty() {
+                fs::write(state.join(name), label).unwrap();
+            }
+        }
+        let tools = [
+            ("blkid", r#"case "$1" in -*) exit 0;; esac
+n=${1##*/}; [ -s "$STATE/$n" ] && printf '%s: LABEL="%s" TYPE="ext4"\n' "$1" "$(cat "$STATE/$n")"; exit 0"#),
+            ("findfs", r#"want=${1#LABEL=}
+for f in "$STATE"/*; do [ -f "$f" ] && [ "$(cat "$f")" = "$want" ] && { echo "$DEV/${f##*/}"; exit 0; }; done
+echo "findfs: unable to resolve '$1'" >&2; exit 1"#),
+            ("mkfs.ext4", r#"label=$3; dev=$4
+[ ${#label} -gt 16 ] && { echo "Warning: label too long; will be truncated to '$(printf %.16s "$label")'" >&2; label=$(printf %.16s "$label"); }
+printf %s "$label" > "$STATE/${dev##*/}""#),
+            ("mount", r#"echo "$@" >> "$RUN/mounts""#),
+            ("chown", "exit 0"),
+        ];
+        for (name, body) in tools {
+            let path = bin.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let script = vz_control_plane_provision()
+            .replace("/var/lib/appliance-control-plane", &run.join("cp").display().to_string())
+            .replace("/run/appliance", &run.join("appliance").display().to_string())
+            .replace("/dev/vd?", &format!("{}/vd?", dev.display()))
+            .replace("[ -b \"$DEVICE\" ]", "[ -e \"$DEVICE\" ]")
+            .replace("__ARTIFACT_VSOCK_PORT__", "5053");
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .env_clear()
+            .env("PATH", format!("{}:/bin:/usr/bin", bin.display()))
+            .env("STATE", &state)
+            .env("DEV", &dev)
+            .env("RUN", &run)
+            .output()
+            .unwrap();
+        let mounts = fs::read_to_string(run.join("mounts")).unwrap_or_default();
+        let capable = run.join("appliance/capabilities/control-plane-update-v1").is_file();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let _ = fs::remove_dir_all(&root);
+        (mounts, stderr, capable)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn control_plane_volume_is_formatted_found_and_mounted_with_busybox_tools() {
+        assert!(CONTROL_PLANE_VOLUME_LABEL.len() <= 16, "ext4 labels hold 16 bytes");
+        for other in ["appliance-data", "APPLIANCE", K3S_AIRGAP_VOLUME_LABEL, LEGACY_CONTROL_PLANE_VOLUME_LABEL] {
+            assert!(!CONTROL_PLANE_VOLUME_LABEL.eq_ignore_ascii_case(other), "label clashes with {other}");
+        }
+        assert_eq!(LEGACY_CONTROL_PLANE_VOLUME_LABEL, &"appliance-control-plane"[..16]);
+
+        // First boot: data disk, FAT media and images, then a blank volume.
+        let (mounts, stderr, capable) = run_control_plane_provision(
+            "fresh",
+            &[("vda", "appliance-data"), ("vdb", "APPLIANCE"), ("vdc", "K3SIMAGES"), ("vdd", "")],
+        );
+        assert!(mounts.contains("/dev/vdd"), "mounts: {mounts}\nstderr: {stderr}");
+        assert!(capable, "{stderr}");
+        assert!(!stderr.contains("unavailable") && !stderr.contains("truncated"), "{stderr}");
+
+        // Next boot: the same volume, now labelled, is found without formatting.
+        let (mounts, stderr, capable) = run_control_plane_provision(
+            "labelled",
+            &[("vda", "appliance-data"), ("vdb", "APPLIANCE"), ("vdd", CONTROL_PLANE_VOLUME_LABEL)],
+        );
+        assert!(mounts.contains("/dev/vdd") && capable, "{mounts} {stderr}");
+
+        // A volume an older engine formatted (label truncated) is adopted.
+        let (mounts, stderr, capable) = run_control_plane_provision(
+            "legacy",
+            &[("vda", "appliance-data"), ("vdb", "APPLIANCE"), ("vdd", LEGACY_CONTROL_PLANE_VOLUME_LABEL)],
+        );
+        assert!(mounts.contains("/dev/vdd") && capable, "{mounts} {stderr}");
+
+        // No blank or labelled volume: nothing formatted, update disabled.
+        let (mounts, stderr, capable) = run_control_plane_provision(
+            "none",
+            &[("vda", "appliance-data"), ("vdb", "APPLIANCE")],
+        );
+        assert!(mounts.is_empty() && !capable, "{mounts}");
+        assert!(stderr.contains("isolated control-plane volume unavailable"), "{stderr}");
+    }
+
     #[test]
     fn mv1_overlay_composes_isolated_volume_raw_listener_psa_and_supervisor() {
         let key = format!("ed25519:sha256:{}", "a".repeat(64));
@@ -5432,12 +5548,15 @@ done >> "$CTR_ARGV"
             "", 8081, "token", Some(ReleaseGate { pinned_key_id: &key, evidence: None, poison: false }),
         ).unwrap();
         let start = apkovl_file(&overlay, "etc/local.d/appliance.start").unwrap();
-        assert!(start.contains("blkid -L appliance-control-plane"));
+        assert!(start.contains("findfs LABEL=appliance-api 2>/dev/null || findfs LABEL=appliance-contro"));
+        assert!(start.contains("mkfs.ext4 -q -L appliance-api \"$DEVICE\""));
+        assert!(!start.contains("blkid -L"), "busybox blkid has no -L");
+        assert!(!start.contains("__CONTROL_PLANE_LABEL__") && !start.contains("__LEGACY_CONTROL_PLANE_LABEL__"));
         assert!(start.contains("nosymfollow"));
         let control_plane_mount = start.find("mount -t ext4 -o nodev,nosuid").unwrap();
         let control_plane_resize = start.find("resize2fs \"$CONTROL_PLANE_DEVICE\"").unwrap();
         assert!(control_plane_mount < control_plane_resize);
-        assert!(!start.contains("mkfs.ext4 -q -L appliance-control-plane /dev/vdb"));
+        assert!(!start.contains("mkfs.ext4 -q -L appliance-api /dev/vdb"));
         assert!(start.contains("/run/appliance/capabilities/control-plane-update-v1"));
         assert!(start.contains(&format!("VSOCK-LISTEN:{ARTIFACT_VSOCK_PORT}")));
         assert!(start.contains("EXEC:/usr/local/bin/appliance-control-plane-artifact-agent,stderr"));
