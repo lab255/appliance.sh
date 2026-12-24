@@ -1,0 +1,11 @@
+[package]
+name = "wslprobe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Throwaway: measures byte streams over wsl.exe standard input/output"
+
+[profile.release]
+debug = 1
+
+[workspace]

@@ -1,0 +1,128 @@
+# Experiment, not for merging. Can Windows VMs be proven on hosted runners?
+name: 'Experiment: Windows WSL2'
+on:
+  push:
+    branches: [spike/windows-wsl-ci]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: experiment-windows-wsl
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            packages/vm
+            experiments/windows-wsl/probe
+      - name: Build the engine
+        run: cargo build --release --locked --manifest-path packages/vm/Cargo.toml
+      - name: Build the test program for Windows and Linux
+        working-directory: experiments/windows-wsl/probe
+        run: |
+          cargo build --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --target x86_64-unknown-linux-musl
+      - name: Collect
+        run: |
+          mkdir bin | Out-Null
+          copy packages/vm/target/release/appliance-vm.exe bin/
+          copy experiments/windows-wsl/probe/target/release/wslprobe.exe bin/
+          copy experiments/windows-wsl/probe/target/x86_64-unknown-linux-musl/release/wslprobe bin/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin
+          path: bin
+          if-no-files-found: error
+          retention-days: 3
+
+  prove:
+    name: ${{ matrix.part }} (${{ matrix.runner }}, machine ${{ matrix.machine }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-2022]
+        part: [raw, engine, transport, shared, preview, cluster]
+        machine: [1]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin
+          path: bin
+      - name: WSL as the runner has it
+        shell: powershell
+        run: |
+          $env:WSL_UTF8 = '1'
+          foreach ($a in '--version', '--status', '--list') { "> wsl $a"; wsl.exe $a; "exit $LASTEXITCODE" }
+          exit 0
+      # Only where the runner has no usable WSL; the log above says which.
+      - name: Update WSL if it is not usable yet
+        shell: powershell
+        run: |
+          $env:WSL_UTF8 = '1'
+          wsl.exe --version | Out-Null
+          if ($LASTEXITCODE -eq 0) { 'not needed'; exit 0 }
+          $t = Measure-Command { wsl.exe --update --web-download | Out-Host }
+          "wsl --update: exit $LASTEXITCODE after $([int]$t.TotalSeconds) s"
+          wsl.exe --version
+          exit 0
+      - name: Prove
+        shell: powershell
+        run: >-
+          ./experiments/windows-wsl/prove.ps1 -Part facts,${{ matrix.part }}
+          -Vm bin/appliance-vm.exe -Probe bin/wslprobe.exe -GuestProbe bin/wslprobe -Out results
+      - name: Does "wsl --update" work, and does WSL2 still boot after it?
+        if: ${{ !cancelled() && matrix.part == 'raw' }}
+        shell: powershell
+        run: |
+          $env:WSL_UTF8 = '1'
+          $t = Measure-Command { wsl.exe --update | Out-Host }
+          "wsl --update: exit $LASTEXITCODE after $([int]$t.TotalSeconds) s"
+          $env:WSL_UTF8 = $null
+          ./experiments/windows-wsl/prove.ps1 -Part facts,raw -Cycles 1 -Out results-after-update
+      - name: Summary
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: Get-Content results*/results.md -Encoding UTF8 -ErrorAction SilentlyContinue | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ matrix.runner }}-${{ matrix.part }}-${{ matrix.machine }}
+          path: results*
+          retention-days: 14
+
+  # Not asked for, but the only hosted runner that is Windows 11 itself.
+  windows-11-arm:
+    name: raw (windows-11-arm)
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prove
+        shell: powershell
+        run: ./experiments/windows-wsl/prove.ps1 -Part facts,raw -Cycles 2 -Out results
+      - name: Summary
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: Get-Content results/results.md -Encoding UTF8 -ErrorAction SilentlyContinue | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
