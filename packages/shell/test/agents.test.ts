@@ -25,7 +25,7 @@ async function program(name: string, body: string): Promise<void> {
 
 before(async () => {
   home = await mkdtemp(join(tmpdir(), 'appliance-shell-agents-'));
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;
   process.env.PATH = `${join(home, 'bin')}${delimiter}/usr/bin${delimiter}/bin`;
   delete process.env.BB_CLI;
   delete process.env.BB_DATA_DIR;

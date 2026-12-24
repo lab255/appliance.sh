@@ -18,7 +18,7 @@ const cli = [process.execPath, fileURLToPath(new URL('./appliance-stand-in.mjs',
 let home: string;
 before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-applets-')));
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;
 });
 after(() => rm(home, { recursive: true, force: true }));
 
@@ -129,7 +129,7 @@ async function launch(args: string[], prefs: object, script: string): Promise<st
 const applet = process.env.APPLIANCE_SHELL_APPLET;
 const ask = (what) => {
   writeFileSync(process.env.APPLIANCE_SHELL_REQUESTS + '/' + process.pid, JSON.stringify(what));
-  process.kill(Number(process.env.APPLIANCE_SHELL_KEEPER), 'SIGUSR2');
+  if (process.platform !== 'win32') process.kill(Number(process.env.APPLIANCE_SHELL_KEEPER), 'SIGUSR2');
 };
 process.on('SIGTERM', () => { console.log('closed ' + applet); process.exit(0); });
 const later = (run, ms) => setTimeout(run, ms);
@@ -141,7 +141,7 @@ setTimeout(() => process.exit(0), 1500);`
   await mkdir(join(own, '.appliance'), { recursive: true });
   await writeFile(join(own, '.appliance/shell-window.json'), JSON.stringify(prefs));
   const child = spawn(process.execPath, [join(root, 'bin/appliance-shell.mjs'), ...args], {
-    env: { ...process.env, HOME: own },
+    env: { ...process.env, HOME: own, USERPROFILE: own },
   });
   let out = '';
   child.stdout.on('data', (data) => (out += data));

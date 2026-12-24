@@ -41,7 +41,7 @@ const settled = () => new Promise((r) => setTimeout(r, 150));
 
 before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-')));
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;
   host = new DesktopHost({ cli, home });
   await host.save('shop', isolated('Corner Shop'));
   const out = sink();

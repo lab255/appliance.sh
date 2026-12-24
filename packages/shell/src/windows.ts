@@ -48,7 +48,8 @@ export function request(what: Request, after = 0): boolean {
   if (!keeper || !folder || keeper !== process.ppid) return false;
   setTimeout(() => {
     writeFileSync(join(folder, String(process.pid)), JSON.stringify(what));
-    process.kill(keeper, 'SIGUSR2');
+    // Windows has no such signal: there the keeper looks by itself.
+    if (process.platform !== 'win32') process.kill(keeper, 'SIGUSR2');
   }, after);
   return true;
 }

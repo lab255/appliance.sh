@@ -79,7 +79,7 @@ function end({ child }) {
   child.kill();
   setTimeout(() => child.kill('SIGKILL'), 3000).unref();
 }
-process.on('SIGUSR2', () => {
+function answer() {
   for (const [pid, window] of [...windows]) {
     const file = join(requests, String(pid));
     if (!existsSync(file)) continue;
@@ -99,7 +99,10 @@ process.on('SIGUSR2', () => {
       }
     }
   }
-});
+}
+// Windows has no signal for this, so the requests are looked for instead.
+if (process.platform === 'win32') setInterval(answer, 200).unref();
+else process.on('SIGUSR2', answer);
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(signal, () => {
     leaving = true;

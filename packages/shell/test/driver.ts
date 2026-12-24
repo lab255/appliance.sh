@@ -82,7 +82,7 @@ export async function start(
   prefs: object | null = BUILDS
 ): Promise<void> {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-ui-')));
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;
   // Never this computer's own.
   process.env.BB_CLI = join(home, 'no-bb');
   process.env.APPLIANCE_CLI = JSON.stringify([
