@@ -71,6 +71,32 @@ fn exclusive(socket: &Socket) -> std::io::Result<()> {
     (done == 0).then_some(()).ok_or_else(std::io::Error::last_os_error)
 }
 
+/// Set a port aside for as long as the socket lives, as Windows' own
+/// virtual networks do with whole ranges.
+#[cfg(windows)]
+pub fn reserve(port: u16) -> std::io::Result<Socket> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::WSAIoctl;
+    const SIO_ACQUIRE_PORT_RESERVATION: u32 = 0x9800_0064;
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+    let range = [port.to_be(), 1u16];
+    let (mut answer, mut size) = ([0u64; 2], 0u32);
+    let done = unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            SIO_ACQUIRE_PORT_RESERVATION,
+            range.as_ptr().cast(),
+            4,
+            answer.as_mut_ptr().cast(),
+            16,
+            &mut size,
+            std::ptr::null_mut(),
+            None,
+        )
+    };
+    (done == 0).then_some(socket).ok_or_else(std::io::Error::last_os_error)
+}
+
 pub fn listen(address: SocketAddr, mode: Mode, dual: bool) -> std::io::Result<TcpListener> {
     let socket = bind(address, mode, dual)?;
     socket.listen(1024)?;

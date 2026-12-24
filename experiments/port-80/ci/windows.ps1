@@ -146,7 +146,11 @@ foreach ($rival in 'alice', 'bob', 'admin') {
   Stop-Ours
 }
 
-Section 'Half taken'
+Section 'Somebody else was first'
+$null = Start-As 'bob' 'rival.log' "$p hold 0.0.0.0 plain bob --secs 60"
+Want 'port=7480' fallback 'another server listens on every address: the gateway moves aside' (Start-As 'alice' 'gw.log' "$p serve --state $state")
+Want '^bob$' fallback '  and that server keeps answering on 127.0.0.1' (& $p ask 127.0.0.1)
+Stop-Ours
 $null = Start-As 'bob' 'rival.log' "$p hold ::1 plain bob --secs 60"
 Want 'port=7480' fallback 'only ::1 is taken: the gateway takes neither half and moves' (Start-As 'alice' 'gw.log' "$p serve --state $state")
 Stop-Ours
@@ -180,6 +184,19 @@ Get-Process port80 -IncludeUserName | Where-Object { $_.UserName -match 'bob' } 
 Start-Sleep 2
 Want '^http://demo.appliance.localhost/$' fallback '80 becomes free: the address loses its number by itself' (Invoke-As 'alice' "$p control --state $state `"address r-demo`"")
 Want 'route=r-demo.*route=r-demo' fallback 'old and new address both work' (Invoke-As 'alice' "curl.exe -s $address $url")
+Stop-Ours
+# The same account, one side "as administrator" and one side not.
+New-Item -ItemType Directory -Force "$root\admin" | Out-Null
+icacls "$root\admin" /grant "${env:USERNAME}:(OI)(CI)F" /q | Out-Null
+icacls $Out /grant "${env:USERNAME}:(OI)(CI)F" /q | Out-Null
+Set-Content "$root\run\basic.cmd" "@whoami /groups > `"$Out\basic-groups.txt`"", "@$p serve --state $root\admin\st > `"$Out\basic.log`" 2>&1" -Encoding ascii
+runas.exe /trustlevel:0x20000 "$env:SystemRoot\System32\cmd.exe /d /c $root\run\basic.cmd" | Out-Host
+for ($i = 0; $i -lt 50 -and (Read-Log "$Out\basic.log") -notmatch 'LISTENING'; $i++) { Start-Sleep -Milliseconds 100 }
+$level = [regex]::Match((Read-Log "$Out\basic-groups.txt"), 'Mandatory Label\\\w+').Value
+if ((Read-Log "$Out\basic.log") -match 'port=80') {
+  $answer = curl.exe -s --max-time 5 $url
+  Row 'INFO' access "a gateway without administrator rights ($level), opened by a program of the same user with them" "$answer; $([regex]::Match((Read-Log "$Out\basic.log"), 'peer_user=\S+').Value)"
+} else { Row 'NOT TESTED' access 'a program with administrator rights opening an app of the same user without' "the gateway did not start: $(Read-Log "$Out\basic.log")" }
 Stop-Ours
 foreach ($who in 'bob', 'alice') {
   $null = Start-As $who 'fake.log' "$p relay --to 7480"
@@ -237,10 +254,11 @@ Stop-Http
 $sid = (Get-LocalUser alice).SID.Value
 foreach ($prefix in 'http://demo.appliance.localhost:80/', 'http://*.appliance.localhost:80/') {
   $reserve = netsh http add urlacl url=$prefix sddl="D:(A;;GX;;;$sid)"
-  $null = Start-As 'admin' 'http.log' "$http http://+:80/ httpsys" -MayFail
+  # The weak wildcard, which is what IIS registers.
+  $null = Start-As 'admin' 'http.log' "$http http://*:80/ httpsys" -MayFail
   $said = Start-As 'alice' 'shared.log' "$http $prefix shared-alice" -MayFail
   $lan = & $p network-address
-  Row 'INFO' httpsys "sharing port 80 with IIS under $prefix (needs an administrator once)" "reservation: $(Flat $reserve); start: $said; loopback answers: $(curl.exe -s --max-time 5 $url); the network address answers: $(curl.exe -s --max-time 5 --resolve "${name}:80:$lan" $url)"
+  Row 'INFO' httpsys "sharing port 80 with IIS under $prefix (needs an administrator once)" "reservation: $(Flat $reserve); start: $said; loopback answers: $(curl.exe -s --max-time 5 $url); IIS's own site: $(curl.exe -s --max-time 5 http://localhost/); the network address answers: $(curl.exe -s --max-time 5 --resolve "${name}:80:$lan" $url)"
   Stop-Http
   $null = netsh http delete urlacl url=$prefix
 }
@@ -248,11 +266,18 @@ foreach ($prefix in 'http://demo.appliance.localhost:80/', 'http://*.appliance.l
 Section '3. Ports set aside'
 Stop-Service WAS -Force -ErrorAction SilentlyContinue
 $made = netsh int ipv4 add excludedportrange protocol=tcp startport=80 numberofports=1 store=active
-Row 'INFO' excluded 'an administrator sets port 80 aside' $made
-Row 'INFO' excluded 'binding then' (Invoke-As 'alice' "$p bind")
-Want 'port=7480' excluded 'the gateway moves to a numbered port' (Start-As 'alice' 'gw.log' "$p serve --state $state")
-Stop-Ours
+Row 'INFO' excluded "an administrator excludes port 80 with netsh ($(Flat $made)): binding then" (Invoke-As 'alice' "$p bind")
 $null = netsh int ipv4 delete excludedportrange protocol=tcp startport=80 numberofports=1 store=active
+foreach ($holder in 'admin', 'bob') {
+  $who = if ($holder -eq 'admin') { 'an administrator' } else { 'an ordinary user' }
+  $said = Start-As $holder 'reserve.log' "$p reserve --secs 40" -MayFail
+  Row 'INFO' excluded "a program of $who reserves port 80, as virtual networks do" $said
+  if ($said -match 'HOLDING') {
+    Row 'INFO' excluded '  binding then, by another user' (Invoke-As 'alice' "$p bind")
+    Row 'INFO' excluded '  the gateway then starts as' (Start-As 'alice' 'gw.log' "$p serve --state $state")
+  }
+  Stop-Ours
+}
 
 }
 if ($todo -contains 'resolve') {
@@ -278,7 +303,7 @@ $null = Start-As 'alice' 'gw.log' "$p serve --state $state --any-user"
 Row 'INFO' resolve 'system resolver (getaddrinfo, from Rust)' (& $p resolve $name)
 Row 'INFO' resolve 'system resolver for plain localhost, for comparison' (& $p resolve localhost)
 Row 'INFO' resolve 'Resolve-DnsName' $(try { (Resolve-DnsName $name -ErrorAction Stop).IPAddress } catch { $_.Exception.Message })
-Row 'INFO' resolve 'ping' ((ping.exe -n 1 -w 500 $name) -match '\S' | Select-Object -First 1)
+Row 'INFO' resolve 'ping' (ping.exe -n 1 -w 500 $name | Where-Object { $_ } | Select-Object -First 1)
 Row 'INFO' resolve "Invoke-WebRequest, PowerShell $($PSVersionTable.PSVersion), $([Runtime.InteropServices.RuntimeInformation]::FrameworkDescription)" $(try { (Invoke-WebRequest $url -TimeoutSec 10).Content } catch { $_.Exception.Message })
 Row 'INFO' resolve 'Invoke-WebRequest, Windows PowerShell 5.1' (powershell.exe -NoProfile -Command "try { (Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 10).Content } catch { `$_.Exception.Message }")
 if (Get-Command node -ErrorAction SilentlyContinue) { Row 'INFO' resolve "Node $(node -v)" (node -e "require('dns').lookup('$name',{all:true},(e,a)=>console.log(e?e.message:JSON.stringify(a)))") } else { Row 'NOT TESTED' resolve 'Node' 'not on this machine' }

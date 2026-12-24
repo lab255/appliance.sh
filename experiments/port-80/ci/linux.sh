@@ -97,6 +97,11 @@ begin bob bob.log $P hold ::1 plain bob --secs 30
 begin alice gw.log $P serve --state $ST
 want 'port=7480' fallback "only ::1 is taken: the gateway takes neither half and moves" "$(grep LISTENING "$OUT/gw.log")"
 stop
+begin bob bob.log $P hold 0.0.0.0 plain bob --secs 30
+begin alice gw.log $P serve --state $ST
+want 'port=7480' fallback "another server listens on every address: the gateway moves aside" "$(grep LISTENING "$OUT/gw.log")"
+want '^bob$' fallback "  and that server keeps answering on 127.0.0.1" "$(as alice $P ask 127.0.0.1)"
+stop
 sysctl -qw net.ipv6.conf.lo.disable_ipv6=1
 begin alice gw.log $P serve --state $ST
 want 'port=80 families=1' bind "IPv6 turned off: 127.0.0.1 alone is enough" "$(grep LISTENING "$OUT/gw.log")"
@@ -289,7 +294,7 @@ begin alice alice.log $P serve --state $ST --broker $SOCK
 sleep 1
 row INFO resolve "this machine" "nsswitch $(grep ^hosts: /etc/nsswitch.conf); $(grep ^nameserver /etc/resolv.conf); systemd-resolved: $(systemctl is-active systemd-resolved)"
 want '127.0.0.1|::1' resolve "systemd-resolved itself" "$(resolvectl query $DEMO 2>&1 | head -2)"
-row INFO resolve "system resolver as this CI machine is set up (getent)" "$(as alice getent ahosts $DEMO | awk '{print $1}' | sort -u | tr '\n' ' ') ."
+row INFO resolve "system resolver as this CI machine is set up (getent)" "$(as alice getent ahosts $DEMO | awk '{print $1}' | sort -u | tr '\n' ' ')"
 echo 'nameserver 127.0.0.53' >/opt/spike/stub; chmod 644 /opt/spike/stub
 # From here on, resolve as an ordinary Ubuntu does, through systemd-resolved.
 mount --bind /opt/spike/stub /etc/resolv.conf
@@ -301,23 +306,23 @@ if command -v node >/dev/null; then
 else row "NOT TESTED" resolve Node "not on this machine"; fi
 want 'route=r-demo' resolve "$(curl --version | head -1 | cut -d' ' -f1-2)" "$(as alice curl -s --max-time 5 $URL)"
 
-chrome() { local exe=$1; shift; local extra=(); [[ $exe == chromium* ]] && extra=(--no-sandbox); as alice timeout 60 "$exe" --headless --disable-gpu --no-first-run --user-data-dir="/home/alice/p-$(basename "$exe")" "${extra[@]}" --virtual-time-budget=4000 --dump-dom "$1" 2>"$OUT/err-$(basename "$exe").txt"; }
+chrome() { local exe=$1; shift; local extra=(); [[ $exe == google-chrome ]] || extra=(--no-sandbox); as alice timeout 60 "$exe" --headless --disable-gpu --no-first-run --user-data-dir="/home/alice/p-$(basename "$exe")" "${extra[@]}" --virtual-time-budget=4000 --dump-dom "$1" 2>"$OUT/err-$(basename "$exe").txt"; }
 firefox_() { as alice timeout 90 firefox --headless --no-remote --profile /home/alice/p-firefox --screenshot /home/alice/shot.png "$1" >"$OUT/err-firefox.txt" 2>&1; }
 mkdir -p /home/alice/p-firefox; chown alice: /home/alice/p-firefox
-seen() { grep -c "path=$1 " "$OUT/alice.log"; }
-line() { grep "path=$1 " "$OUT/alice.log" | tail -1; }
+# Only what was logged since the last `mark`.
+mark() { FROM=$(($(wc -l <"$OUT/alice.log") + 1)); }
+line() { tail -n "+$FROM" "$OUT/alice.log" | grep "path=$1 " | tail -1; }
 for exe in google-chrome chromium microsoft-edge firefox; do
   if ! command -v $exe >/dev/null; then row "NOT TESTED" resolve "$exe" "not on this machine"; continue; fi
   version=$(as alice timeout 30 $exe --version 2>/dev/null | tail -1)
   if [ $exe = firefox ]; then open=firefox_; else open="chrome $exe"; fi
+  mark
   $open "http://$DEMO/by-$exe"
-  want 'peer_user=\[ours\]' resolve "$version opens $URL" "$(line "/by-$exe") $( [ "$(seen "/by-$exe")" = 0 ] && head -c 500 "$OUT/err-$exe.txt")"
+  want 'peer_user=\[ours\]' resolve "$version opens $URL" "$(line "/by-$exe") $( [ -z "$(line "/by-$exe")" ] && head -c 500 "$OUT/err-$exe.txt")"
   $open "http://$DEMO/toss" >/dev/null
   row INFO "web page" "$version: a page in one app sets a cookie for its neighbours by script" "neighbour got: $(line /caught.png | grep -o 'site=.*cookie=[^]]*]')"
-  sed -i 's#path=/caught.png #path=/caught-before.png #' "$OUT/alice.log"
   $open "http://elsewhere.localhost/embed" >/dev/null
   want 'site=cross-site' "web page" "$version: a request made by a page of another site is marked so" "$(line /embedded.png | grep -o 'site=[^ ]*')"
-  sed -i 's#path=/embedded.png #path=/embedded-before.png #' "$OUT/alice.log"
 done
 want '421' "web page" "a page's own domain pointed at 127.0.0.1 gets nothing" "$(as alice curl -s -o /dev/null -w '%{http_code}' --resolve evil.test:80:127.0.0.1 http://evil.test/)"
 want 'route=r-demo' names "the same route under app.<instance>.appliance.cloud" "$(as alice curl -s --resolve app.demo.appliance.cloud:80:127.0.0.1 http://app.demo.appliance.cloud/)"
@@ -330,11 +335,12 @@ chmod 644 /opt/spike/nsswitch /opt/spike/resolv
 export -f as chrome firefox_; export OUT DEMO URL P
 bare() { unshare -m bash -c "mount --bind /opt/spike/nsswitch /etc/nsswitch.conf; mount --bind /opt/spike/resolv /etc/resolv.conf; $1"; }
 row INFO resolve "no such resolver: getent" "$(bare "as alice timeout 20 getent ahosts $DEMO || echo 'does not resolve'" 2>&1)"
-want 'route=r-demo' resolve "no such resolver: curl" "$(bare "as alice curl -s --max-time 10 $URL")"
+want 'route=r-demo' resolve "no such resolver: curl" "$(bare "as alice curl -sS --max-time 10 $URL" 2>&1)"
 for exe in google-chrome firefox; do
   command -v $exe >/dev/null || { row "NOT TESTED" resolve "no such resolver: $exe" "not on this machine"; continue; }
   open="chrome $exe"; [ $exe = firefox ] && open=firefox_
-  bare "$open http://$DEMO/bare-$exe" >/dev/null 2>&1
+  mark
+  bare "$open http://$DEMO/bare-$exe" 2>&1 | tail -3
   want 'peer_user=\[ours\]' resolve "no such resolver: $exe" "$(line "/bare-$exe")"
 done
 stop

@@ -75,6 +75,15 @@ fn main() {
         "relay" => end(serve::relay(port, number("--to", 7480))),
         "hit-and-run" => serve::hit_and_run(port, 200),
         #[cfg(windows)]
+        "reserve" => {
+            let held = sock::reserve(port);
+            if held.is_ok() {
+                println!("HOLDING a reservation of {port}");
+                std::thread::sleep(Duration::from_secs(number("--secs", 60).into()));
+            }
+            end(held.map(|_| ()))
+        }
+        #[cfg(windows)]
         "squat" => end(control::squat(&word(1))),
         #[cfg(target_os = "linux")]
         "broker" => broker::run(),
