@@ -1,0 +1,190 @@
+/* The look of the DOM controls. Composed components carry their own paint
+   from the theme; this covers what the theme leaves to the platform. */
+.alu-root {
+  position: relative;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.92);
+  color-scheme: dark;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.alu {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+}
+.alu[hidden] {
+  display: none !important;
+}
+.alu-content {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.alu-label {
+  overflow: hidden;
+  padding: 0 2px;
+}
+.alu-surface {
+  overflow: hidden;
+}
+.alu-scroll {
+  overflow: auto;
+}
+.alu-clickable:not([aria-disabled='true']) {
+  cursor: default;
+}
+.alu:focus-visible,
+.alu input:focus-visible {
+  outline: 2px solid #6cb4ff;
+  outline-offset: -1px;
+}
+.alu-button {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  padding: 0 10px;
+  background: #242424;
+  color: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+}
+@media (hover: hover) {
+  .alu-button:hover:enabled {
+    background: #2e2e2e;
+  }
+}
+.alu-button:active:enabled {
+  background: #383838;
+}
+.alu-button:disabled {
+  opacity: 0.45;
+}
+.alu-button[data-style='Plain'],
+.alu-button[data-style='Link'] {
+  border-color: transparent;
+  background: transparent;
+}
+.alu-button[data-style='Prominent'],
+.alu-button.alu-default {
+  background: #f2f2f2;
+  color: #111;
+}
+@media (hover: hover) {
+  .alu-button[data-style='Prominent']:hover:enabled,
+  .alu-button.alu-default:hover:enabled {
+    background: #fff;
+  }
+}
+.alu-button[data-style='Prominent']:active:enabled,
+.alu-button.alu-default:active:enabled {
+  background: #d4d4d4;
+}
+.alu-textinput,
+.alu-secureinput,
+.alu-numberinput,
+.alu-textarea,
+.alu-select {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  padding: 0 6px;
+  background: #0c0c0c;
+  color: inherit;
+}
+.alu-field .alu-textinput,
+.alu-field .alu-secureinput,
+.alu-field .alu-numberinput,
+.alu-borderless {
+  border: 0;
+  padding: 0;
+  outline: 0 !important;
+  background: transparent;
+}
+.alu-textarea {
+  resize: none;
+  padding: 4px 6px;
+}
+.alu-logview {
+  overflow: auto;
+  padding: 8px 10px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.alu-checkbox,
+.alu-switch {
+  font:
+    13px/1.4 system-ui,
+    sans-serif;
+}
+.alu-checkbox label,
+.alu-switch label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+}
+.alu-divider {
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+.alu-divider.alu-vertical {
+  border-top: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+}
+.alu-webview {
+  border: 0;
+  background: #fff;
+}
+.alu-shape {
+  overflow: visible;
+  pointer-events: none;
+}
+.alu-alert {
+  width: min(340px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: #1b1b1b;
+  color: inherit;
+  font:
+    13px/1.4 system-ui,
+    sans-serif;
+}
+.alu-alert::backdrop {
+  background: rgba(0, 0, 0, 0.5);
+}
+.alu-alert h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.alu-alert p {
+  margin: 8px 0 0;
+  max-height: 40vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: rgba(255, 255, 255, 0.7);
+}
+.alu-alert div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+.alu-alert button {
+  height: 30px;
+  font: inherit;
+}
+.alu-ruler {
+  position: absolute;
+  visibility: hidden;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.alu-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

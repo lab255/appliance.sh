@@ -1,0 +1,251 @@
+/**
+ * The pages previews show, passed through this computer so that they reach a
+ * server inside an appliance and can be commented on.
+ *
+ * Each page gets a port, and with it an origin, of its own. A board chooses
+ * only which port inside its own appliance answers, never one of this
+ * computer's.
+ */
+
+import { lookup } from 'node:dns/promises';
+import { createServer, request, type IncomingMessage, type OutgoingHttpHeaders, type Server } from 'node:http';
+import { connect, type AddressInfo } from 'node:net';
+import type { Duplex } from 'node:stream';
+import type { PageComments } from './host.ts';
+import { parseSpot } from './model.ts';
+import { HERE, proxyScript } from './page-comments.ts';
+
+const SCRIPT = `${HERE}.js`;
+/** Past this much without a `<head>`, a page has none. */
+const HEAD_WITHIN = 65_536;
+const LONGEST = 16_384;
+
+/** Where a page really comes from. */
+export interface Upstream {
+  /** Its own name for itself, like `localhost:5173`. */
+  host: string;
+  connect(): Promise<Duplex>;
+}
+
+/** A server on this computer: an installed app's published port. */
+export const published = (port: number): Upstream => ({
+  host: `127.0.0.1:${port}`,
+  connect: () =>
+    new Promise((resolve, reject) => {
+      const socket = connect(port, '127.0.0.1', () => resolve(socket)).on('error', reject);
+    }),
+});
+
+/**
+ * A server in a machine, by the engine's own way in: `null` if this machine
+ * or engine has none. Far quicker than the shell `Tunnel` goes through.
+ */
+export const direct = (socketPath: string, port: number): Promise<Duplex | null> =>
+  new Promise((resolve, reject) => {
+    const socket = connect(socketPath, () => socket.write(`tcp ${port}\n`));
+    socket.on('error', () => resolve(null));
+    // It says `ok` before any of the server's bytes, or hangs up.
+    let said = '';
+    const hear = () => {
+      for (let byte; said.length < 3 && (byte = socket.read(1)) !== null; ) said += String(byte);
+      if (said.length < 3) return;
+      socket.off('readable', hear).off('close', refused);
+      if (said === 'ok\n') return resolve(socket);
+      socket.destroy();
+      refused();
+    };
+    const refused = () => reject(new Error(`Nothing answers at localhost:${port} yet.`));
+    socket.on('readable', hear).on('close', refused);
+  });
+
+const escaped = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+const waiting = (why: string) => `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="2">
+<title>Waiting</title><body style="font:14px system-ui;color:#ddd;background:#171717;padding:16px">
+<p>${escaped(why)}</p><p>This page tries again by itself.</p>`;
+
+/** Put our script first in a page's head. What comes later is passed on as it arrives. */
+export class Injector {
+  private held: Buffer | null = Buffer.alloc(0);
+  private readonly tag: string;
+  constructor(tag: string) {
+    this.tag = tag;
+  }
+  push(chunk: Buffer): Buffer | null {
+    if (!this.held) return chunk;
+    this.held = Buffer.concat([this.held, chunk]);
+    // One character a byte, so an index in it is an index in the bytes.
+    const head = /<head(\s[^>]*)?>/i.exec(this.held.toString('latin1'));
+    if (head) return this.put(head.index + head[0].length);
+    return this.held.length > HEAD_WITHIN ? this.end() : null;
+  }
+  end(): Buffer | null {
+    if (!this.held) return null;
+    const doctype = /^\s*<!doctype[^>]*>/i.exec(this.held.toString('latin1'));
+    return this.put(doctype ? doctype[0].length : 0);
+  }
+  private put(at: number): Buffer {
+    const all = this.held!;
+    this.held = null;
+    return Buffer.concat([all.subarray(0, at), Buffer.from(this.tag), all.subarray(at)]);
+  }
+}
+
+export class Page {
+  private readonly server: Server;
+  private readonly open = new Set<Duplex>();
+  private readonly upstream: Upstream;
+  private readonly comments: PageComments;
+  private origin = '';
+
+  constructor(upstream: Upstream, comments: PageComments) {
+    this.upstream = upstream;
+    this.comments = comments;
+    this.server = createServer((from, to) => {
+      // Another site's name pointed at this computer is not us.
+      if (from.headers.host !== this.origin.slice('http://'.length)) return void to.writeHead(421).end();
+      const path = from.url!.split('?')[0];
+      if (path === SCRIPT) {
+        to.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        return void to.end(proxyScript());
+      }
+      if (path === HERE && from.method === 'GET') {
+        to.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+        to.on(
+          'close',
+          comments.watch((notes) => to.write(`data: ${JSON.stringify(notes)}\n\n`))
+        );
+        return;
+      }
+      if (path === HERE) return void this.add(from).then((code) => to.writeHead(code).end());
+      void this.pass(from).then(
+        (request) => {
+          request.on('response', (answer) => {
+            const headers = this.back(answer.headers);
+            if (!/^text\/html\b/i.test(answer.headers['content-type'] ?? '') || from.method === 'HEAD') {
+              to.writeHead(answer.statusCode!, headers);
+              return void answer.pipe(to);
+            }
+            delete headers['content-length'];
+            const nonce = /'nonce-([\w+/=-]+)'/.exec(String(headers['content-security-policy'] ?? ''))?.[1];
+            const into = new Injector(`<script src="${SCRIPT}"${nonce ? ` nonce="${nonce}"` : ''}></script>`);
+            to.writeHead(answer.statusCode!, headers);
+            answer.on('data', (chunk: Buffer) => {
+              const out = into.push(chunk);
+              if (out && !to.write(out)) {
+                answer.pause();
+                to.once('drain', () => answer.resume());
+              }
+            });
+            answer.on('end', () => to.end(into.end() ?? undefined));
+            answer.on('error', () => to.destroy());
+          });
+          request.on('error', () =>
+            to.headersSent ? to.destroy() : this.wait(to, `Nothing answers at ${upstream.host} yet.`)
+          );
+          to.on('close', () => request.destroy());
+          from.pipe(request);
+        },
+        (error: Error) => this.wait(to, error.message)
+      );
+    });
+    this.server.on('upgrade', (from: IncomingMessage, socket: Duplex, head: Buffer) => {
+      this.keep(socket);
+      if (from.headers.host !== this.origin.slice('http://'.length)) return void socket.destroy();
+      void this.upstream.connect().then(
+        (there) => {
+          this.keep(there);
+          const headers = Object.entries(this.forth(from)).flatMap(([name, value]) =>
+            [value ?? []].flat().map((one) => `${name}: ${one}`)
+          );
+          there.write(`${from.method} ${from.url} HTTP/1.1\r\n${headers.join('\r\n')}\r\n\r\n`);
+          there.write(head);
+          socket.pipe(there).pipe(socket);
+        },
+        () => socket.destroy()
+      );
+    });
+  }
+
+  /**
+   * Returns where to see it. Browsers share cookies between the ports of one
+   * name, so `name` keeps an appliance's sign-ins from another's.
+   */
+  async start(path: string, name?: string): Promise<string> {
+    await new Promise<void>((resolve, reject) => {
+      this.server.once('error', reject).listen(0, '127.0.0.1', resolve);
+    });
+    const own = name && `${name}.localhost`;
+    // Not every system knows such names; browsers ask it for them.
+    const known =
+      own &&
+      (await lookup(own).then(
+        ({ address }) => /^(127\.|::1$)/.test(address),
+        () => false
+      ));
+    this.origin = `http://${known ? own : '127.0.0.1'}:${(this.server.address() as AddressInfo).port}`;
+    return this.origin + path;
+  }
+
+  close(): void {
+    this.server.close();
+    this.server.closeAllConnections();
+    for (const stream of this.open) stream.destroy();
+  }
+
+  private keep(stream: Duplex): void {
+    this.open.add(stream);
+    stream.on('error', () => stream.destroy()).on('close', () => this.open.delete(stream));
+  }
+
+  private wait(to: import('node:http').ServerResponse, why: string): void {
+    to.writeHead(502, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(waiting(why));
+  }
+
+  /** Headers as the server expects them. Another site's origin stays as it is, for it to refuse. */
+  private forth(from: IncomingMessage): OutgoingHttpHeaders {
+    const headers: OutgoingHttpHeaders = { ...from.headers, host: this.upstream.host };
+    const theirs = `http://${this.upstream.host}`;
+    if (headers.origin === this.origin) headers.origin = theirs;
+    if (typeof headers.referer === 'string') headers.referer = headers.referer.replace(this.origin, theirs);
+    return headers;
+  }
+  private back(from: IncomingMessage['headers']): OutgoingHttpHeaders {
+    const headers: OutgoingHttpHeaders = { ...from };
+    for (const name of ['connection', 'keep-alive', 'transfer-encoding']) delete headers[name];
+    if (headers.location) headers.location = headers.location.replace(`http://${this.upstream.host}`, this.origin);
+    return headers;
+  }
+
+  private async pass(from: IncomingMessage) {
+    const there = await this.upstream.connect();
+    this.keep(there);
+    const headers = this.forth(from);
+    // Unpacked, as our script goes into it.
+    if (/\btext\/html\b/.test(from.headers.accept ?? '')) headers['accept-encoding'] = 'identity';
+    headers.connection = 'close';
+    return request({
+      method: from.method,
+      path: from.url,
+      headers,
+      createConnection: () => there as never,
+    });
+  }
+
+  /** A comment from the page. Another site's page can't leave one: the browser says whose it is. */
+  private async add(from: IncomingMessage): Promise<number> {
+    if (from.method !== 'POST' || from.headers.origin !== this.origin) return 403;
+    if (from.headers['content-type'] !== 'application/json') return 415;
+    let body = '';
+    for await (const chunk of from.setEncoding('utf8')) {
+      body += chunk;
+      if (body.length > LONGEST) return 413;
+    }
+    try {
+      const { text, spot } = JSON.parse(body) as { text: unknown; spot: unknown };
+      if (typeof text !== 'string' || !text.trim()) return 400;
+      return (await this.comments.add(text.trim().slice(0, 4000), parseSpot(spot))) ? 204 : 500;
+    } catch {
+      return 400;
+    }
+  }
+}

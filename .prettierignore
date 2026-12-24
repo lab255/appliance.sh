@@ -21,3 +21,6 @@ examples/*
 
 # Preserve shadcn-installed FF source for upstream upgrade comparisons.
 packages/ui/src/lib/springs.ts
+
+# Aluminium's own source, fetched by packages/shell/scripts/setup.mjs.
+packages/shell/.aluminium

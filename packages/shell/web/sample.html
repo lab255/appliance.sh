@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sample</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 32px 24px;
+        font:
+          16px/1.6 system-ui,
+          sans-serif;
+        color: #24302a;
+        background: #f2f5ee;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 26px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1 id="name"></h1>
+    <p>An installed appliance shows its own page here. This one is a sample.</p>
+    <script>
+      document.getElementById('name').textContent = decodeURIComponent(location.hash.slice(1));
+    </script>
+  </body>
+</html>

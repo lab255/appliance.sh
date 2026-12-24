@@ -1,0 +1,252 @@
+# Appliance shell
+
+An early slice of the next Appliance desktop, in TypeScript on
+[Aluminium](https://github.com/lab255/aluminium). It has two applets: the
+**Catalogue**, to get and use appliances, and the **Workspace**, to build them
+with a board of cards and a toolbar over a shell. The design is in
+[`docs/desktop-ia.md`](../../docs/desktop-ia.md).
+
+One UI definition runs in two places:
+
+- **Desktop**: native controls, on Node. Commands run inside your appliances
+  through the `appliance` command.
+- **Web**: DOM controls, with Aluminium's core as WebAssembly. It shows sample
+  data and runs nothing; there is no server behind it yet.
+
+## Run it
+
+Aluminium has no published packages yet, so the first step builds a pinned
+commit of it. It needs Node 24, git and Rust, and takes about 15 minutes and 1.2 GB the first time:
+
+```sh
+cd packages/shell
+rustup target add wasm32-unknown-unknown   # once, for the web
+node scripts/setup.mjs                     # or --native, or --web
+```
+
+Then:
+
+```sh
+node bin/appliance-shell.mjs              # as chosen in Settings
+node bin/appliance-shell.mjs catalogue    # only get and use appliances
+node bin/appliance-shell.mjs workspace    # only build them
+node bin/appliance-shell.mjs --demo       # sample data, runs nothing
+node bin/appliance-shell.mjs --original   # undo every change made to the shell itself
+../app/node_modules/.bin/vite --configLoader native   # the web shell
+```
+
+If `appliance` is not on your `PATH`, say how to run it:
+
+```sh
+APPLIANCE_CLI='["node", "../cli/bin/appliance.js"]' node bin/appliance-shell.mjs
+```
+
+The package is not in the pnpm workspace or CI yet, because of the Aluminium
+build. That is also why it borrows Vite from `packages/app`.
+
+## How it fits together
+
+| Where                       | What                                                             |
+| --------------------------- | ---------------------------------------------------------------- |
+| `src/ui.ts`, `src/desk.ts`  | The views, and what is open and running                          |
+| `src/applets.ts`            | The two applets, and which windows they open in                  |
+| `src/comments-ui.ts`        | The floating toolbar, the comment box and the list of comments   |
+| `src/catalogue-ui.ts`       | The Catalogue's pages and Settings; `shelf.ts` is their state    |
+| `src/desktop-store.ts`      | Installed appliances, over `appliance runtime`; `demo-store.ts`  |
+| `src/windows.ts`            | What a window asks of `bin/appliance-shell.mjs`                  |
+| `src/parts.ts`              | Icons, logs, alerts, toasts and commands, over Aluminium         |
+| `src/model.ts`              | The board file                                                   |
+| `src/feedback.ts`           | Comments, what an agent is told, and what its board would change |
+| `src/agents.ts`             | The agents there are; `desktop-agents.ts` runs them              |
+| `src/host.ts`               | What the UI can reach; `desktop-host.ts` and `demo-host.ts`      |
+| `src/desktop-pages.ts`      | Passes an app's pages through, with comments; `tunnel.ts`        |
+| `src/page-comments.ts`      | What is put in those pages                                       |
+| `src/desktop-self.ts`       | Changing the shell itself; `self-files.ts`, `diff.ts`            |
+| `src/session.ts`            | A shell inside an appliance, over `appliance vm dev shell`       |
+| `aluminium/aluminium.patch` | What we add to Aluminium's TypeScript package and core           |
+| `aluminium/web/`            | A browser backend for Aluminium                                  |
+
+The patch and the browser backend know nothing about Appliance and are meant to
+move upstream. The patch exposes what Aluminium's core can already do but its
+TypeScript package does not: its own components (sidebar, split view, log, web
+view, icons), alerts, toasts, menus and window toolbars. Comments are built on
+its other additions: Return with Command or Control reaching shortcuts from a
+text area, `onContextClick`, for which the core now reports a right
+click on a node that has no menu, `inspectPresses` and `autofocus`.
+
+To change the patch, edit `.aluminium` and write it out again:
+
+```sh
+(cd .aluminium && git diff -- crates packages > ../aluminium/aluminium.patch)
+```
+
+## The two applets
+
+What was chosen in Settings is in `~/.appliance/shell-window.json`:
+
+```json
+{ "workspace": true, "together": false }
+```
+
+Without that file the Workspace is on if there are boards already. Each window
+is a process, as Aluminium opens windows only at startup.
+`bin/appliance-shell.mjs` starts them and stays: a window asks it to open or
+close another by leaving a file for it and sending `SIGUSR2`.
+
+The Catalogue reads `appliance runtime search --json`, so the `appliance`
+command has to be at least as new as this package.
+
+On the web each applet is also a page of its own, `catalogue.html` and
+`workspace.html`, with a manifest and icon so that it can go on a home screen.
+
+## Agents
+
+Comments go to the agent chosen on the Agents page, kept in
+`~/.appliance/shell-agents.json`. Claude Code and Codex are run through
+`appliance agent status`, `login`, `logout` and `prepare`, so the `appliance`
+command has to be at least as new as this package. `prepare` turns on the
+machine's credential proxy for that agent and changes nothing else on it.
+
+bb is started as `bb`, or `BB_CLI` if that is set. Outside a bb thread, on a
+computer that isn't bb's server, it also needs `BB_SERVER_URL`. herdr has to be
+running.
+
+## Plugins
+
+A folder each, `~/.appliance/shell-plugins/<id>`, with a `plugin.json` and, if it
+changes the window, a `main.ts`. **Make…** on the Plugins page writes one to start
+from. Edit it there and press **Reload**.
+
+```ts
+export default function start(shell) {
+  const { Text } = shell.ui; // Aluminium. `import … from 'aluminium'` works too.
+  shell.page({ id: 'hello', title: 'Hello', view: () => Text('Hello') });
+  shell.command({ id: 'hello', title: 'Show Hello', key: 'o', run: () => shell.open('hello') });
+  shell.strip(() => Text(`${shell.appliances().length} appliances`));
+  shell.replace('board', (original) => original()); // or 'sidebar'
+}
+```
+
+`Shell` in `src/extend.ts` is all that a plugin is given. It also has `current`,
+`places`, `press`, `run` (in the appliance's shell), `toast`, `read` and `write` for
+a text of its own, and `onStop`.
+
+- The code is one file. It can import Node's modules, but not other files of its
+  own: put those together first.
+- It runs in Appliance's process, once in each window, and is not confined.
+- Appliance's own shortcuts win over a plugin's.
+- What is on, and who draws what, is in `state.json` beside the folders.
+- `appliance-shell --no-plugins` opens without running any of their code.
+
+`plugin.json` has `version`, `id` and `name`, and may have `about` and what
+**Customize** and the Agents page offer:
+
+```json
+{
+  "version": 1,
+  "id": "postgres",
+  "name": "Postgres",
+  "buttons": [{ "title": "Reset Database", "run": "dropdb app && createdb app", "confirm": true }],
+  "blocks": [{ "title": "Database", "hint": "Keep it running", "kind": "service", "run": "postgres -D .data" }],
+  "agents": [{ "id": "helper", "name": "Helper", "about": "Works inside.", "run": "helper --prompt {task}" }]
+}
+```
+
+`blocks` are cards, with the fields they have on a board but no `id`. One with an
+empty command, address or text asks for it when it is added. An agent's `run` is
+typed into the appliance's shell, with `{task}` replaced by one quoted sentence that
+names the file with the comments. It has to end by itself, and be installed and
+signed in there already.
+
+## Changing the shell itself
+
+A comment on the window goes to an appliance called `appliance-desktop`, which
+is made with the first one. Sending puts a copy of `src/` there for an agent to
+change. Its edits are shown line by line. Using them writes a copy to
+`~/.appliance/shell-desktop`, but only if it builds its first window with sample
+data and nothing on screen.
+
+`bin/appliance-shell.mjs` opens the window in a process of its own, from that
+copy if there is one. It uses the original instead when the copy ends badly in
+its first 15 seconds, or was made from another version of `src/`. Nothing an
+agent can edit decides this. An edited copy that starts but can't be used is
+undone with `--original`.
+
+## Previews
+
+A preview of `http://localhost:5173` shows that port inside the appliance, never
+one of your computer's. `app:journal` starts and shows an app installed with
+`appliance runtime install`. Both go through a server on `127.0.0.1` that adds
+one script to their pages, and reach into the machine through a shell in it, so
+the machine needs Node, which its developer tools include. Any other address is
+opened as it is, without comments inside it.
+
+## The board file
+
+`~/.appliance/shell/<name>.json`. Unknown fields are refused, not dropped.
+
+```json
+{
+  "version": 1,
+  "name": "Corner Shop",
+  "isolation": "vm",
+  "toolbar": [
+    { "id": "test", "title": "Test", "run": "pnpm run test" },
+    { "id": "deploy", "title": "Deploy", "run": "make deploy", "confirm": true }
+  ],
+  "blocks": [
+    { "id": "tests", "title": "Tests", "kind": "command", "run": "pnpm run test" },
+    { "id": "server", "title": "Server", "kind": "service", "run": "pnpm run dev" },
+    { "id": "site", "title": "Site", "kind": "preview", "url": "https://example.com" },
+    { "id": "notes", "title": "Notes", "kind": "note", "text": "Check it on a phone." }
+  ],
+  "notes": [{ "id": "note", "on": "run.deploy", "text": "Say where it deploys to." }]
+}
+```
+
+`isolation` is `shared` unless it says `vm`. Shared appliances are folders in
+`/persist/workspace/appliances` on the `appliance` machine, and can read each
+other's files. `notes` are the comments. One is `on` `run.<id>`, `block.<id>`, `board`, `toolbar`,
+`shell`, or `desktop` for the shell itself. `spot` says where on a page or in the
+window it was made.
+
+## Test it
+
+```sh
+node --test test/*.test.ts
+../app/node_modules/.bin/tsc -p . --typeRoots ../api-server/node_modules/@types
+```
+
+The tests drive the whole shell on Aluminium's headless backend, over a stand-in
+for `appliance` whose shell is a real terminal. They start no virtual machine.
+
+## Known limits
+
+- An appliance built in the Workspace can't be installed from there yet. Package
+  it with `appliance package`, then use **Add from a File** in the Catalogue.
+- Turning the Workspace off, or going back to one window, closes the other window
+  and ends what runs in it.
+- There is no native phone app. On a phone, use the web pages.
+- The shell is not a full terminal: programs that draw the screen or ask
+  questions, like `vim` or a login prompt, do not work in it.
+- Appliances can't be deleted here. For one with its own machine use
+  `appliance vm delete`. For a shared one remove its folder and board file:
+  deleting the shared machine would delete them all.
+- An appliance can't change its isolation after it is made.
+- If you already have an `appliance` machine for deploys, setting up the first
+  shared appliance adds developer tools and a workspace to it, for good. The
+  shell asks first.
+- Running the CLI from this checkout, set `APPLIANCE_VM` to
+  `packages/vm/target/release/appliance-vm` if the engine is not found.
+- A page can be commented on if it is an app's own, over http. One whose security
+  policy allows neither its own scripts nor a nonce shows no comments.
+- Comments on a page can't be sent to an app installed from somewhere else: the
+  agent needs its source, in the appliance whose board shows it. An installed
+  app shows a change once it is packaged and installed again.
+- Apps with a native window can't be commented on.
+- The macOS window's own title bar and menus can't be right-clicked. Comment on
+  another part of the window and say so.
+- On the web, changing the shell itself is shown with sample data only.
+- Signing in with a Claude account needs a terminal:
+  `appliance agent login --oauth`.
+- macOS and Linux only.

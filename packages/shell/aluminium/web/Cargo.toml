@@ -1,0 +1,30 @@
+[package]
+name = "aluminium-web"
+version = "0.1.0"
+description = "A browser backend for Aluminium: the same core compiled to WebAssembly, applied to the DOM"
+license = "MIT"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+
+# The crate is empty on anything but the web.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+aluminium-core = { path = "../../.aluminium/crates/aluminium-core", features = ["wire"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# For trying a change in the browser; `release` takes minutes to link.
+[profile.web-dev]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+incremental = true

@@ -1,0 +1,176 @@
+// The Catalogue and the Workspace as two applets: what each is for, which
+// windows there are, and how what is installed is read.
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { appletOf, parsePrefs, windowsFor } from '../src/applets.ts';
+import { DesktopHost } from '../src/desktop-host.ts';
+import { DesktopStore, needText, questionIn } from '../src/desktop-store.ts';
+import { newBoard, addAction } from '../src/model.ts';
+import { readPrefs, writePrefs } from '../src/windows.ts';
+
+const cli = [process.execPath, fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url))];
+let home: string;
+before(async () => {
+  home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-applets-')));
+  process.env.HOME = home;
+});
+after(() => rm(home, { recursive: true, force: true }));
+
+test('who only uses appliances gets the Catalogue, and who has built gets both', async () => {
+  assert.deepEqual(readPrefs(home), { workspace: false, together: true });
+  await mkdir(join(home, '.appliance/shell'), { recursive: true });
+  await writeFile(join(home, '.appliance/shell/shop.json'), '{}');
+  assert.deepEqual(readPrefs(home), { workspace: true, together: true });
+  writePrefs({ workspace: false, together: false }, home);
+  assert.deepEqual(readPrefs(home), { workspace: false, together: false });
+  await writeFile(join(home, '.appliance/shell-window.json'), 'not json');
+  assert.deepEqual(readPrefs(home), { workspace: true, together: true });
+  assert.deepEqual(parsePrefs('{"workspace":"yes"}'), { workspace: false, together: true });
+});
+
+test('one window or two, and which applet a page is in', () => {
+  assert.deepEqual(windowsFor({ workspace: false, together: false }), [null]);
+  assert.deepEqual(windowsFor({ workspace: true, together: true }), [null]);
+  assert.deepEqual(windowsFor({ workspace: true, together: false }), ['catalogue', 'workspace']);
+  assert.deepEqual(['browse', 'installed', 'build', 'open:x', 'settings', 'new', 'appliance:x'].map(appletOf), [
+    'catalogue',
+    'catalogue',
+    'catalogue',
+    'catalogue',
+    null,
+    'workspace',
+    'workspace',
+  ]);
+});
+
+test('what an appliance asks for is said in plain words', () => {
+  assert.equal(
+    needText({ id: 'm', control: 'mount', value: { name: 'photos', source: 'host', access: 'read-only' } }),
+    'Read a folder on this computer (photos)'
+  );
+  assert.equal(
+    needText({ id: 'r', control: 'resources', value: { cpus: 1, memoryMib: 512 } }),
+    'Use up to 1 processor, 512 MB of memory'
+  );
+  assert.match(needText({ id: 'camera:front', control: 'camera' } as never), /can’t explain: camera:front/);
+  assert.equal(questionIn('no space left'), null);
+});
+
+test('install, open, stop and uninstall, agreeing to each thing first', async () => {
+  const store = new DesktopStore(cli);
+  const { listings } = await store.browse();
+  assert.deepEqual([listings[0].name, listings[0].tier], ['Journal', 'known']);
+  const { source, id } = listings[0];
+  const question = await store.install(source, {});
+  assert.deepEqual(question, {
+    about: 'needs',
+    name: id,
+    needs: [
+      { id: 'mount:data', text: 'Keep files of its own (data)', required: true },
+      { id: 'egress:example.org', text: 'Connect to example.org', required: false },
+    ],
+  });
+  assert.deepEqual(await store.installed(), []);
+  assert.equal(await store.install(source, { needs: ['mount:data'] }), null);
+  assert.deepEqual(JSON.parse(await readFile(join(home, 'apps.json'), 'utf8'))[id].granted, ['mount:data']);
+  assert.equal(await store.open(id), 'http://127.0.0.1:4555/');
+  assert.equal((await store.installed())[0].running, true);
+  await store.stop(id);
+  assert.equal((await store.installed())[0].running, false);
+  await store.uninstall(id);
+  assert.deepEqual(await store.installed(), []);
+
+  // One from a file, by nobody known.
+  const file = join(home, 'own.zip');
+  await writeFile(file, '');
+  assert.deepEqual(await store.install(file, {}), {
+    about: 'publisher',
+    name: 'Own',
+    publisher: 'Someone',
+    signed: false,
+  });
+  assert.equal((await store.install(file, { unknown: true }))?.about, 'needs');
+  await assert.rejects(store.install('--help', {}), /not a file/);
+  await assert.rejects(store.install(join(home, 'none.zip'), {}), /no such file/);
+});
+
+test('a board changed by the other window is found, once', async () => {
+  const one = new DesktopHost({ cli, home });
+  const two = new DesktopHost({ cli, home });
+  await one.save('tide', newBoard('Tide'));
+  await two.list();
+  assert.equal(await two.changed('tide'), null);
+  const next = newBoard('Tide');
+  addAction(next, 'Hello', 'echo hello');
+  await one.save('tide', next);
+  assert.deepEqual(await two.changed('tide'), next);
+  assert.equal(await two.changed('tide'), null);
+  one.close();
+  two.close();
+});
+
+/** The launcher, with windows that say which applet they are for and then do `script`. */
+async function launch(args: string[], prefs: object, script: string): Promise<string[]> {
+  const root = await mkdtemp(join(home, 'root-'));
+  const source = fileURLToPath(new URL('..', import.meta.url));
+  for (const file of ['bin/appliance-shell.mjs', 'src/self-files.ts', 'src/applets.ts', 'src/windows.ts']) {
+    await cp(join(source, file), join(root, file));
+  }
+  await writeFile(join(root, 'src/desktop.ts'), '');
+  await writeFile(
+    join(root, 'bin/window.mjs'),
+    `import { writeFileSync } from 'node:fs';
+const applet = process.env.APPLIANCE_SHELL_APPLET;
+const ask = (what) => {
+  writeFileSync(process.env.APPLIANCE_SHELL_REQUESTS + '/' + process.pid, JSON.stringify(what));
+  process.kill(Number(process.env.APPLIANCE_SHELL_KEEPER), 'SIGUSR2');
+};
+process.on('SIGTERM', () => { console.log('closed ' + applet); process.exit(0); });
+const later = (run, ms) => setTimeout(run, ms);
+console.log('opened ' + (applet || 'both'));
+${script}
+setTimeout(() => process.exit(0), 1500);`
+  );
+  const own = join(root, 'home');
+  await mkdir(join(own, '.appliance'), { recursive: true });
+  await writeFile(join(own, '.appliance/shell-window.json'), JSON.stringify(prefs));
+  const child = spawn(process.execPath, [join(root, 'bin/appliance-shell.mjs'), ...args], {
+    env: { ...process.env, HOME: own },
+  });
+  let out = '';
+  child.stdout.on('data', (data) => (out += data));
+  child.stderr.on('data', (data) => (out += data));
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  return [...out.trim().split('\n'), `ended ${code}`];
+}
+
+test('the launcher opens a window or two, opens the other, and closes it', async () => {
+  const apart = { workspace: true, together: false };
+  const together = { workspace: true, together: true };
+  const [both, one, two, named, split, joined, twice] = await Promise.all([
+    launch([], together, ''),
+    launch([], { workspace: false, together: false }, ''),
+    launch([], apart, ''),
+    launch(['workspace'], together, ''),
+    launch([], together, `if (!applet) ask({ do: 'open', applet: 'catalogue', self: 'workspace' });`),
+    launch([], apart, `if (applet === 'catalogue') later(() => ask({ do: 'alone', self: null }), 700);`),
+    launch(
+      [],
+      apart,
+      `if (applet === 'catalogue') later(() => ask({ do: 'open', applet: 'workspace', self: applet }), 700);`
+    ),
+  ]);
+  assert.deepEqual(both, ['opened both', 'ended 0']);
+  assert.deepEqual(one, ['opened both', 'ended 0']);
+  assert.deepEqual(two.sort(), ['ended 0', 'opened catalogue', 'opened workspace']);
+  assert.deepEqual(named, ['opened workspace', 'ended 0']);
+  assert.deepEqual(split, ['opened both', 'opened catalogue', 'ended 0']);
+  assert.deepEqual(joined.sort(), ['closed workspace', 'ended 0', 'opened catalogue', 'opened workspace']);
+  assert.deepEqual(twice.sort(), ['ended 0', 'opened catalogue', 'opened workspace']);
+});

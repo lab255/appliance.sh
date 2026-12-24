@@ -1,0 +1,19 @@
+{
+  "name": "@appliance.sh/shell",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Appliance's desktop and web shell: get and use appliances, build your own, and change the shell itself with plugins",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "appliance-shell": "bin/appliance-shell.mjs"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "start": "node bin/appliance-shell.mjs",
+    "web": "vite --config vite.config.ts",
+    "build": "vite build --config vite.config.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p ."
+  }
+}

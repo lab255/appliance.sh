@@ -1,0 +1,179 @@
+#!/usr/bin/env node
+// Stands in for the `appliance` command in tests. A "virtual machine" is a
+// folder under $HOME, and its shell is a real terminal running the local
+// bash, so the shell's own protocol is tested against the real thing.
+
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const args = process.argv.slice(2);
+const root = join(process.env.HOME, '.appliance', 'vm');
+const at = args.indexOf('--name');
+const name = at < 0 ? '' : args[at + 1];
+const file = join(root, name, 'vm.json');
+/** Where the key store and what agents were told are kept. */
+const keys = join(process.env.HOME, 'keys');
+const option = (name) => args[args.indexOf(name) + 1];
+const read = () => JSON.parse(readFileSync(file, 'utf8'));
+
+// Installed appliances, as `appliance runtime` keeps them.
+const apps = join(process.env.HOME, 'apps.json');
+const owned = () => (existsSync(apps) ? JSON.parse(readFileSync(apps, 'utf8')) : {});
+const keep = (all) => writeFileSync(apps, JSON.stringify(all));
+const refuse = (why) => {
+  console.error(why);
+  process.exit(1);
+};
+const LISTED = {
+  appId: 'org.example.journal',
+  name: 'Journal',
+  version: '1.2.0',
+  description: 'A diary that stays here.',
+  license: 'MIT',
+  categories: ['Writing'],
+  publisher: { name: 'Example', tier: 'known' },
+  bundle: { url: 'https://example.org/journal.zip' },
+};
+function runtime([command, id, ...rest]) {
+  const all = owned();
+  if (command === 'search') {
+    if (process.env.NO_CATALOGUE) refuse('catalogue request failed (503)');
+    return console.log(JSON.stringify({ entries: [LISTED], stale: false, verifiedAt: 'now' }));
+  }
+  if (command === 'list') {
+    return console.log(
+      JSON.stringify(
+        Object.values(all).map(({ state, granted: _, ...app }) => ({
+          target: '',
+          app,
+          descriptor: { ui: { type: 'web' }, state },
+        }))
+      )
+    );
+  }
+  if (command === 'install') {
+    const stranger = id !== LISTED.bundle.url;
+    const app = stranger ? { ...LISTED, appId: 'org.example.own', name: 'Own' } : LISTED;
+    if (stranger && !existsSync(id)) refuse(`no such file: ${id}`);
+    if (stranger && !rest.includes('--accept-unknown-publisher')) {
+      refuse(`UNKNOWN_PUBLISHER:${JSON.stringify({ name: 'Own', publisher: 'Someone', signature: 'missing' })}`);
+    }
+    if (!rest.includes('--grant-selection')) {
+      const grants = [
+        { id: 'mount:data', control: 'mount', value: { name: 'data', source: 'managed', access: 'read-write' } },
+        { id: 'egress:example.org', control: 'egress-host', value: { host: 'example.org' } },
+      ];
+      refuse(
+        `ENTITLEMENT_GRANT_REQUIRED:${JSON.stringify({ appId: app.appId, grants, requiredGrantIds: ['mount:data'] })}`
+      );
+    }
+    const granted = rest.filter((_, n) => rest[n - 1] === '--grant-id');
+    return keep({ ...all, [app.appId]: { ...app, state: 'stopped', granted } });
+  }
+  if (!all[id]) refuse(`${id} is not installed`);
+  if (command === 'open') {
+    keep({ ...all, [id]: { ...all[id], state: 'running' } });
+    return console.log('http://127.0.0.1:4555/');
+  }
+  if (command === 'stop') return keep({ ...all, [id]: { ...all[id], state: 'stopped' } });
+  if (command === 'uninstall') {
+    delete all[id];
+    return keep(all);
+  }
+  refuse(`unexpected: appliance runtime ${command}`);
+}
+if (args[0] === 'runtime' && args[2] !== 'journal') {
+  runtime(args.slice(1));
+  process.exit(0);
+}
+
+const upTo = args.findIndex((arg) => ['--name', '--type'].includes(arg));
+switch (args.slice(0, upTo < 0 ? undefined : upTo).join(' ')) {
+  case 'vm list --json': {
+    const names = existsSync(root) ? readdirSync(root) : [];
+    console.log(
+      JSON.stringify(names.map((n) => ({ name: n, ...JSON.parse(readFileSync(join(root, n, 'vm.json'), 'utf8')) })))
+    );
+    break;
+  }
+  case 'vm dev up':
+    console.log(`booting ${name}`);
+    if (name === 'broken') {
+      console.error('no space left on this computer');
+      process.exit(1);
+    }
+    mkdirSync(join(root, name, 'workspace'), { recursive: true });
+    writeFileSync(file, JSON.stringify({ dev: true, running: true }));
+    break;
+  case 'vm stop':
+    // It only asks: the machine goes down a little later.
+    spawn(process.execPath, [process.argv[1], 'go-down', '--name', name], { detached: true, stdio: 'ignore' }).unref();
+    break;
+  case 'go-down':
+    setTimeout(() => writeFileSync(file, JSON.stringify({ ...read(), running: false })), 300);
+    break;
+  case 'agent status --json':
+    console.log(
+      JSON.stringify(
+        ['claude-code', 'codex'].map((type) => ({ type, connected: existsSync(join(keys, type)) ? 'api-key' : null }))
+      )
+    );
+    break;
+  case 'agent login':
+    mkdirSync(keys, { recursive: true });
+    writeFileSync(join(keys, option('--type')), readFileSync(0, 'utf8'));
+    break;
+  case 'agent logout':
+    rmSync(join(keys, option('--type')));
+    break;
+  case 'runtime open journal --print':
+    console.log('Starting…');
+    console.log(process.env.JOURNAL_URL);
+    break;
+  case 'agent prepare': {
+    if (!existsSync(join(keys, option('--type')))) {
+      console.error(`${option('--type')} is not connected`);
+      process.exit(1);
+    }
+    // An agent of our own: it checks the comments arrived, then renames the button.
+    const board = {
+      version: 1,
+      name: 'Tide Clock',
+      toolbar: [{ id: 'echo', title: 'Answer', run: 'echo 42' }],
+      blocks: [],
+    };
+    console.log('wiring the machine');
+    if (process.env.EDIT_SELF) {
+      console.log(JSON.stringify({ run: process.env.EDIT_SELF }));
+      break;
+    }
+    console.log(
+      JSON.stringify({
+        run: `grep -q "Call it Answer" .appliance/shell/feedback.md && echo '${JSON.stringify(board)}' > .appliance/shell/board.json`,
+      })
+    );
+    break;
+  }
+  case 'vm dev shell': {
+    if (!existsSync(file) || !read().running) {
+      console.error(`no shell channel for VM '${name}'`);
+      process.exit(1);
+    }
+    const shell = 'bash --noprofile --norc -i';
+    // Through `cat`, as Node's pipes are sockets, which macOS's script refuses.
+    const terminal =
+      process.platform === 'darwin' ? `script -q /dev/null ${shell}` : `script -qfc '${shell}' /dev/null`;
+    const { status } = spawnSync('sh', ['-c', `cat | ${terminal}`], {
+      stdio: 'inherit',
+      // Like a real machine, it does not end just because its client was killed.
+      detached: true,
+      cwd: join(root, name, 'workspace'),
+    });
+    process.exit(status ?? 1);
+    break;
+  }
+  default:
+    console.error(`unexpected: appliance ${args.join(' ')}`);
+    process.exit(64);
+}
