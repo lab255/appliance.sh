@@ -13,7 +13,7 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const REV = '19fe7d6a6526a47ab08415a99181602d9fe838ed';
+const REV = '405fbe53f51792317c96f13b3e52fa40261fd483';
 const SOURCE = process.env.ALUMINIUM_SOURCE ?? 'https://github.com/lab255/aluminium';
 const here = fileURLToPath(new URL('..', import.meta.url));
 const root = join(here, '.aluminium');
@@ -28,7 +28,7 @@ function run(command, args, cwd) {
 }
 
 if (!existsSync(join(root, '.git')))
-  run('git', ['clone', '--template=', '--no-checkout', '--quiet', SOURCE, root], here);
+  run('git', ['clone', '-c', 'core.autocrlf=false', '--template=', '--no-checkout', '--quiet', SOURCE, root], here);
 // Only ever our own checkout: it is made here, and ignored by git.
 run('git', ['checkout', '--quiet', '--force', REV], root);
 run('git', ['apply', patch], root);

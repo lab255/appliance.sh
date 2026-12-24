@@ -66,7 +66,7 @@ before(async () => {
   await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
   at = `http://localhost:${(app.address() as AddressInfo).port}`;
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-pages-')));
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;
   host = new DesktopHost({ cli, home });
   await host.save('shop', newBoard('Corner Shop'));
   await new Promise<void>((resolve) =>

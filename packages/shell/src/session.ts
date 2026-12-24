@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { Sink } from './host.ts';
 import { Framer, Plain } from './output.ts';
@@ -12,7 +12,9 @@ export const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 export function spawnCli(cli: string[], args: string[]): ChildProcessWithoutNullStreams {
   const [command, ...rest] = cli;
   return spawn(command, [...rest, ...args], {
-    detached: true,
+    // On Windows, detached is without a console, and each child would open one.
+    detached: process.platform !== 'win32',
+    windowsHide: true,
     env: { ...process.env, NO_COLOR: '1', TERM: 'dumb' },
   });
 }
@@ -20,6 +22,10 @@ export function spawnCli(cli: string[], args: string[]): ChildProcessWithoutNull
 export function endGroup(child: { pid?: number; exitCode: number | null; signalCode: string | null }): void {
   // Once the leader is reaped, the number may belong to someone else.
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
+    return;
+  }
   try {
     process.kill(-child.pid, 'SIGKILL');
   } catch {

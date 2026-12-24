@@ -164,6 +164,14 @@ switch (args.slice(0, upTo < 0 ? undefined : upTo).join(' ')) {
     // Through `cat`, as Node's pipes are sockets, which macOS's script refuses.
     const terminal =
       process.platform === 'darwin' ? `script -q /dev/null ${shell}` : `script -qfc '${shell}' /dev/null`;
+    if (process.platform === 'win32') {
+      // Git's bash, over pipes: there is no `script`, so this is no terminal.
+      const { status } = spawnSync('bash', ['-c', `exec ${shell} 2>&1`], {
+        stdio: 'inherit',
+        cwd: join(root, name, 'workspace'),
+      });
+      process.exit(status ?? 1);
+    }
     const { status } = spawnSync('sh', ['-c', `cat | ${terminal}`], {
       stdio: 'inherit',
       // Like a real machine, it does not end just because its client was killed.

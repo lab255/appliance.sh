@@ -25,7 +25,7 @@ const there = (file: string) => join(folder, 'src', file);
 
 before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-self-')));
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;
   folder = join(home, '.appliance/vm/appliance/workspace/appliances', SELF);
   host = new DesktopHost({ cli, home });
   await host.save(SELF, newBoard('Appliance Desktop'));
@@ -157,7 +157,7 @@ const once = process.env.HOME + '/reopened';
 if (process.env.REOPEN && !existsSync(once)) {
   writeFileSync(once, '');
   writeFileSync(process.env.APPLIANCE_SHELL_REQUESTS + '/' + process.pid, '{"do":"reopen","self":null}');
-  process.kill(Number(process.env.APPLIANCE_SHELL_KEEPER), 'SIGUSR2');
+  if (process.platform !== 'win32') process.kill(Number(process.env.APPLIANCE_SHELL_KEEPER), 'SIGUSR2');
   setTimeout(() => {}, 10_000);
 } else process.exit(Number(readFileSync(entry, 'utf8').slice(3)));`
   );
@@ -171,7 +171,7 @@ if (process.env.REOPEN && !existsSync(once)) {
     process.execPath,
     [join(root, 'bin/appliance-shell.mjs'), ...args.filter((a) => a !== 'reopen')],
     {
-      env: { ...process.env, HOME: own, ...(args.includes('reopen') ? { REOPEN: '1' } : {}) },
+      env: { ...process.env, HOME: own, USERPROFILE: own, ...(args.includes('reopen') ? { REOPEN: '1' } : {}) },
     }
   );
   let out = '';
