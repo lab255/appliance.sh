@@ -1,12 +1,17 @@
 // Experiment glue: boots one VM with libkrun 2.0 from command-line options.
 // In a product this would be the libkrun Rust crate called in-process.
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <libkrun.h>
+#include <linux/landlock.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 static bool to_stderr(void *self, KrunStr s) {
@@ -44,6 +49,32 @@ static bool read_only(char *value) {
   return false;
 }
 
+// libkrun has no sandbox of its own. Landlock needs no privileges: after
+// `lock`, this process can only open the paths given to `allow`, and no TCP.
+#define FILE_READ (LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_EXECUTE)
+#define FILE_WRITE (LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE)
+#define DIR_READ (FILE_READ | LANDLOCK_ACCESS_FS_READ_DIR)
+#define ALL_FS ((LANDLOCK_ACCESS_FS_TRUNCATE << 1) - 1)
+static int rules = -1;
+static void allow(const char *path, bool write) {
+  if (rules < 0 || !path) return;
+  struct stat st;
+  int fd = open(path, O_PATH | O_CLOEXEC);
+  if (fd < 0 || fstat(fd, &st) < 0) { fprintf(stderr, "landlock: skip %s\n", path); return; }
+  bool dir = S_ISDIR(st.st_mode);
+  struct landlock_path_beneath_attr rule = {
+      .allowed_access = dir ? (write ? ALL_FS : DIR_READ) : (write ? FILE_READ | FILE_WRITE : FILE_READ), .parent_fd = fd};
+  if (syscall(SYS_landlock_add_rule, rules, LANDLOCK_RULE_PATH_BENEATH, &rule, 0)) { perror(path); exit(71); }
+  close(fd);
+}
+static void lock(void) {
+  if (rules < 0) return;
+  prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+  if (syscall(SYS_landlock_restrict_self, rules, 0)) { perror("landlock"); exit(71); }
+  int fd = open("/etc/passwd", O_RDONLY);
+  fprintf(stderr, "landlock: active, open /etc/passwd: %s\n", fd < 0 ? strerror(errno) : "ALLOWED");
+}
+
 int main(int argc, char **argv) {
   char *kernel = NULL, *initrd = NULL, *cmdline = NULL, *console = NULL;
   uint32_t format = KRUN_KERNEL_FORMAT_ELF, mem = 2048;
@@ -58,6 +89,13 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[i], "--pci")) pci = krun_pci_device_manager_new();
     if (!strcmp(argv[i], "--acpi")) acpi = true;
     if (!strcmp(argv[i], "--tsi")) tsi = true;
+    if (!strcmp(argv[i], "--landlock")) {
+      struct landlock_ruleset_attr attr = {
+          .handled_access_fs = ALL_FS,
+          .handled_access_net = LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP};
+      rules = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof attr, 0);
+      if (rules < 0) { perror("landlock"); return 71; }
+    }
   }
   if (!pci) mmio = krun_mmio_device_manager_new();
   // CID 3, no TSI: the guest must not get sockets on the host.
@@ -66,7 +104,7 @@ int main(int argc, char **argv) {
 
   for (int i = 1; i < argc; i++) {
     char *key = argv[i];
-    if (!strcmp(key, "--pci") || !strcmp(key, "--acpi") || !strcmp(key, "--tsi")) continue;
+    if (!strcmp(key, "--pci") || !strcmp(key, "--acpi") || !strcmp(key, "--tsi") || !strcmp(key, "--landlock")) continue;
     if (i + 1 >= argc) { fprintf(stderr, "krun-launch: %s needs a value\n", key); return 64; }
     char *value = argv[++i];
     if (!strcmp(key, "--kernel")) kernel = value;
@@ -82,6 +120,7 @@ int main(int argc, char **argv) {
       else format = KRUN_KERNEL_FORMAT_ELF;
     } else if (!strcmp(key, "--disk")) {
       bool ro = read_only(value);
+      allow(value, !ro);
       KrunBlockDevice d = krun_block_device_new(KRUN_STR(strrchr(value, '/') + 1), KRUN_PATH(value), KRUN_DISK_FORMAT_RAW, &err);
       check("disk");
       krun_block_device_set_read_only(d, ro);
@@ -91,6 +130,7 @@ int main(int argc, char **argv) {
       bool ro = read_only(value);
       char *path = strchr(value, '=');
       *path++ = 0;
+      allow(path, !ro);
       KrunFsDevice f = ro ? krun_fs_device_new_read_only(KRUN_STR(value), KRUN_PATH(path), &err)
                           : krun_fs_device_new(KRUN_STR(value), KRUN_PATH(path), &err);
       check("fs");
@@ -106,6 +146,18 @@ int main(int argc, char **argv) {
     } else { fprintf(stderr, "krun-launch: unknown option %s\n", key); return 64; }
   }
   ADD(vsock);
+
+  allow(kernel, false);
+  allow(initrd, false);
+  allow("/proc", false);
+  allow("/sys", false);
+  allow("/dev/kvm", true);
+  allow("/dev/null", true);
+  allow("/dev/urandom", false);
+  char *vm_dir = strdup(console);
+  *strrchr(vm_dir, '/') = 0;
+  allow(vm_dir, true);
+  lock();
 
   int out = open(console, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600), idle[2];
   if (out < 0 || pipe2(idle, O_CLOEXEC) < 0) { perror("console"); return 70; }

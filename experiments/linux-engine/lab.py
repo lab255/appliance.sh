@@ -44,7 +44,11 @@ def guarded(name):
 class Vm:
     """One boot. Helpers and engine are plain children of this process."""
 
-    def __init__(self, tag, swap_disks=False):
+    def __init__(self, tag, swap_disks=False, quick=False):
+        # quick: without `ip=dhcp`. Alpine's x86_64 kernel has CONFIG_IP_PNP, so
+        # that option makes the kernel itself wait 12s for a network card whose
+        # driver is a module it has not loaded yet. OpenRC still runs DHCP later.
+        self.cmdline = MEDIA["cmdline"].replace(" ip=dhcp", "") if quick else MEDIA["cmdline"]
         self.dir = WORK / tag
         shutil.rmtree(self.dir, ignore_errors=True)
         self.dir.mkdir(mode=0o700)
@@ -94,15 +98,16 @@ class Vm:
         disks = [(MEDIA["data"], False), (MEDIA["media"], True), (MEDIA["control"], False)]
         if swap:
             disks.reverse()
-        cpus, mem, k, i, c = MEDIA["cpus"], 2048, MEDIA["kernel"], MEDIA["initramfs"], MEDIA["cmdline"]
+        cpus, mem, k, i, c = MEDIA["cpus"], 2048, MEDIA["kernel"], MEDIA["initramfs"], self.cmdline
         if ENGINE.startswith("krun"):
             a = [BIN / "krun-launch", "--kernel", k, "--format", MEDIA["kernelFormat"], "--initrd", i, "--cmdline", c,
                  "--console", self.console, "--cpus", cpus, "--mem", mem]
             # krun: virtio-mmio on the kernel command line, the default path.
             # krun-pci: ACPI tables and virtio-pci, the closest to vz.
-            a += ["--acpi", "--pci"] if ENGINE == "krun-pci" else []
-            if os.environ.get("KRUN_ACPI") == "1":
-                a += ["--acpi"]
+            # It also gets the padded initramfs and the Landlock sandbox.
+            if ENGINE == "krun-pci":
+                a += ["--acpi", "--pci", "--landlock"]
+                a[a.index("--initrd") + 1] = MEDIA["initramfsPadded"]
             for p, ro in disks:
                 a += ["--disk", f"{p}:ro" if ro else p]
             a += ["--fs", f"workspace={self.rw}", "--fs", f"payload={self.ro}:ro", "--net-fd", 3]
@@ -248,10 +253,15 @@ def disk_order(vm):
 
 def boot_loop():
     """Five short boots: time to userspace, disk order, SIGTERM behaviour."""
+    vm = Vm("bootfull")
+    try:
+        record("boot: userspace with the product's exact command line", True, f"{vm.wait_console(rb'Run /init as init process', 40):.2f}s")
+    finally:
+        vm.finish()
     want, swap = ["data", "media", "control"], False
     kernel, user, orders, terms = [], [], [], []
     for n in range(5):
-        vm = Vm(f"boot{n}", swap)
+        vm = Vm(f"boot{n}", swap, quick=True)
         try:
             kernel.append(vm.wait_console(rb"Run /init as init process", 30))
             user.append(vm.wait_console(rb"Alpine Init", 30))
@@ -540,11 +550,12 @@ def shutdown_and_kill(swap, first):
     needs = "needs_recovery" in fs
     record("shutdown: data disk is clean", bool(state) and state[1].strip() == "clean" and not needs, f"{state and state[1]}, journal replay needed={needs}")
 
-    vm = Vm("killed", swap)
+    vm = Vm("killed", swap, quick=True)
 
     @guarded("kill: engine killed while writing")
     def kill():
-        vm.wait_shell()
+        t = vm.wait_shell()
+        record("boot: product shell answers, without the 12s wait", True, f"{t:.1f}s")
         _, out = vm.sh("cat /persist/marker /persist/marker2")
         record("shutdown: data written before poweroff is there on the next boot", out.split() == ["before-poweroff", "unsynced-by-us"], out.replace("\n", " "))
         vm.sh("head -c 20000000 /dev/urandom > /persist/safe; sync; sha256sum /persist/safe > /persist/safe.sum; sync; "
@@ -561,7 +572,7 @@ def shutdown_and_kill(swap, first):
     kill()
     vm.finish()
 
-    vm = Vm("recovered", swap)
+    vm = Vm("recovered", swap, quick=True)
 
     @guarded("kill: next boot recovers")
     def recover():
@@ -618,8 +629,11 @@ def main():
         lines = out.splitlines()
         record("disks: guest finds its data on vda and boot media on vdb",
                'LABEL="appliance-data"' in lines[1] and "APPLIANCE" in lines[2] and lines[4] == "1" and lines[5] == "1", " | ".join(lines))
-        _, out = vm.sh("dmesg | grep -ciE 'call trace|BUG:|soft lockup'; dmesg | grep -iE 'clocksource: Switched|virtio.*(fail|error)' | tail -4")
+        _, out = vm.sh("dmesg | grep -ciE 'call trace|BUG:|soft lockup'; dmesg | grep -m1 'WARNING:'; dmesg | grep -iE 'clocksource: Switched|virtio.*(fail|error)' | tail -4")
         record("guest kernel log has no errors", out.splitlines()[0] == "0", out.replace("\n", " | "))
+        if ENGINE == "krun-pci":
+            line = next((l for l in (OUT / "main.engine.log").read_text().splitlines() if l.startswith("landlock: active")), "not active")
+            record("sandbox: engine cannot open files outside the VM", "denied" in line, line)
         mem = {"engine": pss(vm.pid), **{n: pss(p.pid) for n, p in vm.helpers.items()}}
         record("memory: host MiB (engine includes touched guest memory)", None, mem)
         record("processes per VM besides the engine", None, list(vm.helpers) or "none")

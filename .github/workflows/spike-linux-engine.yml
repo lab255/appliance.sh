@@ -146,17 +146,19 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 | grep -E 'Need to get|After this|newly installed'
           qemu-system-x86_64 --version; dpkg-query -W -f '${Package} ${Version} ${Installed-Size}K\n' qemu-system-x86 qemu-system-common qemu-system-data seabios
-      - name: The only root step, access to /dev/kvm
+      - name: How long does a grant on /dev/kvm last?
         run: |
           sudo setfacl -m "u:$USER:rw" /dev/kvm
-          ls -l /dev/kvm; test -w /dev/kvm && echo 'usable without root now'
-      - name: Extra root step for the kernel's vsock
+          test -w /dev/kvm && echo 'ACL grant: usable'
+          python3 -c 'import fcntl,os; k=os.open("/dev/kvm",os.O_RDWR); os.close(fcntl.ioctl(k,0xAE01,0))'; sleep 1
+          test -w /dev/kvm && echo 'after one VM: still usable' || echo 'after one VM: the ACL is gone'
+      - name: The one root step that lasts, join the kvm group
+        run: |
+          sudo usermod -aG kvm "$USER"
+          ls -l /dev/kvm /dev/vhost-vsock
+      - name: Watch from another local user
         if: matrix.engine == 'qemu-kvsock'
         run: |
-          ls -l /dev/vhost-vsock || true
-          sudo modprobe vhost_vsock
-          ls -l /dev/vhost-vsock
-          sudo setfacl -m "u:$USER:rw" /dev/vhost-vsock
           cp "$LAB/other-user.py" /tmp/other-user.py; chmod 755 /tmp/other-user.py
           sudo -u nobody python3 /tmp/other-user.py > /tmp/other-user.log 2>&1 &
       - name: Test without root
@@ -164,7 +166,9 @@ jobs:
           HOME: /tmp/lab-home
           LAB_BIN: /tmp/tools
         run: |
-          setpriv --no-new-privs python3 "$LAB/lab.py" '${{ matrix.engine }}' /tmp/w /tmp/media.json /tmp/out
+          # A fresh login's groups, then every privilege dropped for good.
+          sudo setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs \
+            env HOME="$HOME" LAB_BIN="$LAB_BIN" python3 "$LAB/lab.py" '${{ matrix.engine }}' /tmp/w /tmp/media.json /tmp/out
           if [ -f /tmp/other-user.log ]; then echo "Other user: $(cat /tmp/other-user.log)" | tee -a /tmp/out/table.md; fi
           cat /tmp/out/table.md >> "$GITHUB_STEP_SUMMARY"
       - name: Logs on trouble
