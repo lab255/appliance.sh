@@ -1,0 +1,189 @@
+/** The appliances there are to get, and the ones that are installed. No views here. */
+
+import { batch, computed, signal } from 'aluminium';
+import { ask, toast } from './parts.ts';
+
+export type Tier = 'first-party' | 'known' | 'unknown';
+
+/** An appliance in the catalogue. */
+export interface Listing {
+  id: string;
+  name: string;
+  version: string;
+  about: string;
+  license: string;
+  publisher: string;
+  tier: Tier;
+  categories: string[];
+  /** What installing takes. */
+  source: string;
+}
+
+/** An appliance on this computer. */
+export interface Owned {
+  id: string;
+  name: string;
+  version: string;
+  publisher: string;
+  tier: Tier;
+  running: boolean;
+  /** Why it stopped, if it did not mean to. */
+  trouble?: string;
+  /** It has a page to show. Others work unseen. */
+  opens: boolean;
+}
+
+/** Something an appliance asks for. */
+export interface Need {
+  id: string;
+  text: string;
+  required: boolean;
+}
+
+/** What has to be agreed to before it is installed. */
+export type Question =
+  | { about: 'publisher'; name: string; publisher: string; signed: boolean }
+  | { about: 'needs'; name: string; needs: Need[] };
+
+export interface Consent {
+  /** Install it although nobody vouches for who made it. */
+  unknown?: boolean;
+  /** The ids of the needs that were agreed to. */
+  needs?: string[];
+}
+
+/** What installs and runs appliances. It has nothing to do with building them. */
+export interface Store {
+  /** `stale`: it was read a while ago and can't be installed from. */
+  browse(): Promise<{ listings: Listing[]; stale: boolean }>;
+  installed(): Promise<Owned[]>;
+  /** Install it, or return what has to be agreed to first. */
+  install(source: string, consent: Consent): Promise<Question | null>;
+  /** Start it if it is not running, and return where its page is. */
+  open(id: string): Promise<string>;
+  stop(id: string): Promise<void>;
+  /** Remove it and its data. */
+  uninstall(id: string): Promise<void>;
+}
+
+export class Shelf {
+  readonly listings = signal<Listing[] | null>(null);
+  readonly stale = signal(false);
+  readonly owned = signal<Owned[] | null>(null);
+  /** Why the catalogue, or what is installed, can't be shown. */
+  readonly trouble = signal<string | null>(null);
+  readonly ownTrouble = signal<string | null>(null);
+  readonly query = signal('');
+  readonly category = signal('');
+  /** What is being installed, opened or removed, by id or source. */
+  readonly busy = signal<string | null>(null);
+  readonly asking = signal<{ source: string; consent: Consent; question: Question } | null>(null);
+  /** The page of the appliance that is open. */
+  readonly page = signal<string | null>(null);
+  readonly pageTrouble = signal<string | null>(null);
+  private readonly store: Store;
+
+  constructor(store: Store) {
+    this.store = store;
+  }
+
+  readonly categories = computed(() => [...new Set((this.listings.get() ?? []).flatMap((l) => l.categories))].sort());
+  readonly found = computed(() => {
+    const words = this.query.get().trim().toLowerCase();
+    const category = this.category.get();
+    return (this.listings.get() ?? []).filter(
+      (l) =>
+        (!category || l.categories.includes(category)) &&
+        [l.name, l.about, l.publisher, ...l.categories].join('\n').toLowerCase().includes(words)
+    );
+  });
+
+  async refresh(): Promise<void> {
+    this.trouble.set(null);
+    await Promise.all([
+      this.list(),
+      this.store.browse().then(
+        ({ listings, stale }) =>
+          batch(() => {
+            this.listings.set(listings);
+            this.stale.set(stale);
+          }),
+        (error: Error) => this.trouble.set(error.message)
+      ),
+    ]);
+  }
+
+  async list(): Promise<void> {
+    try {
+      const owned = await this.store.installed();
+      batch(() => {
+        this.owned.set(owned);
+        this.ownTrouble.set(null);
+      });
+    } catch (error) {
+      this.ownTrouble.set((error as Error).message);
+    }
+  }
+
+  /** One thing at a time. Says what went wrong, and returns whether nothing did. */
+  private async during(what: string, not: string, work: () => Promise<void>): Promise<boolean> {
+    if (this.busy.peek()) return false;
+    this.busy.set(what);
+    try {
+      await work();
+      return true;
+    } catch (error) {
+      toast(`${not}: ${(error as Error).message}`);
+      return false;
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  async install(source: string, consent: Consent = {}): Promise<void> {
+    await this.during(source, 'Not installed', async () => {
+      const question = await this.store.install(source, consent);
+      if (question) return this.asking.set({ source, consent, question });
+      this.asking.set(null);
+      await this.list();
+      toast('Installed');
+    });
+  }
+
+  /** The question was agreed to: carry on. */
+  agree(needs?: string[]): void {
+    const now = this.asking.peek();
+    if (!now) return;
+    const more: Consent = now.question.about === 'publisher' ? { unknown: true } : { needs };
+    void this.install(now.source, { ...now.consent, ...more });
+  }
+
+  async open(id: string): Promise<void> {
+    batch(() => {
+      this.page.set(null);
+      this.pageTrouble.set(null);
+    });
+    try {
+      this.page.set(await this.store.open(id));
+      await this.list();
+    } catch (error) {
+      this.pageTrouble.set((error as Error).message);
+    }
+  }
+
+  stop(id: string): Promise<boolean> {
+    return this.during(id, 'Not stopped', async () => {
+      await this.store.stop(id);
+      await this.list();
+    });
+  }
+
+  uninstall({ id, name }: Owned): void {
+    ask(`Uninstall ${name}?`, 'What it has saved on this computer is deleted too.', 'Uninstall', () => {
+      void this.during(id, 'Not uninstalled', async () => {
+        await this.store.uninstall(id);
+        await this.list();
+      });
+    });
+  }
+}

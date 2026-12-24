@@ -1,0 +1,111 @@
+// Handing comments to bb and herdr, with stand-ins that write down what they
+// were told, and what is kept of the choice between agents.
+
+import assert from 'node:assert/strict';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { DEFAULTS, parseSettings } from '../src/agents.ts';
+import { DesktopHost } from '../src/desktop-host.ts';
+import { brief } from '../src/feedback.ts';
+import { addNote, newBoard } from '../src/model.ts';
+
+const cli = [process.execPath, fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url))];
+let home: string;
+let host: DesktopHost;
+const told = async () => (await readFile(join(home, 'told'), 'utf8')).trim().split('\n');
+
+async function program(name: string, body: string): Promise<void> {
+  const file = join(home, 'bin', name);
+  await writeFile(file, `#!/bin/sh\necho "${name} $*" >> "$HOME/told"\n${body}\n`);
+  await chmod(file, 0o755);
+}
+
+before(async () => {
+  home = await mkdtemp(join(tmpdir(), 'appliance-shell-agents-'));
+  process.env.HOME = home;
+  process.env.PATH = `${join(home, 'bin')}${delimiter}/usr/bin${delimiter}/bin`;
+  delete process.env.BB_CLI;
+  delete process.env.BB_DATA_DIR;
+  delete process.env.APPLIANCE_VM;
+  await mkdir(join(home, 'bin'));
+  host = new DesktopHost({ cli, home });
+  await host.save('shop', newBoard('Corner Shop'));
+});
+after(async () => {
+  host.close();
+  await rm(home, { recursive: true, force: true });
+});
+
+test('what is not there says so', async () => {
+  assert.deepEqual(
+    (await host.agents()).map((a) => [a.id, a.ready, a.detail]),
+    [
+      ['claude-code', false, 'Not connected'],
+      ['codex', false, 'Not connected'],
+      ['bb', false, 'Not installed'],
+      ['herdr', false, 'Not installed'],
+    ]
+  );
+  await assert.rejects(host.prepare('shop', 'codex', 'go'), /^Error: codex is not connected$/);
+});
+
+test('bb gets the comments in a thread, in the project that was picked', async () => {
+  await program(
+    'bb',
+    `case "$1 $2" in
+  "machine list") echo '[{"id":"h1"},{"id":"h2"}]' ;;
+  "project list") echo '[{"id":"p1","name":"Shop"}]' ;;
+  "thread spawn") case "$*" in *personal*) echo "only for the personal project" >&2; exit 1 ;; esac; cat > "$HOME/prompt"; echo '{"id":"thr_1"}' ;;
+esac`
+  );
+  const state = async () => (await host.agents()).find((a) => a.id === 'bb')!;
+  assert.equal((await state()).detail, 'Can’t be reached: this computer is not one of its machines');
+  await mkdir(join(home, '.bb-machines/here'), { recursive: true });
+  await writeFile(join(home, '.bb-machines/here/host-id'), 'h2\n');
+  const bb = await state();
+  assert.deepEqual([bb.ready, bb.choices], [true, [{ id: 'p1', title: 'Shop' }]]);
+  const { done } = await host.handOff('shop', 'bb', 'p1', 'Comments', 'line one\nline two');
+  await done;
+  assert.equal(await readFile(join(home, 'prompt'), 'utf8'), 'line one\nline two');
+  assert.deepEqual((await told()).slice(-2), [
+    `bb thread spawn --project p1 --machine h2 --environment ${join(home, '.appliance/shell-agents/shop')} --title Comments --prompt-file - --json`,
+    'bb thread wait thr_1 --timeout 1h',
+  ]);
+});
+
+test('herdr gets a workspace with an agent that is told where to look', async () => {
+  await program('herdr', `[ "$1" = workspace ] && echo '{"result":{"root_pane":{"pane_id":"w1:p1"}}}'; exit 0`);
+  const { done } = await host.handOff('shop', 'herdr', 'codex', 'Comments', 'the comments');
+  await done;
+  const folder = join(home, '.appliance/shell-agents/shop');
+  assert.equal(await readFile(join(folder, 'comments.md'), 'utf8'), 'the comments');
+  const [create, start, prompt] = (await told()).slice(-3);
+  assert.equal(create, `herdr workspace create --cwd ${folder} --label Comments --no-focus`);
+  const name = /^herdr agent start (a-shop-[0-9a-f]{6}) --kind codex --pane w1:p1$/.exec(start)?.[1];
+  assert.equal(prompt, `herdr agent prompt ${name} Read comments.md in this folder and do what it asks. --wait`);
+});
+
+test('a program that fails says why, without its command line', async () => {
+  await program('herdr', 'echo "no server is running" >&2; exit 2');
+  assert.equal((await host.agents()).at(-1)!.detail, 'Can’t be reached: no server is running');
+  await assert.rejects(host.handOff('shop', 'herdr', 'codex', 'Comments', 'x'), /^Error: no server is running$/);
+});
+
+test('an agent outside is told how to reach in', () => {
+  const board = newBoard('Corner Shop');
+  addNote(board, 'shell', 'Taller');
+  assert.ok(
+    brief(board, host.reach('shop')).includes(`vm dev shell --name appliance -- 'cd appliances/shop && ls -a'`)
+  );
+  assert.ok(!brief(board).includes('vm dev shell'));
+});
+
+test('the choice is kept, and nonsense in its file is not', async () => {
+  assert.deepEqual(await host.agentSettings(), DEFAULTS);
+  await host.saveAgentSettings({ use: 'bb', picks: { bb: 'p1' } });
+  assert.deepEqual(await host.agentSettings(), { use: 'bb', picks: { bb: 'p1' } });
+  assert.deepEqual(parseSettings('{"use":"other","picks":{"codex":"x","herdr":3}}'), DEFAULTS);
+});

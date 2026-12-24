@@ -1,0 +1,200 @@
+{
+  "manifest": "v2",
+  "kind": "runnable",
+  "type": "compound",
+  "name": "formsg",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "FormSG with its database and a local mailbox",
+  "publisher": {
+    "name": "FormSG example"
+  },
+  "ui": {
+    "type": "web",
+    "service": "web",
+    "port": "http",
+    "path": "/"
+  },
+  "services": {
+    "web": {
+      "type": "container",
+      "payload": {
+        "images": {
+          "linux/arm64": {
+            "path": "payload/web/arm64.oci.tar"
+          }
+        }
+      },
+      "env": {
+        "NODE_ENV": "development",
+        "DB_HOST": "mongodb://127.0.0.1:27017/formsg?directConnection=true",
+        "APP_NAME": "FormSG",
+        "ATTACHMENT_S3_BUCKET": "local-attachment-bucket",
+        "SUBMISSION_HISTORY_V4_S3_BUCKET": "local-submission-history-v4-bucket",
+        "SUBMISSION_HISTORY_V1_S3_BUCKET": "local-submission-history-v1-bucket",
+        "SUBMISSION_HISTORY_V1_ATTACHMENT_S3_BUCKET": "local-submission-history-v1-attachment-bucket",
+        "PAYMENT_PROOF_S3_BUCKET": "local-payment-proof-bucket",
+        "IMAGE_S3_BUCKET": "local-image-bucket",
+        "LOGO_S3_BUCKET": "local-logo-bucket",
+        "STATIC_ASSETS_S3_BUCKET": "local-static-assets-bucket",
+        "GUARDDUTY_QUARANTINE_S3_BUCKET": "local-guardduty-quarantine-bucket",
+        "GUARDDUTY_CLEAN_S3_BUCKET": "local-guardduty-clean-bucket",
+        "FORMSG_SDK_MODE": "development",
+        "BOUNCE_LIFE_SPAN": "86400000",
+        "AWS_ACCESS_KEY_ID": "fakeKey",
+        "AWS_SECRET_ACCESS_KEY": "fakeSecret",
+        "SESSION_SECRET": "thisisasecret",
+        "AWS_ENDPOINT": "http://127.0.0.1:4566",
+        "SECRET_ENV": "development",
+        "SUBMISSIONS_RATE_LIMIT": "200",
+        "SEND_AUTH_OTP_RATE_LIMIT": "60",
+        "SES_PORT": "1025",
+        "SES_HOST": "127.0.0.1",
+        "INTRANET_IP_LIST_PATH": "__tests__/setup/mock-intranet-ips.txt",
+        "INTRANET_IP_LIST": "127.0.0.1",
+        "OGP_IP_LIST": "127.0.0.1",
+        "RBI_IP_LIST": "127.0.0.1",
+        "GOOGLE_CAPTCHA": "6LeIxAcTAAAAAGG-vFI1TnRWxMZNFuojJ4WifJWe",
+        "GOOGLE_CAPTCHA_PUBLIC": "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI",
+        "VERIFICATION_SECRET_KEY": "iGkfOuI6uxrlfw+7CZFFUZBwk86I+pu6v+g7EWA6qJpJnilXQleCPx2EVTr24eWWphzFO2WJiaL53oyXnqWdBQ==",
+        "SIGNING_SECRET_KEY": "HDBXpu+2/gu10bLHpy8HjpN89xbA6boH9GwibPGJA8BOXmB+zOUpxCP33/S5p8vBWlPokC7gLR0ca8urVwfMUQ==",
+        "SP_OIDC_NDI_DISCOVERY_ENDPOINT": "http://localhost:5156/singpass/v2/.well-known/openid-configuration",
+        "SP_OIDC_NDI_JWKS_ENDPOINT": "http://localhost:5156/singpass/v2/.well-known/keys",
+        "SP_OIDC_RP_CLIENT_ID": "rpClientId",
+        "SP_OIDC_RP_REDIRECT_URL": "http://localhost:5001/api/v3/singpass/login",
+        "SP_OIDC_RP_JWKS_PUBLIC_PATH": "__tests__/setup/certs/test_sp_rp_public_jwks.json",
+        "SP_OIDC_RP_JWKS_SECRET_PATH": "__tests__/setup/certs/test_sp_rp_secret_jwks.json",
+        "CP_OIDC_NDI_DISCOVERY_ENDPOINT": "http://localhost:5156/corppass/v2/.well-known/openid-configuration",
+        "CP_OIDC_NDI_JWKS_ENDPOINT": "http://localhost:5156/corppass/v2/.well-known/keys",
+        "CP_OIDC_RP_CLIENT_ID": "rpClientId",
+        "CP_OIDC_RP_REDIRECT_URL": "http://localhost:5001/api/v3/corppass/login",
+        "CP_OIDC_RP_JWKS_PUBLIC_PATH": "__tests__/setup/certs/test_cp_rp_public_jwks.json",
+        "CP_OIDC_RP_JWKS_SECRET_PATH": "__tests__/setup/certs/test_cp_rp_secret_jwks.json",
+        "MYINFO_JWT_SECRET": "mockJwtSecret",
+        "MYINFO_FAPI_ISSUER": "http://localhost:5156/singpass/v3/fapi",
+        "MYINFO_FAPI_CLIENT_ID": "mockFapiClientId",
+        "MYINFO_FAPI_RP_JWKS_PUBLIC_PATH": "__tests__/setup/certs/test_myinfo_fapi_rp_public_jwks.json",
+        "MYINFO_FAPI_RP_JWKS_SECRET_PATH": "__tests__/setup/certs/test_myinfo_fapi_rp_secret_jwks.json",
+        "SGID_HOSTNAME": "http://localhost:5156",
+        "SGID_CLIENT_ID": "sgidclientid",
+        "SGID_CLIENT_SECRET": "sgidclientsecret",
+        "SGID_ADMIN_LOGIN_REDIRECT_URI": "http://localhost:5001/api/v3/auth/sgid/login/callback",
+        "SGID_PRIVATE_KEY_PATH": "node_modules/@opengovsg/mockpass/static/certs/key.pem",
+        "REACT_SWITCH_ENV_FEEDBACK_FORM_ID_ADMIN": "6386ecc0bdf691005457c67e",
+        "REACT_SWITCH_ENV_FEEDBACK_FORM_ID_RESPONDENT": "6386e4ba847f280069797a54",
+        "REACT_MIGRATION_ANGULAR_END_DATE": "15 September 2022",
+        "REACT_MIGRATION_RESP_ROLLOUT_EMAIL": "100",
+        "REACT_MIGRATION_RESP_ROLLOUT_STORAGE": "100",
+        "REACT_MIGRATION_ADMIN_ROLLOUT": "100",
+        "REACT_MIGRATION_REMOVE_INFOBOX_THRESHOLD_ADMIN": "101",
+        "REACT_MIGRATION_REMOVE_INFOBOX_THRESHOLD_RESPONDENT": "101",
+        "REACT_MIGRATION_USE_FETCH_FOR_SUBMISSIONS": "false",
+        "PAYMENT_MIN_PAYMENT_AMOUNT_CENTS": "50",
+        "SSM_ENV_SITE_NAME": "development",
+        "CRON_PAYMENT_API_SECRET": "secretKey",
+        "CRON_SCHEDULED_CLOSURE_API_SECRET": "secretKey",
+        "API_KEY_VERSION": "v1",
+        "GROWTHBOOK_CLIENT_KEY": "sdk-TxTUolCEFDculuDw",
+        "VIRUS_SCANNER_LAMBDA_FUNCTION_NAME": "function",
+        "GUARDDUTY_LAMBDA_FUNCTION_NAME": "function",
+        "PDF_GENERATOR_LAMBDA_FUNCTION_NAME": "pdf-gen-sparticuz-dev",
+        "POSTMAN_MOP_CAMPAIGN_ID": "campaign_test",
+        "POSTMAN_MOP_CAMPAIGN_API_KEY": "key_test_123",
+        "POSTMAN_INTERNAL_CAMPAIGN_ID": "campaign_test_2",
+        "POSTMAN_INTERNAL_CAMPAIGN_API_KEY": "key_test_456",
+        "POSTMAN_BASE_URL": "https://test.postman.gov.sg/api/v2",
+        "KILL_EMAIL_MODE_FEEDBACK_FORMID": "67b2b52264eeaf439cfb4f28",
+        "PORT": "5000"
+      },
+      "dependsOn": ["db", "mail"],
+      "resources": {
+        "cpus": 2,
+        "memoryMib": 1536
+      },
+      "ports": [
+        {
+          "name": "http",
+          "guest": 5000,
+          "protocol": "tcp",
+          "expose": "host",
+          "primary": true
+        }
+      ],
+      "health": {
+        "type": "http",
+        "port": "http",
+        "path": "/api/v3/client/env",
+        "intervalSeconds": 5,
+        "timeoutSeconds": 5,
+        "failureThreshold": 20
+      }
+    },
+    "db": {
+      "type": "container",
+      "payload": {
+        "images": {
+          "linux/arm64": {
+            "path": "payload/db/arm64.oci.tar"
+          }
+        }
+      },
+      "mounts": [
+        {
+          "name": "data",
+          "source": "volume",
+          "guest": "/data/db",
+          "readOnly": false
+        }
+      ],
+      "resources": {
+        "cpus": 1,
+        "memoryMib": 1024
+      },
+      "ports": [
+        {
+          "name": "mongo",
+          "guest": 27017,
+          "protocol": "tcp",
+          "expose": "internal",
+          "primary": true
+        }
+      ],
+      "health": {
+        "type": "exec",
+        "command": ["mongosh", "--quiet", "--eval", "quit(db.hello().isWritablePrimary ? 0 : 1)"],
+        "intervalSeconds": 10,
+        "timeoutSeconds": 10,
+        "failureThreshold": 12
+      }
+    },
+    "mail": {
+      "type": "container",
+      "payload": {
+        "images": {
+          "linux/arm64": {
+            "path": "payload/mail/arm64.oci.tar"
+          }
+        }
+      },
+      "ports": [
+        {
+          "name": "inbox",
+          "guest": 1080,
+          "protocol": "tcp",
+          "expose": "host",
+          "primary": true
+        },
+        {
+          "name": "smtp",
+          "guest": 1025,
+          "protocol": "tcp",
+          "expose": "internal"
+        }
+      ],
+      "health": {
+        "type": "tcp",
+        "port": "inbox"
+      }
+    }
+  }
+}

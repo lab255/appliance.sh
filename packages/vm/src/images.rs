@@ -27,10 +27,10 @@ pub const RUNTIME_IMAGE: &str = "appliance-runtime-alpine-3.21.3";
 /// initramfs; the host bounds and sanitizes the mirror before embedding it.
 const RUNTIME_APK_BRANCH: &str = "v3.21";
 pub const RUNTIME_WORLD: &[&str] = &[
-    "alpine-base=3.21.7-r0",
+    "alpine-base=3.21.10-r0",
     "e2fsprogs=1.47.1-r1",
-    "ca-certificates=20260413-r0",
-    "busybox-extras=1.37.0-r14",
+    "ca-certificates=20261020-r0",
+    "busybox-extras=1.37.0-r15",
     "socat=1.8.1.3-r0",
     "sudo=1.9.17_p1-r0",
     "tmux=3.5a-r0",
@@ -42,13 +42,13 @@ pub const RUNTIME_WORLD: &[&str] = &[
     "runc=1.2.2-r5",
     "iproute2=6.11.0-r0",
     "nftables=1.1.1-r0",
-    "jq=1.7.1-r0",
+    "jq=1.8.2-r0",
     // Alpine init adds openssl when verifying modloop, outside /etc/apk/world.
     // Keep the CLI and both ABI libraries exact and identical: a newer socat
     // against an older libssl/libcrypto relocates unsuccessfully at runtime.
-    "openssl=3.3.7-r0",
-    "libssl3=3.3.7-r0",
-    "libcrypto3=3.3.7-r0",
+    "openssl=3.3.7-r2",
+    "libssl3=3.3.7-r2",
+    "libcrypto3=3.3.7-r2",
 ];
 const RUNTIME_CLOSURE_ROOTS: &[&str] = &["socat", "containerd", "containerd-ctr", "runc"];
 
@@ -962,7 +962,7 @@ mod tests {
             .map(|requirement| requirement.split_once('=').unwrap())
             .collect();
         assert_eq!(pins["socat"], "1.8.1.3-r0");
-        assert_eq!(pins["openssl"], "3.3.7-r0");
+        assert_eq!(pins["openssl"], "3.3.7-r2");
         assert_eq!(pins["libssl3"], pins["openssl"]);
         assert_eq!(pins["libcrypto3"], pins["openssl"]);
 

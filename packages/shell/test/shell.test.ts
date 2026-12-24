@@ -1,0 +1,103 @@
+// Building something, from the first appliance to an agent's new board.
+
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { click, COMMAND, finish, has, home, input, log, press, run, start, ui, until, widgets } from './driver.ts';
+
+before(() => start());
+after(finish);
+
+test('build something: a new appliance first, then everything inside it', async () => {
+  await until('the page for a first appliance', () => has('Create Appliance'));
+  await ui.act({ cmd: 'type', id: input().id, text: 'Tide Clock' });
+  await click('Create Appliance');
+  await until('its empty board', () => has('Build This Board'));
+  assert.equal(ui.command({ cmd: 'dump' }).windows[0].title, 'Tide Clock');
+
+  await run('touch made-inside; basename "$PWD"');
+  await until('the command ran inside it', () => log().includes('\ntide-clock\n'));
+  await readFile(join(home, '.appliance/vm/appliance/workspace/appliances/tide-clock/made-inside'));
+});
+
+test('a command becomes a button, a button runs in the shell', async () => {
+  await run('echo pinned $((6 * 7))');
+  await until('its output', () => log().includes('pinned 42'));
+  await click('Pin to Toolbar');
+  await until('the button', () => has('Echo'));
+  const board = async () => JSON.parse(await readFile(join(home, '.appliance/shell/tide-clock.json'), 'utf8'));
+  assert.deepEqual((await board()).toolbar, [{ id: 'echo', title: 'Echo', run: 'echo pinned $((6 * 7))' }]);
+  await click('Echo');
+  await until('it ran again', () => log().split('\npinned 42').length === 3);
+});
+
+test('a block asks for its command, then runs it and says how it went', async () => {
+  await click('Add Cards');
+  const add = () => widgets().filter((w) => w.kind === 'Button' && w.text === 'Add');
+  await until('the panel', () => add().length === 4);
+  await ui.act({ cmd: 'clickId', id: add()[0].id });
+  await until('its settings', () => has('Edit Card'));
+  await click('Save');
+  assert.ok(has('Enter the command to run.'));
+  await ui.act({ cmd: 'type', id: input(2).id, text: 'echo checked; exit 3' });
+  await click('Save');
+  await until('the panel again', () => widgets().some((w) => w.kind === 'Button' && w.text === 'Done'));
+  await click('Done');
+  await click('Run');
+  await until('how it went', () => has('Failed · exit 3') && log().includes('checked'));
+});
+
+test('comment on a part, have an agent answer, and choose whether to use what it made', async () => {
+  const file = join(home, '.appliance/shell/tide-clock.json');
+  const board = async () => JSON.parse(await readFile(file, 'utf8'));
+  const ran = log().split('\npinned 42').length;
+  await click('Comment');
+  await until('it waits for a press', () => has('Press what you mean'));
+  await click('Echo');
+  await until('a comment on the button, not a run of it', () => has('Button “Echo”'));
+  assert.equal(log().split('\npinned 42').length, ran);
+  const area = widgets().find((w) => w.kind === 'TextArea')!;
+  await ui.act({ cmd: 'type', id: area.id, text: 'Call it Answer' });
+  // Return alone is a new line, and Command with Return adds the comment.
+  await press('Enter');
+  await ui.settle();
+  assert.ok(
+    widgets().some((w) => w.kind === 'TextArea'),
+    'still being written'
+  );
+  await press('Enter', COMMAND);
+  await until('its count', () => has('All Comments (1)'));
+  assert.deepEqual((await board()).notes, [{ id: 'note', on: 'run.echo', text: 'Call it Answer' }]);
+
+  await click('All Comments (1)');
+  await click('Send');
+  await until('why not', () => has('Claude Code did not finish: claude-code is not connected'));
+
+  await click('Agents…');
+  await until('the agents', () => has('Not connected'));
+  await click('Add API Key');
+  const key = widgets().find((w) => w.kind === 'SecureInput')!;
+  await ui.act({ cmd: 'type', id: key.id, text: 'sk-secret' });
+  await click('Save');
+  await until('it is connected', () => has('Connected with an API key'));
+  assert.equal(await readFile(join(home, 'keys/claude-code'), 'utf8'), 'sk-secret');
+
+  await click('Done');
+  await until('the board', () => has('All Comments (1)'));
+  await click('All Comments (1)');
+  await click('Send');
+  await until(
+    'the changes',
+    () => has('Rename button “Echo” to “Answer”') && has('Change button “Answer” to: echo 42')
+  );
+  assert.ok(!log().includes('sk-secret'));
+  assert.equal((await board()).toolbar[0].title, 'Echo', 'not used yet');
+  await click('Use This Board');
+  await until('the new button, and no comments', () => has('Answer') && has('All Comments'));
+  assert.equal((await board()).notes, undefined);
+  await click('Answer');
+  await until('buttons work', () => log().includes('\n42\n'));
+});
+
+test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));

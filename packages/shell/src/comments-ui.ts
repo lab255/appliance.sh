@@ -1,0 +1,441 @@
+/** Commenting: the floating toolbar, the comment box, the list of comments, and what an agent proposes. */
+
+import {
+  Button,
+  Column,
+  Composite,
+  computed,
+  Dyn,
+  Row,
+  Scroll,
+  Select,
+  Show,
+  signal,
+  Surface,
+  Text,
+  TextArea,
+  type Child,
+} from 'aluminium';
+import { AGENTS_PAGE, type Desk, type Live, type Thread } from './desk.ts';
+import { changes, noteName, partName, spotName } from './feedback.ts';
+import { SELF } from './host.ts';
+import type { Board, Note } from './model.ts';
+import { BAD, BUSY, caption, heading, iconButton, SECONDARY } from './parts.ts';
+
+const PANEL = 340;
+const RAISED = '#1c1c1e';
+const LINE = '#ffffff24';
+const ON_BLUE = '#0b1a2b';
+/** Under this many comments there is no need to scroll them. */
+const ROOM = { thread: 2, list: 4 };
+
+export const notesOn = (live: Live, part: string): Note[] => live.board.get().notes.filter((n) => n.on === part);
+const counted = (n: number) => `${n} ${n === 1 ? 'comment' : 'comments'}`;
+
+const number = (count: () => number) =>
+  Surface(
+    Text(() => String(count()))
+      .fontSize(11)
+      .fontWeight(600)
+      .color(ON_BLUE)
+  )
+    .background(BUSY)
+    .cornerRadius(9)
+    .padding([6, 1])
+    .shrink(0);
+
+/** How many comments a part has, on the part. It opens them. */
+export const pin = (desk: Desk, live: Live, part: string) => {
+  const count = computed(() => notesOn(live, part).length);
+  return Show(
+    () => count.get() > 0,
+    () =>
+      number(() => count.get())
+        .accessibilityLabel(() => `${counted(count.get())} on ${partName(live.board.get(), part)}`)
+        .testId(`${part}.pin`)
+        .onClick(() => void desk.comment([part]))
+  ).shrink(0);
+};
+
+/** Something over the page, set off from it. */
+const raised = (...children: Child[]) =>
+  Surface(...children)
+    .background(RAISED)
+    .borderColor(LINE)
+    .borderWidth(1)
+    .shadow({ color: '#000000b3', blur: 32, x: 0, y: 12 });
+
+const panel = (width: number, ...children: Child[]) =>
+  raised(...children)
+    .cornerRadius(14)
+    .padding(12)
+    .gap(12)
+    .align('stretch')
+    .width(width)
+    .shrink(0)
+    .testId('comments.panel');
+
+const line = () => Surface().background(LINE).height(1).shrink(0);
+
+const panelHead = (text: string, close: () => void, ...actions: Child[]) =>
+  Row(
+    heading(text).truncation('end').grow().minWidth(0).margin([4, 0]),
+    ...actions,
+    iconButton('close', 'Close', close).role('cancel').testId('comments.close')
+  )
+    .gap(2)
+    .align('center');
+
+/**
+ * What floats over the end of the board: a small toolbar, and above it the
+ * list, or the comments of a part that was picked without a pointer. The
+ * layer itself has no height, so the board is laid out as if it were not there.
+ */
+export function floating(desk: Desk, live: Live, width: () => number, mac: boolean, keys: boolean) {
+  const shown = computed(() => live.machine.power.get() === 'running' && !desk.customizing.get());
+  const wide = computed(() => Math.min(PANEL, width() - 24));
+  return Dyn(() => {
+    const thread = desk.thread.get();
+    const parts: Child[] = [];
+    if (thread && !thread.at) parts.push(comments(desk, live, thread, wide.get(), mac));
+    else if (desk.listing.get()) parts.push(list(desk, live, wide.get()));
+    if (shown.get()) parts.push(pill(desk, live, mac, keys));
+    return Column(
+      Column(...parts)
+        .gap(8)
+        .align('center')
+        .margin({ bottom: 12 })
+        .shrink(0)
+    )
+      .height(0)
+      .justify('end')
+      .align('center');
+  }).shrink(0);
+}
+
+function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
+  const picking = () => desk.picking.get();
+  const count = () => live.board.get().notes.length;
+  const shortcut = mac ? '⇧⌘A' : 'Ctrl+Shift+A';
+  const pick = iconButton(
+    'chat',
+    () => (picking() ? 'Cancel' : 'Comment'),
+    () => desk.pick(!desk.picking.peek()),
+    { size: 32, on: picking, hint: () => (picking() ? 'Stop picking' : `Comment (${shortcut})`) }
+  ).testId('comments.pick');
+  // Elsewhere the menu has it.
+  if (keys) pick.keyEquivalent('a', mac ? { meta: true, shift: true } : { control: true, shift: true });
+  const toggle = () => {
+    const open = desk.listing.peek();
+    desk.closeComments();
+    desk.listing.set(!open);
+  };
+  const says = () => {
+    if (live.proposal.get()) return 'Review Changes';
+    const asked = live.asked.get();
+    return asked ? `${asked} Is Working…` : '';
+  };
+  return raised(
+    Row(
+      pick,
+      Dyn(() => {
+        if (picking()) {
+          return Row(
+            caption('Press what you mean'),
+            Button('Esc')
+              .role('cancel')
+              .controlSize('small')
+              .accessibilityLabel('Stop picking')
+              .testId('comments.stop')
+              .onClick(() => desk.pick(false))
+          )
+            .gap(10)
+            .align('center')
+            .margin({ left: 6, right: 6 });
+        }
+        return Row(
+          Row(
+            iconButton('list', () => `All Comments${count() ? ` (${count()})` : ''}`, toggle, {
+              size: 32,
+              on: () => desk.listing.get(),
+              quiet: true,
+            }).testId('comments.list'),
+            Show(
+              () => count() > 0,
+              () => number(count).margin({ right: 8 })
+            ).shrink(0)
+          ).align('center'),
+          Show(
+            () => says() !== '',
+            () =>
+              Button(says)
+                .role(() => (live.proposal.get() ? 'default' : 'normal'))
+                .controlSize('small')
+                .testId('comments.status')
+                .onClick(() => !desk.listing.peek() && toggle())
+                .margin({ left: 4, right: 8 })
+          ).shrink(0),
+          Surface().background(LINE).width(1).height(18).margin([4, 0]),
+          iconButton('edit', 'Customize Board', () => desk.customize(null), { size: 32 }).testId('comments.customize')
+        )
+          .gap(2)
+          .align('center');
+      })
+    )
+      .gap(2)
+      .align('center')
+  )
+    .cornerRadius(21)
+    .padding(4)
+    .shrink(0)
+    .testId('comments.pill');
+}
+
+/** The comments of a part that was right-clicked, where it was. */
+export function popover(desk: Desk, size: { get(): { width: number; height: number } }, mac: boolean) {
+  return Dyn(() => {
+    const thread = desk.thread.get();
+    const live = desk.current();
+    if (!thread || (!thread.at && live && !live.problem.get())) return Column();
+    const { width, height } = size.get();
+    // Picked on a page that has no board: there is no pointer to put it by.
+    const { x, y } = thread.at ?? { x: width / 2, y: 60 };
+    const wide = Math.min(PANEL, width - 24);
+    const left = Math.max(12, Math.min(x, width - wide - 12));
+    const below = y < height / 2;
+    // From here, the end of the window, everything is placed backwards.
+    return Column(
+      Surface()
+        .width(width)
+        .height(height)
+        .margin({ top: -height })
+        .shrink(0)
+        .accessibilityHidden()
+        .testId('comments.outside')
+        .onClick(() => desk.closeComments()),
+      Column(comments(desk, live, thread, wide, mac))
+        .height(0)
+        .width(wide)
+        .shrink(0)
+        .justify(below ? 'start' : 'end')
+        .margin({ left, top: y - height + (below ? 6 : -6) })
+    ).height(0);
+  }).shrink(0);
+}
+
+/** One part's comments, and a place to write another. */
+function comments(desk: Desk, live: Live | null, thread: Thread, width: number, mac: boolean) {
+  const { part, spot, about } = thread;
+  const own = about === 'spot';
+  const board = live?.board.peek();
+  const to = own ? desk.self() : live;
+  const here = own
+    ? (n: Note) => n.on === 'desktop' && n.spot?.page === spot!.page && n.spot.element === spot!.element
+    : (n: Note) => n.on === part;
+  const item = !own && part!.includes('.') ? part!.split('.')[1] : null;
+  return panel(
+    width,
+    panelHead(
+      own ? spotName(spot!) : partName(board!, part!),
+      () => desk.closeComments(),
+      ...(item ? [iconButton('edit', 'Edit It Yourself', () => desk.customize(item)).testId('comments.edit')] : [])
+    ),
+    // The same place is a part of someone's board and of the app that shows it.
+    ...(part && spot
+      ? [
+          Composite('Segmented', {
+            items: ['This Board', 'Appliance Itself'],
+            selected: own ? 1 : 0,
+            a11yLabel: 'What to change',
+          })
+            .onSelect((n) => desk.thread.set({ ...thread, about: n ? 'spot' : 'part' }))
+            .testId('comments.about'),
+        ]
+      : []),
+    ...(to?.board.peek().notes.some(here) ? [commentRows(desk, to, here)] : []),
+    composer(desk, own ? 'What should change in Appliance?' : 'What should change?', mac, () =>
+      desk.addComment(live, thread)
+    )
+  );
+}
+
+/** Where a comment is written. ⌘ or Ctrl with Return adds it; Return alone starts a line. */
+function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boolean>) {
+  const focused = signal(false);
+  const empty = computed(() => desk.words.get().trim() === '');
+  const busy = signal(false);
+  const submit = async () => {
+    if (empty.peek() || busy.peek()) return;
+    busy.set(true);
+    // It closes when it was kept, and stays with the words when it was not.
+    if (!(await add())) busy.set(false);
+  };
+  const keys = mac ? '⌘ Return' : 'Ctrl+Enter';
+  return Surface(
+    TextArea()
+      .bind(desk.words)
+      .borderless()
+      .accessibilityLabel(asks)
+      .testId('comments.text')
+      .autofocus()
+      .onFocus((on) => focused.set(on))
+      .height(66),
+    // Over the empty field, which has no placeholder of its own.
+    Column(
+      Show(
+        () => desk.words.get() === '',
+        () => Text(asks).color(SECONDARY).accessibilityHidden().margin({ top: -66, left: 5 })
+      )
+    ).height(0),
+    Row(
+      caption(() => (empty.get() ? '' : `${keys} to comment`))
+        .grow()
+        .minWidth(0)
+        .margin([4, 0]),
+      iconButton('arrow-up', 'Add Comment', () => void submit(), {
+        on: () => !empty.get(),
+        enabled: () => !empty.get() && !busy.get(),
+        hint: () => `Comment (${keys})`,
+        round: true,
+      })
+        .testId('comments.add')
+        .keyEquivalent('enter', mac ? { meta: true } : { control: true })
+    )
+      .gap(8)
+      .align('center')
+  )
+    .background('#0d0d0e')
+    .borderColor(() => (focused.get() ? BUSY : LINE))
+    .borderWidth(1)
+    .cornerRadius(10)
+    .padding(6)
+    .gap(4)
+    .align('stretch')
+    .testId('comments.composer');
+}
+
+function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
+  const shown = computed(() => JSON.stringify(live.board.get().notes.filter(only ?? (() => true))));
+  return Dyn(() => {
+    const all = JSON.parse(shown.get()) as Board['notes'];
+    if (all.length === 0) return Column();
+    const rows = Column(
+      ...all.flatMap((note, n) => [
+        ...(n ? [line()] : []),
+        Row(
+          Column(
+            ...(only && !note.spot ? [] : [caption(noteName(live.board.peek(), note)).truncation('end')]),
+            Text(note.text).wrap()
+          )
+            .gap(2)
+            .grow()
+            .width(0)
+            .minWidth(0)
+            .margin([4, 0]),
+          iconButton('check', `Resolve: ${note.text}`, () => void desk.resolve(live, note.id), {
+            hint: () => 'Resolve',
+          }).testId(`comments.resolve.${note.id}`)
+        )
+          .gap(8)
+          .align('start'),
+      ])
+    )
+      .gap(8)
+      .align('stretch');
+    const room = only ? ROOM.thread : ROOM.list;
+    return all.length > room ? Scroll(rows.alignSelf('stretch')).height(room * 56) : rows;
+  });
+}
+
+function list(desk: Desk, live: Live, width: number) {
+  return Dyn(() => {
+    const close = () => desk.closeComments();
+    const proposal = live.proposal.get();
+    if (proposal) return panel(width, panelHead('Proposed Changes', close), ...review(desk, live, proposal));
+    const count = computed(() => live.board.get().notes.length);
+    const kinds = desk.kinds.get();
+    const using = () => kinds.findIndex((a) => a.id === desk.settings.get().use);
+    // The one that was chosen may have gone with its plugin.
+    const gone = using() < 0 ? ['Choose an agent…'] : [];
+    return panel(
+      width,
+      panelHead(
+        'Comments',
+        close,
+        iconButton('refresh', 'Check for Changes', () => void desk.checkProposal(live)).testId('comments.check'),
+        iconButton('settings', 'Agents…', () => desk.go(AGENTS_PAGE)).testId('comments.agents')
+      ),
+      Dyn(() =>
+        count.get() === 0
+          ? caption(
+              live.name === SELF
+                ? 'Right-click any part of the window, on any page, to say what should change.'
+                : 'Right-click a button, a card or anything else to say what should change. In a preview, right-click the page itself.'
+            )
+              .wrap()
+              .margin([4, 0])
+          : commentRows(desk, live)
+      ),
+      line(),
+      Row(
+        Select([...gone, ...kinds.map((a) => a.name)])
+          .selected(() => using() + gone.length)
+          .accessibilityLabel('Agent')
+          .testId('comments.agent')
+          .onSelect((n) => {
+            const kind = kinds[n - gone.length];
+            if (kind) void desk.saveSettings({ use: kind.id });
+          })
+          .grow(),
+        Button(() => (count.get() > 1 ? `Send All ${count.get()}` : 'Send'))
+          .role('default')
+          .testId('comments.send')
+          .enabled(() => count.get() > 0 && !live.asked.get())
+          .onClick(() => void desk.send(live))
+      )
+        .gap(8)
+        .align('center'),
+      caption(() => {
+        const asked = live.asked.get();
+        if (asked) return `${asked} is working on it.`;
+        return (
+          live.trouble.get() ??
+          (live.name === SELF
+            ? 'It changes a copy of Appliance’s source. You read every change before it is used.'
+            : 'It may change the app’s code. Changes to this board are shown to you first.')
+        );
+      })
+        .color(() => (live.trouble.get() ? BAD : SECONDARY))
+        .wrap()
+        .margin([4, 0])
+        .testId('comments.says')
+    );
+  });
+}
+
+/** An agent’s board, change by change. Nothing is used until asked. */
+function review(desk: Desk, live: Live, proposal: Board): Child[] {
+  const lines = changes(live.board.get(), proposal);
+  const rows = (lines.length ? lines : ['Nothing would change.']).map((text) => Text(text).wrap());
+  return [
+    caption('Read the commands: buttons and cards run them.').wrap(),
+    rows.length > 5
+      ? Scroll(
+          Column(...rows)
+            .gap(8)
+            .alignSelf('stretch')
+        ).height(200)
+      : Column(...rows)
+          .gap(8)
+          .align('stretch'),
+    Row(
+      Button('Use This Board')
+        .role('default')
+        .testId('comments.use')
+        .onClick(() => void desk.useProposal(live)),
+      Button('Discard')
+        .testId('comments.discard')
+        .onClick(() => void desk.dropProposal(live))
+    ).gap(8),
+  ];
+}

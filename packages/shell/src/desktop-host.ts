@@ -1,0 +1,407 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { Duplex } from 'node:stream';
+import { promisify } from 'node:util';
+import { DEFAULTS, parseSettings, type AgentId, type AgentSettings, type AgentState } from './agents.ts';
+import type { Applet, Prefs } from './applets.ts';
+import { DesktopAgents } from './desktop-agents.ts';
+import { direct, Page, published, type Upstream } from './desktop-pages.ts';
+import { DesktopPlugins } from './desktop-plugins.ts';
+import { DesktopSelf } from './desktop-self.ts';
+import { DesktopStore } from './desktop-store.ts';
+import { machineOf, SHARED, type Appliance, type Host, type PageComments, type Sink, type Status } from './host.ts';
+import { boardJson, installedApp, isLocal, newBoard, parseBoard, type Board } from './model.ts';
+import { Plain } from './output.ts';
+import { quoted, Session, spawnCli, spawnProblem } from './session.ts';
+import { Tunnel } from './tunnel.ts';
+import { readPrefs, request, writePrefs } from './windows.ts';
+
+const NAME = /^[a-z0-9][a-z0-9-]*$/;
+
+async function readText(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/** Quoted only where a shell needs it, to be read by people and agents. */
+const plain = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : quoted(word));
+
+/** Appliances on this computer, through the `appliance` command. */
+export class DesktopHost implements Host {
+  private readonly shells = new Map<string, Session>();
+  private readonly blocks = new Map<string, Session>();
+  /** Each board file as last read or written, to notice edits made elsewhere. */
+  private readonly seen = new Map<string, string | null>();
+  /** The machine each listed appliance is on. */
+  private readonly machines = new Map<string, string>();
+  /** The pages previews show, and the way into each machine they come from. */
+  private readonly pages = new Map<string, Page>();
+  private readonly tunnels = new Map<string, Tunnel>();
+  private readonly cli: string[];
+  private readonly home: string;
+  private readonly helpers: DesktopAgents;
+  readonly plugins: DesktopPlugins;
+  readonly self: DesktopSelf;
+  readonly store: DesktopStore;
+  readonly only = (process.env.APPLIANCE_SHELL_APPLET || null) as Applet | null;
+  private readonly user: string;
+  readonly notice = process.env.APPLIANCE_SHELL_NOTE || undefined;
+
+  constructor(options: { cli?: string[]; home?: string } = {}) {
+    this.cli = options.cli ?? ['appliance'];
+    const home = options.home ?? homedir();
+    this.home = join(home, '.appliance');
+    this.user = home;
+    this.store = new DesktopStore(this.cli);
+    this.helpers = new DesktopAgents(this.cli, home);
+    this.plugins = new DesktopPlugins(home);
+    this.self = new DesktopSelf((name, command) => this.ask(name, command), home);
+  }
+
+  private file(name: string): string {
+    if (!NAME.test(name)) throw new Error(`“${name}” is not an appliance name`);
+    return join(this.home, 'shell', `${name}.json`);
+  }
+
+  async prefs(): Promise<Prefs> {
+    return readPrefs(this.user);
+  }
+  async savePrefs(prefs: Prefs): Promise<void> {
+    writePrefs(prefs, this.user);
+  }
+  show(applet: Applet, self: Applet): boolean {
+    return request({ do: 'open', applet, self });
+  }
+  alone(): void {
+    request({ do: 'alone', self: null });
+  }
+
+  private async vms(): Promise<{ name: string; running: boolean }[]> {
+    const [command, ...rest] = this.cli;
+    const { stdout } = await promisify(execFile)(command, [...rest, 'vm', 'list', '--json']).catch((error) => {
+      throw new Error(error.code === 'ENOENT' ? spawnProblem(error) : error.stderr?.trim() || error.message);
+    });
+    return JSON.parse(stdout);
+  }
+
+  async list(): Promise<Appliance[]> {
+    const power = new Map<string, Appliance['power']>();
+    for (const vm of await this.vms()) {
+      if (NAME.test(vm.name) && (await this.hasWorkspace(vm.name))) {
+        power.set(vm.name, vm.running ? 'running' : 'stopped');
+      }
+    }
+    const files = await readdir(join(this.home, 'shell')).catch(() => []);
+    const names = new Set(files.filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -'.json'.length)));
+    // A machine with a workspace and no board is an appliance of its own.
+    for (const name of power.keys()) if (name !== SHARED) names.add(name);
+    const found = [...names].filter((name) => NAME.test(name) && name !== SHARED).sort((a, b) => a.localeCompare(b));
+    return Promise.all(
+      found.map(async (name) => {
+        const loaded = await this.load(name, power.has(name));
+        // Without its board, its policy is not known: only its own machine is safe.
+        const machine = loaded.problem ? name : machineOf(name, loaded.board);
+        this.machines.set(name, machine);
+        return { name, power: power.get(machine) ?? 'missing', ...loaded };
+      })
+    );
+  }
+
+  /** Only a VM made for development has a workspace to open a shell in. */
+  private async hasWorkspace(name: string): Promise<boolean> {
+    try {
+      const spec = JSON.parse((await readText(join(this.home, 'vm', name, 'vm.json'))) ?? '{}');
+      return spec.dev === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async load(name: string, ownMachine: boolean): Promise<{ board: Board; problem?: string }> {
+    const blank = (): Board => ({ ...newBoard(name), ...(ownMachine ? { isolation: 'vm' } : {}) });
+    try {
+      const text = await readText(this.file(name));
+      this.seen.set(name, text);
+      return { board: text === null ? blank() : parseBoard(text) };
+    } catch (error) {
+      return { board: blank(), problem: `${this.file(name)}: ${(error as Error).message}` };
+    }
+  }
+
+  async changed(name: string): Promise<Board | null> {
+    const text = await readText(this.file(name));
+    if (text === null || text === (this.seen.get(name) ?? null)) return null;
+    const board = parseBoard(text);
+    this.seen.set(name, text);
+    return board;
+  }
+
+  async save(name: string, board: Board): Promise<void> {
+    const path = this.file(name);
+    if ((await readText(path)) !== (this.seen.get(name) ?? null)) {
+      throw new Error('the board was changed outside this app. Restart to see it.');
+    }
+    const machine = machineOf(name, board);
+    const known = this.machines.get(name);
+    if (known !== undefined && known !== machine) throw new Error('an appliance cannot move to another machine.');
+    if (known === undefined && machine === name && existsSync(join(this.home, 'vm', name))) {
+      throw new Error(`this computer already has a machine called “${name}”.`);
+    }
+    const text = boardJson(board);
+    parseBoard(text);
+    await mkdir(join(this.home, 'shell'), { recursive: true });
+    // Beside the file, then renamed: a crash leaves the old one whole.
+    const temporary = `${path}.${process.pid}.tmp`;
+    try {
+      await writeFile(temporary, text);
+      await rename(temporary, path);
+    } catch (error) {
+      await rm(temporary, { force: true });
+      throw error;
+    }
+    this.seen.set(name, text);
+    this.machines.set(name, machine);
+  }
+
+  async forget(name: string): Promise<void> {
+    await rm(this.file(name), { force: true });
+    this.seen.delete(name);
+    this.machines.delete(name);
+  }
+
+  private machine(name: string): string {
+    const machine = this.machines.get(name);
+    if (machine === undefined) throw new Error(`“${name}” is not a listed appliance`);
+    return machine;
+  }
+
+  /** Its own machine is all its own; on the shared one it has a folder. */
+  private open(name: string, onIdle?: (session: Session) => void): Session {
+    const machine = this.machine(name);
+    return new Session(this.cli, machine, machine === SHARED ? `appliances/${name}` : null, onIdle);
+  }
+
+  async converts(name: string): Promise<null | 'stopped' | 'running'> {
+    const machine = this.machine(name);
+    const vm = (await this.vms()).find((vm) => vm.name === machine);
+    if (!vm || (await this.hasWorkspace(machine))) return null;
+    return vm.running ? 'running' : 'stopped';
+  }
+
+  start(name: string, sink: Sink): void {
+    const machine = this.machine(name);
+    const up = () => this.command(['vm', 'dev', 'up', '--name', machine], sink);
+    this.converts(name).then(
+      // The tools are only put in at boot, so one that is up goes down first.
+      (from) => (from === 'running' ? this.takeDown(machine, sink, up) : up()),
+      (error) => sink.status({ is: 'failed', why: (error as Error).message })
+    );
+  }
+
+  shutDown(name: string, sink: Sink): void {
+    const machine = this.machine(name);
+    const onIt = (other: string) => this.machines.get(other) === machine;
+    for (const [other, session] of this.shells) if (onIt(other)) session.kill();
+    for (const [key, session] of this.blocks) if (onIt(key.split('/')[0])) session.kill();
+    for (const key of [...this.pages.keys()]) if (onIt(key.split('/')[0])) this.closePage(key);
+    this.tunnels.get(machine)?.close();
+    this.takeDown(machine, sink, () => sink.status({ is: 'done', code: 0 }));
+  }
+
+  private takeDown(machine: string, sink: Sink, then: () => void): void {
+    this.command(['vm', 'stop', '--name', machine], {
+      write: (text) => sink.write(text),
+      status: (status) => {
+        if (status.is !== 'done' || status.code !== 0) return sink.status(status);
+        this.whenOff(machine).then(then, (error) => sink.status({ is: 'failed', why: (error as Error).message }));
+      },
+    });
+  }
+
+  /** `vm stop` only asks. Started again before it is off, a machine would seem to run and then go. */
+  private async whenOff(machine: string): Promise<void> {
+    for (const end = Date.now() + 60_000; Date.now() < end; await new Promise((r) => setTimeout(r, 500))) {
+      if (!(await this.vms()).some((vm) => vm.name === machine && vm.running)) return;
+    }
+    throw new Error('It is still shutting down after a minute.');
+  }
+
+  /** The one kind of thing run on this computer: `appliance`, on an appliance. */
+  private command(args: string[], sink: Sink): void {
+    const plain = new Plain();
+    const child = spawnCli(this.cli, args);
+    child.stdin.on('error', () => undefined).end();
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding('utf8').on('data', (text: string) => sink.write(plain.push(text)));
+    }
+    let failed = false;
+    child.on('error', (error) => {
+      failed = true;
+      sink.status({ is: 'failed', why: spawnProblem(error) });
+    });
+    child.on('close', (code) => {
+      if (!failed) sink.status({ is: 'done', code: code ?? -1 });
+    });
+    sink.status({ is: 'running' });
+  }
+
+  shell(name: string, command: string, sink: Sink): void {
+    let session = this.shells.get(name);
+    if (!session || session.ended) {
+      session = this.open(name);
+      this.shells.set(name, session);
+    }
+    session.run(command, sink);
+  }
+
+  interrupt(name: string): void {
+    this.shells.get(name)?.interrupt();
+  }
+
+  run(name: string, block: string, command: string, sink: Sink): void {
+    const key = `${name}/${block}`;
+    const session = this.open(name, (done) => {
+      if (this.blocks.get(key) === done) this.blocks.delete(key);
+      done.kill();
+    });
+    this.blocks.set(key, session);
+    session.run(command, sink, true);
+  }
+
+  async page(name: string, block: string, address: string, comments: PageComments): Promise<string> {
+    const app = installedApp(address);
+    if (!app && !isLocal(address)) return address;
+    const url = new URL(app ? await this.installed(app) : address);
+    if (url.protocol !== 'http:') throw new Error('A server in an appliance is reached over http, not https.');
+    const port = Number(url.port || 80);
+    const machine = this.machine(name);
+    const upstream: Upstream = app ? published(port) : { host: url.host, connect: () => this.reachPort(machine, port) };
+    const key = `${name}/${block}`;
+    this.closePage(key);
+    const page = new Page(upstream, comments);
+    this.pages.set(key, page);
+    return page.start(url.pathname + url.search + url.hash, name);
+  }
+
+  private async reachPort(machine: string, port: number): Promise<Duplex> {
+    return (await direct(join(this.home, 'vm', machine, 'ports.sock'), port)) ?? this.tunnel(machine).connect(port);
+  }
+
+  /** Start an installed app if it is not running, and return its address. */
+  private async installed(app: string): Promise<string> {
+    const [command, ...rest] = this.cli;
+    const run = promisify(execFile)(command, [...rest, 'runtime', 'open', app, '--print'], { timeout: 180_000 });
+    const { stdout } = await run.catch((error) => {
+      throw new Error(error.code === 'ENOENT' ? spawnProblem(error) : error.stderr?.trim() || error.message);
+    });
+    const url = stdout.trim().split('\n').pop() ?? '';
+    if (!URL.canParse(url) || !isLocal(url)) throw new Error(`“${app}” has no address on this computer.`);
+    return url;
+  }
+
+  private tunnel(machine: string): Tunnel {
+    let tunnel = this.tunnels.get(machine);
+    if (!tunnel || tunnel.ended) this.tunnels.set(machine, (tunnel = new Tunnel(this.cli, machine)));
+    return tunnel;
+  }
+
+  private closePage(key: string): void {
+    this.pages.get(key)?.close();
+    this.pages.delete(key);
+  }
+
+  stop(name: string, block: string): void {
+    this.closePage(`${name}/${block}`);
+    const session = this.blocks.get(`${name}/${block}`);
+    if (!session) return;
+    session.interrupt();
+    // Politely first. What ignores it, or was only just starting, is ended.
+    setTimeout(() => session.kill(), 2000).unref();
+  }
+
+  /** Run a command of ours in a shell of its own, and return what it printed. */
+  private ask(name: string, command: string): Promise<{ code: number; text: string }> {
+    return new Promise((resolve, reject) => {
+      let text = '';
+      const session = this.open(name, (done) => done.kill());
+      const status = (status: Status) => {
+        if (status.is === 'done') resolve({ code: status.code, text });
+        else if (status.is === 'failed') reject(new Error(text.trim() || status.why));
+      };
+      session.run(command, { write: (more) => (text += more), status }, true);
+    });
+  }
+
+  async write(name: string, path: string, text: string): Promise<void> {
+    // As base64, in lines a terminal takes and that mean nothing to a shell.
+    const lines = Buffer.from(text).toString('base64').replace(/.{76}/g, '$&\n');
+    const { code } = await this.ask(
+      name,
+      `mkdir -p "$(dirname ${quoted(path)})" && base64 -d > ${quoted(path)} <<END\n${lines}\nEND`
+    );
+    if (code !== 0) throw new Error(`${path} was not written`);
+  }
+
+  async read(name: string, path: string): Promise<string | null> {
+    const file = quoted(path);
+    const { code, text } = await this.ask(name, `[ -f ${file} ] || exit 44; head -c 262144 ${file} | base64`);
+    if (code === 44) return null;
+    if (code !== 0) throw new Error(`${path} was not read`);
+    return Buffer.from(text, 'base64').toString();
+  }
+
+  async remove(name: string, path: string): Promise<void> {
+    await this.ask(name, `rm -f ${quoted(path)}`);
+  }
+
+  agents(): Promise<AgentState[]> {
+    return this.helpers.states();
+  }
+  // Not agents.json: the `appliance agent` command keeps its list by that name.
+  private agentFile(): string {
+    return join(this.home, 'shell-agents.json');
+  }
+  async agentSettings(): Promise<AgentSettings> {
+    const text = await readText(this.agentFile());
+    return text === null ? DEFAULTS : parseSettings(text);
+  }
+  async saveAgentSettings(settings: AgentSettings): Promise<void> {
+    await mkdir(this.home, { recursive: true });
+    await writeFile(this.agentFile(), `${JSON.stringify(settings, null, 2)}\n`);
+  }
+  connect(agent: AgentId, key: string): Promise<void> {
+    return this.helpers.connect(agent, key);
+  }
+  disconnect(agent: AgentId): Promise<void> {
+    return this.helpers.disconnect(agent);
+  }
+  prepare(name: string, agent: AgentId, task: string): Promise<string> {
+    return this.helpers.prepare(this.machine(name), agent, task);
+  }
+  reach(name: string): string {
+    const machine = this.machine(name);
+    // This app may know where the engine is when their shell does not.
+    const engine = process.env.APPLIANCE_VM ? `APPLIANCE_VM=${quoted(process.env.APPLIANCE_VM)} ` : '';
+    const folder = machine === SHARED ? `cd appliances/${name} && ` : '';
+    return `${engine}${this.cli.map(plain).join(' ')} vm dev shell --name ${machine} -- '${folder}ls -a'`;
+  }
+  handOff(name: string, agent: AgentId, pick: string, title: string, task: string): Promise<{ done: Promise<void> }> {
+    this.machine(name);
+    return this.helpers.handOff(name, agent, pick, title, task);
+  }
+
+  close(): void {
+    this.plugins.close();
+    this.helpers.close();
+    for (const page of this.pages.values()) page.close();
+    for (const tunnel of this.tunnels.values()) tunnel.close();
+    for (const session of [...this.shells.values(), ...this.blocks.values()]) session.kill();
+  }
+}

@@ -1,0 +1,103 @@
+// Drives the whole shell, its windows on Aluminium's headless backend, over the
+// stand-in for `appliance`.
+
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+interface Widget {
+  id: number;
+  kind: string;
+  text: string;
+  /** What assistive technology calls it: all there is of a button that is an icon. */
+  a11yLabel: string | null;
+  placeholder: string;
+  enabled: boolean;
+  items?: string[];
+  /** x, y, width and height, in what it is in. */
+  frame: number[];
+}
+interface Session {
+  errors: number;
+  command(command: object): { widgets: Widget[]; windows: { title: string }[] };
+  act(command: object): Promise<unknown>;
+  settle(): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** Where the test's computer keeps its files. */
+export let home: string;
+export let ui: Session;
+
+export const widgets = () => ui.command({ cmd: 'dump' }).widgets;
+export const has = (text: string) => widgets().some((w) => w.text === text || w.a11yLabel === text);
+export const log = () =>
+  widgets()
+    .filter((w) => w.kind === 'LogView')
+    .map((w) => w.text)
+    .join('\n');
+export async function until(what: string, ready: () => boolean): Promise<void> {
+  for (let n = 0; n < 400; n++) {
+    await ui.settle();
+    if (ready()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.fail(
+    `never: ${what}\n${widgets()
+      .map((w) => `${w.kind} ${w.text}`)
+      .join('\n')}`
+  );
+}
+export function click(label: string): Promise<unknown> {
+  const button = widgets().find((w) => (w.kind === 'Button' && w.text === label) || w.a11yLabel === label);
+  assert.ok(button, `no button “${label}”`);
+  return ui.act({ cmd: 'clickId', id: button.id });
+}
+/** The page scrolls in no more than `room`: what doesn't fit is scrolled to, not drawn over the rest. */
+export function fits(room: number): void {
+  // All that is wider than the sidebar, which has a scroll of its own.
+  const pages = widgets().filter((w) => w.kind === 'Scroll' && w.frame[2] > 220);
+  const tallest = Math.max(...pages.map((w) => w.frame[3]));
+  assert.ok(tallest > 0 && tallest <= room, `scrolls in ${tallest}, with room for ${room}`);
+}
+/** Press a key as a person would, wherever the focus is. */
+export const press = (key: string | { Character: string }, modifiers = 0) =>
+  ui.act({ cmd: 'key', window: 1, key, modifiers });
+export const COMMAND = 8;
+export const input = (n = 0) => widgets().filter((w) => w.kind === 'TextInput')[n];
+export async function run(command: string): Promise<void> {
+  await until('the shell is free', () => input()?.enabled && !has('Running'));
+  await ui.act({ cmd: 'type', id: input().id, text: command });
+  await ui.act({ cmd: 'submit', id: input().id });
+}
+
+/** What someone who builds has chosen: both, in one window. */
+export const BUILDS = { workspace: true, together: true };
+
+/** Open it on a computer of its own, after `prepare` has put there what it should find. */
+export async function start(
+  prepare: (home: string) => Promise<void> = async () => undefined,
+  prefs: object | null = BUILDS
+): Promise<void> {
+  home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-ui-')));
+  process.env.HOME = home;
+  // Never this computer's own.
+  process.env.BB_CLI = join(home, 'no-bb');
+  process.env.APPLIANCE_CLI = JSON.stringify([
+    process.execPath,
+    fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url)),
+  ]);
+  if (prefs) {
+    await mkdir(join(home, '.appliance'));
+    await writeFile(join(home, '.appliance/shell-window.json'), JSON.stringify(prefs));
+  }
+  await prepare(home);
+  const node = new URL('../.aluminium/packages/aluminium-node/index.js', import.meta.url).href;
+  ui = await (await import(node)).open(new URL('./app.ts', import.meta.url));
+}
+export async function finish(): Promise<void> {
+  await ui?.close();
+  await rm(home, { recursive: true, force: true });
+}

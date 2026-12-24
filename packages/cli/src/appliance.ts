@@ -135,6 +135,10 @@ const SUBCOMMANDS: Record<string, SubcommandDef> = {
     description: "stream a deployment's container logs (local engines)",
     load: () => import('./appliance-logs.js'),
   },
+  workspace: {
+    description: 'open an existing project inside the VM, with its own tools, services and an agent',
+    load: () => import('./appliance-workspace.js'),
+  },
   vm: {
     description: 'manage the microVM (the one `appliance` VM runs deploys, dev sessions, and agents)',
     load: () => import('./appliance-vm.js'),

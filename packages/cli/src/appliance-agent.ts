@@ -14,6 +14,7 @@ import {
   forgetAgentKey,
   hostHasClaude,
   looksLikeOpenAiKey,
+  prepareAgent,
   readAgentKey,
   resolveAuthMode,
   runAgent,
@@ -316,6 +317,44 @@ program
     }
     forgetAgentKey(adapter.provider);
     console.log(`${chalk.green('✓')} forgot the stored ${adapter.provider} credential.`);
+  });
+
+program
+  .command('status')
+  .description('show which agents have a stored credential, and of what kind (never the credential)')
+  .option('--json', 'print JSON', false)
+  .action((opts: { json: boolean }) => {
+    const agents = supportedAgentTypes().map((type) => ({
+      type,
+      connected: readAgentKey(adapterForType(type)!.provider)?.kind ?? null,
+    }));
+    if (opts.json) console.log(JSON.stringify(agents));
+    else for (const a of agents) console.log(`${a.type.padEnd(12)}  ${a.connected ?? chalk.dim('not connected')}`);
+  });
+
+program
+  .command('prepare')
+  .description(
+    'wire a running VM for an agent and print, as the last line, JSON with the command to run in a shell there; ' +
+      'mounts nothing and restarts nothing'
+  )
+  .requiredOption('--vm <name>', 'the running VM')
+  .requiredOption('--task <prompt>', 'what the agent should do')
+  .option('--type <type>', 'agent adapter type', 'claude-code')
+  .action((opts: { vm: string; task: string; type: string }) => {
+    const adapter = adapterForType(opts.type);
+    if (!adapter) {
+      console.error(
+        chalk.red(`unsupported agent type '${opts.type}' (supported: ${supportedAgentTypes().join(', ')}).`)
+      );
+      process.exit(1);
+    }
+    try {
+      console.log(JSON.stringify({ run: prepareAgent(opts.vm, adapter, opts.task) }));
+    } catch (err) {
+      printCliError(err);
+      process.exit(1);
+    }
   });
 
 program

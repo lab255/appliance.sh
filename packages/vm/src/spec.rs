@@ -131,6 +131,11 @@ pub struct VmSpec {
     /// default and absent from legacy specs (which parse to `vec![]`).
     #[serde(default)]
     pub published: Vec<PublishedPort>,
+    /// Mirror the dev servers running in this VM to the same ports on
+    /// this computer's localhost (see `ports.rs`). Off unless asked for:
+    /// the guest chooses the port numbers.
+    #[serde(default)]
+    pub forward_ports: bool,
     /// Per-app Runtime payload grants. VZ materializes them as boot-configured
     /// VirtioFS devices (changes require a pool restart); WSL retains them as
     /// validation metadata and mounts drvfs payloads on demand.
@@ -216,6 +221,13 @@ pub struct RuntimeMount {
 }
 
 impl RuntimeMount {
+    /// Whether the shared folder is still there. Uninstalling an app deletes
+    /// its payload, and a VM asked to share a missing folder does not boot,
+    /// which would take every other app down with it.
+    pub fn is_present(&self) -> bool {
+        std::path::Path::new(&self.host).is_dir()
+    }
+
     #[allow(dead_code)]
     pub fn granted(
         principal: &str,
@@ -343,6 +355,7 @@ impl VmSpec {
             runtime: false,
             cluster: false,
             published: Vec::new(),
+            forward_ports: false,
             runtime_mounts: Vec::new(),
             net_link: NetLink::Nat,
             wsl_mode: global_wsl_mode(),
@@ -652,6 +665,15 @@ impl VmPaths {
     pub fn artifact_sock(&self) -> PathBuf {
         self.dir.join("artifact.sock")
     }
+    /// Owner-only host relay to the guest's port agent (dev VMs).
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn ports_sock(&self) -> PathBuf {
+        self.dir.join("ports.sock")
+    }
+    /// The dev-server ports mirrored to localhost right now (JSON).
+    pub fn ports_status(&self) -> PathBuf {
+        self.dir.join("ports.json")
+    }
     /// Owner-only control socket served by the resident Runtime host.
     /// Reconciliation processes request published forwards here so new
     /// apps do not require a pooled-VM restart merely to bind host ports.
@@ -723,6 +745,13 @@ fn default_buildkit_port() -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_uninstalled_apps_folder_is_not_shared() {
+        let mount = |host: &str| RuntimeMount::granted("journal", "payload", host, "/run/x", false, false).unwrap();
+        assert!(mount(&std::env::temp_dir().to_string_lossy()).is_present());
+        assert!(!mount("/nonexistent/apps/journal/1.0.0").is_present());
+    }
 
     #[test]
     fn generated_macs_are_locally_administered_unicast() {

@@ -1,0 +1,1002 @@
+/** What is open and what it has run. No views here. */
+
+import { batch, computed, inspectPresses, signal, type Signal } from 'aluminium';
+import { AGENTS, DEFAULTS, type AgentId, type AgentKind, type AgentSettings, type AgentState } from './agents.ts';
+import {
+  appletOf,
+  BROWSE,
+  INSTALLED,
+  PLAYER,
+  PLUGINS,
+  PREFS,
+  SETTINGS,
+  TITLES,
+  type Applet,
+  type Prefs,
+} from './applets.ts';
+import type { Edit } from './diff.ts';
+import { Extensions, type Reach, type View } from './extend.ts';
+import { brief, FEEDBACK, partAt, PROPOSAL, selfBrief, spotAt, TASK } from './feedback.ts';
+import {
+  APPS,
+  machineOf,
+  SELF,
+  SHARED,
+  type Appliance,
+  type Host,
+  type Power,
+  type Sink,
+  type Status,
+} from './host.ts';
+import {
+  addAction,
+  addBlock,
+  addNote,
+  isAddress,
+  newBoard,
+  parseBoard,
+  removeItem,
+  runs,
+  slug,
+  titleFor,
+  type Action,
+  type Block,
+  type Board,
+  type Note,
+  type Spot,
+} from './model.ts';
+import { Transcript } from './output.ts';
+import { ask, toast, watchClears } from './parts.ts';
+import { active, agentsOf, commandFor, type Installed, type Part, type Plugin } from './plugins.ts';
+import { Shelf } from './shelf.ts';
+
+/** What one block has run, or the page it shows. */
+export interface Run {
+  out: Transcript;
+  status: Signal<Status>;
+  page: Signal<string | null>;
+}
+
+/** A machine appliances run on: one of their own, or one they share. */
+export interface Machine {
+  name: string;
+  power: Signal<Power | 'starting' | 'stopping'>;
+  /** What starting and shutting down printed, and why it failed. */
+  setup: Transcript;
+  error: Signal<string | null>;
+}
+
+/** An appliance and its board. It outlives its views, and so does its output. */
+export interface Live {
+  name: string;
+  board: Signal<Board>;
+  problem: Signal<string | null>;
+  machine: Machine;
+  shell: Transcript;
+  status: Signal<Status>;
+  folder: Signal<string>;
+  draft: Signal<string>;
+  last: Signal<string | null>;
+  /** A board an agent wrote, to be looked at and used or not. */
+  proposal: Signal<Board | null>;
+  /** Changes an agent made to Appliance itself, to be read and used or not. */
+  edits: Signal<Edit[] | null>;
+  /** The comments an agent was sent and has not answered. */
+  sent: Set<string>;
+  /** The agent that is working on them, by name. */
+  asked: Signal<string | null>;
+  /** Why the last one it was given did not get done. */
+  trouble: Signal<string | null>;
+  runs: Map<string, Run>;
+}
+
+/** A part's comments, open: at a point in the window, or in their own place without one. */
+export interface Thread {
+  /** The part of the board, if it is one, and of Appliance itself, if that can be changed. */
+  part: string | null;
+  spot: Spot | null;
+  /** Which of the two the comment is for. */
+  about: 'part' | 'spot';
+  at?: { x: number; y: number };
+}
+
+/** The page that makes an appliance, and the one that connects agents. */
+export const NEW = 'new';
+export const AGENTS_PAGE = 'agents';
+/** As many comments as a page may fill a board with. */
+const MOST = 200;
+const idle = (): Signal<Status> => signal<Status>({ is: 'idle' });
+
+export class Desk {
+  readonly all = signal<Live[]>([]);
+  readonly place = signal<string>(NEW);
+  /** Where the agents or plugins page was opened from. */
+  private before = NEW;
+  /** What the person uses Appliance for. Null until it was read. */
+  readonly prefs = signal<Prefs | null>(null);
+  readonly applet = signal<Applet>('catalogue');
+  /** The one applet this window is for, or null if it can show both. */
+  readonly only = signal<Applet | null>(null);
+  /** There is something to switch to in this window. */
+  readonly both = computed(() => !!this.prefs.get()?.workspace && this.only.get() === null);
+  /** Where each applet was left. */
+  private readonly left: Record<Applet, string> = { catalogue: BROWSE, workspace: NEW };
+  readonly shelf: Shelf;
+  readonly loaded = signal(false);
+  readonly problem = signal<string | null>(null);
+  readonly customizing = signal(false);
+  /** The next press picks what to comment on. */
+  readonly picking = signal(false);
+  readonly thread = signal<Thread | null>(null);
+  /** What is being written. It is kept when the comment is closed. */
+  readonly words = signal('');
+  /** The list of every comment is open. */
+  readonly listing = signal(false);
+  readonly agents = signal<AgentState[] | null>(null);
+  readonly settings = signal<AgentSettings>(DEFAULTS);
+  /** What plugins changed in this window. */
+  readonly extensions: Extensions;
+  /** What the sidebar lists, as the window last drew it. */
+  readonly rows = signal<{ key: string; title: string }[]>([]);
+  /** What was added to Appliance. Null until it was read. */
+  readonly plugins = signal<Installed[] | null>(null);
+  /** Every agent there is: Appliance's own, then those of plugins that are on. */
+  readonly kinds = computed<AgentKind[]>(() => [...AGENTS, ...active(this.plugins.get() ?? []).flatMap(agentsOf)]);
+  /** The preview that has the board to itself. */
+  readonly enlarged = signal<string | null>(null);
+  private readonly machines = new Map<string, Machine>();
+  readonly shellShown = signal(true);
+  /** The button or block whose details are open in the customize panel. */
+  readonly editing = signal<string | null>(null);
+  /** Saves go one at a time, each on top of the last. */
+  private saving: Promise<unknown> = Promise.resolve();
+  readonly host: Host;
+
+  constructor(host: Host) {
+    this.host = host;
+    this.shelf = new Shelf(host.store);
+    this.extensions = new Extensions(this.reach());
+  }
+
+  async begin(): Promise<void> {
+    const prefs = await this.host.prefs().catch(() => PREFS);
+    const only = this.host.only ?? (prefs.workspace && !prefs.together ? 'catalogue' : null);
+    // Asked for by name, it is there, whatever was chosen.
+    if (only === 'workspace') prefs.workspace = true;
+    const applet = only ?? (prefs.workspace ? 'workspace' : 'catalogue');
+    batch(() => {
+      this.prefs.set(prefs);
+      this.only.set(only);
+      this.applet.set(applet);
+      this.place.set(this.left[applet]);
+    });
+    await Promise.all([this.startPlugins(), this.shelf.refresh(), prefs.workspace ? this.load() : undefined]);
+  }
+
+  /** See what other windows did: the Catalogue's comments go to a board here. */
+  async look(): Promise<void> {
+    if (!this.loaded.peek() || this.problem.peek()) return;
+    if (!this.all.peek().some((l) => l.name === SELF)) await this.findSelf().catch(() => undefined);
+    for (const live of this.all.peek()) {
+      if (!live.problem.peek()) await this.inTurn(() => this.catchUp(live)).catch(() => undefined);
+    }
+  }
+  private async catchUp(live: Live): Promise<void> {
+    const board = await this.host.changed(live.name);
+    if (board) this.show(live, board);
+  }
+  /** One after the other, as each builds on what the last one left. */
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.saving.then(work);
+    this.saving = result.catch(() => undefined);
+    return result;
+  }
+
+  /** Go to an applet, here or in its own window. */
+  switchTo(applet: Applet): void {
+    const only = this.only.peek();
+    if (!only) return this.go(this.left[applet]);
+    if (applet !== only && !this.host.show(applet, only))
+      toast(`Open the ${TITLES[applet]} from where you opened this.`);
+  }
+
+  private async keep(prefs: Prefs): Promise<boolean> {
+    try {
+      await this.host.savePrefs(prefs);
+      this.prefs.set(prefs);
+      return true;
+    } catch (error) {
+      toast(`Not saved: ${(error as Error).message}`);
+      return false;
+    }
+  }
+
+  /** Build too, or only use. Nothing that was built is touched. */
+  async setWorkspace(on: boolean): Promise<void> {
+    if (!(await this.keep({ ...this.prefs.peek()!, workspace: on }))) return;
+    if (on) {
+      this.only.set(null);
+      if (!this.prefs.peek()!.together) await this.setTogether(true);
+      this.go(NEW);
+      // What it said about turning this on is no page to come back to.
+      this.left.catalogue = BROWSE;
+      return void (await this.load());
+    }
+    this.host.alone();
+    this.closeComments();
+    batch(() => {
+      this.only.set(null);
+      this.applet.set('catalogue');
+    });
+  }
+
+  async setTogether(together: boolean): Promise<void> {
+    if (!(await this.keep({ ...this.prefs.peek()!, together }))) return;
+    if (together) {
+      this.only.set(null);
+      this.host.alone();
+      // The other window had it until now.
+      if (!this.loaded.peek()) await this.load();
+    } else if (this.host.show('catalogue', 'workspace')) {
+      // What runs in the Workspace runs in this window, so this one stays its own.
+      batch(() => {
+        this.only.set('workspace');
+        this.applet.set('workspace');
+      });
+    } else toast('Each has its own window the next time Appliance opens.');
+  }
+
+  async load(): Promise<void> {
+    this.host.agentSettings().then(
+      (settings) => this.settings.set(settings),
+      () => toast('Your agent settings can’t be read, so the usual ones are used.')
+    );
+    try {
+      const found = (await this.host.list()).map((a) => this.live(a));
+      batch(() => {
+        this.all.set(found);
+        this.problem.set(null);
+        this.loaded.set(true);
+        if (!found[0]) return;
+        this.left.workspace = `appliance:${found[0].name}`;
+        if (this.place.peek() === NEW) this.place.set(this.left.workspace);
+      });
+    } catch (error) {
+      batch(() => {
+        this.problem.set((error as Error).message);
+        this.loaded.set(true);
+      });
+    }
+  }
+
+  /** The appliance in view. Tracked. */
+  current(): Live | null {
+    const place = this.place.get();
+    return this.all.get().find((l) => `appliance:${l.name}` === place) ?? null;
+  }
+  private now(): Live | null {
+    return this.all.peek().find((l) => `appliance:${l.name}` === this.place.peek()) ?? null;
+  }
+
+  private machine(name: string, power: Power): Machine {
+    let machine = this.machines.get(name);
+    if (!machine) {
+      machine = {
+        name,
+        power: signal<Power | 'starting' | 'stopping'>(power),
+        setup: watchClears(new Transcript()),
+        error: signal<string | null>(null),
+      };
+      this.machines.set(name, machine);
+    }
+    return machine;
+  }
+
+  private live({ name, power, board, problem }: Appliance): Live {
+    const machine = this.machine(machineOf(name, board), power);
+    const live: Live = {
+      name,
+      board: signal(board),
+      problem: signal(problem ?? null),
+      machine,
+      shell: watchClears(new Transcript()),
+      status: idle(),
+      folder: signal(`/persist/workspace${machine.name === SHARED ? `/appliances/${name}` : ''}`),
+      draft: signal(''),
+      last: signal<string | null>(null),
+      proposal: signal<Board | null>(null),
+      edits: signal<Edit[] | null>(null),
+      sent: new Set(),
+      asked: signal<string | null>(null),
+      trouble: signal<string | null>(null),
+      runs: new Map(),
+    };
+    for (const block of board.blocks) runOf(live, block.id);
+    live.shell.line('Commands run inside this appliance, not on your computer.');
+    return live;
+  }
+
+  go(place: string): void {
+    if (place === this.place.peek()) return;
+    const applet = appletOf(place) ?? this.applet.peek();
+    const only = this.only.peek();
+    if (only && applet !== only) return this.switchTo(applet);
+    this.closeComments();
+    if (place === INSTALLED) void this.shelf.list();
+    if (place.startsWith(PLAYER)) void this.shelf.open(place.slice(PLAYER.length));
+    if (place === AGENTS_PAGE || place === PLUGINS) {
+      const from = this.place.peek();
+      if (from !== AGENTS_PAGE && from !== PLUGINS) this.before = from;
+      // One may have been put there by hand since.
+      void this.findPlugins();
+      if (place === AGENTS_PAGE) void this.findAgents();
+    }
+    batch(() => {
+      this.words.set('');
+      this.applet.set(applet);
+      this.place.set(place);
+      if (place !== SETTINGS && place !== PLUGINS) this.left[applet] = place;
+      this.enlarged.set(null);
+      this.customizing.set(false);
+      this.editing.set(null);
+    });
+  }
+
+  goBack(): void {
+    this.go(this.before);
+  }
+
+  /** Make an appliance to build in. Returns what is wrong with the name, if anything. */
+  async create(title: string, isolated: boolean): Promise<string | null> {
+    const name = slug(title);
+    if (!name) return 'Give it a name with some letters or numbers.';
+    if (name.length > 40) return 'Use a shorter name.';
+    if ([SHARED, APPS, SELF].includes(name)) return `Appliance uses the name “${name}” itself. Choose another.`;
+    if (this.all.peek().some((l) => l.name === name)) {
+      return `There is already an appliance called “${name}”.`;
+    }
+    const board: Board = { ...newBoard(title.trim()), ...(isolated ? { isolation: 'vm' } : {}) };
+    try {
+      await this.host.save(name, board);
+    } catch (error) {
+      return `It was not made: ${(error as Error).message}`;
+    }
+    const made = this.live({ name, power: 'missing', board });
+    batch(() => {
+      this.all.update((all) => [...all, made].sort((a, b) => a.name.localeCompare(b.name)));
+      this.go(`appliance:${name}`);
+    });
+    // On a machine that is already up there is nothing to wait for.
+    if (made.machine.power.peek() !== 'running') void this.start(made);
+    return null;
+  }
+
+  async start(live: Live): Promise<void> {
+    let from: null | 'stopped' | 'running';
+    try {
+      from = await this.host.converts(live.name);
+    } catch (error) {
+      return live.machine.error.set((error as Error).message);
+    }
+    if (!from) return this.boot(live);
+    ask(
+      'Use your existing machine for building too?',
+      `The machine “${live.machine.name}” is there already, for things like deploys. This adds developer tools and a workspace to it for good. What is on it is kept.${
+        from === 'running' ? ' It is running now, so it restarts, and anything on it stops for a moment.' : ''
+      }`,
+      from === 'running' ? 'Add Tools and Restart' : 'Add Tools and Start',
+      () => this.boot(live)
+    );
+  }
+  private boot(live: Live): void {
+    this.setPower(live, 'starting', 'running', (sink) => this.host.start(live.name, sink));
+  }
+
+  /** The other appliances on the same machine. */
+  sharing(live: Live): Live[] {
+    return this.all.peek().filter((other) => other !== live && other.machine === live.machine);
+  }
+
+  shutDown(): void {
+    const live = this.now();
+    if (live?.machine.power.peek() !== 'running') return;
+    const shared = live.machine.name === SHARED;
+    const names = this.sharing(live).map((other) => other.board.peek().name);
+    ask(
+      shared ? 'Shut down the shared machine?' : `Shut down “${live.board.peek().name}”?`,
+      shared
+        ? `${[live.board.peek().name, ...names].join(', ')} and any deploys or agents on this computer stop. Files are kept.`
+        : 'Whatever is running in it stops. Its files are kept.',
+      'Shut Down',
+      () => {
+        for (const each of [live, ...this.sharing(live)]) for (const run of each.runs.values()) run.page.set(null);
+        this.setPower(live, 'stopping', 'stopped', (sink) => this.host.shutDown(live.name, sink));
+      }
+    );
+  }
+
+  private setPower({ machine }: Live, during: 'starting' | 'stopping', after: Power, go: (sink: Sink) => void): void {
+    const before = machine.power.peek();
+    if (before === 'starting' || before === 'stopping') return;
+    machine.setup.clear();
+    batch(() => {
+      machine.error.set(null);
+      machine.power.set(during);
+    });
+    const finish = (status: Status) =>
+      batch(() => {
+        if (status.is === 'failed') machine.error.set(status.why);
+        else if (status.is === 'done' && status.code !== 0) {
+          machine.error.set(during === 'starting' ? 'It did not start.' : 'It did not shut down.');
+        } else if (status.is === 'done') return machine.power.set(after);
+        else return;
+        machine.power.set(before);
+      });
+    go({ write: (text) => machine.setup.write(text), status: finish });
+  }
+
+  async forget(live: Live): Promise<void> {
+    try {
+      await this.host.forget(live.name);
+    } catch (error) {
+      return toast(`It was not removed: ${(error as Error).message}`);
+    }
+    batch(() => {
+      this.all.update((all) => all.filter((l) => l !== live));
+      const next = this.all.peek()[0];
+      this.go(next ? `appliance:${next.name}` : NEW);
+    });
+  }
+
+  /** Change the board and save it. Nothing changes on screen unless it was saved. */
+  edit(change: (board: Board) => void, live = this.now()): Promise<boolean> {
+    const work = async () => {
+      if (!live) return false;
+      // What is on screen is not what the file says: never save over it.
+      if (live.problem.peek()) {
+        toast('Not saved: this board’s file can’t be read.');
+        return false;
+      }
+      let next: Board;
+      try {
+        // On top of what another window saved, not over it.
+        await this.catchUp(live);
+        next = structuredClone(live.board.peek());
+        change(next);
+        await this.host.save(live.name, next);
+      } catch (error) {
+        toast(`Not saved: ${(error as Error).message}`);
+        return false;
+      }
+      this.show(live, next);
+      return true;
+    };
+    return this.inTurn(work);
+  }
+
+  private show(live: Live, next: Board): void {
+    for (const block of next.blocks) runOf(live, block.id);
+    batch(() => {
+      this.stopChanged(live, next);
+      live.board.set(next);
+    });
+    for (const watcher of this.watchers) if (watcher.live === live) watcher.tell();
+  }
+
+  /** Stop what ran for blocks that `next` removes or sets up differently. */
+  private stopChanged(live: Live, next: Board): void {
+    for (const block of live.board.peek().blocks) {
+      if (next.blocks.some((b) => b.id === block.id && b.kind === block.kind && b.source === block.source)) continue;
+      this.host.stop(live.name, block.id);
+      live.runs.get(block.id)?.page.set(null);
+    }
+  }
+
+  async remove(id: string, title: string): Promise<void> {
+    const live = this.now();
+    const before = live?.board.peek();
+    if (!live || !before || !(await this.edit((b) => removeItem(b, id), live))) return;
+    toast(`“${title}” removed`, {
+      title: 'Undo',
+      run: () => void this.edit((b) => Object.assign(b, structuredClone(before)), live),
+    });
+  }
+
+  /**
+   * Run a command in the shell in view. `instead` is what the shell says for
+   * one of our own, which is not kept as the last command. Resolves with its
+   * exit code, or null if it was not run.
+   */
+  runInShell(live: Live, command: string, instead?: string): Promise<number | null> {
+    const text = command.trim();
+    if (!text || live.status.peek().is === 'running' || live.machine.power.peek() !== 'running') {
+      return Promise.resolve(null);
+    }
+    batch(() => {
+      this.shellShown.set(true);
+      if (!instead) live.last.set(text);
+    });
+    live.shell.line(instead ?? `❯ ${text}`);
+    return new Promise((resolve) =>
+      this.host.shell(live.name, text, {
+        write: (out) => live.shell.write(out),
+        status: (status) => {
+          live.status.set(status);
+          if (status.is === 'done') resolve(status.code);
+          else if (status.is === 'failed') resolve(null);
+        },
+        folder: (path) => live.folder.set(path),
+      })
+    );
+  }
+
+  /** A toolbar button was pressed. */
+  press(live: Live, action: Action): void {
+    if (!action.confirm) return void this.runInShell(live, action.run);
+    ask(`Run “${action.title}”?`, action.run, 'Run', () => void this.runInShell(live, action.run));
+  }
+
+  /** Interrupt the shell in view. */
+  stop(): void {
+    const live = this.now();
+    if (live?.status.peek().is === 'running') this.host.interrupt(live.name);
+  }
+  clear(): void {
+    this.now()?.shell.clear();
+  }
+
+  startBlock(live: Live, block: Block): void {
+    const run = live.runs.get(block.id);
+    if (!run) return;
+    const source = block.source.trim();
+    if (block.kind === 'preview' && isAddress(source)) return void this.showPage(live, block.id, source);
+    if (!runs(block.kind) || !source) return this.customize(block.id);
+    if (live.machine.power.peek() !== 'running') return;
+    run.out.clear();
+    this.host.run(live.name, block.id, source, {
+      write: (text) => run.out.write(text),
+      status: (status) => run.status.set(status),
+    });
+  }
+
+  /** Load a preview's page, with the comments made on it. */
+  private async showPage(live: Live, id: string, address: string): Promise<void> {
+    const run = live.runs.get(id)!;
+    if (run.status.peek().is === 'running') return;
+    run.status.set({ is: 'running' });
+    const on = `block.${id}`;
+    try {
+      const url = await this.host.page(live.name, id, address, {
+        add: async (text, spot) => {
+          const { notes } = live.board.peek();
+          return notes.length < MOST && this.edit((b) => void addNote(b, on, text, spot), live);
+        },
+        watch: (heard) => this.watchNotes(live, on, heard),
+      });
+      batch(() => {
+        run.status.set({ is: 'idle' });
+        run.page.set(url);
+      });
+    } catch (error) {
+      run.status.set({ is: 'failed', why: (error as Error).message });
+    }
+  }
+  private readonly watchers = new Set<{ live: Live; tell: () => void }>();
+  private watchNotes(live: Live, on: string, heard: (notes: Note[]) => void): () => void {
+    const tell = () => heard(live.board.peek().notes.filter((n) => n.on === on && n.spot));
+    const watcher = { live, tell };
+    this.watchers.add(watcher);
+    tell();
+    return () => void this.watchers.delete(watcher);
+  }
+
+  stopBlock(live: Live, id: string): void {
+    live.runs.get(id)?.page.set(null);
+    if (this.enlarged.peek() === id) this.enlarged.set(null);
+    this.host.stop(live.name, id);
+  }
+
+  customize(id: string | null): void {
+    this.closeComments();
+    batch(() => {
+      this.editing.set(id);
+      this.customizing.set(true);
+    });
+  }
+
+  toggleShell(): void {
+    this.shellShown.update((on) => !on);
+  }
+
+  toggleCustomize(): void {
+    if (this.customizing.peek()) this.customizing.set(false);
+    else this.customize(null);
+  }
+
+  // -------------------------------------------------------------------------
+  // Comments: point at the UI, say what should change, and have it changed.
+
+  closeComments(): void {
+    this.pick(false);
+    batch(() => {
+      this.thread.set(null);
+      this.listing.set(false);
+    });
+  }
+
+  /** Have the next press pick what to comment on, where there is no right click. */
+  pick(on: boolean): void {
+    if (on === this.picking.peek()) return;
+    if (on) this.closeComments();
+    this.picking.set(on);
+    inspectPresses(
+      on
+        ? (path) => {
+            // The way out still works.
+            if (path.some((id) => /^(comments|window)\./.test(id))) return false;
+            return this.comment(path);
+          }
+        : null
+    );
+  }
+
+  /** Open the comments of what is at `path`. Returns whether it can have any. */
+  comment(path: string[], at?: Thread['at']): boolean {
+    // Changing things is building.
+    if (!this.prefs.peek()?.workspace) return false;
+    // The one that is open is being written in.
+    if (this.thread.peek() && path.includes('comments.panel')) return false;
+    const live = this.now();
+    const self = live?.name === SELF;
+    const part = live && !self && !live.problem.peek() ? partAt(path) : null;
+    const place = this.place.peek().replace(/^appliance:.*/, this.customizing.peek() ? 'customize' : 'board');
+    const spot = this.host.self ? spotAt(path, place) : null;
+    if (!part && !spot) return false;
+    this.closeComments();
+    this.thread.set({ part, spot, about: part && (part !== 'shell' || !spot) ? 'part' : 'spot', at });
+    return true;
+  }
+
+  /** The appliance that holds Appliance's own source, if it was made. Tracked. */
+  self(): Live | null {
+    return this.all.get().find((l) => l.name === SELF) ?? null;
+  }
+  /** Take in the one another window made, if it did. */
+  private async findSelf(): Promise<Live | null> {
+    const board = await this.host.changed(SELF);
+    return board && this.addSelf(board);
+  }
+  private addSelf(board: Board): Live {
+    const made = this.live({ name: SELF, power: 'missing', board });
+    this.all.update((all) => [...all, made]);
+    return made;
+  }
+  private async makeSelf(): Promise<Live | null> {
+    const there = this.all.peek().find((l) => l.name === SELF) ?? (await this.findSelf().catch(() => null));
+    if (there) return there;
+    const board = newBoard('Appliance Desktop');
+    addAction(board, 'Check', 'npm install && npm run check');
+    addBlock(
+      board,
+      'What this is',
+      'note',
+      'A copy of Appliance’s own source, for an agent to change. Right-click any part of the window to say what should be different, then send your comments from here. You see every change before it is used.'
+    );
+    try {
+      await this.host.save(SELF, board);
+    } catch (error) {
+      toast(`Not saved: ${(error as Error).message}`);
+      return null;
+    }
+    return this.addSelf(board);
+  }
+
+  /** Returns whether it was kept, which closes it. */
+  async addComment(live: Live | null, { part, spot, about }: Thread): Promise<boolean> {
+    const text = this.words.peek().trim();
+    if (!text) return false;
+    const own = about === 'spot';
+    const to = own ? await this.makeSelf() : live;
+    if (!to) return false;
+    const add = (b: Board) => void (own ? addNote(b, 'desktop', text, spot!) : addNote(b, part!, text));
+    if (!(await this.edit(add, to))) return false;
+    batch(() => {
+      this.words.set('');
+      this.thread.set(null);
+    });
+    if (own && this.now() !== to) {
+      toast('Kept in Appliance Desktop', { title: 'Open', run: () => this.go(`appliance:${SELF}`) });
+    }
+    return true;
+  }
+  async resolve(live: Live, id: string): Promise<void> {
+    await this.edit((b) => void (b.notes = b.notes.filter((n) => n.id !== id)), live);
+  }
+
+  /** Read what there is, and have its code run or not. `again`: one to start anew. */
+  async findPlugins(again?: string): Promise<void> {
+    const { plugins } = this.host;
+    let found: Installed[] = [];
+    try {
+      found = await plugins.list();
+      this.extensions.picks.set(await plugins.picks());
+    } catch (error) {
+      toast(`Your plugins can’t be read: ${(error as Error).message}`);
+    }
+    this.plugins.set(found);
+    if (!plugins.plain) await this.extensions.follow(found, again);
+  }
+  private async startPlugins(): Promise<void> {
+    const suspects = await this.host.plugins.suspects().catch(() => []);
+    await this.findPlugins();
+    if (suspects.length) toast(`Turned off, as Appliance closed while it was starting: ${suspects.join(', ')}`);
+  }
+  private async changePlugins(change: Promise<void>): Promise<boolean> {
+    const problem = await change.then(
+      () => null,
+      (error: Error) => error.message
+    );
+    // What is on screen is what there is, also when it did not work.
+    await this.findPlugins();
+    if (problem !== null) toast(`Not saved: ${problem}`);
+    return problem === null;
+  }
+  addPlugin = (plugin: Plugin): Promise<boolean> => this.changePlugins(this.host.plugins.save(plugin));
+  turnPlugin = (id: string, on: boolean): Promise<boolean> => this.changePlugins(this.host.plugins.turn(id, on));
+  pickPart = (part: Part, id: string): Promise<boolean> =>
+    this.changePlugins(this.host.plugins.savePicks({ ...this.extensions.picks.peek(), [part]: id }));
+  removePlugin(id: string, name: string): void {
+    ask(
+      `Remove “${name}”?`,
+      'What it changed in Appliance goes back, and what it kept is deleted. Buttons and cards it put on your boards stay there and keep working.',
+      'Remove',
+      () => void this.changePlugins(this.host.plugins.remove(id))
+    );
+  }
+
+  /** What plugins are given of this. */
+  private reach(): Reach {
+    const { plugins } = this.host;
+    const view = (live: Live): View => {
+      const { name, toolbar, blocks } = live.board.get();
+      return {
+        name: live.name,
+        title: name,
+        running: live.machine.power.get() === 'running',
+        buttons: toolbar.map(({ id, title, run }) => ({ id, title, run })),
+        blocks: blocks.map(({ id, title, kind, source }) => ({ id, title, kind, source })),
+      };
+    };
+    return {
+      load: (plugin) => plugins.load(plugin),
+      read: (id) => plugins.readKept(id),
+      write: (id, text) => plugins.writeKept(id, text),
+      appliances: () => this.all.get().map(view),
+      current: () => {
+        const live = this.current();
+        return live && view(live);
+      },
+      places: () => this.rows.get().map((row) => ({ ...row, here: row.key === this.place.get() })),
+      open: (place) => this.go(this.all.peek().some((l) => l.name === place) ? `appliance:${place}` : place),
+      press: (button) => {
+        const live = this.now();
+        const action = live?.board.peek().toolbar.find((a) => a.id === button);
+        if (live && action) this.press(live, action);
+      },
+      run: (command) => {
+        const live = this.now();
+        return live ? this.runInShell(live, command) : Promise.resolve(null);
+      },
+      toast: (message) => toast(message),
+    };
+  }
+
+  async findAgents(): Promise<void> {
+    this.agents.set(await this.host.agents());
+  }
+
+  async saveSettings(change: Partial<AgentSettings>): Promise<void> {
+    const next = { ...this.settings.peek(), ...change };
+    try {
+      await this.host.saveAgentSettings(next);
+      this.settings.set(next);
+    } catch (error) {
+      toast(`Not saved: ${(error as Error).message}`);
+    }
+  }
+
+  /** Returns what went wrong, if anything. */
+  async connect(id: AgentId, key: string): Promise<string | null> {
+    try {
+      await this.host.connect(id, key);
+      await this.findAgents();
+      return null;
+    } catch (error) {
+      return (error as Error).message;
+    }
+  }
+
+  disconnect(id: AgentId): void {
+    const { name } = AGENTS.find((a) => a.id === id)!;
+    ask(`Remove the key for ${name}?`, `Appliances can’t use ${name} until you connect it again.`, 'Remove', () =>
+      this.host
+        .disconnect(id)
+        .then(() => this.findAgents())
+        .catch((error: Error) => toast(`Not removed: ${error.message}`))
+    );
+  }
+
+  /** Give the comments to the agent that was chosen, and look at what it leaves. */
+  async send(live: Live): Promise<void> {
+    const board = live.board.peek();
+    const { use, picks } = this.settings.peek();
+    if (board.notes.length === 0 || live.asked.peek()) return;
+    const trouble = (why: string) => {
+      live.trouble.set(why);
+      // The list shows it, if it is still open.
+      if (this.now() !== live || !this.listing.peek()) toast(why);
+    };
+    const kind = this.kinds.peek().find((a) => a.id === use);
+    // Never another one in its place: they differ in what they may do.
+    if (!kind) return trouble('The agent you chose came with a plugin that is off or gone. Choose another.');
+    const { name, inside, pick, run } = kind;
+    if (inside && live.status.peek().is === 'running') return trouble('The shell is busy. Stop its command first.');
+    if (pick && !picks[use]) return trouble(`Choose the ${pick.toLowerCase()} ${name} should use first, in Agents.`);
+    live.trouble.set(null);
+    live.asked.set(name);
+    const own = live.name === SELF ? this.host.self : undefined;
+    const words = own ? selfBrief : brief;
+    try {
+      if (own) await own.prepare(live.name);
+      else await this.host.remove(live.name, PROPOSAL);
+      let done: Promise<unknown>;
+      if (inside) {
+        await this.host.write(live.name, FEEDBACK, words(board));
+        const command = run ? commandFor(run, TASK) : await this.host.prepare(live.name, use, TASK);
+        done = this.runInShell(live, command, `❯ ${name}: ${TASK}`).then((code) => {
+          if (code !== 0) throw new Error(code === null ? 'it did not start' : 'the shell says why');
+        });
+      } else {
+        const task = words(board, this.host.reach(live.name));
+        ({ done } = await this.host.handOff(live.name, use, picks[use] ?? '', `Comments on ${board.name}`, task));
+        toast(`${name} has your comments`);
+      }
+      live.sent = new Set(board.notes.map((n) => n.id));
+      live.proposal.set(null);
+      live.edits.set(null);
+      await done;
+    } catch (error) {
+      live.asked.set(null);
+      return trouble(`${name} did not finish: ${(error as Error).message}`);
+    }
+    live.asked.set(null);
+    await this.checkProposal(live);
+  }
+
+  /** See whether an agent left a new board. */
+  async checkProposal(live: Live): Promise<void> {
+    if (live.machine.power.peek() !== 'running') return toast('Start the appliance first.');
+    if (live.name === SELF) return this.checkEdits(live);
+    try {
+      const text = await this.host.read(live.name, PROPOSAL);
+      if (text === null) return toast('There is no new board. Changes to the app’s code are already made.');
+      const { name, toolbar, blocks } = parseBoard(text);
+      live.proposal.set({ ...newBoard(name), toolbar, blocks });
+      if (this.now() === live) {
+        this.closeComments();
+        this.listing.set(true);
+      } else toast(`There is a new board for “${live.board.peek().name}” to look at.`);
+    } catch (error) {
+      toast(`The new board can’t be used: ${(error as Error).message}`);
+    }
+  }
+
+  private async checkEdits(live: Live): Promise<void> {
+    try {
+      const edits = await this.host.self!.changes(live.name);
+      if (!edits.length) return toast('Nothing in Appliance’s source was changed.');
+      live.edits.set(edits);
+      if (this.now() === live) {
+        this.closeComments();
+        this.customizing.set(false);
+      } else
+        toast('There are changes to Appliance to read.', { title: 'Open', run: () => this.go(`appliance:${SELF}`) });
+    } catch (error) {
+      toast(`The changes can’t be read: ${(error as Error).message}`);
+    }
+  }
+
+  /** Run Appliance with the edits that were read. Returns what is wrong with them, if anything. */
+  async useEdits(live: Live): Promise<string | null> {
+    const edits = live.edits.peek();
+    if (!edits) return null;
+    try {
+      await this.host.self!.use(edits);
+    } catch (error) {
+      return `Not used: ${(error as Error).message}`;
+    }
+    await this.edit((b) => void (b.notes = b.notes.filter((n) => !live.sent.has(n.id))), live);
+    live.edits.set(null);
+    this.reopen('Your changes are used the next time Appliance opens.');
+    return null;
+  }
+
+  async dropEdits(live: Live): Promise<void> {
+    live.edits.set(null);
+    await this.host.self!.discard(live.name).catch((error: Error) => toast(`Not discarded: ${error.message}`));
+  }
+
+  restoreSelf(): void {
+    ask(
+      'Go back to the original Appliance?',
+      'Every change you made to Appliance itself is undone. Your appliances and boards stay. Appliance opens again, and what is running in shells and cards stops.',
+      'Use Original',
+      () =>
+        void this.host
+          .self!.restore()
+          .then(() => this.reopen('The original is used the next time Appliance opens.'))
+          .catch((error: Error) => toast(`Not undone: ${error.message}`))
+    );
+  }
+
+  private reopen(otherwise: string): void {
+    // Whatever runs in the appliances is ended first, as this window goes.
+    if (this.host.self!.reopen(this.only.peek())) this.host.close();
+    else toast(otherwise);
+  }
+
+  /** Use the board an agent wrote. Its policy and the newer comments stay ours. */
+  async useProposal(live: Live): Promise<void> {
+    const next = live.proposal.peek();
+    const before = live.board.peek();
+    if (!next) return;
+    const used = await this.edit((b) => {
+      const { name, toolbar, blocks } = structuredClone(next);
+      const has = (on: string) =>
+        !on.includes('.') || [...toolbar.map((a) => `run.${a.id}`), ...blocks.map((c) => `block.${c.id}`)].includes(on);
+      Object.assign(b, { name, toolbar, blocks, notes: b.notes.filter((n) => !live.sent.has(n.id) && has(n.on)) });
+    }, live);
+    if (!used) return;
+    this.listing.set(false);
+    await this.dropProposal(live);
+    toast('The new board is in use', {
+      title: 'Undo',
+      run: () => void this.edit((b) => Object.assign(b, structuredClone(before)), live),
+    });
+  }
+
+  async dropProposal(live: Live): Promise<void> {
+    live.proposal.set(null);
+    await this.host.remove(live.name, PROPOSAL).catch(() => undefined);
+  }
+
+  /** Keep the last command as a toolbar button. */
+  async pin(): Promise<void> {
+    const live = this.now();
+    const command = live?.last.peek();
+    if (!live || !command) return;
+    const title = titleFor(command);
+    let id = '';
+    if (!(await this.edit((b) => (id = addAction(b, title, command)), live))) return;
+    toast(`“${title}” is on the toolbar`, {
+      title: 'Rename',
+      run: () => {
+        this.go(`appliance:${live.name}`);
+        this.customize(id);
+      },
+    });
+  }
+}
+
+/**
+ * What a block has run so far. Signals die with the view that makes them, so
+ * this is made when the block is.
+ */
+function runOf(live: Live, id: string): Run {
+  let run = live.runs.get(id);
+  if (!run) {
+    run = { out: watchClears(new Transcript()), status: idle(), page: signal<string | null>(null) };
+    live.runs.set(id, run);
+  }
+  return run;
+}

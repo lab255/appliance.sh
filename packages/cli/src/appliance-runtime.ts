@@ -120,10 +120,21 @@ export type RuntimeServicePlan = RuntimeLeafWorkload & {
   restart: { policy: 'never' | 'on-failure' | 'always'; maxAttempts: number; backoffSeconds: number };
   ports: Array<{ name: string; guest: number; protocol: 'tcp' | 'udp'; primary: boolean }>;
   resources: { cpus: number; memoryMib: number; diskGib: number; pids: number };
+  mounts?: RuntimeVolume[];
 };
 
-export type RuntimePlan = RuntimePlanBase &
-  (RuntimeLeafWorkload | { kind: 'compound'; services: RuntimeServicePlan[] });
+/** Storage of the app's own, kept in the VM between runs. Named as the
+ *  user approved it: `data`, or `<service>.data` in a compound app. */
+export interface RuntimeVolume {
+  name: string;
+  guest: string;
+  readOnly: boolean;
+}
+
+export type RuntimePlan = RuntimePlanBase & { mounts?: RuntimeVolume[] } & (
+    | RuntimeLeafWorkload
+    | { kind: 'compound'; services: RuntimeServicePlan[] }
+  );
 
 export type LoadedRuntimeBundle = VerifyBundleResult;
 
@@ -170,9 +181,17 @@ export function manifestToRuntimePlan(
   principalIp: string,
   uid: number,
   hostPorts: RuntimeHostPort[],
-  runtimeArch: NodeJS.Architecture = process.arch
+  runtimeArch: NodeJS.Architecture = process.arch,
+  effectiveGrants?: EntitlementGrant[]
 ): RuntimePlan {
   const platform = runtimeLinuxPlatform(runtimeArch);
+  const storageFor = (mounts: ApplianceV2['mounts'], prefix: string): { mounts?: RuntimeVolume[] } => {
+    const volumes = (mounts ?? [])
+      .filter((mount) => mount.source === 'volume')
+      .map(({ name, guest, readOnly }) => ({ name: `${prefix}${name}`, guest, readOnly }))
+      .filter(({ name }) => !effectiveGrants || effectiveGrants.some((grant) => grant.id === `mount:${name}`));
+    return volumes.length ? { mounts: volumes } : {};
+  };
   const workloadFor = (
     service: Exclude<ApplianceV2, { type: 'compound' }> | Exclude<ApplianceV2Service, { type: 'compound' }>,
     env: Record<string, string>
@@ -248,7 +267,8 @@ export function manifestToRuntimePlan(
           diskGib: serviceResources.diskGib ?? 2,
           pids: 256,
         },
-        ...workloadFor(service, { ...service.env }),
+        ...storageFor(service.mounts, `${servicePath.join('.')}.`),
+        ...workloadFor(service, { ...service.env, ...publicUrls(hostPorts, manifest.ui) }),
       } satisfies RuntimeServicePlan;
     });
     workload = { kind: 'compound', services };
@@ -263,7 +283,7 @@ export function manifestToRuntimePlan(
         .map((port) => ({ ...port, name: `${name}.${port.name}` }))
     );
   } else {
-    workload = workloadFor(manifest, manifest.env);
+    workload = workloadFor(manifest, { ...manifest.env, ...publicUrls(hostPorts, manifest.ui) });
     requested = manifest.resources ?? {};
     published = (manifest.ports ?? []).filter((port) => port.expose === 'host');
   }
@@ -277,6 +297,7 @@ export function manifestToRuntimePlan(
     principalIp,
     uid,
     share: { tag: shareTag, hostPath: installDir, readOnly: true },
+    ...(manifest.type === 'compound' ? {} : storageFor(manifest.mounts, '')),
     ...workload,
     ports: published.map((port, index) => ({
       ...hostPorts[index],
@@ -290,6 +311,42 @@ export function manifestToRuntimePlan(
       pids: workload.kind === 'compound' ? workload.services.length * 256 : 256,
     },
   };
+}
+
+/** Where people reach the app: its host ports are chosen at install, and
+ *  apps need their own address for links in emails, sign-in callbacks and
+ *  the like. `APPLIANCE_PUBLIC_<SERVICE>_URL` for each published service of
+ *  a compound app, and `APPLIANCE_PUBLIC_URL` for the one it opens on. */
+function publicUrls(hostPorts: RuntimeHostPort[], ui: ApplianceV2['ui']): Record<string, string> {
+  const urls: Record<string, string> = {};
+  const opens = ui?.type === 'web' ? [ui.service, ui.port].filter(Boolean).join('.') : undefined;
+  for (const { name, host } of hostPorts) {
+    const url = `http://127.0.0.1:${host}`;
+    const [service, port] = name.split('.');
+    if (port) urls[`APPLIANCE_PUBLIC_${service!.toUpperCase().replace(/-/g, '_')}_URL`] = url;
+    if (name === opens || hostPorts.length === 1) urls.APPLIANCE_PUBLIC_URL = url;
+  }
+  return urls;
+}
+
+/** A declared mount the app will run without, said before it starts: what
+ *  it writes there is lost when it stops. */
+export function unattachedMountWarnings(manifest: ApplianceV2, effectiveGrants: EntitlementGrant[]): string[] {
+  const granted = new Set(effectiveGrants.map((grant) => grant.id));
+  return requestedGrantsForManifest(manifest).flatMap((grant) => {
+    if (grant.control !== 'mount') return [];
+    const { name, source, guest } = grant.value;
+    if (source === 'host') {
+      return [
+        `${manifest.name} asks for a folder from this computer at ${guest} ('${name}'). ` +
+          'Appliance cannot share one with an app yet, so it starts without it.',
+      ];
+    }
+    if (granted.has(grant.id)) return [];
+    return [
+      `Storage '${name}' is not approved for ${manifest.name}, so what it saves in ${guest} is lost when it stops.`,
+    ];
+  });
 }
 
 function compoundLeaves(manifest: Extract<ApplianceV2, { type: 'compound' }>): Array<{
@@ -345,7 +402,12 @@ export async function runRuntimeCommand(verb: string, args: string[]): Promise<v
       await runRuntimeInstallCommand(args);
       return;
     case 'uninstall':
-      await runRuntimeUninstallCommand(args, (appId) => runtimeStop([appId], false), removeEffectiveRuntimePolicy);
+      await runRuntimeUninstallCommand(
+        args,
+        (appId) => runtimeStop([appId], false),
+        removeEffectiveRuntimePolicy,
+        deleteRuntimeData
+      );
       return;
     case 'list':
       runRuntimeListCommand(args);
@@ -529,9 +591,20 @@ async function runtimeRun(args: string[]): Promise<void> {
   const hostPorts = persisted?.hostPorts ?? (await allocatePublishedPorts(loaded.manifest, records));
   let plan: RuntimePlan;
   try {
-    plan = manifestToRuntimePlan(loaded.manifest, installDir, principalIp, uid, hostPorts);
+    plan = manifestToRuntimePlan(
+      loaded.manifest,
+      installDir,
+      principalIp,
+      uid,
+      hostPorts,
+      process.arch,
+      effectiveGrants
+    );
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error), 2);
+  }
+  for (const warning of unattachedMountWarnings(loaded.manifest, effectiveGrants)) {
+    console.error(chalk.yellow(warning));
   }
 
   const now = new Date().toISOString();
@@ -992,6 +1065,28 @@ export function installEffectiveRuntimePolicy(policy: EffectiveRuntimePolicy): v
   if (result.status !== 0) {
     const detail = (result.stderr || result.stdout || '').trim();
     fail(`could not install effective Runtime policy for '${policy.app}'${detail ? `: ${detail}` : ''}`, 1);
+  }
+}
+
+/** Delete what an app stored in the pooled VM, starting the VM if it is
+ *  off: its disk can only be reached from inside. */
+export function deleteRuntimeData(appId: string): void {
+  if (!fs.existsSync(path.join(vmDir(RUNTIME_POOL_VM), 'vm.json'))) return;
+  const status = runVmCapture(['status', RUNTIME_POOL_VM]);
+  const running = status.status === 0 && (JSON.parse(status.stdout) as { running?: boolean }).running;
+  if (!running) {
+    console.log(chalk.cyan('» starting the pooled appliance-runtime VM to delete its data'));
+    if (runVm(['up', RUNTIME_POOL_VM]) !== 0) throw new Error('The pooled appliance-runtime VM did not start.');
+  }
+  const result = runVmCapture(['runtime', 'delete-data', RUNTIME_POOL_VM, appId]);
+  let state: { state?: string; message?: string } = {};
+  try {
+    state = JSON.parse(result.stdout) as typeof state;
+  } catch {
+    // Whatever went wrong, the engine has already printed it.
+  }
+  if (result.status !== 0 || state.state !== 'deleted') {
+    throw new Error(state.message ?? 'the engine could not delete it');
   }
 }
 

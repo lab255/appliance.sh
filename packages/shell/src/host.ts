@@ -1,0 +1,175 @@
+import type { AgentId, AgentSettings, AgentState } from './agents.ts';
+import type { Applet, Prefs } from './applets.ts';
+import type { Edit } from './diff.ts';
+import type { Start } from './extend.ts';
+import type { Board, Note, Spot } from './model.ts';
+import type { Installed, Picks, Plugin } from './plugins.ts';
+import type { Store } from './shelf.ts';
+
+/** What became of a command. A negative code is a command that was stopped. */
+export type Status = { is: 'idle' } | { is: 'running' } | { is: 'done'; code: number } | { is: 'failed'; why: string };
+
+/** Where a command's output and status go. */
+export interface Sink {
+  write(text: string): void;
+  status(status: Status): void;
+  /** The shell's folder, after each command. */
+  folder?(path: string): void;
+}
+
+/** The machine appliances share, unless their isolation policy asks for their own. */
+export const SHARED = 'appliance';
+
+/** The machine installed apps run on. It is made without us, so its name is taken. */
+export const APPS = 'appliance-runtime';
+
+/** The appliance that holds Appliance's own source, for changing it. */
+export const SELF = 'appliance-desktop';
+
+export const machineOf = (name: string, board: Board) => (board.isolation === 'vm' ? name : SHARED);
+
+/** `missing`: it has a board, but its machine was never set up. */
+export type Power = 'running' | 'stopped' | 'missing';
+
+export interface Appliance {
+  name: string;
+  /** Of its machine, which others may share. */
+  power: Power;
+  board: Board;
+  /** Why the board could not be read. `board` is then a blank stand-in. */
+  problem?: string;
+}
+
+/** The comments on one page: what its script may see and do. */
+export interface PageComments {
+  /** Returns whether it was kept. */
+  add(text: string, spot: Spot): Promise<boolean>;
+  /** Hear of them now and whenever they change. Returns how to stop. */
+  watch(heard: (notes: Note[]) => void): () => void;
+}
+
+/**
+ * Appliance's own source. An agent changes a copy of it in the appliance
+ * `SELF`. As Appliance runs with all you can do on this computer, a change is
+ * read by a person before any of it runs here.
+ */
+export interface Self {
+  /** What is running is an edited copy. */
+  readonly edited: boolean;
+  /** Put the source in the appliance, or leave what an agent did there before. */
+  prepare(name: string): Promise<void>;
+  /** How the source there differs from what is running. */
+  changes(name: string): Promise<Edit[]>;
+  /** Put it back as what is running. */
+  discard(name: string): Promise<void>;
+  /** Run with exactly these edits from the next start on. Refuses what does not start. */
+  use(edits: Edit[]): Promise<void>;
+  /** Run the original from the next start on. */
+  restore(): Promise<void>;
+  /** Start again now. Returns whether it can. */
+  reopen(applet: Applet | null): boolean;
+}
+
+/** What was added to Appliance on this computer. */
+export interface Plugins {
+  /** Asked to open without their code. */
+  readonly plain: boolean;
+  list(): Promise<Installed[]>;
+  save(plugin: Plugin): Promise<void>;
+  turn(id: string, on: boolean): Promise<void>;
+  remove(id: string): Promise<void>;
+  picks(): Promise<Picks>;
+  savePicks(picks: Picks): Promise<void>;
+  /** Turn off those whose code ended Appliance last time, and return which. */
+  suspects(): Promise<string[]>;
+  /** Run a plugin's code, up to the function that starts it. */
+  load(plugin: Plugin): Promise<Start>;
+  /** What a plugin keeps. */
+  readKept(id: string): Promise<string | null>;
+  writeKept(id: string, text: string): Promise<void>;
+  /** Read the plugin in a folder of this computer. Without it there are no folders here. */
+  open?(folder: string): Promise<Plugin>;
+  /** The folder of one that was added. */
+  where?(id: string): string;
+}
+
+/**
+ * What the shell can reach. The desktop and the web differ only here.
+ *
+ * Commands always run inside the named appliance, never on this computer:
+ * there is deliberately no method that would do otherwise. What is started
+ * here is a program that runs agents, by `handOff`, and Appliance's own next
+ * version, by `self`, once a person has read it.
+ */
+export interface Host {
+  /** Set when nothing here is real, to be shown for as long as it is so. */
+  readonly notice?: string;
+  /** This window is for one applet only. */
+  readonly only: Applet | null;
+  prefs(): Promise<Prefs>;
+  savePrefs(prefs: Prefs): Promise<void>;
+  /** Open an applet's own window beside this one, which is for `self` from now on. */
+  show(applet: Applet, self: Applet): boolean;
+  /** Close the other windows, as this one has both applets now. */
+  alone(): void;
+  /** Gets and runs finished appliances. */
+  readonly store: Store;
+  list(): Promise<Appliance[]>;
+  /**
+   * Whether starting it would turn a machine made for something else, like
+   * deploys, into one to build on too. That can't be undone, so ask first.
+   */
+  converts(name: string): Promise<null | 'stopped' | 'running'>;
+  /** Boot the appliance's machine, making it first if it does not exist. */
+  start(name: string, sink: Sink): void;
+  /** Shut its machine down, and with it every appliance on that machine. */
+  shutDown(name: string, sink: Sink): void;
+  save(name: string, board: Board): Promise<void>;
+  /** The board as another window or an editor left it, or null if it is as last seen here. */
+  changed(name: string): Promise<Board | null>;
+  /** Take an appliance that was never finished off the list. */
+  forget(name: string): Promise<void>;
+  /** Run in the appliance's own shell, which keeps its folder and variables. */
+  shell(name: string, command: string, sink: Sink): void;
+  /** Interrupt the shell's command. Asking again ends the shell. */
+  interrupt(name: string): void;
+  /** Run on its own, for a block. */
+  run(name: string, block: string, command: string, sink: Sink): void;
+  stop(name: string, block: string): void;
+  /**
+   * Have a preview's page ready to be shown, and return where. A local
+   * address is a server inside the appliance, never one of this computer's.
+   */
+  page(name: string, block: string, address: string, comments: PageComments): Promise<string>;
+  /** Write a text file in the appliance, at a path in its folder. */
+  write(name: string, path: string, text: string): Promise<void>;
+  /** Read one, or null if there is none. */
+  read(name: string, path: string): Promise<string | null>;
+  remove(name: string, path: string): Promise<void>;
+  readonly plugins: Plugins;
+  /** Appliance's own agents, and how each stands now. */
+  agents(): Promise<AgentState[]>;
+  agentSettings(): Promise<AgentSettings>;
+  saveAgentSettings(settings: AgentSettings): Promise<void>;
+  /** Keep an agent's key on this computer. Appliances use it without seeing it. */
+  connect(agent: AgentId, key: string): Promise<void>;
+  disconnect(agent: AgentId): Promise<void>;
+  /** The command that has an agent inside the appliance do `task`, in its shell. */
+  prepare(name: string, agent: AgentId, task: string): Promise<string>;
+  /** How a program on this computer runs a command in the appliance's folder. */
+  reach(name: string): string;
+  /** Give the task to a program on this computer. `done` is when its agent finished. */
+  handOff(name: string, agent: AgentId, pick: string, title: string, task: string): Promise<{ done: Promise<void> }>;
+  /** Without it, Appliance itself can't be changed from here. */
+  readonly self?: Self;
+  /** End everything this host started. Appliances keep running. */
+  close(): void;
+}
+
+export const statusLabel = (status: Status): string => {
+  if (status.is === 'idle') return 'Not run yet';
+  if (status.is === 'running') return 'Running';
+  if (status.is === 'failed') return status.why;
+  if (status.code === 0) return 'Done';
+  return status.code < 0 ? 'Stopped' : `Failed · exit ${status.code}`;
+};

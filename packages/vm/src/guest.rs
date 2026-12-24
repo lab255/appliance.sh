@@ -78,6 +78,8 @@ pub const WORKSPACE_VIRTIOFS_TAG: &str = "workspace";
 /// it to a per-VM Unix socket that `appliance-vm shell` drives.
 pub const SHELL_VSOCK_PORT: u32 = 1024;
 pub const ARTIFACT_VSOCK_PORT: u32 = 1025;
+/// Guest vsock port the dev-server port agent listens on (`ports.rs`).
+pub const PORTS_VSOCK_PORT: u32 = 1026;
 
 pub struct BootMedia {
     pub image: PathBuf,
@@ -485,6 +487,9 @@ fi
 if ! mount -t ext4 /dev/vda "$PERSIST"; then
   echo "WARNING: data disk mount failed — falling back to tmpfs (no persistence, limited space)"
 fi
+# Give space freed in here back to the host. Without it the disk file only
+# ever grows, to its full size, however much is deleted inside.
+( sleep 120; while true; do fstrim "$PERSIST" >/dev/null 2>&1; sleep 3600; done ) &
 
 # --- isolated control-plane volume (vdb) -----------------------------
 __CONTROL_PLANE_PROVISION__
@@ -514,7 +519,7 @@ else
 fi
 
 __ARTIFACT_PROVISION__
-
+__PORTS_PROVISION__
 # --- dev environment (appliance vm dev) ------------------------------
 # Substituted with the provisioning block below for dev VMs, empty
 # otherwise. Runs after /persist is mounted so the workspace, home, and
@@ -600,6 +605,64 @@ const VZ_ARTIFACT_PROVISION: &str = r#"if [ -n "${CONTROL_PLANE_ROOT:-}" ] && co
     >/var/log/appliance-control-plane-artifact.log 2>&1 &
   echo "appliance-control-plane: raw artifact listener on port __ARTIFACT_VSOCK_PORT__"
 fi
+"#;
+
+/// The dev-server port agent (`ports.rs`): dev VMs only, vsock only, so
+/// nothing but this computer can reach it.
+const VZ_PORTS_PROVISION: &str = r#"if command -v socat >/dev/null 2>&1; then
+  socat -b 262144 -t 30 VSOCK-LISTEN:__PORTS_VSOCK_PORT__,backlog=1024,reuseaddr,fork \
+    EXEC:/usr/local/bin/appliance-port-agent \
+    >/var/log/appliance-ports.log 2>&1 &
+fi
+"#;
+
+/// One request per connection: `list` prints the kernel's socket tables;
+/// `tcp <port>` answers `ok` and becomes a raw pipe to that loopback
+/// port. IPv4 when something listens there, else IPv6 — Node resolves
+/// `localhost` to `::1` on some setups and binds only that.
+///
+/// `put <name> <bytes>` and `get <name>` carry a file through
+/// `/persist/transfer`, which the shell cannot: it is a terminal, and
+/// rewrites what passes. Lengths are stated so a cut connection is
+/// never mistaken for a short file.
+const PORT_AGENT: &str = r#"#!/bin/sh
+IFS= read -r REQUEST
+FILES=/persist/transfer
+case "$REQUEST" in
+  list) exec cat /proc/net/tcp /proc/net/tcp6;;
+  "put "*|"get "*)
+    set -f; set -- $REQUEST
+    case "${2:-}" in ''|.*|*[!A-Za-z0-9._-]*) echo "no"; exit 1;; esac
+    # Its group is not always called `appliance`: see APP_GROUP.
+    OWNER=$(id -u appliance):$(id -g appliance)
+    [ -d "$FILES" ] || { mkdir -m 0700 "$FILES" && chown "$OWNER" "$FILES"; }
+    FILE=$FILES/$2
+    if [ "$1" = get ]; then
+      [ -f "$FILE" ] && [ ! -L "$FILE" ] || { echo "no"; exit 1; }
+      echo "ok $(stat -c %s "$FILE")"
+      exec cat "$FILE"
+    fi
+    case "${3:-}" in ''|*[!0-9]*) echo "no"; exit 1;; esac
+    rm -f "$FILE"
+    head -c "$3" > "$FILE"
+    [ "$(stat -c %s "$FILE")" = "$3" ] || { rm -f "$FILE"; echo "no"; exit 1; }
+    chown "$OWNER" "$FILE"
+    echo "ok $3"
+    exit 0;;
+  "tcp "*) PORT="${REQUEST#tcp }";;
+  *) echo "no"; exit 1;;
+esac
+case "$PORT" in ''|*[!0-9]*|??????*) echo "no"; exit 1;; esac
+HEX=$(printf '%04X' "$PORT")
+if grep -q ":$HEX 00000000:0000 0A" /proc/net/tcp; then TARGET="TCP4:127.0.0.1:$PORT"
+elif grep -q ":$HEX 0*:0000 0A" /proc/net/tcp6; then TARGET="TCP6:[::1]:$PORT"
+else echo "no"; exit 1
+fi
+echo ok
+# Pass the server's close on at once. Dev servers drop idle connections
+# after a few seconds, and a browser that has not heard sends its next
+# request into the void. `-`/STDIO ignores shut-down; FD:0 honours it.
+exec socat -t 30 FD:0,shut-down "$TARGET"
 "#;
 
 /// The k3s control-plane region of `APPLIANCE_START`, substituted for
@@ -1013,11 +1076,13 @@ PROFILE
 # on apk.
 (
   rm -f /persist/.dev-ready
-  apk update --no-progress >/dev/null 2>&1 || true
-  if apk add --no-progress \
+  # Docker installs at the same time, and only one apk can run at once.
+  apk update --wait 300 --no-progress >/dev/null 2>&1 || true
+  if apk add --wait 300 --no-progress \
       bash bash-completion git git-lfs curl wget vim nano less htop \
       jq ripgrep tar gzip coreutils findutils grep sed gawk procps \
-      openssh-client ca-certificates build-base python3 py3-pip nodejs npm; then
+      openssh-client ca-certificates build-base linux-headers pkgconf xz \
+      python3 py3-pip nodejs npm; then
     echo "appliance-dev: toolchain ready"
     : > /persist/.dev-ready
   else
@@ -1084,6 +1149,24 @@ if [ -n "$APPLIANCE_GW" ]; then
 else
   APPLIANCE_DOCKER_PROXY=""
 fi
+# Many projects still use an image published for amd64 only (often an old
+# database). On an arm64 VM, let the kernel hand those programs to QEMU.
+# The F flag opens the emulator now, so it works inside any container.
+# Best effort: native images never depend on it.
+appliance_amd64_images() {
+  [ "$(uname -m)" = aarch64 ] || return 0
+  BINFMT=/proc/sys/fs/binfmt_misc
+  modprobe binfmt_misc 2>/dev/null || true
+  [ -e "$BINFMT/register" ] || mount -t binfmt_misc none "$BINFMT" 2>/dev/null || true
+  [ -e "$BINFMT/qemu-x86_64" ] && return 0
+  j=0
+  until apk add --no-progress qemu-x86_64; do
+    j=$((j + 1)); [ "$j" -ge 12 ] && break; sleep 5
+  done
+  printf '%s' ':qemu-x86_64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/bin/qemu-x86_64:OCF' > "$BINFMT/register" \
+    && echo "appliance-docker: amd64 images run through emulation" \
+    || echo "appliance-docker: amd64 emulation unavailable; use arm64 images"
+}
 # Install + launch in the background: never blocks the k3s readiness gate
 # (the kubeconfig handoff) that `vm up` waits on.
 (
@@ -1123,6 +1206,7 @@ fi
         >/var/log/appliance-docker.log 2>&1 &
       : > /persist/.docker-ready
       echo "appliance-docker: dockerd started on /persist/docker/docker.sock"
+      appliance_amd64_images
       break
     fi
     i=$((i + 1))
@@ -2158,6 +2242,15 @@ CTR_NS=appliance-$APP
 CID=appliance-$APP
 MAX_LOG_BYTES=8388608
 
+if [ "$ACTION" = delete-data ]; then
+  if [ -n "$(ctr -n "$CTR_NS" tasks list -q 2>/dev/null)" ]; then
+    echo '{"state":"failed","message":"stop the app before deleting its data"}'; exit 2
+  fi
+  /usr/local/bin/runtime-volumes delete "$APP"
+  echo '{"state":"deleted"}'
+  exit 0
+fi
+
 if [ "$(printf '%s' "$REQ" | jq -r '.plan.kind // empty')" = compound ] || {
   [ -f "$STATE/request.json" ] && [ "$(jq -r '.plan.kind // empty' "$STATE/request.json")" = compound ];
 }; then
@@ -2412,8 +2505,22 @@ nft add rule inet appliance_runtime principal_spoof iifname "$ROOT_IF" ip saddr 
 ETH0_IP=$(ip -4 -o addr show dev eth0 | awk '{ split($4, address, "/"); print address[1]; exit }')
 [ -n "$ETH0_IP" ] || { echo '{"state":"failed","message":"guest eth0 has no IPv4 address"}'; exit 2; }
 
+# Boot attaches the image storage before it starts containerd.
+for _ in $(seq 1 600); do [ -f /run/appliance/runtime-ready ] && break; sleep 0.1; done
 rc-service containerd start >/dev/null 2>&1 || true
 for _ in $(seq 1 50); do [ -S /run/containerd/containerd.sock ] && break; sleep 0.1; done
+# Another version's images make room before this one's are unpacked. So do
+# ones a crash cut short: they are only marked once safely on the disk.
+VERSION=$(printf '%s' "$REQ" | jq -r '.plan.version')
+if [ "$(cat "$STATE/images-of" 2>/dev/null || true)" != "$VERSION" ]; then
+  ctr -n "$CTR_NS" images ls -q 2>/dev/null | while read -r OLD; do ctr -n "$CTR_NS" images rm "$OLD" >/dev/null 2>&1 || true; done
+  # An unpack that was cut short holds on to its damaged layers by a lease.
+  ctr -n "$CTR_NS" leases ls -q 2>/dev/null | while read -r OLD; do ctr -n "$CTR_NS" leases rm "$OLD" >/dev/null 2>&1 || true; done
+  # Removing one more, in step, waits until the space is free again.
+  ctr -n "$CTR_NS" leases create --id clear >/dev/null 2>&1 || true
+  ctr -n "$CTR_NS" leases rm --sync clear >/dev/null 2>&1 || true
+  rm -f "$STATE/images-of"
+fi
 IMAGE=
 if [ "$KIND" = container ]; then
   set +e
@@ -2422,6 +2529,8 @@ if [ "$KIND" = container ]; then
   set -e
   printf '%s\n' "$IMPORT_OUTPUT" >> "$STATE/current.log"
   [ "$IMPORT_CODE" -eq 0 ] || { echo '{"state":"failed","message":"container image import failed"}'; cleanup_resources; exit 2; }
+  sync
+  printf '%s\n' "$VERSION" > "$STATE/images-of"
   IMAGE=$(printf '%s\n' "$IMPORT_OUTPUT" | awk '$NF == "saved" { print $1; exit }')
   if [ -z "$IMAGE" ]; then
     IMAGE=$(printf '%s\n' "$IMPORT_OUTPUT" | awk '$1 == "unpacking" { print $2; exit }')
@@ -2453,6 +2562,11 @@ if [ -f "$STATE/relay.pids" ]; then
   done < "$STATE/relay.pids"
 fi
 
+printf '%s' "$REQ" | jq -c '.plan.mounts // []' | /usr/local/bin/runtime-volumes prepare "$APP" "$UID_NUM" > "$STATE/mounts.txt" || {
+  echo '{"state":"failed","message":"the app storage could not be prepared"}'
+  cleanup_resources
+  exit 2
+}
 printf '%s' "$REQ" | jq -r '(.plan.target.env // .plan.env) | to_entries[] | [.key,(.value|@base64)] | @tsv' > "$STATE/env.tsv"
 chmod 0600 "$STATE/env.tsv"
 EGRESS_CA=/usr/local/share/ca-certificates/appliance-egress.crt
@@ -2508,6 +2622,8 @@ nohup setsid sh -c '
 ' </dev/null >/dev/null 2>&1 &
 nohup setsid sh -c '
   echo $$ > "$STATE/pid"
+  # containerd puts a root-owned /run over the image own one, where many
+  # servers keep a socket or pid file. Apps are never root, so open it up.
   # ctr 2.0 rejects the Docker-style `--cap-drop ALL`; enumerate every
   # capability in its default OCI set so the resulting sets are empty.
   set -- \
@@ -2524,7 +2640,8 @@ nohup setsid sh -c '
     --cap-drop CAP_NET_BIND_SERVICE \
     --cap-drop CAP_SYS_CHROOT \
     --cap-drop CAP_KILL \
-    --cap-drop CAP_AUDIT_WRITE
+    --cap-drop CAP_AUDIT_WRITE \
+    --mount type=tmpfs,src=tmpfs,dst=/run,options=nosuid:nodev:noexec:mode=1777:size=64m
   while IFS="$(printf "\t")" read -r KEY VALUE; do
     case "$KEY" in HTTP_PROXY|HTTPS_PROXY|NO_PROXY|http_proxy|https_proxy|no_proxy) continue;; esac
     DECODED=$(printf "%s" "$VALUE" | base64 -d; printf x); DECODED=${DECODED%x}
@@ -2534,6 +2651,7 @@ nohup setsid sh -c '
   if [ "$KIND" = container ] && grep -q "^APPLIANCE_EGRESS_CA$(printf "\t")" "$STATE/env.tsv" && [ -f "$EGRESS_CA" ]; then
     set -- "$@" --mount type=bind,src="$EGRESS_CA",dst=/appliance-egress-ca.pem,options=rbind:ro
   fi
+  [ ! -s "$STATE/mounts.txt" ] || while IFS= read -r MOUNT; do set -- "$@" --mount "$MOUNT"; done < "$STATE/mounts.txt"
   set +e
   if [ "$KIND" = container ]; then
     ctr -n "$CTR_NS" run --rm --user "$UID_NUM:$UID_NUM" --cgroup "appliance/$APP" --seccomp --with-ns "network:/var/run/netns/$NS" "$@" "$IMAGE" "$CID" >> "$STATE/current.log" 2>&1
@@ -2586,6 +2704,40 @@ if ! grep -qx "$TASK_PID" "$CG/cgroup.procs"; then
 fi
 echo running > "$STATE/desired"
 echo '{"state":"running"}'
+"#;
+
+/// The storage an app keeps between runs. `prepare` reads the plan's
+/// volumes, creates each as a directory only that app's uid can open, and
+/// prints one `ctr --mount` value per line. Containers are removed when
+/// they stop, so anything written elsewhere is gone by the next start.
+pub(crate) const RUNTIME_VOLUMES: &str = r#"#!/bin/sh
+set -eu
+umask 077
+ROOT=/persist/runtime/volumes
+ACTION=$1
+APP=$2
+case "$APP" in ''|*[!a-z0-9-]*) echo 'invalid app id' >&2; exit 2;; esac
+case "$ACTION" in
+  delete) rm -rf "${ROOT:?}/$APP"; exit 0;;
+  prepare) UID_NUM=$3;;
+  *) echo 'unknown volume action' >&2; exit 2;;
+esac
+case "$UID_NUM" in ''|*[!0-9]*) echo 'invalid uid' >&2; exit 2;; esac
+TAB=$(printf '\t')
+LIST=$(jq -r '.[] | [.name, .guest, (if .readOnly then "ro" else "rw" end)] | @tsv')
+[ -n "$LIST" ] || exit 0
+mkdir -p "$ROOT/$APP"
+printf '%s\n' "$LIST" | while IFS="$TAB" read -r NAME GUEST ACCESS; do
+  case "$NAME" in ''|.*|*..*|*[!a-z0-9.-]*) echo "invalid volume name" >&2; exit 2;; esac
+  case "$GUEST" in /*[,\"\\]*|/|[!/]*|'') echo "invalid volume path" >&2; exit 2;; esac
+  DIR=$ROOT/$APP/$NAME
+  [ -d "$DIR" ] || mkdir "$DIR"
+  # An app can be given a different uid later. Links inside are the app's
+  # own, so ownership is changed on the link and never on what it names.
+  [ "$(ls -nd "$DIR" | awk '{ print $3 }')" = "$UID_NUM" ] || chown -hR "$UID_NUM:$UID_NUM" "$DIR"
+  chmod 0700 "$DIR"
+  printf 'type=bind,src=%s,dst=%s,options=rbind:%s:nosuid:nodev\n' "$DIR" "$GUEST" "$ACCESS"
+done
 "#;
 
 /// Compound-only Runtime lifecycle path. It reuses one app principal,
@@ -2666,7 +2818,7 @@ stop_all() {
       kill "$(cat "$SERVICES/$SVC/worker.pid")" 2>/dev/null || true
     fi
     rm -f "$SERVICES/$SVC/worker.pid"
-    [ "$FINAL" = stopped ] && echo stopped > "$SERVICES/$SVC/state"
+    if [ "$FINAL" = stopped ]; then echo stopped > "$SERVICES/$SVC/state"; fi
   done
   cleanup_app_resources
   echo "$FINAL" > "$STATE/desired"
@@ -2852,8 +3004,22 @@ nft add rule inet appliance_runtime principal_spoof iifname "$ROOT_IF" ip saddr 
 
 ETH0_IP=$(ip -4 -o addr show dev eth0 | awk '{ split($4, address, "/"); print address[1]; exit }')
 [ -n "$ETH0_IP" ] || { echo '{"state":"failed","message":"guest eth0 has no IPv4 address"}'; exit 2; }
+# Boot attaches the image storage before it starts containerd.
+for _ in $(seq 1 600); do [ -f /run/appliance/runtime-ready ] && break; sleep 0.1; done
 rc-service containerd start >/dev/null 2>&1 || true
 for _ in $(seq 1 50); do [ -S /run/containerd/containerd.sock ] && break; sleep 0.1; done
+# Another version's images make room before this one's are unpacked. So do
+# ones a crash cut short: they are only marked once safely on the disk.
+VERSION=$(printf '%s' "$REQ" | jq -r '.plan.version')
+if [ "$(cat "$STATE/images-of" 2>/dev/null || true)" != "$VERSION" ]; then
+  ctr -n "$CTR_NS" images ls -q 2>/dev/null | while read -r OLD; do ctr -n "$CTR_NS" images rm "$OLD" >/dev/null 2>&1 || true; done
+  # An unpack that was cut short holds on to its damaged layers by a lease.
+  ctr -n "$CTR_NS" leases ls -q 2>/dev/null | while read -r OLD; do ctr -n "$CTR_NS" leases rm "$OLD" >/dev/null 2>&1 || true; done
+  # Removing one more, in step, waits until the space is free again.
+  ctr -n "$CTR_NS" leases create --id clear >/dev/null 2>&1 || true
+  ctr -n "$CTR_NS" leases rm --sync clear >/dev/null 2>&1 || true
+  rm -f "$STATE/images-of"
+fi
 
 printf '%s' "$REQ" | jq -r '.plan.ports[] | [.relay,.guest] | @tsv' > "$STATE/ports.tsv"
 while IFS="$(printf '\t')" read -r RELAY GUEST; do
@@ -2899,7 +3065,10 @@ start_service() {
     IMPORT_CODE=$?
     set -e
     printf '%s\n' "$IMPORT_OUTPUT" >> "$SERVICE/current.log"
-    [ "$IMPORT_CODE" -eq 0 ] || { echo failed > "$SERVICE/state"; return 1; }
+    [ "$IMPORT_CODE" -eq 0 ] || {
+      printf 'its image could not be unpacked: %s\n' "$(printf '%s\n' "$IMPORT_OUTPUT" | tail -n 1 | sed 's/.*: //')" > "$SERVICE/reason"
+      echo failed > "$SERVICE/state"; return 1
+    }
     IMAGE=$(printf '%s\n' "$IMPORT_OUTPUT" | awk '$NF == "saved" { print $1; exit }')
     [ -n "$IMAGE" ] || IMAGE=$(printf '%s\n' "$IMPORT_OUTPUT" | awk '$1 == "unpacking" { print $2; exit }')
     [ -n "$IMAGE" ] || { echo failed > "$SERVICE/state"; return 1; }
@@ -2928,6 +3097,12 @@ start_service() {
     chmod 0600 "$SERVICE/env.tsv"
     jq -r '.target.args[] | @base64' "$SERVICE/plan.json" > "$SERVICE/args.txt"
   else echo failed > "$SERVICE/state"; return 1; fi
+
+  jq -c '.mounts // []' "$SERVICE/plan.json" | /usr/local/bin/runtime-volumes prepare "$APP" "$UID_NUM" > "$SERVICE/mounts.txt" || {
+    echo failed > "$SERVICE/state"
+    echo 'the service storage could not be prepared' >> "$SERVICE/current.log"
+    return 1
+  }
 
   EGRESS_CA=/usr/local/share/ca-certificates/appliance-egress.crt
   if grep -q "^APPLIANCE_EGRESS_CA$(printf '\t')" "$SERVICE/env.tsv" && [ ! -f "$EGRESS_CA" ]; then
@@ -2985,7 +3160,8 @@ start_service() {
         --cap-drop CAP_FOWNER --cap-drop CAP_MKNOD --cap-drop CAP_NET_RAW \
         --cap-drop CAP_SETGID --cap-drop CAP_SETUID --cap-drop CAP_SETFCAP \
         --cap-drop CAP_SETPCAP --cap-drop CAP_NET_BIND_SERVICE \
-        --cap-drop CAP_SYS_CHROOT --cap-drop CAP_KILL --cap-drop CAP_AUDIT_WRITE
+        --cap-drop CAP_SYS_CHROOT --cap-drop CAP_KILL --cap-drop CAP_AUDIT_WRITE \
+        --mount type=tmpfs,src=tmpfs,dst=/run,options=nosuid:nodev:noexec:mode=1777:size=64m
       while IFS="$(printf "\t")" read -r KEY VALUE; do
         case "$KEY" in HTTP_PROXY|HTTPS_PROXY|NO_PROXY|http_proxy|https_proxy|no_proxy) continue;; esac
         DECODED=$(printf "%s" "$VALUE" | base64 -d; printf x); DECODED=${DECODED%x}
@@ -2995,6 +3171,7 @@ start_service() {
       if [ "$KIND" = container ] && grep -q "^APPLIANCE_EGRESS_CA$(printf "\t")" "$SERVICE/env.tsv" && [ -f "$EGRESS_CA" ]; then
         set -- "$@" --mount type=bind,src="$EGRESS_CA",dst=/appliance-egress-ca.pem,options=rbind:ro
       fi
+      [ ! -s "$SERVICE/mounts.txt" ] || while IFS= read -r MOUNT; do set -- "$@" --mount "$MOUNT"; done < "$SERVICE/mounts.txt"
       set +e
       if [ "$KIND" = container ]; then
         IMAGE=$(cat "$SERVICE/image")
@@ -3122,13 +3299,16 @@ if [ -n "$START_FAILED" ]; then
   fi
   START_EXIT=$(cat "$SERVICES/$START_FAILED/exit-code" 2>/dev/null || echo 1)
   case "$START_EXIT" in ''|*[!0-9]*|-*) START_EXIT=1;; esac
+  START_REASON=$(cat "$SERVICES/$START_FAILED/reason" 2>/dev/null || echo "failed readiness")
   echo "$START_FAILED" > "$STATE/culprit"
   echo "$START_EXIT" > "$STATE/exit-code"
   stop_all failed
-  jq -nc --arg culprit "$START_FAILED" --argjson exitCode "$START_EXIT" \
-    '{state:"failed", culprit:$culprit, exitCode:$exitCode, message:("required service " + $culprit + " failed readiness")}'
+  jq -nc --arg culprit "$START_FAILED" --argjson exitCode "$START_EXIT" --arg reason "$START_REASON" \
+    '{state:"failed", culprit:$culprit, exitCode:$exitCode, message:("required service " + $culprit + ": " + $reason)}'
   exit 0
 fi
+sync
+printf '%s\n' "$VERSION" > "$STATE/images-of"
 [ -f "$STATE/degraded" ] && DEGRADED=1
 [ "$DEGRADED" -eq 1 ] && echo degraded > "$STATE/desired" || echo running > "$STATE/desired"
 
@@ -3192,6 +3372,12 @@ if ! SOCAT_SELF_CHECK=$(socat -V 2>&1); then
   printf '%s\n' "$SOCAT_SELF_CHECK"
   exit 1
 fi
+# Where the guest runs from memory, keep app images on the data disk: they
+# would otherwise fill the RAM the apps need.
+if [ "$(stat -f -c %T /)" = tmpfs ] && ! mountpoint -q /var/lib/containerd; then
+  mkdir -p /persist/runtime/containerd /var/lib/containerd
+  mount --bind /persist/runtime/containerd /var/lib/containerd
+fi
 rc-service containerd start >/var/log/appliance-runtime-containerd.log 2>&1 || true
 mkdir -p /persist/runtime/apps /run/appliance/shares /sys/fs/cgroup/appliance
 find /persist/runtime/apps -type f \( -name pid -o -name relay.pids -o -name logcap.pid \) -delete
@@ -3199,6 +3385,18 @@ for CONTROL in cpu memory pids; do
   grep -qw "$CONTROL" /sys/fs/cgroup/cgroup.controllers && echo "+$CONTROL" > /sys/fs/cgroup/cgroup.subtree_control
   grep -qw "$CONTROL" /sys/fs/cgroup/appliance/cgroup.controllers && echo "+$CONTROL" > /sys/fs/cgroup/appliance/cgroup.subtree_control
 done
+# Nothing runs yet, so any container here was cut off by the last shutdown and
+# would block its app's next start. Images go with the app they belong to.
+for _ in $(seq 1 100); do [ -S /run/containerd/containerd.sock ] && break; sleep 0.1; done
+for CTR_NS in $(ctr namespaces ls -q 2>/dev/null | grep '^appliance-'); do
+  [ -z "$(ctr -n "$CTR_NS" tasks ls -q 2>/dev/null)" ] || continue
+  ctr -n "$CTR_NS" containers ls -q | while read -r CID; do ctr -n "$CTR_NS" containers rm "$CID" || true; done
+  TAG=$(jq -r '.plan.share.tag // empty' "/persist/runtime/apps/${CTR_NS#appliance-}/request.json" 2>/dev/null || true)
+  if [ -d /sys/fs/virtiofs ] && ! cat /sys/fs/virtiofs/*/tag 2>/dev/null | grep -qxF "$TAG"; then
+    ctr -n "$CTR_NS" images ls -q | while read -r IMAGE; do ctr -n "$CTR_NS" images rm "$IMAGE" || true; done
+  fi
+done
+touch /run/appliance/runtime-ready
 echo "appliance-runtime: supervisor ready"
 "#;
 
@@ -3399,6 +3597,7 @@ fn build_apkovl_for_readiness(
                 "__ARTIFACT_PROVISION__",
                 if cluster && release_gate.is_some() { VZ_ARTIFACT_PROVISION } else { "" },
             )
+            .replace("__PORTS_PROVISION__", if dev { VZ_PORTS_PROVISION } else { "" })
             // vz boot media: arm the guest-side probe for the
             // platform-images media. Harmless when the media wasn't
             // attached (the probe finds no label and k3s pulls from the
@@ -3420,6 +3619,7 @@ fn build_apkovl_for_readiness(
             .replace("__BUILDKITD_GUEST_PORT__", &BUILDKITD_GUEST_PORT.to_string())
             .replace("__SHELL_VSOCK_PORT__", &SHELL_VSOCK_PORT.to_string())
             .replace("__ARTIFACT_VSOCK_PORT__", &ARTIFACT_VSOCK_PORT.to_string())
+            .replace("__PORTS_VSOCK_PORT__", &PORTS_VSOCK_PORT.to_string())
             .replace("__AGENT_IMAGE_DEVICE__", VZ_AGENT_IMAGE_DEVICE)
             .replace("__APP_USER_PROVISION__", &app_user_provision)
             .replace("__DEV_PROVISION__", if dev { DEV_PROVISION } else { "" })
@@ -3444,6 +3644,9 @@ fn build_apkovl_for_readiness(
     // The vsock shell agent (socat EXEC target). Always present — every
     // VM gets a k3s-independent host shell.
     file("usr/local/bin/appliance-shell-agent", 0o755, SHELL_AGENT.as_bytes())?;
+    if dev {
+        file("usr/local/bin/appliance-port-agent", 0o755, PORT_AGENT.as_bytes())?;
+    }
     let artifact_agent = crate::backend::runtime_guest::control_plane_artifact_agent();
     file(
         "usr/local/bin/appliance-control-plane-artifact-agent",
@@ -3474,6 +3677,7 @@ fn build_apkovl_for_readiness(
         0o755,
         RUNTIME_COMPOUND_SUPERVISOR.as_bytes(),
     )?;
+    file("usr/local/bin/runtime-volumes", 0o755, RUNTIME_VOLUMES.as_bytes())?;
     file(
         "usr/local/bin/runtime-share-mount",
         0o755,
@@ -4174,7 +4378,27 @@ mod tests {
         assert!(start.contains("ln -sfn /persist/apk-cache /etc/apk/cache"));
         assert!(start.contains("/etc/profile.d/appliance-dev.sh"));
         assert!(start.contains("bash bash-completion git"));
+        assert!(start.contains("apk add --wait 300 --no-progress \\\n      bash "), "waits its turn behind docker's install");
         assert!(start.contains("/persist/.dev-ready"));
+    }
+
+    #[test]
+    fn only_dev_vms_carry_the_port_agent() {
+        let ovl = |dev| build_apkovl(5052, None, dev, false, false, 5053, false, "", 8081, "", false).unwrap();
+        let (dev, plain) = (ovl(true), ovl(false));
+        let start = apkovl_file(&dev, "etc/local.d/appliance.start").unwrap();
+        // socat holds 5 waiting connections by default; a page opens far more.
+        assert!(start.contains(&format!("VSOCK-LISTEN:{PORTS_VSOCK_PORT},backlog=1024,")));
+        // Reaches servers on the guest's own loopback, IPv4 or IPv6, and
+        // hands on the server's close (STDIO would swallow it).
+        let agent = apkovl_file(&dev, "usr/local/bin/appliance-port-agent").unwrap();
+        for part in ["TCP4:127.0.0.1:", "TCP6:[::1]:", "FD:0,shut-down", "/persist/transfer", "[!A-Za-z0-9._-]"] {
+            assert!(agent.contains(part), "{part}");
+        }
+        let start = apkovl_file(&plain, "etc/local.d/appliance.start").unwrap();
+        assert!(!start.contains("appliance-port-agent"));
+        assert!(!start.contains("_PORTS_"), "markers must be substituted");
+        assert!(apkovl_file(&plain, "usr/local/bin/appliance-port-agent").is_none());
     }
 
     #[test]
@@ -5367,9 +5591,9 @@ mod tests {
         assert!(world.lines().any(|package| package == "containerd-ctr=2.0.0-r5"));
         assert!(world.lines().any(|package| package == "nftables=1.1.1-r0"));
         assert!(world.lines().any(|package| package == "socat=1.8.1.3-r0"));
-        assert!(world.lines().any(|package| package == "openssl=3.3.7-r0"));
-        assert!(world.lines().any(|package| package == "libssl3=3.3.7-r0"));
-        assert!(world.lines().any(|package| package == "libcrypto3=3.3.7-r0"));
+        assert!(world.lines().any(|package| package == "openssl=3.3.7-r2"));
+        assert!(world.lines().any(|package| package == "libssl3=3.3.7-r2"));
+        assert!(world.lines().any(|package| package == "libcrypto3=3.3.7-r2"));
         let start = apkovl_file(&overlay, "etc/local.d/appliance.start").unwrap();
         assert!(start.contains("cgroup.subtree_control"));
         let self_check = start.find("socat -V").unwrap();
@@ -6110,6 +6334,111 @@ printf %s "$label" > "$STATE/${dev##*/}""#),
         assert!(!start.contains("k3s server"));
         assert!(!start.contains("appliance-buildkit: provisioning in-guest BuildKit"));
         assert!(!start.contains("agent-ready"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_volumes_survive_a_restart_and_go_only_when_deleted() {
+        use std::io::Write;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::process::{Command, Stdio};
+
+        if Command::new("jq").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("appliance-volumes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp directory");
+        let uid = std::fs::metadata(&dir).expect("temp metadata").uid().to_string();
+        let script = RUNTIME_VOLUMES.replace("/persist/runtime/volumes", &dir.to_string_lossy());
+        let run = |args: &[&str], mounts: &str| {
+            let mut child = Command::new("sh")
+                .args(["-c", &script, "runtime-volumes"])
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn runtime-volumes");
+            let _ = child.stdin.take().expect("stdin").write_all(mounts.as_bytes());
+            child.wait_with_output().expect("wait for runtime-volumes")
+        };
+        let mounts = r#"[{"name":"db.data","guest":"/data/db","readOnly":false},{"name":"db.seed","guest":"/my seed","readOnly":true}]"#;
+        let expected = format!(
+            "type=bind,src={0}/notes/db.data,dst=/data/db,options=rbind:rw:nosuid:nodev\n\
+             type=bind,src={0}/notes/db.seed,dst=/my seed,options=rbind:ro:nosuid:nodev\n",
+            dir.display()
+        );
+        let first = run(&["prepare", "notes", &uid], mounts);
+        assert_eq!(String::from_utf8_lossy(&first.stdout), expected, "{first:?}");
+        let data = dir.join("notes/db.data");
+        assert_eq!(std::fs::metadata(&data).expect("volume").permissions().mode() & 0o777, 0o700);
+        std::fs::write(data.join("kept"), "yes").expect("write to the volume");
+        assert!(run(&["prepare", "notes", &uid], mounts).status.success());
+        assert_eq!(std::fs::read_to_string(data.join("kept")).expect("data after a restart"), "yes");
+
+        assert!(run(&["prepare", "none", &uid], "[]").stdout.is_empty());
+        assert!(!dir.join("none").exists());
+        for bad in [
+            r#"[{"name":"../x","guest":"/data"}]"#,
+            r#"[{"name":"x","guest":"data"}]"#,
+            r#"[{"name":"x","guest":"/data,src=/etc"}]"#,
+        ] {
+            let refused = run(&["prepare", "notes", &uid], bad);
+            assert!(!refused.status.success() && refused.stdout.is_empty(), "{bad}: {refused:?}");
+        }
+
+        std::fs::create_dir_all(dir.join("other/data")).expect("another app's volume");
+        assert!(run(&["delete", "notes"], "").status.success());
+        assert!(!dir.join("notes").exists() && dir.join("other/data").exists());
+        assert!(!run(&["delete", ".."], "").status.success());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        for (supervisor, list) in
+            [(RUNTIME_SUPERVISOR, "$STATE/mounts.txt"), (RUNTIME_COMPOUND_SUPERVISOR, "$SERVICE/mounts.txt")]
+        {
+            assert!(supervisor.contains(&format!("runtime-volumes prepare \"$APP\" \"$UID_NUM\" > \"{list}\"")));
+            assert!(supervisor.contains(&format!("set -- \"$@\" --mount \"$MOUNT\"; done < \"{list}\"")));
+            assert!(supervisor.contains("dst=/run,options=nosuid:nodev:noexec:mode=1777"), "/run must be writable");
+        }
+    }
+
+    /// A failed start has to reach its own report: the supervisor runs under
+    /// `set -e`, so a cleanup that returns non-zero ends it in silence.
+    #[cfg(unix)]
+    #[test]
+    fn compound_cleanup_succeeds_whatever_the_outcome() {
+        let start = RUNTIME_COMPOUND_SUPERVISOR.find("\nstop_all() {").expect("stop_all");
+        let end = start + RUNTIME_COMPOUND_SUPERVISOR[start..].find("\n}\n").expect("end of stop_all") + 3;
+        let state = std::env::temp_dir().join(format!("appliance-compound-cleanup-{}", std::process::id()));
+        std::fs::create_dir_all(&state).expect("state dir");
+        std::fs::write(state.join("request.json"), "{}").expect("request");
+        for outcome in ["failed", "stopped", "exited"] {
+            let script = format!(
+                "set -eu\nAPP=a CTR_NS=n STATE='{}'; SERVICES=$STATE/services\n\
+                 jq() {{ printf 'web\\ndb\\n'; }}\nctr() {{ :; }}\ntask_pid() {{ :; }}\ncleanup_app_resources() {{ :; }}\n{}\n\
+                 stop_all {outcome}\ncat \"$STATE/desired\"",
+                state.display(),
+                &RUNTIME_COMPOUND_SUPERVISOR[start..end],
+            );
+            let output = std::process::Command::new("sh").args(["-c", &script]).output().expect("run sh");
+            assert!(output.status.success(), "{outcome}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{outcome}\n"));
+        }
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn app_images_live_on_the_data_disk_when_the_guest_runs_from_memory() {
+        let mount = RUNTIME_PROVISION.find("mount --bind /persist/runtime/containerd").expect("bind mount");
+        assert!(mount < RUNTIME_PROVISION.find("rc-service containerd start").expect("containerd start"));
+        assert!(RUNTIME_PROVISION.contains("\"$(stat -f -c %T /)\" = tmpfs"));
+        // An app start can arrive while the guest is still booting.
+        for supervisor in [RUNTIME_SUPERVISOR, RUNTIME_COMPOUND_SUPERVISOR] {
+            let wait = supervisor.find("[ -f /run/appliance/runtime-ready ] && break").expect("wait for storage");
+            assert!(wait < supervisor.find("rc-service containerd start").expect("containerd start"));
+            assert!(supervisor.contains("!= \"$VERSION\" ]"));
         }
     }
 

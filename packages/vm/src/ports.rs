@@ -1,0 +1,623 @@
+//! Dev-server ports: what a dev VM is listening on, mirrored to this
+//! computer's `localhost` on the same port number.
+//!
+//! Dialling the guest's address is not enough. Most dev servers (Vite,
+//! Next, Rails, …) listen on the guest's own loopback, and projects
+//! hard-code `http://localhost:5173` in cookies, CORS and redirect URLs.
+//! So each connection goes over vsock to a small guest agent that
+//! connects from *inside* the VM, and the host side listens on the same
+//! number.
+//!
+//! Two VMs often want the same number (two branches of one project). The
+//! first gets `localhost:5173`; both answer at
+//! `http://<vm>.appliance.localhost:5173`, because whichever VM holds a
+//! port reads the address the browser asked for and hands the connection
+//! to that VM. When the holder stops, another takes the port over.
+//!
+//! Opt-in per VM (`VmSpec::forward_ports`): the guest decides which
+//! ports exist, so a VM the user has not opted in never binds anything
+//! here. Binds `127.0.0.1` only, never a privileged port, and never a
+//! port something on this computer already answers on.
+
+// Only macOS mirrors ports so far; the rules are tested everywhere.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// Most ports one VM may mirror; the guest controls the list.
+const MAX_FORWARDS: usize = 64;
+/// How far past a taken port to look for a free one.
+const NEARBY: u16 = 100;
+/// Polls a port may be missing before its listener goes, so a dev server
+/// restarting does not lose its place.
+const MISSED_POLLS: u8 = 5;
+
+/// What every VM's own address ends in. Browsers and curl send all of
+/// `*.localhost` to this computer without any setup.
+const DOMAIN: &str = ".appliance.localhost";
+/// Longest request head read to find the address it asks for.
+const MAX_HEAD: usize = 16 * 1024;
+
+/// The VM's own address, when its name can be one.
+pub fn hostname(vm: &str) -> Option<String> {
+    is_label(vm).then(|| format!("{vm}{DOMAIN}"))
+}
+
+fn is_label(name: &str) -> bool {
+    (1..=63).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+}
+
+/// What the first bytes of a connection say about where it should go.
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    /// More bytes are needed to tell.
+    Unknown,
+    /// Plain `localhost`, or not HTTP at all.
+    Nobody,
+    Vm(String),
+}
+
+fn asked_for(head: &[u8]) -> Asked {
+    // A request line starts with an upper-case method and a space.
+    let method = head.iter().take_while(|b| b.is_ascii_uppercase()).count();
+    if method > 10 || (method < head.len() && (method == 0 || head[method] != b' ')) {
+        return Asked::Nobody;
+    }
+    let text = String::from_utf8_lossy(head);
+    // Only whole lines: a name cut in half would be a different one.
+    let mut lines = text.split_inclusive('\n').filter(|line| line.ends_with('\n')).skip(1);
+    for line in &mut lines {
+        let line = line.trim_end();
+        if line.is_empty() {
+            return Asked::Nobody;
+        }
+        let Some((key, value)) = line.split_once(':') else { continue };
+        if key.eq_ignore_ascii_case("host") {
+            let host = value.trim().to_ascii_lowercase();
+            let host = host.rsplit_once(':').map_or(host.as_str(), |(name, _)| name);
+            return match host.strip_suffix(DOMAIN) {
+                Some(vm) if is_label(vm) => Asked::Vm(vm.to_string()),
+                _ => Asked::Nobody,
+            };
+        }
+    }
+    if head.len() >= MAX_HEAD {
+        Asked::Nobody
+    } else {
+        Asked::Unknown
+    }
+}
+
+/// Guest ports that belong to the VM itself (k3s, the control plane, the
+/// boot handoff), which would only be noise in a list of dev servers.
+fn is_platform_port(port: u16) -> bool {
+    matches!(port, 2379..=2382 | 6443 | 6444 | 10010 | 10248..=10259)
+        || port == crate::guest::KUBECONFIG_PORT
+        || port == crate::guest::BUILDKITD_GUEST_PORT
+        || port == crate::guest::API_SERVER_GUEST_PORT
+        || crate::spec::RESERVED_HOST_PORTS.contains(&port)
+        || crate::spec::NODEPORT_FORWARD_RANGE.contains(&port)
+}
+
+/// One mirrored port: `localhost:<local>` here reaches `<guest>` there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forward {
+    pub guest: u16,
+    pub local: u16,
+    /// Also at `<vm>.appliance.localhost:<guest>`: this VM or another
+    /// one holds that port here.
+    #[serde(default)]
+    pub named: bool,
+}
+
+/// Dev-server ports in the text of `/proc/net/tcp` and `/proc/net/tcp6`.
+pub fn parse_listeners(text: &str) -> BTreeSet<u16> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let (slot, local, _remote, state) =
+                (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+            // 0A is TCP_LISTEN.
+            if !slot.ends_with(':') || state != "0A" {
+                return None;
+            }
+            u16::from_str_radix(local.rsplit_once(':')?.1, 16).ok()
+        })
+        .filter(|port| *port >= 1024 && !is_platform_port(*port))
+        .collect()
+}
+
+/// The port to use here for a guest port: the same number, else the next
+/// one nothing is using.
+fn pick_local(guest: u16, mut free: impl FnMut(u16) -> bool) -> Option<u16> {
+    (guest..=guest.saturating_add(NEARBY)).find(|port| free(*port))
+}
+
+/// Try until it works, the error is not worth another go, or `patience`
+/// runs out. Only for steps that have not sent anything yet.
+pub fn keep_trying<T, E>(patience: Duration, again: impl Fn(&E) -> bool, mut attempt: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    let started = Instant::now();
+    let mut pause = Duration::from_millis(5);
+    loop {
+        match attempt() {
+            Err(e) if again(&e) && started.elapsed() < patience => std::thread::sleep(pause),
+            done => return done,
+        }
+        pause = (pause * 2).min(Duration::from_millis(100));
+    }
+}
+
+/// A fixed number of places; `take` waits for one to come free.
+#[derive(Clone)]
+pub struct Slots(Arc<(Mutex<usize>, Condvar)>);
+
+/// One place, given back when dropped.
+pub struct Slot(Slots);
+
+impl Slots {
+    pub fn new(most: usize) -> Self {
+        Slots(Arc::new((Mutex::new(most), Condvar::new())))
+    }
+
+    pub fn take(&self) -> Slot {
+        let (free, freed) = &*self.0;
+        let mut free = freed.wait_while(free.lock().unwrap(), |free| *free == 0).unwrap();
+        *free -= 1;
+        Slot(self.clone())
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let (free, freed) = &*(self.0).0;
+        *free.lock().unwrap() += 1;
+        freed.notify_one();
+    }
+}
+
+/// Which guest ports to open and close after one poll. `missed` carries
+/// how many polls each open port has been absent for.
+fn reconcile(
+    open: &BTreeSet<u16>,
+    listening: &BTreeSet<u16>,
+    missed: &mut BTreeMap<u16, u8>,
+) -> (Vec<u16>, Vec<u16>) {
+    missed.retain(|port, _| open.contains(port) && !listening.contains(port));
+    let mut close = Vec::new();
+    for port in open.difference(listening) {
+        let polls = missed.entry(*port).or_insert(0);
+        *polls += 1;
+        if *polls >= MISSED_POLLS {
+            close.push(*port);
+            missed.remove(port);
+        }
+    }
+    let room = MAX_FORWARDS.saturating_sub(open.len() - close.len());
+    let start = listening.difference(open).copied().take(room).collect();
+    (start, close)
+}
+
+/// The forwards a running VM has right now.
+pub fn current(status_file: &Path) -> Vec<Forward> {
+    std::fs::read_to_string(status_file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn set_enabled(name: &str, enabled: bool) -> Result<()> {
+    let Some(mut spec) = crate::store::load_spec(name)? else {
+        bail!("VM '{name}' does not exist");
+    };
+    if enabled && !spec.dev {
+        bail!("VM '{name}' is not a development VM — start it with `appliance vm dev up` first");
+    }
+    if spec.forward_ports != enabled {
+        spec.forward_ports = enabled;
+        crate::store::save_spec(&spec).context("save the VM's settings")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub use mirror::spawn;
+
+/// A VM's own process holds about eight files per open connection, and
+/// one started from the Dock may hold 256 in all.
+#[cfg(target_os = "macos")]
+pub fn raise_file_limit() {
+    const OPEN_MAX: u64 = 10240; // the most macOS accepts here
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < OPEN_MAX {
+            limit.rlim_cur = limit.rlim_max.min(OPEN_MAX);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mirror {
+    use super::*;
+    use crate::spec::VmPaths;
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const POLL: Duration = Duration::from_secs(1);
+
+    struct Open {
+        local: u16,
+        named: bool,
+        running: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for Open {
+        fn drop(&mut self) {
+            self.running.store(false, Ordering::Release);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// Mirror a VM's dev-server ports for as long as its host process
+    /// lives. Re-reads the setting every poll, so turning it on or off
+    /// needs no restart.
+    pub fn spawn(name: String, agent: PathBuf, status_file: PathBuf) {
+        let _ = std::fs::remove_file(&status_file);
+        std::thread::spawn(move || {
+            let mut open: BTreeMap<u16, Open> = BTreeMap::new();
+            let mut missed = BTreeMap::new();
+            loop {
+                let before = forwards(&open);
+                let enabled = matches!(crate::store::load_spec(&name), Ok(Some(spec)) if spec.forward_ports);
+                if !enabled {
+                    open.clear();
+                } else if let Ok(listening) = listeners(&agent) {
+                    let have = open.keys().copied().collect();
+                    let (start, close) = reconcile(&have, &listening, &mut missed);
+                    for port in close {
+                        open.remove(&port);
+                    }
+                    for port in start {
+                        if let Some(forward) = pick_local(port, is_free).and_then(|local| listen(port, local, &name, &agent)) {
+                            open.insert(port, forward);
+                        }
+                    }
+                    // The VM that held a port may have stopped since.
+                    let elsewhere: Vec<u16> = open.iter().filter(|(guest, o)| o.local != **guest).map(|(guest, _)| *guest).collect();
+                    let held = if elsewhere.is_empty() { BTreeSet::new() } else { held_by_others(&name) };
+                    for port in elsewhere {
+                        if held.contains(&port) {
+                            open.entry(port).and_modify(|o| o.named = true);
+                        } else if let Some(forward) = is_free(port).then(|| listen(port, port, &name, &agent)).flatten() {
+                            open.insert(port, forward);
+                        } else {
+                            open.entry(port).and_modify(|o| o.named = false);
+                        }
+                    }
+                }
+                let now = forwards(&open);
+                if now != before {
+                    crate::bringup::hostlog(&format!("dev ports: {now:?}"));
+                    write_status(&status_file, &now);
+                }
+                std::thread::sleep(POLL);
+            }
+        });
+    }
+
+    fn forwards(open: &BTreeMap<u16, Open>) -> Vec<Forward> {
+        open.iter().map(|(guest, o)| Forward { guest: *guest, local: o.local, named: o.named }).collect()
+    }
+
+    /// Ports on this computer that other running VMs mirror to.
+    fn held_by_others(name: &str) -> BTreeSet<u16> {
+        let Ok(vms) = std::fs::read_dir(crate::store::vm_root()) else {
+            return BTreeSet::new();
+        };
+        vms.flatten()
+            .filter_map(|vm| vm.file_name().into_string().ok())
+            .filter(|vm| vm != name && crate::store::read_live_pid(vm).is_some())
+            .flat_map(|vm| current(&VmPaths::for_name(&vm).ports_status()))
+            .map(|forward| forward.local)
+            .collect()
+    }
+
+    fn write_status(file: &Path, forwards: &[Forward]) {
+        let next = file.with_extension("tmp");
+        if let Ok(text) = serde_json::to_string(forwards) {
+            if std::fs::write(&next, text).is_ok() {
+                let _ = std::fs::rename(&next, file);
+            }
+        }
+    }
+
+    fn listeners(agent: &Path) -> Result<BTreeSet<u16>> {
+        let mut stream = UnixStream::connect(agent)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.write_all(b"list\n")?;
+        let mut text = String::new();
+        stream.read_to_string(&mut text)?;
+        if !text.contains("local_address") {
+            bail!("the VM's port agent is not answering");
+        }
+        Ok(parse_listeners(&text))
+    }
+
+    /// Nothing answers there and we can bind it. Binding alone is not
+    /// proof: macOS lets 127.0.0.1 be bound under someone's wildcard
+    /// listener, which would quietly take over their port.
+    fn is_free(port: u16) -> bool {
+        let answers = |ip: std::net::IpAddr| {
+            TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(200)).is_ok()
+        };
+        !answers(std::net::Ipv4Addr::LOCALHOST.into())
+            && !answers(std::net::Ipv6Addr::LOCALHOST.into())
+            && TcpListener::bind(("127.0.0.1", port)).is_ok()
+    }
+
+    fn listen(guest: u16, local: u16, name: &str, agent: &Path) -> Option<Open> {
+        let listener = TcpListener::bind(("127.0.0.1", local)).ok()?;
+        listener.set_nonblocking(true).ok()?;
+        let running = Arc::new(AtomicBool::new(true));
+        let (thread_running, agent, name) = (running.clone(), agent.to_path_buf(), name.to_string());
+        let thread = std::thread::spawn(move || {
+            while thread_running.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let (agent, name) = (agent.clone(), name.clone());
+                        std::thread::spawn(move || {
+                            let _ = connect(stream, &name, &agent, guest, local);
+                        });
+                    }
+                    // Woken by the next connection: macOS queues only 128,
+                    // which a page can fill during a plain sleep.
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        let mut poll = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                        unsafe { libc::poll(&mut poll, 1, 50) };
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            }
+        });
+        Some(Open { local, named: local == guest, running, thread: Some(thread) })
+    }
+
+    /// Take one connection to the VM it asks for: this one, unless it is
+    /// HTTP for another VM's address.
+    fn connect(browser: TcpStream, name: &str, agent: &Path, guest: u16, local: u16) -> Result<()> {
+        browser.set_nonblocking(false)?;
+        let mut own: Option<UnixStream> = None;
+        let mut head = vec![0u8; MAX_HEAD];
+        let mut seen = 0;
+        let started = Instant::now();
+        browser.set_read_timeout(Some(Duration::from_millis(50)))?;
+        let asked = loop {
+            match browser.peek(&mut head) {
+                Ok(0) => return Ok(()),
+                Ok(n) => {
+                    let asked = asked_for(&head[..n]);
+                    if asked != Asked::Unknown || (n == seen && started.elapsed() > Duration::from_secs(10)) {
+                        break asked;
+                    }
+                    // A peek returns at once while part of a head waits.
+                    if n == seen {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    seen = n;
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    // Silence is either a browser connecting ahead of time,
+                    // whose address is still to come, or a protocol where
+                    // the server speaks first. The server tells which.
+                    if own.is_none() && started.elapsed() > Duration::from_millis(200) {
+                        own = Some(dial(agent, guest)?);
+                    }
+                    if own.as_ref().is_some_and(has_data) {
+                        break Asked::Nobody;
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
+        browser.set_read_timeout(None)?;
+        let target = match asked {
+            Asked::Vm(vm) if vm != name => {
+                // Only a VM whose ports are open here at all.
+                let shared = matches!(crate::store::load_spec(&vm), Ok(Some(spec)) if spec.forward_ports);
+                let dialled = shared.then(|| dial(&VmPaths::for_name(&vm).ports_sock(), local).ok()).flatten();
+                match dialled {
+                    Some(stream) => stream,
+                    None => return refuse(browser, &vm, local),
+                }
+            }
+            _ => match own {
+                Some(stream) => stream,
+                None => dial(agent, guest)?,
+            },
+        };
+        splice(browser, target)?;
+        Ok(())
+    }
+
+    /// Whether the VM's side has sent something (or hung up).
+    fn has_data(stream: &UnixStream) -> bool {
+        let mut poll = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        unsafe { libc::poll(&mut poll, 1, 0) > 0 }
+    }
+
+    fn refuse(mut browser: TcpStream, vm: &str, port: u16) -> Result<()> {
+        // Read what was sent first: closing on unread bytes resets the
+        // connection, and the browser would never show the message.
+        let mut sent = vec![0u8; MAX_HEAD];
+        browser.set_read_timeout(Some(Duration::from_millis(200)))?;
+        let _ = browser.read(&mut sent);
+        let body = format!("Nothing is running at {vm}{DOMAIN}:{port}.\n");
+        write!(
+            browser,
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )?;
+        let _ = browser.shutdown(Shutdown::Write);
+        Ok(())
+    }
+
+    /// Ask the agent for a guest port. It answers `ok` before any of the
+    /// server's bytes, so a refusal never reaches the browser as data.
+    fn dial(agent: &Path, port: u16) -> Result<UnixStream> {
+        // macOS refuses when the socket's queue is full, as if nobody were there.
+        let full = |e: &std::io::Error| e.kind() == ErrorKind::ConnectionRefused;
+        let mut stream = keep_trying(Duration::from_secs(2), full, || UnixStream::connect(agent))?;
+        // Long enough to wait for a place when a page opens very many.
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        writeln!(stream, "tcp {port}")?;
+        let mut answer = [0u8; 3];
+        stream.read_exact(&mut answer)?;
+        if &answer != b"ok\n" {
+            bail!("nothing is listening on {port} in the VM");
+        }
+        stream.set_read_timeout(None)?;
+        Ok(stream)
+    }
+
+    fn splice(browser: TcpStream, guest: UnixStream) -> std::io::Result<()> {
+        let _ = browser.set_nodelay(true);
+        let (mut browser_in, mut guest_out) = (browser.try_clone()?, guest.try_clone()?);
+        let up = std::thread::spawn(move || {
+            let _ = std::io::copy(&mut browser_in, &mut guest_out);
+            let _ = guest_out.shutdown(Shutdown::Write);
+        });
+        let (mut guest_in, mut browser_out) = (guest, browser);
+        let _ = std::io::copy(&mut guest_in, &mut browser_out);
+        let _ = browser_out.shutdown(Shutdown::Both);
+        let _ = up.join();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PROC: &str = "\
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:1435 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1
+   1: 00000000:1389 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1
+   2: 0100007F:1435 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 3 1
+   3: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 4 1
+   4: 00000000:192B 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 5 1
+  sl  local_address                         remote_address                        st tx_queue
+   0: 00000000000000000000000001000000:0BB8 00000000000000000000000000000000:0000 0A 00000000:00000000
+   1: 00000000000000000000000000000000:1389 00000000000000000000000000000000:0000 0A 00000000:00000000
+";
+
+    fn set(ports: &[u16]) -> BTreeSet<u16> {
+        ports.iter().copied().collect()
+    }
+
+    #[test]
+    fn lists_loopback_and_public_listeners_once_without_connections_or_platform_ports() {
+        // 22 is privileged, 6443 is the VM's own, 5173's connection is not a listener.
+        assert_eq!(parse_listeners(PROC), set(&[3000, 5001, 5173]));
+        assert!(parse_listeners("garbage\n0: x y 0A\n").is_empty());
+    }
+
+    #[test]
+    fn keeps_the_same_number_unless_it_is_taken() {
+        assert_eq!(pick_local(5173, |_| true), Some(5173));
+        assert_eq!(pick_local(5173, |p| p > 5174), Some(5175));
+        assert_eq!(pick_local(65535, |_| false), None);
+    }
+
+    #[test]
+    fn a_restarting_server_keeps_its_port_and_a_stopped_one_loses_it() {
+        let open = set(&[5173]);
+        let mut missed = BTreeMap::new();
+        for _ in 0..MISSED_POLLS - 1 {
+            assert_eq!(reconcile(&open, &set(&[]), &mut missed), (vec![], vec![]));
+        }
+        // Back in time: the count starts again.
+        assert_eq!(reconcile(&open, &set(&[5173]), &mut missed), (vec![], vec![]));
+        for _ in 0..MISSED_POLLS - 1 {
+            assert_eq!(reconcile(&open, &set(&[]), &mut missed), (vec![], vec![]));
+        }
+        assert_eq!(reconcile(&open, &set(&[3000]), &mut missed), (vec![3000], vec![5173]));
+    }
+
+    #[test]
+    fn a_connection_goes_to_the_vm_its_address_names() {
+        let head = |host: &str| format!("GET / HTTP/1.1\r\nAccept: */*\r\nhOst: {host}\r\n\r\n");
+        let vm = |name: &str| Asked::Vm(name.into());
+        assert_eq!(asked_for(head("formsg.appliance.localhost:5173").as_bytes()), vm("formsg"));
+        assert_eq!(asked_for(head("FormSG-Dash.appliance.localhost").as_bytes()), vm("formsg-dash"));
+        // The name becomes a folder name, so nothing but a plain label.
+        for host in ["localhost:5173", "../x.appliance.localhost", "a.b.appliance.localhost", ".appliance.localhost", "[::1]:5173"] {
+            assert_eq!(asked_for(head(host).as_bytes()), Asked::Nobody, "{host}");
+        }
+        // Cut anywhere before the end of the line, it is not known yet.
+        let whole = head("formsg.appliance.localhost:5173");
+        let end = whole.find("5173\r\n").unwrap() + 6;
+        for cut in 0..end {
+            assert_eq!(asked_for(&whole.as_bytes()[..cut]), Asked::Unknown, "{cut}");
+        }
+        assert_eq!(asked_for(&whole.as_bytes()[..end]), vm("formsg"));
+        // Not HTTP: TLS, a MongoDB message, and a request without a host.
+        assert_eq!(asked_for(&[0x16, 0x03, 0x01]), Asked::Nobody);
+        assert_eq!(asked_for(&[0x3f, 0, 0, 0]), Asked::Nobody);
+        assert_eq!(asked_for(b"GET / HTTP/1.0\r\n\r\n"), Asked::Nobody);
+        assert_eq!(asked_for(&vec![b'A'; MAX_HEAD]), Asked::Nobody);
+        assert_eq!(hostname("formsg").as_deref(), Some("formsg.appliance.localhost"));
+        assert_eq!(hostname("My VM"), None);
+    }
+
+    #[test]
+    fn a_guest_cannot_take_every_port_here() {
+        let many: BTreeSet<u16> = (20000..21000).collect();
+        let (start, _) = reconcile(&set(&[]), &many, &mut BTreeMap::new());
+        assert_eq!(start.len(), MAX_FORWARDS);
+    }
+
+    #[test]
+    fn a_taken_slot_frees_up_when_dropped() {
+        let slots = Slots::new(2);
+        let (first, _second) = (slots.take(), slots.take());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiting = slots.clone();
+        std::thread::spawn(move || tx.send(waiting.take()));
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(first);
+        assert!(rx.recv_timeout(Duration::from_secs(10)).is_ok());
+    }
+
+    #[test]
+    fn keeps_trying_only_while_it_may_help() {
+        let mut tries = 0;
+        let mut busy_twice = || {
+            tries += 1;
+            if tries < 3 { Err("busy") } else { Ok(tries) }
+        };
+        assert_eq!(keep_trying(Duration::from_secs(5), |_| true, &mut busy_twice), Ok(3));
+        let mut tries = 0;
+        let mut gone = || -> Result<(), &str> {
+            tries += 1;
+            Err("gone")
+        };
+        assert_eq!(keep_trying(Duration::from_secs(5), |e| *e == "busy", &mut gone), Err("gone"));
+        assert_eq!(keep_trying(Duration::ZERO, |_| true, &mut gone), Err("gone"));
+        assert_eq!(tries, 2);
+    }
+}

@@ -69,7 +69,9 @@ export async function writeBundle(options: WriteBundleOptions): Promise<WriteBun
   const outputPath = path.resolve(options.outputPath);
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   const output = fs.createWriteStream(outputPath, { flags: 'w' });
-  const archive = archiver('zip', { zlib: { level: 9 } });
+  // Images are large and mostly compressed already: 9 takes four times as
+  // long as 6 to save a few percent.
+  const archive = archiver('zip', { zlib: { level: 6 } });
   const complete = new Promise<void>((resolve, reject) => {
     output.once('close', resolve);
     output.once('error', reject);

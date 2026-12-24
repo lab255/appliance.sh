@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Corner Shop</title>
+    <style>
+      body {
+        margin: 0;
+        font:
+          15px/1.5 system-ui,
+          sans-serif;
+        color: #2b2320;
+        background: #fbf6ee;
+      }
+      header,
+      main {
+        padding: 14px 20px;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        background: #f0e3cf;
+      }
+      h1 {
+        font-size: 22px;
+        margin: 0 0 4px;
+      }
+      .goods {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+        gap: 12px;
+      }
+      article {
+        background: #fff;
+        border-radius: 8px;
+        padding: 12px;
+      }
+      button {
+        font: inherit;
+        border: 0;
+        border-radius: 6px;
+        padding: 6px 12px;
+        color: #fff;
+        background: #a4512f;
+      }
+    </style>
+  </head>
+  <body>
+    <header><strong>Corner Shop</strong><span id="basket">Basket (0)</span></header>
+    <main>
+      <h1>Fresh today</h1>
+      <p>Baked this morning, gone by noon.</p>
+      <div class="goods">
+        <article>
+          <b>Rye loaf</b>
+          <p>£3.20</p>
+          <button>Add</button>
+        </article>
+        <article>
+          <b>Plum jam</b>
+          <p>£4.50</p>
+          <button>Add</button>
+        </article>
+        <article>
+          <b>Oat biscuits</b>
+          <p>£2.80</p>
+          <button>Add</button>
+        </article>
+      </div>
+    </main>
+  </body>
+</html>

@@ -5,7 +5,7 @@
 //! the live VM's `VZVirtioSocketDevice` on the VM's dispatch queue.
 
 use super::{error_text, QueueBound};
-use crate::guest::{ARTIFACT_VSOCK_PORT, SHELL_VSOCK_PORT};
+use crate::guest::{ARTIFACT_VSOCK_PORT, PORTS_VSOCK_PORT, SHELL_VSOCK_PORT};
 use crate::shell::clock_set_command;
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
@@ -30,7 +30,7 @@ pub fn spawn_relay(
     vm: &Retained<VZVirtualMachine>,
     sock_path: PathBuf,
 ) {
-    spawn_port_relay(queue, vm, sock_path, SHELL_VSOCK_PORT, "shell");
+    spawn_port_relay(queue, vm, sock_path, SHELL_VSOCK_PORT, "shell", Duration::ZERO, None);
 }
 
 pub fn spawn_artifact_relay(
@@ -38,8 +38,24 @@ pub fn spawn_artifact_relay(
     vm: &Retained<VZVirtualMachine>,
     sock_path: PathBuf,
 ) {
-    spawn_port_relay(queue, vm, sock_path, ARTIFACT_VSOCK_PORT, "artifact");
+    spawn_port_relay(queue, vm, sock_path, ARTIFACT_VSOCK_PORT, "artifact", Duration::ZERO, None);
 }
+
+pub fn spawn_ports_relay(
+    queue: &DispatchRetained<DispatchQueue>,
+    vm: &Retained<VZVirtualMachine>,
+    sock_path: PathBuf,
+) {
+    // A page can ask for hundreds of files at once. The guest turns away
+    // what its queue cannot hold, so ask again rather than lose a file.
+    spawn_port_relay(queue, vm, sock_path, PORTS_VSOCK_PORT, "ports", Duration::from_secs(5), Some(MAX_PORT_SESSIONS));
+}
+
+/// Connections to dev servers open at once; the rest wait their turn.
+/// Apple's VM process holds one file per connection, may hold 256, and
+/// crashes (taking the VM down) on the next. The rest are for shells and
+/// for the process itself.
+const MAX_PORT_SESSIONS: usize = 160;
 
 fn spawn_port_relay(
     queue: &DispatchRetained<DispatchQueue>,
@@ -47,10 +63,14 @@ fn spawn_port_relay(
     sock_path: PathBuf,
     port: u32,
     label: &'static str,
+    patience: Duration,
+    most: Option<usize>,
 ) {
+    let slots = most.map(crate::ports::Slots::new);
     let queue = queue.clone();
     let vm = QueueBound(vm.clone());
     std::thread::spawn(move || {
+        let vm = vm; // the whole wrapper, not the field inside it
         let _ = std::fs::remove_file(&sock_path);
         let listener = match UnixListener::bind(&sock_path) {
             Ok(l) => l,
@@ -63,12 +83,20 @@ fn spawn_port_relay(
         let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
-            match connect_vsock(&queue, &vm, port) {
-                Ok(fd) => spawn_session(stream, fd),
-                Err(e) => {
-                    let _ = (&stream).write_all(format!("appliance {label}: {e}\r\n").as_bytes());
+            // Each on its own thread: a wait must not hold up the others,
+            // or this socket's queue overflows too.
+            let (queue, vm) = (queue.clone(), QueueBound(vm.0.clone()));
+            let slots = slots.clone();
+            std::thread::spawn(move || {
+                let vm = vm;
+                let slot = slots.map(|slots| slots.take());
+                match crate::ports::keep_trying(patience, |_| true, || connect_vsock(&queue, &vm, port)) {
+                    Ok(fd) => spawn_session(stream, fd, slot),
+                    Err(e) => {
+                        let _ = (&stream).write_all(format!("appliance {label}: {e}\r\n").as_bytes());
+                    }
                 }
-            }
+            });
         }
     });
 }
@@ -254,7 +282,11 @@ fn connect_vsock(
 /// vsock fd until either side closes, on two detached threads. EOF in
 /// each direction is forwarded as a half-close so the peer's shell sees
 /// it and exits cleanly.
-fn spawn_session(stream: UnixStream, vsock_fd: RawFd) {
+///
+/// `slot` is given back once both directions are done.
+fn spawn_session(stream: UnixStream, vsock_fd: RawFd, slot: Option<crate::ports::Slot>) {
+    let slot = std::sync::Arc::new(slot);
+    let other = slot.clone();
     let vsock_out = unsafe { std::fs::File::from_raw_fd(vsock_fd) };
     let (Ok(vsock_in), Ok(stream_in)) = (vsock_out.try_clone(), stream.try_clone()) else {
         return;
@@ -263,16 +295,34 @@ fn spawn_session(stream: UnixStream, vsock_fd: RawFd) {
     std::thread::spawn(move || {
         let mut r = stream_in;
         let mut w = vsock_out;
-        let _ = std::io::copy(&mut r, &mut w);
+        pump(&mut r, &mut w);
         unsafe { libc::shutdown(w.as_raw_fd(), libc::SHUT_WR) };
+        drop((r, w));
+        drop(slot);
     });
     // guest -> client
     std::thread::spawn(move || {
         let mut r = vsock_in;
         let mut w = stream;
-        let _ = std::io::copy(&mut r, &mut w);
+        pump(&mut r, &mut w);
         let _ = w.shutdown(Shutdown::Write);
+        drop((r, w));
+        drop(other);
     });
+}
+
+/// `io::copy` moves 8 KiB at a time here, which held file copies to a few
+/// MB a second across the vsock.
+fn pump(from: &mut impl std::io::Read, to: &mut impl Write) {
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) if to.write_all(&buffer[..count]).is_ok() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            _ => break,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ import {
   assertRuntimeRunEntitled,
   decideRuntimeWslEgress,
   manifestToRuntimePlan,
+  unattachedMountWarnings,
   manifestToRuntimePolicy,
   prefixServiceLog,
   runtimePoolRestartRequired,
@@ -211,9 +212,39 @@ describe('manifest to pooled runtime plan', () => {
     expect(plan.services.find((service) => service.name === 'web')).toMatchObject({
       dependsOn: ['api'],
       health: { type: 'http', port: 3000, path: '/healthz' },
-      env: {},
+      // Every service is told where people reach the app.
+      env: {
+        APPLIANCE_PUBLIC_WEB_URL: 'http://127.0.0.1:20000',
+        APPLIANCE_PUBLIC_URL: 'http://127.0.0.1:20000',
+      },
     });
     expect(plan.ports).toMatchObject([{ name: 'web.http', guest: 3000, host: 20000 }]);
+  });
+
+  it('attaches approved storage to the workload that declared it, and says what is left out', () => {
+    const value = compoundManifest();
+    const mount = { name: 'data', source: 'volume' as const, guest: '/data', readOnly: false };
+    value.services.api.mounts = [mount];
+    value.services.web.mounts = [{ ...mount, name: 'photos', source: 'host' as const }];
+    const plan = (grants?: Parameters<typeof manifestToRuntimePlan>[6]) => {
+      const ports = [{ name: 'web.http', host: 20000, guest: 3000, protocol: 'tcp' as const }];
+      const made = manifestToRuntimePlan(value, '/tmp/x', '192.168.127.10', 20000, ports, 'x64', grants);
+      if (made.kind !== 'compound') throw new Error('expected compound plan');
+      return made.services.map((service) => service.mounts);
+    };
+    const granted = requestedGrantsForManifest(value);
+    expect(plan(granted)).toEqual([[{ name: 'api.data', guest: '/data', readOnly: false }], undefined]);
+    expect(plan([])).toEqual([undefined, undefined]);
+    expect(unattachedMountWarnings(value, granted).join()).toMatch(/^notes-suite asks for a folder/);
+    expect(unattachedMountWarnings(value, []).join()).toContain("Storage 'api.data' is not approved");
+
+    const single = manifest();
+    single.mounts = [mount];
+    expect(
+      manifestToRuntimePlan(single, '/tmp/x', '192.168.127.10', 20000, [
+        { name: 'http', host: 20000, guest: 3000, protocol: 'tcp' },
+      ]).mounts
+    ).toEqual([{ name: 'data', guest: '/data', readOnly: false }]);
   });
 
   it('rejects dedicated-VM placement before Runtime preparation', () => {

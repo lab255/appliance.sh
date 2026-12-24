@@ -1,0 +1,825 @@
+diff --git a/crates/aluminium-capi/src/driver.rs b/crates/aluminium-capi/src/driver.rs
+index c4910a6..a640ab2 100644
+--- a/crates/aluminium-capi/src/driver.rs
++++ b/crates/aluminium-capi/src/driver.rs
+@@ -31,6 +31,7 @@
+ //! | `clickId` | `id` | clicks the widget | `null` |
+ //! | `type` | `id`, `text` | replaces an input's text, as typed | `null` |
+ //! | `submit` | `id` | presses Enter in an input | `null` |
++//! | `key` | `window`, `key`, `modifiers` (as on the wire) | presses a key in a window | `null` |
+ //! | `toggle` | `label` | flips the checkbox with this text | `null` |
+ //! | `flip` | `id` | flips a checkbox or switch | `null` |
+ //! | `slide` | `id`, `value` | moves a slider | `null` |
+@@ -169,6 +170,14 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
+             let id = widget(ui, command)?;
+             ui.submit(id);
+         }
++        "key" => {
++            let window = window(command)?;
++            let key = serde_json::from_value(field(command, "key")?.clone())
++                .map_err(|e| format!("`key` is not a key: {e}"))?;
++            let modifiers = serde_json::from_value(field(command, "modifiers")?.clone())
++                .map_err(|e| format!("`modifiers` are not modifiers: {e}"))?;
++            ui.press_key(window, key, modifiers);
++        }
+         "toggle" => ui.toggle(text(command, "label")?),
+         "flip" => {
+             let id = widget(ui, command)?;
+diff --git a/crates/aluminium-core/src/headless.rs b/crates/aluminium-core/src/headless.rs
+index 4f671ec..ba17672 100644
+--- a/crates/aluminium-core/src/headless.rs
++++ b/crates/aluminium-core/src/headless.rs
+@@ -2187,7 +2187,13 @@ impl HeadlessUi {
+                 return None;
+             }
+             match kind {
+-                WidgetKind::TextArea if key == Key::Enter => return None,
++                // Return with Command or Control is a shortcut, not typing.
++                WidgetKind::TextArea
++                    if key == Key::Enter
++                        && (modifiers | Modifiers::SHIFT | Modifiers::ALT) == (Modifiers::SHIFT | Modifiers::ALT) =>
++                {
++                    return None
++                }
+                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
+                     self.event(Event::Submitted { id });
+                     // One key, one owner: a submit handler that showed or
+diff --git a/crates/aluminium-core/src/runtime/client.rs b/crates/aluminium-core/src/runtime/client.rs
+index 4cf0438..76a1279 100644
+--- a/crates/aluminium-core/src/runtime/client.rs
++++ b/crates/aluminium-core/src/runtime/client.rs
+@@ -3,9 +3,9 @@
+ 
+ use super::context::{CurrentCoreGuard, CurrentWindowGuard};
+ use super::handle::{Message, Shared, TaskSlot, UiHandle};
+-use super::tree::{AppEvent, NodeId, Op, OpError};
++use super::tree::{AppEvent, NodeEventKind, NodeId, Op, OpError};
+ use super::UiCore;
+-use crate::protocol::{Event, Mutation, PointerEvent, TextEdit};
++use crate::protocol::{Event, Mutation, PointerEvent, TextEdit, WidgetId};
+ use crate::reactive::batch;
+ use std::cell::RefCell;
+ use std::rc::Rc;
+@@ -330,3 +330,25 @@ pub(super) fn spawn_task(
+     first_poll.wake();
+     Ok(())
+ }
++
++impl super::CoreInner {
++    /// Tell the ops client that its node, the widget `id`, was asked for a
++    /// context menu at `x`, `y` in the widget and has none.
++    pub(super) fn client_context_menu(&mut self, id: WidgetId, x: f32, y: f32) {
++        self.tree.relayout_if_dirty();
++        let Some(node) = self.tree.node_of(id).filter(|n| n.0 < NodeId::RESERVED) else {
++            return;
++        };
++        let Some(at) = self.tree.window_rect(id) else {
++            return;
++        };
++        self.app_events.push(AppEvent::Node {
++            id: node,
++            seq: 0,
++            kind: NodeEventKind::ContextMenu {
++                x: at.x + x,
++                y: at.y + y,
++            },
++        });
++    }
++}
+diff --git a/crates/aluminium-core/src/runtime/events.rs b/crates/aluminium-core/src/runtime/events.rs
+index f762aef..7a5d030 100644
+--- a/crates/aluminium-core/src/runtime/events.rs
++++ b/crates/aluminium-core/src/runtime/events.rs
+@@ -659,6 +659,8 @@ impl UiCore {
+         if let Some(source) = source {
+             let handle = super::context::host_handle(&self.inner);
+             batch(|| presentation::context_menu_requested(&handle, id, source, x, y));
++        } else {
++            self.inner.borrow_mut().client_context_menu(id, x, y);
+         }
+         Flow::Finish
+     }
+diff --git a/crates/aluminium-core/src/tree/composite/host.rs b/crates/aluminium-core/src/tree/composite/host.rs
+index 19606ad..6d38702 100644
+--- a/crates/aluminium-core/src/tree/composite/host.rs
++++ b/crates/aluminium-core/src/tree/composite/host.rs
+@@ -1618,6 +1618,8 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
+         NodeEventKind::SortRequested { .. } | NodeEventKind::ColumnsChanged(_) => EventMask::ROWS,
+         // Always reported: every wanted cell is released exactly once.
+         NodeEventKind::CellsWanted(_) | NodeEventKind::CellsReleased(_) => EventMask::NONE,
++        // Always reported: the node's own prop asks for it.
++        NodeEventKind::ContextMenu { .. } => EventMask::NONE,
+         NodeEventKind::CellInput(_) | NodeEventKind::CellsResized { .. } => EventMask::CELLS,
+     }
+ }
+diff --git a/crates/aluminium-core/src/tree/mod.rs b/crates/aluminium-core/src/tree/mod.rs
+index f649c81..66f2327 100644
+--- a/crates/aluminium-core/src/tree/mod.rs
++++ b/crates/aluminium-core/src/tree/mod.rs
+@@ -903,6 +903,14 @@ pub enum NodeEventKind {
+         columns: u16,
+         rows: u16,
+     },
++    /// The user asked for a context menu on a node that has
++    /// `Prop::ContextMenu` and no menu of its own, for the client to show
++    /// what it likes. `x` and `y` are in the window's content. Always
++    /// reported: the prop asks for it.
++    ContextMenu {
++        x: f32,
++        y: f32,
++    },
+ }
+ 
+ /// What happened to a window. See the matching [`Event`] variants.
+diff --git a/crates/aluminium-core/src/tree/wire/tags.rs b/crates/aluminium-core/src/tree/wire/tags.rs
+index 3c12485..0e89042 100644
+--- a/crates/aluminium-core/src/tree/wire/tags.rs
++++ b/crates/aluminium-core/src/tree/wire/tags.rs
+@@ -96,6 +96,7 @@ pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
+         NodeEventKind::CellsReleased(..) => 24,
+         NodeEventKind::CellInput(..) => 25,
+         NodeEventKind::CellsResized { .. } => 26,
++        NodeEventKind::ContextMenu { .. } => 27,
+     }
+ }
+ 
+@@ -1127,8 +1128,9 @@ fn every_variant_encodes_as_its_declaration_index() {
+             columns: 0,
+             rows: 0,
+         },
++        NodeEventKind::ContextMenu { x: 0.0, y: 0.0 },
+     ];
+-    assert_eq!(samples.len(), 27, "one sample per variant of NodeEventKind");
++    assert_eq!(samples.len(), 28, "one sample per variant of NodeEventKind");
+     for (i, value) in samples.iter().enumerate() {
+         assert_eq!(
+             index_node_event_kind(value) as usize,
+diff --git a/crates/aluminium-core/src/tree/wire/wave6_payloads.rs b/crates/aluminium-core/src/tree/wire/wave6_payloads.rs
+index d831222..ba96975 100644
+--- a/crates/aluminium-core/src/tree/wire/wave6_payloads.rs
++++ b/crates/aluminium-core/src/tree/wire/wave6_payloads.rs
+@@ -803,6 +803,10 @@ fn node_events() -> Vec<(&'static str, NodeEventKind)> {
+                 rows: 25,
+             },
+         ),
++        (
++            "NodeEventKind::ContextMenu",
++            NodeEventKind::ContextMenu { x: 1.0, y: 2.0 },
++        ),
+     ]
+ }
+ 
+@@ -1167,6 +1171,10 @@ const GOLDEN: &[(&str, &str)] = &[
+         "NodeEventKind::CellsResized",
+         "131a5119",
+     ),
++    (
++        "NodeEventKind::ContextMenu",
++        "131b0000803f00000040",
++    ),
+     (
+         "NodeKind::CellGrid",
+         "13000b15",
+@@ -1264,10 +1272,7 @@ fn the_payload_samples_cover_every_wave6_variant() {
+         "NodeEventKind",
+         node_events().iter().map(|(_, e)| index_node_event_kind(e)),
+         index_node_event_kind(&NodeEventKind::DateChanged(date_time(1))) - 1,
+-        index_node_event_kind(&NodeEventKind::CellsResized {
+-            columns: 0,
+-            rows: 0,
+-        }),
++        index_node_event_kind(&NodeEventKind::ContextMenu { x: 0.0, y: 0.0 }),
+     );
+ }
+ 
+diff --git a/crates/aluminium-gtk/src/linux/keys.rs b/crates/aluminium-gtk/src/linux/keys.rs
+index da9d5d2..f210de7 100644
+--- a/crates/aluminium-gtk/src/linux/keys.rs
++++ b/crates/aluminium-gtk/src/linux/keys.rs
+@@ -326,7 +326,13 @@ pub(super) fn on_key(
+             return false;
+         }
+         match kind {
+-            WidgetKind::TextArea if key == Key::Enter => return false,
++            // Return with Command or Control is a shortcut, not typing.
++            WidgetKind::TextArea
++                if key == Key::Enter
++                    && (modifiers | Modifiers::SHIFT | Modifiers::ALT) == (Modifiers::SHIFT | Modifiers::ALT) =>
++            {
++                return false
++            }
+             WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
+                 // `activate` reports `Submitted`; then dispatch continues.
+                 if let Some(activate) = entry_widget {
+diff --git a/crates/aluminium-macos/src/appkit/keyboard.rs b/crates/aluminium-macos/src/appkit/keyboard.rs
+index 4848520..1562cdf 100644
+--- a/crates/aluminium-macos/src/appkit/keyboard.rs
++++ b/crates/aluminium-macos/src/appkit/keyboard.rs
+@@ -500,7 +500,13 @@ impl Shared {
+             };
+         }
+         match kind {
+-            WidgetKind::TextArea if key == Key::Enter => Focused::Native,
++            // Return with Command or Control is a shortcut, not typing.
++            WidgetKind::TextArea
++                if key == Key::Enter
++                    && (modifiers | Modifiers::SHIFT | Modifiers::ALT) == (Modifiers::SHIFT | Modifiers::ALT) =>
++            {
++                Focused::Native
++            }
+             WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
+                 Focused::NativeThen
+             }
+diff --git a/crates/aluminium-testkit/src/recorder.rs b/crates/aluminium-testkit/src/recorder.rs
+index 78ed1c7..037bba5 100644
+--- a/crates/aluminium-testkit/src/recorder.rs
++++ b/crates/aluminium-testkit/src/recorder.rs
+@@ -2099,7 +2099,13 @@ impl RecordingTarget {
+                 return;
+             }
+             match kind {
+-                WidgetKind::TextArea if key == Key::Enter => return,
++                // Return with Command or Control is a shortcut, not typing.
++                WidgetKind::TextArea
++                    if key == Key::Enter
++                        && (modifiers | Modifiers::SHIFT | Modifiers::ALT) == (Modifiers::SHIFT | Modifiers::ALT) =>
++                {
++                    return
++                }
+                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
+                     self.event(Event::Submitted { id });
+                     // One key, one owner: a submit handler that showed or
+diff --git a/crates/aluminium-windows/src/logic.rs b/crates/aluminium-windows/src/logic.rs
+index a9116ce..1943403 100644
+--- a/crates/aluminium-windows/src/logic.rs
++++ b/crates/aluminium-windows/src/logic.rs
+@@ -222,7 +222,13 @@ pub(crate) fn focused_key(kind: WidgetKind, key: Key, modifiers: Modifiers) -> F
+         return Consumed;
+     }
+     match kind {
+-        WidgetKind::TextArea if key == Key::Enter => Consumed,
++        // Return with Command or Control is a shortcut, not typing.
++        WidgetKind::TextArea
++            if key == Key::Enter
++                && (modifiers | Modifiers::SHIFT | Modifiers::ALT) == (Modifiers::SHIFT | Modifiers::ALT) =>
++        {
++            Consumed
++        }
+         WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
+             ThenContinue
+         }
+diff --git a/packages/aluminium-ts/index.d.ts b/packages/aluminium-ts/index.d.ts
+index fd6e39f..d1953d7 100644
+--- a/packages/aluminium-ts/index.d.ts
++++ b/packages/aluminium-ts/index.d.ts
+@@ -336,6 +336,8 @@ export interface ViewMethods extends View {
+   pointerEvents(m: Reactive<PointerEvents>): this;
+   /** Ask for a context menu on secondary click. */
+   contextMenu(b?: Reactive<boolean>): this;
++  /** Take keyboard focus when it first appears. */
++  autofocus(): this;
+   /** The name assistive technology announces. */
+   accessibilityLabel(s: Reactive<string>): this;
+   /** Extra help assistive technology reads after the name. */
+@@ -453,6 +455,12 @@ export interface SurfaceBuilder extends StackMethods, ViewMethods, SurfaceMethod
+   clickable(b?: Reactive<boolean>): this;
+   /** Whether the surface reports hover (set by `onHover`). */
+   hoverable(b?: Reactive<boolean>): this;
++  /** Whether it takes clicks and keys, as a button's `enabled`. */
++  enabled(f: () => boolean): this;
++  /** `default` answers Enter, `cancel` Escape. */
++  role(r: Reactive<ButtonRole>): this;
++  /** A keyboard shortcut that clicks it, as a button's. */
++  keyEquivalent(key: KeyName, modifiers?: Modifiers): this;
+ }
+ 
+ /** A `Text` label. */
+@@ -807,3 +815,46 @@ export interface RunOptions {
+  * (from a handler or effect) throws.
+  */
+ export function run(options: RunOptions, root: () => Child): void;
++
++/** A composite's props: values, `() => value`, or a stream's `(write) => cleanup`. */
++export type CompositeProps = Record<string, unknown>;
++
++export interface CompositeBuilder extends LayoutMethods, ViewMethods {
++  /** Pressed, or its action chosen. */
++  onInvoke(f: () => void): this;
++  onDismiss(f: () => void): this;
++  /** The chosen keys (a `Sidebar`'s destination). */
++  onChoose(f: (keys: string[]) => void): this;
++  /** The chosen index (a `Segmented`'s item). */
++  onSelect(f: (index: number) => void): this;
++  /** A `WebView`'s news, as on the wire: `{ Navigated: url }`, ... */
++  onContent(f: (news: Record<string, unknown>) => void): this;
++}
++
++/** One of the core's own components, by its kind name in the schema. */
++export function Composite(name: string, props?: CompositeProps, slots?: Record<string, Child | Child[]>): CompositeBuilder;
++
++/** Send one shell op, as wire.d.ts has it. */
++export function sendOp(op: Record<string, unknown>): void;
++
++/** Hear every app event that is not a node's, a window's or a timer's. */
++export function onAppEvent(f: (event: Record<string, any>) => void): () => void;
++
++/** The id of the window whose UI is being built. */
++export function currentWindowId(): number;
++
++/**
++ * While `f` is set, a press on a button, or on a Surface with a `testId`,
++ * goes to it rather than to the view's own handler, disabled ones included.
++ * It gets the `testId`s from the view pressed up to the window's root, and
++ * returns whether it took the press. `null` ends it.
++ */
++export function inspectPresses(f: ((path: string[]) => boolean) | null): void;
++
++/**
++ * While `f` is set, a right click on a button, or on a Surface with a
++ * `testId`, or inside one, goes to it, with the `testId`s from the view
++ * clicked up to the window's root and the point in the window. Text fields
++ * keep their own menu. `null` ends it.
++ */
++export function onContextClick(f: ((path: string[], at: { x: number; y: number }) => void) | null): void;
+diff --git a/packages/aluminium-ts/index.js b/packages/aluminium-ts/index.js
+index 28c5f16..481c13b 100644
+--- a/packages/aluminium-ts/index.js
++++ b/packages/aluminium-ts/index.js
+@@ -274,6 +274,30 @@ function flushOps() {
+   host().send(JSON.stringify(ops));
+ }
+ 
++/**
++ * Send one shell op as wire.d.ts has it (`ShowAlert`, `ShowToast`,
++ * `SetCommands`, `SetWindowTitle`, ...), in order with the UI's own. While
++ * a window's root is being built, ops wait for that window to open.
++ */
++export function sendOp(op) {
++  if (heldOps) heldOps.push(op);
++  else emit(op);
++}
++
++let heldOps = null;
++
++const appEvents = new Set();
++/** Hear every app event that is not a node's, a window's or a timer's. */
++export function onAppEvent(f) {
++  appEvents.add(f);
++  return () => appEvents.delete(f);
++}
++
++/** The id of the window whose UI is being built, for ops that name one. */
++export function currentWindowId() {
++  return needWindow('currentWindowId').id;
++}
++
+ // ---------------------------------------------------------------------------
+ // Windows.
+ 
+@@ -334,6 +358,7 @@ function openWindow(options, root) {
+   // The root is a column, as for a Rust window; the app's view goes in it.
+   const rootNode = mountDetached(new V('column'), win);
+   win.rootNode = rootNode;
++  heldOps = [];
+   win.scope.run(() =>
+     withWindow(win, () => {
+       let view = null;
+@@ -350,6 +375,9 @@ function openWindow(options, root) {
+     }),
+   );
+   emit({ OpenWindow: { window: id, options: opts, root: rootNode.id } });
++  const held = heldOps;
++  heldOps = null;
++  held.forEach(emit);
+   return win;
+ }
+ 
+@@ -533,6 +561,14 @@ const KINDS = {
+   keyed: 'Column',
+ };
+ 
++/** Composites by kind name: the core's own components (docs/BINDINGS.md). */
++const COMPOSITES = new Map(schema.composites.map((c) => [c.name, c]));
++
++/** The wire node kind of a view. */
++function nodeKind(view) {
++  return view.composite ? { Composite: view.composite.tag } : KINDS[view.kind];
++}
++
+ const EDITABLE = new Set(['textInput', 'textArea', 'secureInput']);
+ 
+ // Layout-only views: the core lays them out but draws nothing for them, so
+@@ -558,6 +594,10 @@ const SLOTS = {
+   hover: [MASK.HOVER, 'onHover'],
+   focus: [MASK.FOCUS, 'onFocus'],
+   keyDown: [MASK.KEY_DOWN, 'onKeyDown'],
++  invoke: [MASK.INVOKED, 'onInvoke'],
++  dismiss: [MASK.DISMISSED, 'onDismiss'],
++  choose: [MASK.SELECTION, 'onChoose'],
++  content: [MASK.CONTENT, 'onContent'],
+ };
+ 
+ class V {
+@@ -735,6 +775,8 @@ class V {
+   pointerEvents(m) {
+     return this._set('PointerEvents', m, (v) => (v.press ? 1 : 0) | (v.drag ? 2 : 0) | (v.hover ? 4 : 0));
+   }
++  /** Take keyboard focus when it first appears. */
++  autofocus() { this.focusFirst = true; return this; }
+   contextMenu(b = true) { return this._set('ContextMenu', b, (v) => !!v); }
+   path(p) { return this._set('Path', p, (v) => v); }
+   fill(c) { return this._set('Fill', c, (v) => (v === null ? null : wireColor(v))); }
+@@ -831,6 +873,80 @@ class V {
+   onHover(f) { this._user.hover = f; this._compose('hover'); return this; }
+   onFocus(f) { this._user.focus = f; this._compose('focus'); return this; }
+   onKeyDown(f) { this._user.keyDown = f; this._compose('keyDown'); return this; }
++  // What composites report: a press, a dismissal, a chosen key (`Selected`),
++  // and a web view's news as `{ Navigated: url }` and the like.
++  onInvoke(f) { this._user.invoke = f; this._compose('invoke'); return this; }
++  onDismiss(f) { this._user.dismiss = f; this._compose('dismiss'); return this; }
++  onChoose(f) { this._user.choose = f; this._compose('choose'); return this; }
++  onContent(f) { this._user.content = f; this._compose('content'); return this; }
++}
++
++/** A composite prop's value on the wire, by the type its kind declares. */
++function wireValue(spec, value, what) {
++  if (value === null || value === undefined) return 'Null';
++  switch (spec.type) {
++    case 'Bool':
++      return { Bool: !!value };
++    case 'Int':
++      return { Int: num(value, what) };
++    case 'Number':
++      return { Number: num(value, what) };
++    case 'Enum':
++      if (!spec.names.includes(value)) {
++        throw new ViewError(`invalid ${what} ${JSON.stringify(value)}: expected one of ${spec.names.join(', ')}`);
++      }
++      return { Text: value };
++    case 'Color':
++      return { Color: typeof value === 'object' && typeof value.token === 'string' ? { Token: value.token } : wireColor(value) };
++    case 'Length':
++      return { Length: typeof value === 'object' ? { Space: [value.space, 1] } : { Points: num(value, what) } };
++    case 'TextList':
++      return { List: Array.from(value, (v) => ({ Text: String(v) })) };
++    case 'Records':
++      return {
++        List: Array.from(value, (record) => ({
++          Record: Object.entries(record)
++            .filter(([, v]) => v !== undefined && v !== null)
++            .map(([name, v]) => [name, typeof v === 'number' ? { Int: v } : { Text: String(v) }]),
++        })),
++      };
++    default:
++      return { Text: String(value) };
++  }
++}
++
++/**
++ * One of the core's own components, by its kind name in the schema
++ * (`NavigationSplit`, `Sidebar`, `LogView`, `Icon`, ...). `props` are the
++ * kind's, each a value or a `() => value`; a stream prop (`LogView`'s
++ * `append`) takes `(write) => cleanup`, called once the node exists.
++ * `slots` are views, or arrays of them, by slot name.
++ */
++export function Composite(name, props = {}, slots = {}) {
++  const spec = COMPOSITES.get(name);
++  if (!spec) throw new ViewError(`unknown composite '${name}'`);
++  const v = new V(`composite:${name}`);
++  v.composite = spec;
++  v.compositeProps = [];
++  v.streams = [];
++  for (const [prop, value] of Object.entries(props)) {
++    const found = spec.props.find((p) => p.name === prop);
++    if (!found) throw new ViewError(`${name} has no prop '${prop}'`);
++    if (found.stream) {
++      if (typeof value !== 'function') throw new ViewError(`${name}.${prop} is a stream: give it (write) => cleanup`);
++      v.streams.push({ spec: found, attach: value });
++    } else {
++      const wire = typeof value === 'function' ? value : wireValue(found, value, `${name}.${prop}`);
++      v.compositeProps.push({ spec: found, value: wire });
++    }
++  }
++  v.slots = spec.slots
++    .filter((slot) => slots[slot.name] !== undefined)
++    .map((slot) => ({ name: slot.name, children: [slots[slot.name]].flat().map(toView) }));
++  for (const slot of Object.keys(slots)) {
++    if (!spec.slots.some((s) => s.name === slot)) throw new ViewError(`${name} has no slot '${slot}'`);
++  }
++  return v;
+ }
+ 
+ /** A view child: a view, or a bare string (a Text). */
+@@ -999,6 +1115,8 @@ class M {
+     this.id = id;
+     this.view = view;
+     this.children = [];
++    this.parent = null;
++    this.now = new Map(); // the props last sent, by wire name
+     this.seq = 0;
+     this.on = view.on;
+     this.keys = null; // keyed hosts: the key of each child
+@@ -1021,7 +1139,7 @@ function mountDetached(view, win) {
+   const id = nextNode++;
+   const m = new M(id, view);
+   nodes.set(id, m);
+-  emit({ CreateNode: { id, kind: KINDS[view.kind] } });
++  emit({ CreateNode: { id, kind: nodeKind(view) } });
+   configure(m, view, win, true);
+   return m;
+ }
+@@ -1056,10 +1174,10 @@ function configure(m, view, win, fresh) {
+           report('error in reactive prop', e);
+           return;
+         }
+-        emit({ SetProp: { id: m.id, prop: { [name]: payload } } });
++        sendProp(m, name, payload);
+       });
+     } else {
+-      emit({ SetProp: { id: m.id, prop: { [name]: value } } });
++      sendProp(m, name, value);
+     }
+   }
+   if (view.controlled) {
+@@ -1089,19 +1207,162 @@ function configure(m, view, win, fresh) {
+     emit({ Listen: { id: m.id, events: mask } });
+     m.mask = mask;
+   }
+-  if (view.kind === 'dyn') {
++  if (view.composite) {
++    configureComposite(m, view, win);
++  } else if (view.kind === 'dyn') {
+     startDyn(m, view, win);
+   } else if (view.kind === 'keyed') {
+     startKeyed(m, view, win);
+   } else {
+     reconcile(m, view.children, win);
+   }
++  if (inspector) arm(m);
++  if (contextClick) askable(m);
++  // It can take focus only once it is in the window.
++  if (fresh && view.focusFirst) queueMicrotask(() => nodes.get(m.id) === m && emit({ Focus: { id: m.id } }));
++}
++
++// ---------------------------------------------------------------------------
++// Inspecting: pointing at the UI instead of using it.
++
++let inspector = null;
++
++/**
++ * While `f` is set, a press on a button, or on a Surface with a `testId`,
++ * goes to it rather than to the view's own handler, disabled ones included.
++ * It gets the `testId`s from the view pressed up to the window's root, and
++ * returns whether it took the press. `null` ends it.
++ */
++export function inspectPresses(f) {
++  const was = inspector;
++  inspector = f;
++  if (!was === !f) return;
++  for (const m of nodes.values()) {
++    if (f) arm(m);
++    else disarm(m);
++  }
++}
++
++const testIdOf = (m) => m.now.get('AccessibilityIdentifier');
++const pointsAt = (m) => m.view.kind === 'surface' && testIdOf(m) && !m.on.click;
++
++function sendProp(m, name, payload) {
++  m.now.set(name, payload);
++  // A disabled button takes no press, so it is enabled while inspecting.
++  if (inspector && name === 'Enabled' && m.view.kind === 'button') return;
++  emit({ SetProp: { id: m.id, prop: { [name]: payload } } });
++}
++
++function arm(m) {
++  if (m.view.kind === 'button' && m.now.get('Enabled') === false) {
++    emit({ SetProp: { id: m.id, prop: { Enabled: true } } });
++  } else if (pointsAt(m)) {
++    emit({ SetProp: { id: m.id, prop: { Clickable: true } } });
++    emit({ Listen: { id: m.id, events: m.mask | MASK.CLICKED } });
++  }
++}
++
++function disarm(m) {
++  if (m.view.kind === 'button' && m.now.has('Enabled')) {
++    emit({ SetProp: { id: m.id, prop: { Enabled: m.now.get('Enabled') } } });
++  } else if (pointsAt(m)) {
++    emit({ SetProp: { id: m.id, prop: { Clickable: m.now.get('Clickable') ?? false } } });
++    emit({ Listen: { id: m.id, events: m.mask } });
++  }
++}
++
++function inspected(m) {
++  if (!inspector) return false;
++  try {
++    return inspector(pathOf(m)) === true;
++  } catch (e) {
++    report('error in inspector', e);
++    return true;
++  }
++}
++
++let contextClick = null;
++
++/**
++ * While `f` is set, a right click on a button, or on a Surface with a
++ * `testId`, or inside one, goes to it: `f(path, { x, y })`, with the
++ * `testId`s from the view clicked up to the window's root and the point in
++ * the window. Text fields keep their own menu. `null` ends it.
++ */
++export function onContextClick(f) {
++  const was = contextClick;
++  contextClick = f;
++  if (!was !== !f) for (const m of nodes.values()) askable(m);
++}
++
++function askable(m) {
++  if (m.view.kind !== 'button' && !(m.view.kind === 'surface' && testIdOf(m))) return;
++  emit({ SetProp: { id: m.id, prop: { ContextMenu: !!contextClick || !!m.now.get('ContextMenu') } } });
++}
++
++function pathOf(m) {
++  const path = [];
++  for (let at = m; at; at = at.parent) if (testIdOf(at)) path.push(testIdOf(at));
++  return path;
++}
++
++function configureComposite(m, view, win) {
++  for (const { spec, value } of view.compositeProps) {
++    const set = (wire) => emit({ SetCompositeProp: { id: m.id, name: spec.name, value: wire } });
++    if (typeof value !== 'function') {
++      set(value);
++      continue;
++    }
++    createEffect(() => {
++      let wire;
++      try {
++        wire = wireValue(spec, value(), spec.name);
++      } catch (e) {
++        report('error in reactive prop', e);
++        return;
++      }
++      set(wire);
++    });
++  }
++  // Slots hold the same children in the same order as `m.children`.
++  const old = m.children;
++  const next = [];
++  for (const slot of view.slots) {
++    for (const child of slot.children) {
++      const had = old[next.length];
++      if (had && patchable(had, child)) {
++        configure(had, child, win, false);
++        next.push(had);
++        continue;
++      }
++      const fresh = mountDetached(child, win);
++      emit({ InsertSlotChild: { parent: m.id, slot: slot.name, child: fresh.id, before: had ? had.id : null } });
++      if (had) remove(had);
++      next.push(fresh);
++    }
++  }
++  m.children = next;
++  for (const child of next) child.parent = m;
++  for (const { spec, attach } of view.streams) {
++    createEffect(() => {
++      const write = (text) =>
++        nodes.get(m.id) === m && emit({ SetCompositeProp: { id: m.id, name: spec.name, value: { Text: String(text) } } });
++      return untrack(() => attach(write));
++    });
++  }
+ }
+ 
+ /** Whether `m` can show `view` without being remounted. */
+ function patchable(m, view) {
+   const old = m.view;
+   if (old.kind !== view.kind) return false;
++  if (view.composite) {
++    // A stream writes to one node for life, and a prop left out would keep
++    // its old value; anything but the same shape is a new node.
++    const shape = (v) =>
++      JSON.stringify([v.compositeProps.map((p) => p.spec.name), v.slots.map((s) => [s.name, s.children.length])]);
++    if (view.streams.length || old.streams.length || shape(old) !== shape(view)) return false;
++  }
+   if (!!old.controlled !== !!view.controlled) return false;
+   if (old.props.size !== view.props.size) return false;
+   for (const name of old.props.keys()) if (!view.props.has(name)) return false;
+@@ -1140,6 +1401,7 @@ function reconcile(parent, views, win) {
+   for (let i = shared; i < old.length; i++) remove(old[i]);
+   for (let i = shared; i < views.length; i++) next.push(mountInto(parent, views[i], null, win));
+   parent.children = next;
++  for (const child of next) child.parent = parent;
+ }
+ 
+ function startDyn(m, view, win) {
+@@ -1220,6 +1482,7 @@ function reconcileKeyed(host, keys, views, win) {
+     before = node.id;
+   }
+   host.children = next;
++  for (const child of next) child.parent = host;
+   host.keys = keys;
+ }
+ 
+@@ -1264,8 +1527,11 @@ function call(m, slot, value) {
+ function nodeEvent(id, seq, kind) {
+   const m = nodes.get(id);
+   if (!m) return;
++  if ((kind === 'Clicked' || kind === 'Invoked') && inspected(m)) return undefined;
+   if (kind === 'Clicked') return call(m, 'click');
+   if (kind === 'Submitted') return call(m, 'submit');
++  if (kind === 'Invoked') return call(m, 'invoke');
++  if (kind === 'Dismissed') return call(m, 'dismiss');
+   const [name, value] = Object.entries(kind)[0];
+   switch (name) {
+     case 'TextChanged':
+@@ -1278,12 +1544,26 @@ function nodeEvent(id, seq, kind) {
+       return call(m, 'change', value);
+     case 'SelectionChanged':
+       return call(m, 'select', value);
++    case 'Selected':
++      return call(m, 'choose', value);
++    case 'Navigated':
++    case 'TitleChanged':
++    case 'Message':
++    case 'LoadFailed':
++      return call(m, 'content', { [name]: value });
+     case 'HoverChanged':
+       return call(m, 'hover', value);
+     case 'FocusChanged':
+       return call(m, 'focus', value);
+     case 'KeyDown':
+       return call(m, 'keyDown', { key: value.key, modifiers: value.modifiers });
++    case 'ContextMenu':
++      try {
++        contextClick?.(pathOf(m), value);
++      } catch (e) {
++        report('error in onContextClick', e);
++      }
++      return undefined;
+     default:
+       return undefined;
+   }
+@@ -1324,6 +1604,14 @@ function dispatch(events) {
+         } catch (e) {
+           report('uncaught error in timer callback', e);
+         }
++      } else if (appEvents.size && !event.Rejected) {
++        for (const f of [...appEvents]) {
++          try {
++            f(event);
++          } catch (e) {
++            report('error in app event handler', e);
++          }
++        }
+       } else if (event.Rejected && event.Rejected.error && event.Rejected.error.Font) {
+         const { family, reason } = event.Rejected.error.Font;
+         report('registerFont()', `font family ${JSON.stringify(family)}: ${reason}`);
+diff --git a/packages/aluminium-ts/schema.js b/packages/aluminium-ts/schema.js
+index a11c5f6..fe821f3 100644
+--- a/packages/aluminium-ts/schema.js
++++ b/packages/aluminium-ts/schema.js
+@@ -3019,7 +3019,8 @@ export const schema = {
+     "CellsWanted",
+     "CellsReleased",
+     "CellInput",
+-    "CellsResized"
++    "CellsResized",
++    "ContextMenu"
+   ],
+   "nodeIdReserved": "9223372036854775808",
+   "nodeKinds": [
+@@ -5383,6 +5384,18 @@ export const schema = {
+             ]
+           }
+         },
++        "27": {
++          "ContextMenu": {
++            "STRUCT": [
++              {
++                "x": "F32"
++              },
++              {
++                "y": "F32"
++              }
++            ]
++          }
++        },
+         "3": {
+           "Toggled": {
+             "NEWTYPE": "BOOL"
+diff --git a/packages/aluminium-ts/wire.d.ts b/packages/aluminium-ts/wire.d.ts
+index 9babca9..0ae3412 100644
+--- a/packages/aluminium-ts/wire.d.ts
++++ b/packages/aluminium-ts/wire.d.ts
+@@ -730,6 +730,10 @@ export type NodeEventKind =
+   | { CellsResized: {
+     columns: number;
+     rows: number;
++  } }
++  | { ContextMenu: {
++    x: number;
++    y: number;
+   } };
+ 
+ export type NodeId = number;
