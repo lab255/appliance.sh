@@ -7,6 +7,16 @@
 //! `rows R cols C` line and applies it as the PTY size before exec'ing
 //! the login shell, so the shell starts at the caller's terminal size.
 //!
+//! Interactive sessions use protocol v2 when the VM's relay serves
+//! `shell-v2.sock` (only hosts whose guest agent understands it do): the
+//! handshake also carries the host's TERM and a random session key, and on
+//! every SIGWINCH the client opens a short side connection asking the agent
+//! to resize that session's PTY. Against an older VM the socket is absent,
+//! so the client sends the legacy line and simply doesn't forward resizes;
+//! an older client never looks for the socket and keeps the legacy line.
+//! One-shots, captured commands, session list/kill and the clock sync
+//! always use the legacy line.
+//!
 //! Windows: the WSL2 backend's guest *is* a WSL distro, and `wsl.exe`
 //! already provides a ConPTY-backed interactive channel into it — so
 //! the client drives `wsl.exe -d <distro>` directly (no relay socket,
@@ -44,6 +54,17 @@ fn connect(name: &str) -> Result<UnixStream> {
     })
 }
 
+/// Connect for an interactive session: the v2 socket when this VM's relay
+/// serves it (its guest agent speaks protocol v2), else the legacy one.
+/// Returns whether v2 is in use.
+#[cfg(unix)]
+fn connect_session(name: &str) -> Result<(UnixStream, bool)> {
+    match UnixStream::connect(VmPaths::for_name(name).shell_v2_sock()) {
+        Ok(stream) => Ok((stream, true)),
+        Err(_) => Ok((connect(name)?, false)),
+    }
+}
+
 /// Connect to the VM's shell socket and run a shell. With `command`,
 /// run it and exit; otherwise an interactive login shell. `root` lands a
 /// root shell (the escape hatch) instead of dropping to the non-root
@@ -54,7 +75,13 @@ fn connect(name: &str) -> Result<UnixStream> {
 /// shell). Returns the process exit code to propagate.
 #[cfg(unix)]
 pub fn run_client(name: &str, command: Option<&str>, root: bool, session: Option<&str>) -> Result<i32> {
-    let mut stream = connect(name)?;
+    // Protocol v2 (TERM + resizes) only for interactive sessions; a
+    // one-shot keeps the legacy line so its sentinel path is unchanged.
+    let (mut stream, v2) = if command.is_none() {
+        connect_session(name)?
+    } else {
+        (connect(name)?, false)
+    };
 
     // The agent applies this as the guest PTY size before the shell. A
     // trailing `root` token requests a root shell; the agent strips it
@@ -70,7 +97,17 @@ pub fn run_client(name: &str, command: Option<&str>, root: bool, session: Option
         }
         _ => String::new(),
     };
-    writeln!(stream, "rows {rows} cols {cols}{}{}", if root { " root" } else { "" }, verb)?;
+    let legacy = size_line(rows, cols, root, &verb);
+    let winch_key = if v2 { Some(new_session_key()?) } else { None };
+    match &winch_key {
+        Some(key) => {
+            let term = std::env::var("TERM").ok();
+            let line = v2_session_line(key, guest_term(term.as_deref()).as_deref(), &legacy);
+            writeln!(stream, "{line}")?;
+            spawn_resize_forwarder(name.to_string(), key.clone(), (rows, cols));
+        }
+        None => writeln!(stream, "{legacy}")?,
+    }
     if let Some(cmd) = command {
         // The vsock relay is a raw byte pipe with no status channel, so
         // carry the command's exit code back in-band: run it, print a
@@ -241,6 +278,140 @@ fn parse_session_list(raw: &str) -> Vec<SessionInfo> {
             })
         })
         .collect()
+}
+
+/// The legacy handshake every agent understands: `rows R cols C`, then an
+/// optional ` root` token and an optional verb (` attach <id>`, …).
+fn size_line(rows: u16, cols: u16, root: bool, verb: &str) -> String {
+    format!("rows {rows} cols {cols}{}{verb}", if root { " root" } else { "" })
+}
+
+/// The v2 session handshake: `v2 [term=<TERM>] winch=<key> <legacy line>`.
+/// Only sent over `shell-v2.sock`, i.e. to an agent known to parse it.
+fn v2_session_line(key: &str, term: Option<&str>, legacy: &str) -> String {
+    let term = term.map(|t| format!(" term={t}")).unwrap_or_default();
+    format!("v2{term} winch={key} {legacy}")
+}
+
+/// The v2 resize request for the session registered under `key`.
+fn v2_resize_line(key: &str, rows: u16, cols: u16) -> String {
+    format!("v2 resize={key} rows {rows} cols {cols}")
+}
+
+/// The host TERM to pass to the guest, if it is safe to put on the
+/// handshake line: 1–64 characters of `[A-Za-z0-9._+-]` (every real
+/// terminfo name fits). Anything else is dropped and the guest keeps its
+/// default. The agent re-checks, and falls back to xterm-256color when it
+/// has no terminfo entry for the name.
+fn guest_term(term: Option<&str>) -> Option<String> {
+    let term = term?;
+    let safe = !term.is_empty()
+        && term.len() <= 64
+        && term
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'));
+    safe.then(|| term.to_string())
+}
+
+/// A random 128-bit session key (hex) naming this session to the agent's
+/// resize verb. Only the client that opened the session knows it.
+#[cfg(unix)]
+fn new_session_key() -> Result<String> {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| anyhow!("could not generate a shell session key"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Write end of the SIGWINCH self-pipe; -1 until the forwarder is set up.
+#[cfg(unix)]
+static WINCH_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+#[cfg(unix)]
+extern "C" fn on_sigwinch(_: libc::c_int) {
+    let fd = WINCH_PIPE.load(std::sync::atomic::Ordering::Relaxed);
+    if fd >= 0 {
+        // write(2) is async-signal-safe; a full pipe already means "resized".
+        unsafe { libc::write(fd, b"w".as_ptr().cast(), 1) };
+    }
+}
+
+/// Forward local terminal resizes to the guest for the session registered
+/// under `key`: SIGWINCH wakes a thread (self-pipe), which debounces a
+/// window drag, reads the new size and sends a v2 resize over a short side
+/// connection. Best-effort: a failure leaves the guest at its last size.
+#[cfg(unix)]
+fn spawn_resize_forwarder(name: String, key: String, initial: (u16, u16)) {
+    let mut fds = [0 as libc::c_int; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return;
+    }
+    for fd in fds {
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+    }
+    WINCH_PIPE.store(fds[1], std::sync::atomic::Ordering::Relaxed);
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_sigwinch as extern "C" fn(libc::c_int) as usize;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGWINCH, &action, std::ptr::null_mut());
+    }
+    let read_fd = fds[0];
+    std::thread::spawn(move || {
+        let drain = || {
+            let mut buf = [0u8; 64];
+            while unsafe { libc::read(read_fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+        };
+        let mut last = initial;
+        // Check once shortly after start too: a resize between the
+        // handshake and the agent registering the key would be dropped.
+        let mut timeout_ms: libc::c_int = 1500;
+        loop {
+            let mut pfd = libc::pollfd {
+                fd: read_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+            if ready < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return;
+            }
+            if ready > 0 {
+                drain();
+                // Coalesce a window drag into one resize.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                drain();
+            }
+            timeout_ms = -1;
+            let now = term_size();
+            if now != last && send_resize(&name, &key, now).is_ok() {
+                last = now;
+            }
+        }
+    });
+}
+
+/// Ask the agent to resize the session registered under `key`, and wait
+/// for it to finish so resizes apply in order.
+#[cfg(unix)]
+fn send_resize(name: &str, key: &str, (rows, cols): (u16, u16)) -> Result<()> {
+    let mut stream = UnixStream::connect(VmPaths::for_name(name).shell_v2_sock())?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    writeln!(stream, "{}", v2_resize_line(key, rows, cols))?;
+    stream.shutdown(Shutdown::Write)?;
+    let mut sink = Vec::new();
+    let _ = stream.read_to_end(&mut sink);
+    Ok(())
 }
 
 /// Session ids ride verbatim into the single-line handshake and the
@@ -630,6 +801,50 @@ mod tests {
         assert_eq!(with, r#"{"id":"a","last_activity":42}"#);
         let without = serde_json::to_string(&SessionInfo { id: "a".into(), last_activity: None }).unwrap();
         assert_eq!(without, r#"{"id":"a"}"#);
+    }
+
+    #[test]
+    fn legacy_handshake_is_unchanged() {
+        // Old agents parse exactly this grammar; v2 must never leak into it.
+        assert_eq!(size_line(24, 80, false, ""), "rows 24 cols 80");
+        assert_eq!(size_line(30, 100, true, ""), "rows 30 cols 100 root");
+        assert_eq!(size_line(30, 100, false, " attach tab-1"), "rows 30 cols 100 attach tab-1");
+        assert_eq!(size_line(30, 100, true, " attach t"), "rows 30 cols 100 root attach t");
+    }
+
+    #[test]
+    fn v2_lines_prefix_tokens_before_the_legacy_grammar() {
+        let legacy = size_line(30, 100, true, " attach tab-1");
+        assert_eq!(
+            v2_session_line("ab12", Some("xterm-256color"), &legacy),
+            "v2 term=xterm-256color winch=ab12 rows 30 cols 100 root attach tab-1"
+        );
+        // No usable host TERM: the token is omitted and the guest keeps its default.
+        assert_eq!(v2_session_line("ab12", None, "rows 24 cols 80"), "v2 winch=ab12 rows 24 cols 80");
+        assert_eq!(v2_resize_line("ab12", 41, 123), "v2 resize=ab12 rows 41 cols 123");
+    }
+
+    #[test]
+    fn host_term_is_passed_only_when_safe() {
+        for ok in ["xterm-256color", "screen.xterm-256color", "xterm+256", "tmux_x", "vt102"] {
+            assert_eq!(guest_term(Some(ok)).as_deref(), Some(ok), "{ok}");
+        }
+        // Anything that could split or extend the handshake line is dropped.
+        let long = "x".repeat(65);
+        for bad in ["", "xterm 256", "xterm\nrows 1", "a=b", "x;rm", "x/y", long.as_str()] {
+            assert_eq!(guest_term(Some(bad)), None, "{bad:?}");
+        }
+        assert_eq!(guest_term(None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_keys_are_random_hex_the_agent_accepts() {
+        let a = new_session_key().unwrap();
+        let b = new_session_key().unwrap();
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
     }
 
     #[test]
