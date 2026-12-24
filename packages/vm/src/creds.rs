@@ -116,6 +116,25 @@ fn credential_store_root(name: &str) -> PathBuf {
     ))
 }
 
+/// Removes a test VM's credential store root when dropped, including when the
+/// test panics, so `cargo test` leaves nothing behind in the temp directory.
+#[cfg(test)]
+pub(crate) struct CredentialTestDir(PathBuf);
+
+#[cfg(test)]
+impl CredentialTestDir {
+    pub(crate) fn new(name: &str) -> Self {
+        Self(credential_store_root(name))
+    }
+}
+
+#[cfg(test)]
+impl Drop for CredentialTestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn credential_vm_dir(name: &str) -> PathBuf {
     #[cfg(not(test))]
     {
@@ -998,6 +1017,7 @@ mod tests {
     #[test]
     fn capture_and_inject_round_trip() {
         let name = "creds-test-rt";
+        let _cleanup = CredentialTestDir::new(name);
         forget_secrets(name);
         let _ = std::fs::create_dir_all(VmPaths::for_name(name).dir);
         upsert_rule(
@@ -1041,6 +1061,7 @@ mod tests {
     fn broker_files_keep_the_legacy_vm_directory_name() {
         let name = "creds test+legacy";
         let root = credential_store_root(name);
+        let _cleanup = CredentialTestDir::new(name);
         let raw_dir = root.join(name);
         let encoded_dir = root.join(encode_identifier(name));
         std::fs::create_dir_all(&raw_dir).unwrap();
@@ -1054,14 +1075,13 @@ mod tests {
             .is_file());
         assert!(!encoded_dir.exists());
         assert_eq!(load_config(name).rules.len(), 1);
-
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn broker_files_keep_a_leading_dot_legacy_vm_directory_name() {
         let name = ".hidden cluster";
         let root = credential_store_root(name);
+        let _cleanup = CredentialTestDir::new(name);
         let raw_dir = root.join(name);
         let encoded_dir = root.join(encode_identifier(name));
         assert_ne!(raw_dir, encoded_dir);
@@ -1076,14 +1096,13 @@ mod tests {
             .is_file());
         assert!(!encoded_dir.exists());
         assert_eq!(load_config(name).rules.len(), 1);
-
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn helper_overrides_stored_secret() {
         let name = "creds-test-helper";
+        let _cleanup = CredentialTestDir::new(name);
         forget_secrets(name);
         let _ = std::fs::create_dir_all(VmPaths::for_name(name).dir);
         upsert_rule(
@@ -1236,6 +1255,7 @@ mod tests {
         // (or empty) must resolve to NO value — the proxy then refuses
         // rather than forward the in-guest placeholder upstream.
         let name = "creds-test-failclosed";
+        let _cleanup = CredentialTestDir::new(name);
         forget_secrets(name);
         let _ = std::fs::create_dir_all(VmPaths::for_name(name).dir);
         upsert_rule(
@@ -1273,6 +1293,7 @@ mod tests {
         // The Anthropic rule is capture:false, so an in-guest placeholder
         // x-api-key must never be lifted into egress-secrets.json.
         let name = "creds-test-no-capture";
+        let _cleanup = CredentialTestDir::new(name);
         forget_secrets(name);
         let _ = std::fs::create_dir_all(VmPaths::for_name(name).dir);
         upsert_rule(

@@ -232,6 +232,9 @@ impl VmBackend for VzBackend {
         // connection bridges to a fresh guest vsock PTY. Best-effort and
         // independent of k3s.
         shell::spawn_relay(&queue, &vm, paths.shell_sock());
+        // The same relay on the v2 path: its presence tells new clients
+        // that the shell agent this host booted speaks protocol v2.
+        shell::spawn_relay(&queue, &vm, paths.shell_v2_sock());
         shell::spawn_artifact_relay(&queue, &vm, paths.artifact_sock());
         if spec.dev {
             shell::spawn_ports_relay(&queue, &vm, paths.ports_sock());

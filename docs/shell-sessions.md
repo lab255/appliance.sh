@@ -268,13 +268,15 @@ id)` → `terminal_kill_session` → `appliance vm sessions kill` for explicit
     `--session`; new `terminal_sessions` + `terminal_kill_session` commands +
     host methods; the CLI gains `--session` + `sessions list|kill`; the agent
     gains the tmux attach/list/kill branches; `tmux` joins the base world set.
-- **Resize caveat (follow-up).** Post-connect resize is currently **not**
-  forwarded to the guest — the size line is sent once at connect (`shell.rs:34`)
-  and the relay is a raw byte pipe, so resizing the xterm only resizes the
-  _host_ `portable_pty` PTY, not the guest. tmux makes the fix a one-liner once
-  there's a channel for it (`refresh-client -C cols,rows`); pick an in-band
-  control escape on the size/relay channel, or accept initial-size-only. Flagged
-  as a fork, not blocking E3.1–E3.4.
+- **Resize (resolved).** Post-connect resizes now reach the guest. When the
+  VM's relay serves `shell-v2.sock` (only hosts whose guest agent speaks
+  protocol v2 bind it), an interactive client sends
+  `v2 [term=<TERM>] winch=<key> rows R cols C …` and, on each local SIGWINCH,
+  opens a short side connection with `v2 resize=<key> rows R cols C`. The
+  agent applies it to that session's PTY (`stty -F`), and the kernel sends
+  SIGWINCH to its foreground job, a tmux client included. Old VMs have no
+  `shell-v2.sock`, so new clients keep the legacy line and skip resizes; old
+  clients never look for it. See `shell.rs` and `SHELL_AGENT` in `guest.rs`.
 
 ## 6. File-set mapping
 
@@ -350,6 +352,5 @@ id)` → `terminal_kill_session` → `appliance vm sessions kill` for explicit
 6. **One-shots + clock-sync stay on the non-tmux direct path (recommended).**
    Confirm we are NOT making `vm shell -- <cmd>` / devcontainer exec
    reattachable.
-7. **Post-connect resize propagation** — add an in-band control message
-   (tmux `refresh-client -C`) or accept initial-size-only. Follow-up, not
-   blocking.
+7. **Post-connect resize propagation** — resolved with the protocol v2 side
+   channel (§5, "Resize").

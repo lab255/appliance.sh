@@ -515,10 +515,7 @@ impl VmSpec {
 }
 
 fn global_wsl_mode() -> WslMode {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = crate::store::user_home().unwrap_or_else(|| PathBuf::from("."));
     wsl_mode_from_settings_path(&home.join(".appliance").join("settings.json"))
 }
 
@@ -654,6 +651,14 @@ impl VmPaths {
     #[cfg_attr(windows, allow(dead_code))]
     pub fn shell_sock(&self) -> PathBuf {
         self.dir.join("shell.sock")
+    }
+    /// The same shell relay on a second path, served only by hosts whose
+    /// guest shell agent speaks protocol v2 (TERM passthrough + resizes).
+    /// A client that can connect here knows the v2 handshake is safe; old
+    /// relays never bind it, so new clients fall back to `shell_sock`.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn shell_v2_sock(&self) -> PathBuf {
+        self.dir.join("shell-v2.sock")
     }
     /// Owner-only host relay for the raw, non-PTY artifact channel.
     #[cfg_attr(windows, allow(dead_code))]
