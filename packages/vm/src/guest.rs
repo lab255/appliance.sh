@@ -503,8 +503,10 @@ if command -v socat >/dev/null 2>&1; then
   # -t 30: post-EOF grace. socat's default (0.5s) tears the PTY child
   # down half a second after the client half-closes, killing any
   # still-running one-shot command (npm installs, builds) mid-flight.
+  # echo=0: the PTY starts with echo off, so the host's size line can't be
+  # echoed into the session before the agent's own `stty -echo` runs.
   socat -t 30 VSOCK-LISTEN:__SHELL_VSOCK_PORT__,reuseaddr,fork \
-    EXEC:/usr/local/bin/appliance-shell-agent,pty,setsid,ctty,stderr \
+    EXEC:/usr/local/bin/appliance-shell-agent,pty,setsid,ctty,stderr,echo=0 \
     >/var/log/appliance-shell.log 2>&1 &
   echo "appliance-shell: vsock shell agent listening on port __SHELL_VSOCK_PORT__"
 else
@@ -1918,10 +1920,10 @@ fi
 
 /// Per-connection shell run by the vsock agent (socat EXEC target). The
 /// host `appliance-vm shell` client sends an initial "rows R cols C"
-/// line; we apply it as the PTY size (echo off so it isn't painted into
-/// the session), then drop to the non-root `appliance` user with
-/// `su -l` — landing in the workspace (=HOME). bash if the dev toolchain
-/// installed it, else sh.
+/// line; we apply it as the PTY size (socat starts the PTY with echo off,
+/// so the line is never painted into the session), then drop to the
+/// non-root `appliance` user with `su -l` — landing in the workspace
+/// (=HOME). bash if the dev toolchain installed it, else sh.
 ///
 /// A trailing `root` token on the size line keeps the shell as root
 /// instead (the `--root` escape hatch, and the host clock-sync, which
@@ -1943,12 +1945,77 @@ fi
 /// so the two privilege levels can never cross-attach. The vsock relay
 /// stays a dumb per-connect byte pipe — the durable state is this in-guest
 /// tmux server, which is what survives a disconnect / desktop restart.
+///
+/// **Protocol v2.** A host that knows this agent is new enough (it found
+/// the relay's `shell-v2.sock`, see `shell.rs`) may prefix the line with
+/// `v2` and `key=value` tokens: `v2 [term=<TERM>] [winch=<key>] rows R cols
+/// C …` opens a session with the host's TERM (falling back to
+/// xterm-256color when the guest has no terminfo entry for it) and
+/// registers `<key>` for resizes; `v2 resize=<key> rows R cols C` resizes
+/// that session's PTY (the kernel then sends SIGWINCH to its foreground
+/// job) and exits. Lines without the prefix take the legacy path above
+/// unchanged, so old hosts keep working.
+///
+/// Every session also gets two fixes regardless of protocol:
+/// - socat ignores SIGPIPE and its EXEC child inherits that, which a shell
+///   cannot undo (`yes | head` then never ends). When GNU `env` is
+///   installed (`coreutils-env`), the shell is exec'd through
+///   `env --default-signal`, which restores every default disposition.
+/// - When the session leader exits (the shell exited, or the host
+///   disconnected and socat hung up the PTY), a watcher sends SIGHUP and
+///   SIGCONT to every process still in the session, like a terminal
+///   hangup. `nohup` jobs ignore SIGHUP and survive; daemons that called
+///   setsid (tmux servers, dockerd) are in other sessions and untouched.
+///   Two seconds later, if this connection's socat is still waiting out its
+///   `-t` grace, the watcher ends it so the host client sees the close.
 const SHELL_AGENT: &str = r#"#!/bin/sh
 # appliance-vm shell agent — one login shell per vsock connection.
 # Runs as root (socat EXEC), sizes the PTY, then drops to `appliance`
 # unless the caller appended a `root` token to the size line.
 stty -echo 2>/dev/null
 IFS= read -r __SZ
+# Protocol v2 (new hosts only): a `v2` prefix and key=value tokens ahead of
+# the legacy grammar. Old hosts never send it, so for them this is a no-op.
+#   v2 [term=<TERM>] [winch=<key>] rows R cols C [root] [verb …]   session
+#   v2 resize=<key> rows R cols C                                    resize
+__TERM=''; __WINCH=''; __RESIZE=''
+case "$__SZ" in
+  "v2 "*)
+    __SZ=${__SZ#v2 }
+    while :; do
+      __TOK=${__SZ%% *}
+      case "$__TOK" in
+        term=*) __TERM=${__TOK#term=};;
+        winch=*) __WINCH=${__TOK#winch=};;
+        resize=*) __RESIZE=${__TOK#resize=};;
+        *) break;;
+      esac
+      __SZ=${__SZ#"$__TOK"}; __SZ=${__SZ# }
+    done
+    # Defense in depth: the host validates these too.
+    case "$__TERM" in *[!A-Za-z0-9._+-]*) __TERM='';; esac
+    [ ${#__TERM} -le 64 ] || __TERM=''
+    case "$__WINCH$__RESIZE" in
+      *[!A-Za-z0-9]*) echo "appliance-shell: invalid session key" >&2; exit 1;;
+    esac
+    ;;
+esac
+__WINCH_DIR=/run/appliance-shell
+if [ -n "$__RESIZE" ]; then
+  # Resize the PTY of the live session registered under this key; the
+  # kernel sends SIGWINCH to that terminal's foreground job. Silent no-op
+  # when the session is gone.
+  set -- $__SZ
+  [ $# -eq 4 ] && [ "$1" = rows ] && [ "$3" = cols ] || exit 1
+  case "$2$4" in ''|*[!0-9]*) exit 1;; esac
+  __R=$2; __C=$4
+  read -r __P __TTY < "$__WINCH_DIR/$__RESIZE" 2>/dev/null || exit 0
+  case "$__TTY" in /dev/pts/[0-9]*) ;; *) exit 0;; esac
+  __L=''; read -r __L < "/proc/$__P/stat" 2>/dev/null || exit 0
+  set -- ${__L##*) }
+  [ "$4" = "$__P" ] && stty -F "$__TTY" rows "$__R" cols "$__C" 2>/dev/null
+  exit 0
+fi
 # Optional trailing session verb (attach/new/list/kill). Parsed first so
 # the grammar is `rows R cols C [root] [verb …]`; with NO verb this whole
 # block is a no-op and the legacy one-shot/login path below is unchanged.
@@ -1963,6 +2030,61 @@ __ROOT=0
 case "$__SZ" in *" root") __ROOT=1; __SZ="${__SZ% root}";; esac
 [ -n "$__SZ" ] && stty $__SZ 2>/dev/null
 stty echo 2>/dev/null
+# The host's TERM when the guest has a terminfo entry for it, else
+# xterm-256color (ncurses-terminfo-base ships it). Without a v2 term token
+# the inherited TERM is left alone, as before.
+__has_terminfo() {
+  __c=${1%"${1#?}"}
+  for __d in /etc/terminfo /usr/share/terminfo /lib/terminfo; do
+    [ -e "$__d/$__c/$1" ] && return 0
+  done
+  return 1
+}
+if [ -n "$__TERM" ]; then
+  if __has_terminfo "$__TERM"; then export TERM="$__TERM"
+  elif __has_terminfo xterm-256color; then export TERM=xterm-256color
+  fi
+fi
+if [ -n "$__WINCH" ]; then
+  mkdir -p "$__WINCH_DIR" && chmod 700 "$__WINCH_DIR"
+  printf '%s %s\n' "$$" "$(tty)" > "$__WINCH_DIR/$__WINCH"
+fi
+# Hang up the session when it ends, as a terminal hangup does. This
+# process becomes the session leader's program via exec below; once it is
+# gone, SIGHUP then SIGCONT every process still in its session. nohup'd
+# jobs ignore SIGHUP and survive; setsid daemons are in other sessions.
+# The watcher holds no PTY fd, so it never keeps the session open.
+__LEADER=$$
+__SOCAT=$PPID
+(
+  trap '' HUP INT QUIT TERM
+  read -r __S < /proc/self/stat; __SELF=${__S%% *}
+  while __L=''; read -r __L < "/proc/$__LEADER/stat" 2>/dev/null; do
+    set -- ${__L##*) }
+    [ "$1" != Z ] && [ "$4" = "$__LEADER" ] || break
+    sleep 1
+  done
+  [ -n "$__WINCH" ] && rm -f "$__WINCH_DIR/$__WINCH"
+  __PIDS=''
+  for __D in /proc/[0-9]*; do
+    __P=${__D#/proc/}
+    [ "$__P" = "$__SELF" ] && continue
+    __L=''; read -r __L < "$__D/stat" 2>/dev/null || continue
+    set -- ${__L##*) }
+    [ "$4" = "$__LEADER" ] && __PIDS="$__PIDS $__P"
+  done
+  if [ -n "$__PIDS" ]; then kill -HUP $__PIDS; kill -CONT $__PIDS; fi
+  # socat lingers up to its -t grace (30s) when the PTY outlived the
+  # shell, which keeps the host client open. The session is over, so close
+  # the connection now if this connection's socat is still there.
+  sleep 2
+  __C=''; read -r __C < "/proc/$__SOCAT/comm" 2>/dev/null
+  [ "$__C" = socat ] && kill -TERM "$__SOCAT"
+) </dev/null >/dev/null 2>&1 &
+# socat ignores SIGPIPE and its child inherits that; a shell can't undo an
+# ignore it inherited. GNU env (coreutils-env) restores every default.
+__RESET=''
+env --default-signal true >/dev/null 2>&1 && __RESET='env --default-signal'
 # Reattachable sessions: a verb routes to the tmux multiplexer. Non-root
 # sessions run as `appliance` on the `appliance` socket; root keeps a
 # separate `appliance-root` socket. attach/new exec tmux (replacing this
@@ -1989,20 +2111,20 @@ if [ -n "$__VERB" ]; then
     *)    __TCMD="exec $__TMUX new-session -A -s appliance-$__SID"; __LOGIN='-l';;
   esac
   if [ "$__ROOT" = 1 ]; then
-    exec sh -c "$__TCMD"
+    exec $__RESET sh -c "$__TCMD"
   else
-    exec su -s /bin/sh $__LOGIN -c "$__TCMD" appliance
+    exec $__RESET su -s /bin/sh $__LOGIN -c "$__TCMD" appliance
   fi
 fi
 if command -v bash >/dev/null 2>&1; then __SH=/bin/bash; else __SH=/bin/sh; fi
 if [ "$__ROOT" = 1 ]; then
   cd /persist/workspace 2>/dev/null || cd /root 2>/dev/null || cd /
-  exec "$__SH" -l
+  exec $__RESET "$__SH" -l
 fi
 # su -l: sets HOME/USER/SHELL from passwd, login shell, cd's to HOME
 # (=/persist/workspace). Same PTY stdin/stdout → the one-shot sentinel
 # still runs here with the command's real $?. (busybox su supports -s/-l.)
-exec su -s "$__SH" -l appliance
+exec $__RESET su -s "$__SH" -l appliance
 "#;
 
 /// Transparent tmux config the shell agent points `-f` at for every
@@ -3183,10 +3305,14 @@ fn build_apkovl_for_readiness(
     // libstdc++/libgcc back the bun-compiled api-server binary; unzip
     // (zipinfo included) backs its server-side build pipeline. All three
     // are small and ride every VM so the world file stays static.
+    // coreutils-env is GNU env (66 KiB installed, musl only): the shell
+    // agent execs every session through `env --default-signal`, because
+    // socat ignores SIGPIPE, its PTY child inherits that, and busybox can't
+    // undo an inherited ignore (`yes | head` would never end).
     let world = if runtime {
         format!("{}\n", crate::images::RUNTIME_WORLD.join("\n"))
     } else {
-        "alpine-base\ne2fsprogs\nca-certificates\nbusybox-extras\nsocat\nsudo\ntmux\nlibstdc++\nlibgcc\nunzip\n".to_string()
+        "alpine-base\ne2fsprogs\nca-certificates\nbusybox-extras\nsocat\nsudo\ntmux\nlibstdc++\nlibgcc\nunzip\ncoreutils-env\n".to_string()
     };
     file("etc/apk/world", 0o644, world.as_bytes())?;
     let apk_repositories = if runtime {
@@ -4141,12 +4267,135 @@ mod tests {
         // the non-root appliance user via a login `su` by default.
         let agent = apkovl_file(&ovl, "usr/local/bin/appliance-shell-agent").unwrap();
         assert!(agent.contains("read"));
-        assert!(agent.contains("exec su -s \"$__SH\" -l appliance"), "default drop to appliance");
+        assert!(agent.contains("exec $__RESET su -s \"$__SH\" -l appliance"), "default drop to appliance");
         // The `root` token on the size line keeps a root login shell (the
         // --root escape hatch + clock-sync); its branch execs the shell
         // directly, not via su.
         assert!(agent.contains("*\" root\")"), "root token is stripped from the size line");
-        assert!(agent.contains("exec \"$__SH\" -l"), "root branch keeps a root login shell");
+        assert!(agent.contains("exec $__RESET \"$__SH\" -l"), "root branch keeps a root login shell");
+    }
+
+    #[test]
+    fn shell_agent_pty_starts_without_echo() {
+        // The host writes its size line as soon as it connects. socat must
+        // create the PTY with echo off, or the line can be echoed into the
+        // session before the agent's own `stty -echo` runs.
+        let ovl = build_apkovl(5052, None, false, false, false, 5053, false, "", 8081, "", false).unwrap();
+        let start = apkovl_file(&ovl, "etc/local.d/appliance.start").unwrap();
+        assert!(start.contains("EXEC:/usr/local/bin/appliance-shell-agent,pty,setsid,ctty,stderr,echo=0"));
+    }
+
+    #[test]
+    fn shell_sessions_restore_default_signals_and_hang_up() {
+        let ovl = build_apkovl(5052, None, false, false, false, 5053, false, "", 8081, "", false).unwrap();
+        // GNU env provides --default-signal; busybox can't undo socat's
+        // inherited SIGPIPE ignore.
+        let world = apkovl_file(&ovl, "etc/apk/world").unwrap();
+        assert!(world.lines().any(|l| l == "coreutils-env"), "{world}");
+        let agent = apkovl_file(&ovl, "usr/local/bin/appliance-shell-agent").unwrap();
+        assert!(agent.contains("env --default-signal true >/dev/null 2>&1 && __RESET='env --default-signal'"));
+        // Every exec of a session goes through the reset (empty when GNU
+        // env is missing, e.g. runtime VMs, so they behave as before).
+        let execs: Vec<&str> = agent.lines().map(str::trim).filter(|l| l.starts_with("exec ")).collect();
+        assert_eq!(execs.len(), 4, "{execs:?}");
+        assert!(execs.iter().all(|l| l.starts_with("exec $__RESET ")), "{execs:?}");
+        // The hangup watcher: holds no PTY fd, ignores the hangup itself,
+        // waits for the leader, then HUPs and CONTs the rest of the session.
+        assert!(agent.contains(") </dev/null >/dev/null 2>&1 &"));
+        assert!(agent.contains("trap '' HUP INT QUIT TERM"));
+        assert!(agent.contains("kill -HUP $__PIDS; kill -CONT $__PIDS"));
+        // …and then ends this connection's socat if it lingers, checked by
+        // name so a reused pid is never signalled.
+        assert!(agent.contains("[ \"$__C\" = socat ] && kill -TERM \"$__SOCAT\""));
+        // It is started before any exec, so every path is covered.
+        let watcher_at = agent.find("__LEADER=$$").unwrap();
+        let first_exec_at = agent.find("exec $__RESET").unwrap();
+        assert!(watcher_at < first_exec_at);
+    }
+
+    #[test]
+    fn shell_agent_v2_resize_only_touches_a_live_registered_session() {
+        let ovl = build_apkovl(5052, None, false, false, false, 5053, false, "", 8081, "", false).unwrap();
+        let agent = apkovl_file(&ovl, "usr/local/bin/appliance-shell-agent").unwrap();
+        // Keys are registered in a root-only tmpfs directory as "pid tty".
+        assert!(agent.contains("__WINCH_DIR=/run/appliance-shell"));
+        assert!(agent.contains("chmod 700 \"$__WINCH_DIR\""));
+        assert!(agent.contains("printf '%s %s\\n' \"$$\" \"$(tty)\" > \"$__WINCH_DIR/$__WINCH\""));
+        // A resize accepts only `rows N cols N`, only a /dev/pts tty, and
+        // only while the registered pid still leads its session.
+        assert!(agent.contains("[ $# -eq 4 ] && [ \"$1\" = rows ] && [ \"$3\" = cols ] || exit 1"));
+        assert!(agent.contains("case \"$__TTY\" in /dev/pts/[0-9]*) ;; *) exit 0;; esac"));
+        assert!(agent.contains("[ \"$4\" = \"$__P\" ] && stty -F \"$__TTY\" rows \"$__R\" cols \"$__C\""));
+        // The watcher removes the key when the session ends.
+        assert!(agent.contains("rm -f \"$__WINCH_DIR/$__WINCH\""));
+    }
+
+    /// Run the agent under a real `sh` with stub `stty`/`su`/`env`/`tty`
+    /// that log their arguments, to check how a handshake line is parsed.
+    #[cfg(unix)]
+    fn run_agent_with_stubs(line: &str) -> (i32, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let ovl = build_apkovl(5052, None, false, false, false, 5053, false, "", 8081, "", false).unwrap();
+        let agent = apkovl_file(&ovl, "usr/local/bin/appliance-shell-agent").unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "appliance-shell-agent-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let log = dir.join("log");
+        let stub = |name: &str, body: &str| {
+            let path = bin.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let log_s = log.display().to_string();
+        stub("stty", &format!("echo \"stty $*\" >> '{log_s}'"));
+        stub("su", &format!("echo \"su $*\" >> '{log_s}'"));
+        stub("tty", "echo /dev/pts/9");
+        stub("sleep", "exit 0");
+        stub("env", &format!("[ \"$1\" = --default-signal ] && shift; [ \"$1\" = true ] && exit 0; echo env-reset >> '{log_s}'; exec \"$@\""));
+        let script = dir.join("agent");
+        fs::write(&script, agent).unwrap();
+        let mut child = std::process::Command::new("sh")
+            .arg(&script)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(format!("{line}\n").as_bytes()).unwrap();
+        let code = child.wait().unwrap().code().unwrap_or(-1);
+        let out = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_dir_all(&dir);
+        (code, out)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_agent_parses_legacy_and_v2_lines_alike() {
+        // Legacy line: size applied, default drop to appliance via the reset.
+        let (_, legacy) = run_agent_with_stubs("rows 30 cols 100");
+        assert!(legacy.contains("stty rows 30 cols 100\n"), "{legacy}");
+        assert!(legacy.contains("env-reset\nsu -s /bin/sh -l appliance") || legacy.contains("env-reset\nsu -s /bin/bash -l appliance"), "{legacy}");
+        // v2 tokens are stripped before the legacy grammar: same stty args,
+        // and the root token and verb still route as before.
+        let (_, v2) = run_agent_with_stubs("v2 term=xterm-256color winch=ab12 rows 30 cols 100");
+        assert!(v2.contains("stty rows 30 cols 100\n"), "{v2}");
+        assert!(!v2.contains("term=") && !v2.contains("winch"), "{v2}");
+        let (_, attach) = run_agent_with_stubs("v2 winch=ab12 rows 30 cols 100 attach tab-1");
+        assert!(attach.contains("stty rows 30 cols 100\n"), "{attach}");
+        assert!(attach.contains("new-session -A -s appliance-tab-1"), "{attach}");
+        // A key outside [A-Za-z0-9] is refused before anything runs.
+        let (code, bad) = run_agent_with_stubs("v2 winch=a;b rows 30 cols 100");
+        assert_eq!(code, 1);
+        assert!(!bad.contains("su "), "{bad}");
+        // A resize for an unknown key is a silent no-op, never a shell.
+        let (code, resize) = run_agent_with_stubs("v2 resize=ab12 rows 41 cols 123");
+        assert_eq!(code, 0);
+        assert!(!resize.contains("su ") && !resize.contains("stty rows"), "{resize}");
     }
 
     #[test]
@@ -4191,8 +4440,8 @@ mod tests {
         assert!(agent.contains("else __L=appliance"));
         // Non-root sessions drop to the appliance user; root keeps a root
         // tmux on its own socket (no su).
-        assert!(agent.contains("exec su -s /bin/sh $__LOGIN -c \"$__TCMD\" appliance"));
-        assert!(agent.contains("exec sh -c \"$__TCMD\""));
+        assert!(agent.contains("exec $__RESET su -s /bin/sh $__LOGIN -c \"$__TCMD\" appliance"));
+        assert!(agent.contains("exec $__RESET sh -c \"$__TCMD\""));
 
         // kill reports the real outcome: it echoes a marker keyed on tmux's
         // exit status so the host can say "killed" vs "no such session"
@@ -4211,7 +4460,7 @@ mod tests {
         // the unchanged path.
         let verb_at = agent.find("__VERB=''").unwrap();
         let root_at = agent.find("case \"$__SZ\" in *\" root\")").unwrap();
-        let legacy_su_at = agent.find("exec su -s \"$__SH\" -l appliance").unwrap();
+        let legacy_su_at = agent.find("exec $__RESET su -s \"$__SH\" -l appliance").unwrap();
         assert!(verb_at < root_at, "verb parse precedes the root-token parse");
         assert!(root_at < legacy_su_at, "legacy drop-to-appliance is still the fall-through");
     }

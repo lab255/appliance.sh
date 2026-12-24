@@ -639,6 +639,14 @@ impl VmPaths {
     pub fn shell_sock(&self) -> PathBuf {
         self.dir.join("shell.sock")
     }
+    /// The same shell relay on a second path, served only by hosts whose
+    /// guest shell agent speaks protocol v2 (TERM passthrough + resizes).
+    /// A client that can connect here knows the v2 handshake is safe; old
+    /// relays never bind it, so new clients fall back to `shell_sock`.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn shell_v2_sock(&self) -> PathBuf {
+        self.dir.join("shell-v2.sock")
+    }
     /// Owner-only host relay for the raw, non-PTY artifact channel.
     #[cfg_attr(windows, allow(dead_code))]
     pub fn artifact_sock(&self) -> PathBuf {
