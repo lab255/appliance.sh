@@ -15,13 +15,18 @@ concurrency:
 
 jobs:
   probe:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os }} (${{ matrix.parts }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-22.04, windows-2025, windows-2022, windows-11-arm]
+        parts: [bind, identity, resolve, broker]
+        exclude:
+          - { os: windows-2025, parts: broker }
+          - { os: windows-2022, parts: broker }
+          - { os: windows-11-arm, parts: broker }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,11 +36,11 @@ jobs:
         run: cargo build --locked --release --manifest-path experiments/port-80/Cargo.toml
       - name: Probe Linux
         if: runner.os == 'Linux'
-        run: sudo bash experiments/port-80/ci/linux.sh experiments/port-80/target/release/port80 "$PWD/out"
+        run: sudo bash experiments/port-80/ci/linux.sh experiments/port-80/target/release/port80 "$PWD/out" "${{ matrix.parts }}"
       - name: Probe Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: experiments/port-80/ci/windows.ps1 -Bin experiments/port-80/target/release/port80.exe -Out out
+        run: experiments/port-80/ci/windows.ps1 -Bin experiments/port-80/target/release/port80.exe -Out out -Parts "${{ matrix.parts }}"
       # A finding of "it does not work" is a result, and shown as FAIL. The
       # job itself fails only if the probe did not get to its end.
       - name: Results
@@ -43,7 +48,7 @@ jobs:
         shell: bash
         run: |
           {
-            echo "### ${{ matrix.os }}"
+            echo "### ${{ matrix.os }}: ${{ matrix.parts }}"
             echo "| | area | what | observed |"
             echo "| --- | --- | --- | --- |"
             grep '^RESULT' out/results.txt | tr -d '\r' | sed 's/^RESULT//; s/$/|/'
@@ -52,6 +57,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: port-80-${{ matrix.os }}
+          name: port-80-${{ matrix.os }}-${{ matrix.parts }}
           path: out
           retention-days: 30

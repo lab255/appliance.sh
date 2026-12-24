@@ -80,7 +80,69 @@ mod system {
         unsafe { libc::getuid() }.to_string()
     }
 
+    /// Ask the kernel about this one connection (sock_diag), rather than
+    /// read the list of all of them.
     pub fn uid_of_client(client: SocketAddr, server: SocketAddr) -> Option<u32> {
+        match one(plain(client), plain(server)) {
+            Ok(found) => found,
+            Err(error) => {
+                println!("sock_diag: {error}, reading /proc instead");
+                uid_from_proc(client, server)
+            }
+        }
+    }
+
+    fn one(client: SocketAddr, server: SocketAddr) -> std::io::Result<Option<u32>> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        const SOCK_DIAG_BY_FAMILY: u16 = 20;
+        // nlmsghdr (16) + inet_diag_req_v2 (56)
+        let mut ask = Vec::with_capacity(72);
+        ask.extend(72u32.to_ne_bytes());
+        ask.extend(SOCK_DIAG_BY_FAMILY.to_ne_bytes());
+        ask.extend((libc::NLM_F_REQUEST as u16).to_ne_bytes());
+        ask.extend([0; 8]);
+        ask.extend([if client.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 } as u8, libc::IPPROTO_TCP as u8, 0, 0]);
+        ask.extend(u32::MAX.to_ne_bytes());
+        ask.extend(client.port().to_be_bytes());
+        ask.extend(server.port().to_be_bytes());
+        for address in [client, server] {
+            let mut bytes = [0u8; 16];
+            match address.ip() {
+                std::net::IpAddr::V4(ip) => bytes[..4].copy_from_slice(&ip.octets()),
+                std::net::IpAddr::V6(ip) => bytes = ip.octets(),
+            }
+            ask.extend(bytes);
+        }
+        ask.extend([0; 4]);
+        ask.extend([0xff; 8]);
+        let mut answer = [0u8; 1024];
+        let got = unsafe {
+            let fd = libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, libc::NETLINK_SOCK_DIAG);
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let socket = OwnedFd::from_raw_fd(fd);
+            if libc::send(socket.as_raw_fd(), ask.as_ptr().cast(), ask.len(), 0) != ask.len() as isize {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::recv(socket.as_raw_fd(), answer.as_mut_ptr().cast(), answer.len(), 0)
+        };
+        let word = |at: usize| u32::from_ne_bytes(answer[at..at + 4].try_into().unwrap());
+        let kind = u16::from_ne_bytes(answer[4..6].try_into().unwrap());
+        if got >= 20 && i32::from(kind) == libc::NLMSG_ERROR {
+            let error = std::io::Error::from_raw_os_error(-(word(16) as i32));
+            return if error.kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err(error) };
+        }
+        if got < 88 || kind != SOCK_DIAG_BY_FAMILY {
+            return Err(std::io::Error::other("an answer of an unknown kind"));
+        }
+        // inet_diag_msg: 4 + id (48), expires, rqueue, wqueue, uid, inode.
+        // No inode: its program has already closed it, and the uid is empty.
+        let (uid, inode) = (word(16 + 64), word(16 + 68));
+        Ok((inode != 0).then_some(uid))
+    }
+
+    pub fn uid_from_proc(client: SocketAddr, server: SocketAddr) -> Option<u32> {
         let (client, server) = (plain(client), plain(server));
         rows()
             .into_iter()

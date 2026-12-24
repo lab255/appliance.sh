@@ -15,7 +15,11 @@ fn rival(port: u16, place: &str, mode: Mode) -> std::io::Result<TcpListener> {
 }
 
 fn answers(ip: std::net::IpAddr, port: u16, times: usize) -> String {
-    let all: BTreeSet<String> = (0..times).map(|_| ask(SocketAddr::new(ip, port))).collect();
+    let mut all = BTreeSet::from([ask(SocketAddr::new(ip, port))]);
+    // Nobody there will not change; two on one port may take turns.
+    if !all.contains("-") {
+        all.extend((1..times).map(|_| ask(SocketAddr::new(ip, port))));
+    }
     all.into_iter().collect::<Vec<_>>().join("+")
 }
 

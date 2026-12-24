@@ -76,6 +76,15 @@ impl Gateway {
         let start = Instant::now();
         let user = who::is_ours(client, server);
         let took = start.elapsed().as_micros();
+        #[cfg(target_os = "linux")]
+        let other_way = {
+            let start = Instant::now();
+            let uid = who::uid_from_proc(client, server);
+            let took = start.elapsed().as_micros();
+            format!("proc_us={took} proc_uid={}", uid.map_or("none".into(), |uid| uid.to_string()))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let other_way = "";
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
@@ -97,7 +106,7 @@ impl Gateway {
             Err(other) => other.clone(),
         };
         println!(
-            "LOG host={host} path={path} family={} peer_user=[{peer}] lookup_us={took} site={} cookie=[{}] ua=[{}]",
+            "LOG host={host} path={path} family={} peer_user=[{peer}] lookup_us={took} {other_way} site={} cookie=[{}] ua=[{}]",
             if client.ip().to_canonical().is_ipv4() { "v4" } else { "v6" },
             header("sec-fetch-site"),
             header("cookie"),
@@ -273,12 +282,12 @@ pub fn check(state: &Path, port: u16) -> bool {
 
 /// Sends the header. With a state folder, also takes over the private
 /// channel, which only a program of the same user can do.
-pub fn fake(port: u16, state: Option<&Path>) -> std::io::Result<()> {
+pub fn fake(port: u16, state: Option<&Path>, mode: Mode) -> std::io::Result<()> {
     if let Some(state) = state {
         control::serve(state, Arc::new(|_| "yes".into()))?;
     }
     println!("PID {}", std::process::id());
-    let threads: Vec<_> = both(port, Mode::Plain)?
+    let threads: Vec<_> = both(port, mode)?
         .into_iter()
         .map(|listener| {
             std::thread::spawn(move || {
@@ -301,7 +310,7 @@ pub fn fake(port: u16, state: Option<&Path>) -> std::io::Result<()> {
 /// right answer that travels over the connection itself.
 pub fn relay(port: u16, to: u16) -> std::io::Result<()> {
     println!("PID {}", std::process::id());
-    let threads: Vec<_> = both(port, Mode::Plain)?
+    let threads: Vec<_> = both(port, Mode::Reuse)?
         .into_iter()
         .map(|listener| {
             std::thread::spawn(move || {

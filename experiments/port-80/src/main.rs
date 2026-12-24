@@ -71,7 +71,7 @@ fn main() {
             Ok(answer) => println!("{answer}"),
             Err(error) => println!("REFUSED {}", sock::why(&error)),
         },
-        "fake" => end(serve::fake(port, state.as_deref())),
+        "fake" => end(serve::fake(port, state.as_deref(), Mode::parse(&option("--mode").unwrap_or("reuse".into())))),
         "relay" => end(serve::relay(port, number("--to", 7480))),
         "hit-and-run" => serve::hit_and_run(port, 200),
         #[cfg(windows)]

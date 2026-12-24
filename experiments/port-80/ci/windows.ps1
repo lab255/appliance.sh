@@ -1,8 +1,9 @@
 # Runs as administrator on a throwaway CI machine only: it adds users,
 # stops IIS and changes the firewall. Every finding is a RESULT line.
-param([string]$Bin, [string]$Out)
+param([string]$Bin, [string]$Out, [string]$Parts)
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
+$todo = $Parts -split ' '
 $root = 'C:\spike'
 $p = "$root\port80.exe"
 $name = 'demo.appliance.localhost'
@@ -68,7 +69,7 @@ function Invoke-As($user, $command, $seconds = 30) {
   return (Read-Log $log)
 }
 # Start and wait until it says how it went.
-function Start-As($user, $logName, $command) {
+function Start-As($user, $logName, $command, [switch]$MayFail) {
   $log = "$Out\$logName"
   Remove-Item $log -ErrorAction SilentlyContinue
   $null = Launch $user $log $command
@@ -76,7 +77,10 @@ function Start-As($user, $logName, $command) {
     if ((Read-Log $log) -match 'LISTENING|HOLDING|REFUSED|SQUATTING') { break }
     Start-Sleep -Milliseconds 100
   }
-  return (Read-Log $log)
+  $said = Read-Log $log
+  # A test against something that never started would prove nothing.
+  if (-not $MayFail -and $said -notmatch 'LISTENING|HOLDING|SQUATTING') { Row 'FAIL' harness "did not start: $command" $said }
+  return $said
 }
 function Stop-Ours { Get-Process port80, fw-loopback, fw-wildcard -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 700 }
 $state = "$root\alice\st"
@@ -93,6 +97,7 @@ $groups = Invoke-As 'alice' 'whoami /user /groups'
 Want 'S-1-16-8192' machine 'tests run as an ordinary user: medium integrity' ([regex]::Match($groups, 'Mandatory Label.*').Value)
 if ($groups -and $groups -notmatch 'S-1-5-32-544') { Row 'PASS' machine 'that user is not an administrator' 'the Administrators group is not in its token' } else { Row 'FAIL' machine 'that user is not an administrator' $groups }
 
+if ($todo -contains 'bind') {
 Section '1. Binding'
 Row 'INFO' bind 'who has port 80 now that IIS is stopped' "$(& $p listeners) ."
 Want '127.0.0.1:80: ok.*::1.:80: ok' bind 'ordinary user binds 127.0.0.1 and ::1 with default settings' (Invoke-As 'alice' "$p bind")
@@ -112,7 +117,7 @@ foreach ($rival in 'bob', 'admin') {
   foreach ($at in '0.0.0.0', ':: --dual', '127.0.0.1', '::1') {
     foreach ($mode in 'plain', 'reuse', 'exclusive') {
       $first, $rest = $at -split ' ', 2
-      $said = Start-As $rival 'rival.log' "$p hold $first $mode rival $rest --secs 6"
+      $said = Start-As $rival 'rival.log' "$p hold $first $mode rival $rest --secs 6" -MayFail
       if ($said -match 'HOLDING') { $held += "$at $mode" }
       if ((Check) -notmatch 'VERDICT OURS') { $bad += "$at $mode" }
       Get-Process port80 -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName -notmatch 'alice' } | Stop-Process -Force
@@ -134,7 +139,7 @@ Stop-Ours
 Section 'A listener with no options set, for comparison'
 foreach ($rival in 'alice', 'bob', 'admin') {
   $null = Start-As 'alice' 'naive.log' "$p hold 127.0.0.1 plain naive --secs 40"
-  $said = Start-As $rival 'rival.log' "$p hold 127.0.0.1 reuse rival --secs 15"
+  $said = Start-As $rival 'rival.log' "$p hold 127.0.0.1 reuse rival --secs 15" -MayFail
   $answers = 1..8 | ForEach-Object { & $p ask 127.0.0.1 }
   $who = switch ($rival) { 'alice' { 'the same user' } 'bob' { 'another user' } 'admin' { 'an administrator' } }
   Row 'INFO' exclusive "without SO_EXCLUSIVEADDRUSE, $who joins 127.0.0.1:80 with SO_REUSEADDR" "$said -> 8 connections answered by: $(($answers | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')"
@@ -146,6 +151,8 @@ $null = Start-As 'bob' 'rival.log' "$p hold ::1 plain bob --secs 60"
 Want 'port=7480' fallback 'only ::1 is taken: the gateway takes neither half and moves' (Start-As 'alice' 'gw.log' "$p serve --state $state")
 Stop-Ours
 
+}
+if ($todo -contains 'identity') {
 Section 'Is it ours?'
 $null = Start-As 'alice' 'gw.log' "$p serve --state $state"
 Want 'VERDICT OURS' identity 'the real gateway is recognised' (Check)
@@ -162,7 +169,7 @@ $null = Start-As 'bob' 'fake.log' "$p fake"
 $log = Start-As 'alice' 'gw.log' "$p serve --state $state"
 $check = Check
 Want 'header=OURS' identity "impostor of another user: today's header check is fooled (PASS = shown)" $check
-Want 'VERDICT not-ours' identity 'impostor of another user: both-ends check sees through it' $check
+Want 'both-ends=not-ours .our gateway does not have this connection.*both-ends=not-ours .our gateway does not have this connection' identity 'impostor of another user: both-ends check sees through it' $check
 
 Section 'Fallback'
 Want 'port=7480.*held by .*program=port80.exe' fallback '80 taken: moves to a numbered port and names the program that has it' $log
@@ -179,7 +186,7 @@ foreach ($who in 'bob', 'alice') {
   $null = Start-As 'alice' 'gw.log' "$p serve --state $state"
   $check = Check
   Want 'header=OURS' identity "relay run by ${who}: header check is fooled (PASS = shown)" $check
-  Want 'VERDICT not-ours' identity "relay run by ${who}: both-ends check sees through it" $check
+  Want 'both-ends=not-ours .our gateway does not have this connection.*both-ends=not-ours .our gateway does not have this connection' identity "relay run by ${who}: both-ends check sees through it" $check
   Stop-Ours
 }
 $null = Start-As 'alice' 'fake.log' "$p fake --state $state"
@@ -203,7 +210,7 @@ while ($true) {
 $http = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $root\http.ps1"
 function Stop-Http { Get-Process powershell -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }
 
-$said = Start-As 'admin' 'http.log' "$http http://+:80/ httpsys"
+$said = Start-As 'admin' 'http.log' "$http http://+:80/ httpsys" -MayFail
 Row 'INFO' httpsys 'a web server on HTTP.sys (as IIS is) takes port 80' "$said; $(& $p listeners)"
 Row 'INFO' httpsys 'it was first: an ordinary bind to loopback' (Invoke-As 'alice' "$p bind")
 Want 'port=7480.*HTTP.sys' httpsys 'it was first: the gateway moves aside and names it' (Start-As 'alice' 'gw.log' "$p serve --state $state")
@@ -211,18 +218,18 @@ Want 'httpsys' httpsys 'it was first: its own site still answers' (curl.exe -s -
 Stop-Ours; Stop-Http
 
 $null = Start-As 'alice' 'gw.log' "$p serve --state $state"
-$said = Start-As 'admin' 'http.log' "$http http://+:80/ httpsys"
+$said = Start-As 'admin' 'http.log' "$http http://+:80/ httpsys" -MayFail
 Row 'INFO' httpsys 'the gateway was first: does HTTP.sys start?' "$said; $(& $p listeners)"
 Want 'VERDICT OURS' httpsys 'the gateway was first: HTTP.sys takes nothing from it' (Check)
 Stop-Http
 foreach ($prefix in 'http://+:80/Temporary_Listen_Addresses/spike/', 'http://localhost:80/') {
-  $said = Start-As 'bob' 'http.log' "$http $prefix httpsys-bob"
+  $said = Start-As 'bob' 'http.log' "$http $prefix httpsys-bob" -MayFail
   Row 'INFO' httpsys "the gateway was first: an ordinary user asks HTTP.sys for $prefix" $said
   Want 'VERDICT OURS' httpsys "  and takes nothing from the gateway" (Check)
   Stop-Http
 }
 Stop-Ours
-$said = Start-As 'bob' 'http.log' "$http http://+:80/Temporary_Listen_Addresses/spike/ httpsys-bob"
+$said = Start-As 'bob' 'http.log' "$http http://+:80/Temporary_Listen_Addresses/spike/ httpsys-bob" -MayFail
 Row 'INFO' httpsys 'nobody there: an ordinary user makes HTTP.sys take port 80 through its public corner' "$said; $(& $p listeners)"
 Stop-Http
 
@@ -230,8 +237,8 @@ Stop-Http
 $sid = (Get-LocalUser alice).SID.Value
 foreach ($prefix in 'http://demo.appliance.localhost:80/', 'http://*.appliance.localhost:80/') {
   $reserve = netsh http add urlacl url=$prefix sddl="D:(A;;GX;;;$sid)"
-  $null = Start-As 'admin' 'http.log' "$http http://+:80/ httpsys"
-  $said = Start-As 'alice' 'shared.log' "$http $prefix shared-alice"
+  $null = Start-As 'admin' 'http.log' "$http http://+:80/ httpsys" -MayFail
+  $said = Start-As 'alice' 'shared.log' "$http $prefix shared-alice" -MayFail
   $lan = & $p network-address
   Row 'INFO' httpsys "sharing port 80 with IIS under $prefix (needs an administrator once)" "reservation: $(Flat $reserve); start: $said; loopback answers: $(curl.exe -s --max-time 5 $url); the network address answers: $(curl.exe -s --max-time 5 --resolve "${name}:80:$lan" $url)"
   Stop-Http
@@ -247,6 +254,8 @@ Want 'port=7480' excluded 'the gateway moves to a numbered port' (Start-As 'alic
 Stop-Ours
 $null = netsh int ipv4 delete excludedportrange protocol=tcp startport=80 numberofports=1 store=active
 
+}
+if ($todo -contains 'resolve') {
 Section '4. From the network'
 $null = New-NetFirewallRule -DisplayName spike-allow -Direction Inbound -Program $p -Action Allow -Profile Any
 $null = Start-As 'alice' 'gw.log' "$p serve --state $state --any-user"
@@ -274,7 +283,8 @@ Row 'INFO' resolve "Invoke-WebRequest, PowerShell $($PSVersionTable.PSVersion), 
 Row 'INFO' resolve 'Invoke-WebRequest, Windows PowerShell 5.1' (powershell.exe -NoProfile -Command "try { (Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 10).Content } catch { `$_.Exception.Message }")
 if (Get-Command node -ErrorAction SilentlyContinue) { Row 'INFO' resolve "Node $(node -v)" (node -e "require('dns').lookup('$name',{all:true},(e,a)=>console.log(e?e.message:JSON.stringify(a)))") } else { Row 'NOT TESTED' resolve 'Node' 'not on this machine' }
 if (Get-Command python -ErrorAction SilentlyContinue) { Row 'INFO' resolve "$(python -V)" ((python -c "import socket;print({a[4][0] for a in socket.getaddrinfo('$name',80)})" 2>&1) | Select-Object -Last 1) } else { Row 'NOT TESTED' resolve 'Python' 'not on this machine' }
-Want 'route=r-demo' resolve "Windows' own $((curl.exe --version | Select-Object -First 1) -replace ' \(.*', '')" (Invoke-As 'alice' "$env:SystemRoot\System32\curl.exe -s --max-time 5 $url")
+$curl = ((curl.exe --version | Select-Object -First 1) -split ' ')[0..1] -join ' '
+Want 'route=r-demo' resolve "Windows' own $curl" (Invoke-As 'alice' "$env:SystemRoot\System32\curl.exe -s --max-time 5 $url")
 
 function Seen($path) { return ((Read-Log "$Out\gw.log") -split '\r?\n' | Where-Object { $_ -match "path=$([regex]::Escape($path)) " } | Select-Object -Last 1) }
 function Browse($user, $browser, $exe, $address) {
@@ -332,4 +342,5 @@ else { Row 'NOT TESTED' firewall 'whether the firewall would ask' "even the wild
 Stop-Ours
 foreach ($profile_ in $before) { Set-NetFirewallProfile -Name $profile_.Name -Enabled $profile_.Enabled -NotifyOnListen $profile_.NotifyOnListen }
 
-Row 'INFO' machine 'script finished' 'all sections ran'
+}
+Row 'INFO' machine 'script finished' "parts: $Parts"

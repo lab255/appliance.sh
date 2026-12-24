@@ -135,7 +135,7 @@ impl Drop for Tagged {
 /// Who answers there: its tag, or `-` for nobody.
 pub fn ask(address: SocketAddr) -> String {
     let answer = || -> std::io::Result<String> {
-        let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(700))?;
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(300))?;
         stream.set_read_timeout(Some(Duration::from_millis(1000)))?;
         let mut line = Vec::new();
         let mut byte = [0u8; 1];

@@ -5,9 +5,10 @@ set -uo pipefail
 
 BIN=$1
 OUT=$2
+PARTS=" $3 "
 P=/opt/spike/port80
-NAME=demo.appliance.localhost
-URL=http://$NAME/
+DEMO=demo.appliance.localhost
+URL=http://$DEMO/
 SOCK=/run/appliance-spike.sock
 mkdir -p "$OUT" /opt/spike
 install -m 755 "$BIN" $P
@@ -18,18 +19,28 @@ R=$OUT/results.txt
 row() { printf 'RESULT|%s|%s|%s|%s\n' "$1" "$2" "$3" "$(echo "$4" | tr '\n|' ' /' | cut -c1-600)" | tee -a "$R"; }
 # want <pattern> <area> <what> <output>: PASS if the output has the pattern.
 want() { if tr '\n' ' ' <<<"$4" | sed 's/ *$//' | grep -qE -- "$1"; then row PASS "$2" "$3" "$4"; else row FAIL "$2" "$3" "$4"; fi; }
-as() { local user=$1; shift; sudo -u "$user" -H env -C "/home/$user" TMPDIR="/home/$user" "$@"; }
+# The runner's own XDG_* folders would otherwise come along.
+as() { local user=$1; shift; sudo -u "$user" -H env -u XDG_RUNTIME_DIR -C "/home/$user" TMPDIR="/home/$user" XDG_CONFIG_HOME="/home/$user/.config" XDG_CACHE_HOME="/home/$user/.cache" "$@"; }
 # begin <user> <log> <command...>: in the background, until it reports.
 begin() {
   local user=$1 log=$OUT/$2; shift 2
   : >"$log"; chmod 666 "$log"
   as "$user" "$@" >"$log" 2>&1 &
   for _ in $(seq 50); do grep -qE 'LISTENING|HOLDING|REFUSED' "$log" && break; sleep 0.1; done
+  # A test against something that never started would prove nothing.
+  grep -qE 'LISTENING|HOLDING' "$log" || row FAIL harness "did not start: $*" "$(cat "$log")"
 }
 stop() { pkill -x port80; pkill -x port80cap; sleep 0.5; }
+part() { [[ $PARTS == *" $1 "* ]]; }
+# Closed connections keep a port busy for a minute, which would let one test
+# disturb the next. Off, except where that is what is tested.
+WAITING=$(sysctl -n net.ipv4.tcp_max_tw_buckets)
+leftovers() { sysctl -qw net.ipv4.tcp_max_tw_buckets="$1"; }
+leftovers 0
 section() { printf '\n===== %s\n' "$1"; }
 start_port() { sysctl -qw net.ipv4.ip_unprivileged_port_start="$1"; }
 
+ST=/home/alice/st
 section "This machine"
 . /etc/os-release
 WAS=$(sysctl -n net.ipv4.ip_unprivileged_port_start)
@@ -39,6 +50,7 @@ for user in alice bob carol; do useradd -m -s /bin/bash $user; chmod 700 /home/$
 want 'uid=[1-9][0-9]*\(alice\).*groups=[0-9]+\(alice\)$' machine "tests run as an ordinary user without extra groups or capabilities" "$(as alice id)"
 want 'CapEff:\s+0000000000000000' machine "that user has no capabilities" "$(as alice grep CapEff /proc/self/status)"
 
+if part bind; then
 section "1. Default settings"
 start_port 1024
 want '127.0.0.1:80: error 13.*::1.:80: error 13' bind "default settings refuse port 80 to an ordinary user" "$(as alice $P bind)"
@@ -52,9 +64,10 @@ row INFO bind "sysctl =80 side effect: any other user may take 80 on every addre
 stop
 as alice $P matrix "one user" | tee "$OUT/matrix.txt" | grep '^RESULT' | tee -a "$R"
 as alice $P race | tee -a "$R"
+leftovers "$WAITING"
 as alice $P restart | tee -a "$R"
+leftovers 0
 
-ST=/home/alice/st
 section "Another user against a running gateway"
 begin alice gw.log $P serve --state $ST
 bad=0 tried=0
@@ -63,8 +76,8 @@ for at in "0.0.0.0" ":: --dual" "127.0.0.1" "::1"; do
     # shellcheck disable=SC2086
     set -- $at
     : >"$OUT/bob.log"
-    as bob timeout 3 $P hold "$1" $mode rival "${@:2}" >"$OUT/bob.log" 2>&1 &
-    sleep 0.4
+    as bob timeout 1 $P hold "$1" $mode rival "${@:2}" >"$OUT/bob.log" 2>&1 &
+    sleep 0.3
     tried=$((tried + 1))
     echo "bob $at $mode: $(tr '\n' ' ' <"$OUT/bob.log")"
     as alice $P check --state $ST | grep -q 'VERDICT OURS' || bad=$((bad + 1))
@@ -91,6 +104,9 @@ stop
 sysctl -qw net.ipv6.conf.lo.disable_ipv6=0
 ip addr show dev lo | grep -q '::1/128' || ip addr add ::1/128 dev lo
 
+fi
+if part identity; then
+start_port 80
 section "Is it ours?"
 begin alice gw.log $P serve --state $ST
 want 'VERDICT OURS' identity "the real gateway is recognised" "$(as alice $P check --state $ST)"
@@ -100,7 +116,7 @@ begin bob fake.log $P fake
 begin alice gw.log $P serve --state $ST
 C=$(as alice $P check --state $ST)
 want 'header=OURS' identity "impostor of another user: today's header check is fooled (PASS = shown)" "$C"
-want 'VERDICT not-ours' identity "impostor of another user: both-ends check sees through it" "$C"
+want 'both-ends=not-ours .our gateway does not have this connection.*both-ends=not-ours .our gateway does not have this connection' identity "impostor of another user: both-ends check sees through it" "$C"
 section "Fallback"
 want 'port=7480.*held by user=' fallback "80 taken: moves to a numbered port and says who has it" "$(grep LISTENING "$OUT/gw.log")"
 A=$(as alice $P control --state $ST "address r-demo")
@@ -115,13 +131,27 @@ for who in bob alice; do
   begin alice gw.log $P serve --state $ST
   C=$(as alice $P check --state $ST)
   want 'header=OURS' identity "relay run by $who: header check is fooled (PASS = shown)" "$C"
-  want 'VERDICT not-ours' identity "relay run by $who: both-ends check sees through it" "$C"
+  want 'both-ends=not-ours .our gateway does not have this connection.*both-ends=not-ours .our gateway does not have this connection' identity "relay run by $who: both-ends check sees through it" "$C"
   stop
 done
 begin alice fake.log $P fake --state $ST
 row INFO identity "limit: a program of the SAME user that also replaces the private channel" "$(as alice $P check --state $ST | grep VERDICT)"
 stop
 
+section "A port that is free but not yet usable"
+leftovers "$WAITING"
+begin bob fake.log $P fake --mode plain
+as alice curl -s --max-time 5 $URL >/dev/null
+stop
+T0=$(date +%s)
+begin alice gw.log $P serve --state $ST
+row INFO fallback "a server that did not set SO_REUSEADDR has just stopped: the gateway starts as" "$(grep LISTENING "$OUT/gw.log")"
+for _ in $(seq 75); do [ "$(as alice $P control --state $ST "address r-demo")" = $URL ] && break; sleep 1; done
+want "^$URL$" fallback "  and gets port 80 by itself after $(($(date +%s) - T0)) seconds" "$(as alice $P control --state $ST "address r-demo")"
+stop
+leftovers 0
+fi
+if part bind; then
 section "3. File capability"
 start_port 1024
 install -m 755 "$BIN" /opt/spike/port80cap
@@ -139,6 +169,9 @@ row INFO bind "setcap: on a nosuid mount, as AppImage uses" "$(as alice /mnt/nos
 row INFO bind "setcap: an ordinary user tries to set it on their own copy" "$(as alice cp $P /home/alice/own; as alice /usr/sbin/setcap cap_net_bind_service=+ep /home/alice/own 2>&1)"
 row INFO bind "system unit with User= and AmbientCapabilities=" "$(systemd-run -q --pipe --wait --uid=alice -p AmbientCapabilities=CAP_NET_BIND_SERVICE $P bind 2>&1 | tr '\n' ' ')"
 
+fi
+if part broker || part resolve; then
+start_port 1024
 section "4. systemd holds the port, a broker hands out connections"
 cat >/etc/systemd/system/appliance-spike.socket <<'U'
 [Unit]
@@ -166,7 +199,7 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
@@ -174,6 +207,8 @@ SystemCallErrorNumber=EPERM
 U
 systemctl daemon-reload
 systemctl enable --now appliance-spike.socket
+fi
+if part broker; then
 want 'active' broker "the socket unit starts with the kernel's default settings" "$(systemctl is-active appliance-spike.socket) $(ss -Hltnp 'sport = :80')"
 want 'not running for this user' broker "nobody runs a gateway: a plain answer, not an error page of the browser" "$(as carol curl -s --max-time 5 $URL)"
 begin alice alice.log $P serve --state $ST --broker $SOCK
@@ -213,8 +248,9 @@ as bob python3 -c 'import socket,time;s=socket.socket(socket.AF_UNIX);s.bind("/h
 sleep 1; chmod 755 /home/bob; chmod 777 /home/bob/b.sock
 want "not the system's broker" broker "a gateway sent to an impostor's broker refuses it" "$(as alice timeout 2 $P serve --state /home/alice/st2 --broker /home/bob/b.sock --port 81 2>&1)"
 chmod 700 /home/bob
-row INFO broker "systemd's exposure score for the broker" "$(systemd-analyze security appliance-spike.service --no-pager | tail -1)"
-row INFO broker "time from a new connection to knowing its user, in microseconds" "$(grep -o 'lookup_us=[0-9]*' "$OUT/alice.log" | cut -d= -f2 | sort -n | awk '{a[NR]=$1} END {print "median " a[int((NR+1)/2)] ", most " a[NR] ", of " NR}')"
+row INFO broker "systemd's exposure score for the broker (10 is worst)" "$(systemd-analyze security appliance-spike.service --no-pager | tail -1 | grep -o '[0-9.]* [A-Z]*')"
+times() { grep -o "$1=[0-9]*" "$OUT/alice.log" | cut -d= -f2 | sort -n | awk '{a[NR]=$1} END {print "median " a[int((NR+1)/2)] ", most " a[NR] ", of " NR}'; }
+row INFO broker "time to learn a connection's user, in microseconds" "asking the kernel about it: $(times lookup_us); reading /proc/net/tcp: $(times proc_us)"
 
 section "5. From the network"
 LAN=$($P network-address)
@@ -234,27 +270,39 @@ want '^- -$' network "it forges packets to 127.0.0.1: neither a plain loopback l
 sysctl -qw net.ipv4.conf.all.route_localnet=1 net.ipv4.conf.spike0.route_localnet=1
 row INFO network "same, with route_localnet=1 as some container tools set: a plain loopback listener" "$(other $P ask 127.0.0.1 --port 8100)"
 want '^-$' network "same, port 80 with BindToDevice=lo" "$(other $P ask 127.0.0.1)"
+pkill -x port80; sleep 0.3
+begin bob lo.log $P hold 127.0.0.1 plain plain-loopback --port 8100 --secs 120
 sed -i '/BindToDevice/d' /etc/systemd/system/appliance-spike.socket
-systemctl daemon-reload; systemctl stop appliance-spike.service; systemctl restart appliance-spike.socket; sleep 1
+systemctl daemon-reload; systemctl stop appliance-spike.socket appliance-spike.service; systemctl start appliance-spike.socket
+as carol curl -s --max-time 5 $URL >/dev/null
+echo "$(ss -Hltn 'sport = :80')"
 row INFO network "same, port 80 without BindToDevice ('(silent)' = connects, then refused by the peer check)" "$(other $P ask 127.0.0.1); broker: $(journalctl -u appliance-spike.service -n 1 -o cat)"
 sysctl -qw net.ipv4.conf.all.route_localnet=0 net.ipv4.conf.spike0.route_localnet=0
 sed -i 's/^SocketMode=0666/&\nBindToDevice=lo/' /etc/systemd/system/appliance-spike.socket
 systemctl daemon-reload; systemctl stop appliance-spike.service; systemctl restart appliance-spike.socket
 stop; ip netns del other
+fi
 
+if part resolve; then
 section "6. Does the name resolve?"
 begin alice alice.log $P serve --state $ST --broker $SOCK
 sleep 1
-want '127.0.0.1|::1' resolve "system resolver (getent)" "$(as alice getent ahosts $NAME | awk '{print $1}' | sort -u | tr '\n' ' ') nsswitch: $(grep ^hosts: /etc/nsswitch.conf)"
-want '127.0.0.1|::1' resolve "Rust standard library" "$(as alice $P resolve $NAME)"
-want '127.0.0.1|::1' resolve "Python $(python3 -V 2>&1)" "$(as alice python3 -c "import socket;print({a[4][0] for a in socket.getaddrinfo('$NAME',80)})" 2>&1 | tail -1)"
+row INFO resolve "this machine" "nsswitch $(grep ^hosts: /etc/nsswitch.conf); $(grep ^nameserver /etc/resolv.conf); systemd-resolved: $(systemctl is-active systemd-resolved)"
+want '127.0.0.1|::1' resolve "systemd-resolved itself" "$(resolvectl query $DEMO 2>&1 | head -2)"
+row INFO resolve "system resolver as this CI machine is set up (getent)" "$(as alice getent ahosts $DEMO | awk '{print $1}' | sort -u | tr '\n' ' ') ."
+echo 'nameserver 127.0.0.53' >/opt/spike/stub; chmod 644 /opt/spike/stub
+# From here on, resolve as an ordinary Ubuntu does, through systemd-resolved.
+mount --bind /opt/spike/stub /etc/resolv.conf
+want '127.0.0.1|::1' resolve "system resolver as on an ordinary Ubuntu, asking systemd-resolved (getent)" "$(as alice getent ahosts $DEMO | awk '{print $1}' | sort -u | tr '\n' ' ')"
+want '127.0.0.1|::1' resolve "Rust standard library" "$(as alice $P resolve $DEMO)"
+want '127.0.0.1|::1' resolve "Python $(python3 -V 2>&1)" "$(as alice python3 -c "import socket;print({a[4][0] for a in socket.getaddrinfo('$DEMO',80)})" 2>&1 | tail -1)"
 if command -v node >/dev/null; then
-  want '127.0.0.1|::1' resolve "Node $(node -v)" "$(as alice "$(command -v node)" -e "require('dns').lookup('$NAME',{all:true},(e,a)=>console.log(e?e.message:JSON.stringify(a)))" 2>&1)"
+  want '127.0.0.1|::1' resolve "Node $(node -v)" "$(as alice "$(command -v node)" -e "require('dns').lookup('$DEMO',{all:true},(e,a)=>console.log(e?e.message:JSON.stringify(a)))" 2>&1)"
 else row "NOT TESTED" resolve Node "not on this machine"; fi
 want 'route=r-demo' resolve "$(curl --version | head -1 | cut -d' ' -f1-2)" "$(as alice curl -s --max-time 5 $URL)"
 
-chrome() { local exe=$1; shift; local extra=(); [[ $exe == chromium* ]] && extra=(--no-sandbox); as alice timeout 60 "$exe" --headless --disable-gpu --no-first-run --user-data-dir="/home/alice/p-$(basename "$exe")" "${extra[@]}" --virtual-time-budget=4000 --dump-dom "$1" 2>"$OUT/browser-err.txt"; }
-firefox_() { as alice timeout 90 firefox --headless --no-remote --profile /home/alice/p-firefox --screenshot /home/alice/shot.png "$1" >"$OUT/browser-err.txt" 2>&1; }
+chrome() { local exe=$1; shift; local extra=(); [[ $exe == chromium* ]] && extra=(--no-sandbox); as alice timeout 60 "$exe" --headless --disable-gpu --no-first-run --user-data-dir="/home/alice/p-$(basename "$exe")" "${extra[@]}" --virtual-time-budget=4000 --dump-dom "$1" 2>"$OUT/err-$(basename "$exe").txt"; }
+firefox_() { as alice timeout 90 firefox --headless --no-remote --profile /home/alice/p-firefox --screenshot /home/alice/shot.png "$1" >"$OUT/err-firefox.txt" 2>&1; }
 mkdir -p /home/alice/p-firefox; chown alice: /home/alice/p-firefox
 seen() { grep -c "path=$1 " "$OUT/alice.log"; }
 line() { grep "path=$1 " "$OUT/alice.log" | tail -1; }
@@ -262,9 +310,9 @@ for exe in google-chrome chromium microsoft-edge firefox; do
   if ! command -v $exe >/dev/null; then row "NOT TESTED" resolve "$exe" "not on this machine"; continue; fi
   version=$(as alice timeout 30 $exe --version 2>/dev/null | tail -1)
   if [ $exe = firefox ]; then open=firefox_; else open="chrome $exe"; fi
-  $open "http://$NAME/by-$exe"
-  want 'peer_user=\[ours\]' resolve "$version opens $URL" "$(line "/by-$exe") $( [ "$(seen "/by-$exe")" = 0 ] && tail -3 "$OUT/browser-err.txt")"
-  $open "http://$NAME/toss" >/dev/null
+  $open "http://$DEMO/by-$exe"
+  want 'peer_user=\[ours\]' resolve "$version opens $URL" "$(line "/by-$exe") $( [ "$(seen "/by-$exe")" = 0 ] && head -c 500 "$OUT/err-$exe.txt")"
+  $open "http://$DEMO/toss" >/dev/null
   row INFO "web page" "$version: a page in one app sets a cookie for its neighbours by script" "neighbour got: $(line /caught.png | grep -o 'site=.*cookie=[^]]*]')"
   sed -i 's#path=/caught.png #path=/caught-before.png #' "$OUT/alice.log"
   $open "http://elsewhere.localhost/embed" >/dev/null
@@ -276,25 +324,30 @@ want 'route=r-demo' names "the same route under app.<instance>.appliance.cloud" 
 
 section "A computer whose system resolver does not know *.localhost"
 echo 'hosts: files dns' >/opt/spike/nsswitch; grep -v ^hosts: /etc/nsswitch.conf >>/opt/spike/nsswitch
+umount /etc/resolv.conf
 echo 'nameserver 127.0.0.9' >/opt/spike/resolv
 chmod 644 /opt/spike/nsswitch /opt/spike/resolv
-export -f as chrome firefox_; export OUT NAME URL P
+export -f as chrome firefox_; export OUT DEMO URL P
 bare() { unshare -m bash -c "mount --bind /opt/spike/nsswitch /etc/nsswitch.conf; mount --bind /opt/spike/resolv /etc/resolv.conf; $1"; }
-row INFO resolve "no such resolver: getent" "$(bare "as alice timeout 20 getent ahosts $NAME || echo 'does not resolve'" 2>&1)"
+row INFO resolve "no such resolver: getent" "$(bare "as alice timeout 20 getent ahosts $DEMO || echo 'does not resolve'" 2>&1)"
 want 'route=r-demo' resolve "no such resolver: curl" "$(bare "as alice curl -s --max-time 10 $URL")"
 for exe in google-chrome firefox; do
   command -v $exe >/dev/null || { row "NOT TESTED" resolve "no such resolver: $exe" "not on this machine"; continue; }
   open="chrome $exe"; [ $exe = firefox ] && open=firefox_
-  bare "$open http://$NAME/bare-$exe" >/dev/null 2>&1
+  bare "$open http://$DEMO/bare-$exe" >/dev/null 2>&1
   want 'peer_user=\[ours\]' resolve "no such resolver: $exe" "$(line "/bare-$exe")"
 done
 stop
 echo; echo "Distributions, as containers (their own C library and curl, no systemd-resolved)"
-probe="getent ahosts $NAME 2>/dev/null | awk '{print \$1}' | sort -u | tr '\n' ' '; echo \"; nss \$(grep ^hosts: /etc/nsswitch.conf 2>/dev/null)\"; command -v curl >/dev/null && curl -sS --max-time 5 http://$NAME:9/ 2>&1; true"
+probe="getent ahosts $DEMO 2>/dev/null | awk '{print \$1}' | sort -u | tr '\n' ' '; echo \"; nss \$(grep ^hosts: /etc/nsswitch.conf 2>/dev/null)\"; command -v curl >/dev/null && curl -sS --max-time 5 http://$DEMO:9/ 2>&1; true"
+mkdir -p "$OUT/distros"
 for image in debian:13 ubuntu:24.04 fedora:latest opensuse/leap:15.6 archlinux:latest alpine:latest; do
-  row INFO resolve "container $image" "$(timeout 180 docker run --rm $image sh -c "$probe" 2>&1 | grep -v 'Pull\|Digest\|Status\|Download\|Verifying\|Waiting' | tail -4)"
+  { docker pull -q $image >/dev/null 2>&1; timeout 40 docker run --rm $image sh -c "$probe" 2>&1 | tail -3 >"$OUT/distros/${image//[:\/]/-}"; } &
 done
-row INFO resolve "container debian:13 with libnss-myhostname and curl added" "$(timeout 240 docker run --rm debian:13 sh -c "(apt-get update && apt-get install -y libnss-myhostname curl) >/dev/null 2>&1; $probe" 2>&1 | tail -3)"
+{ timeout 90 docker run --rm debian:13 sh -c "(apt-get update && apt-get install -y libnss-myhostname curl) >/dev/null 2>&1; $probe" 2>/dev/null | tail -3 >"$OUT/distros/debian-13-with-libnss-myhostname-and-curl"; } &
+for job in $(jobs -p); do wait "$job"; done
+for file in "$OUT"/distros/*; do row INFO resolve "container $(basename "$file")" "$(cat "$file")"; done
+fi
 
 start_port "$WAS"
-row INFO machine "script finished" "all sections ran"
+row INFO machine "script finished" "parts:$PARTS"
