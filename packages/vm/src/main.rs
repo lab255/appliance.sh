@@ -6,6 +6,8 @@ mod creds;
 mod doctor;
 mod egress;
 mod fs_acl;
+#[cfg(target_os = "macos")]
+mod gateway;
 mod guest_exec;
 // guest/images/net/netstack carry the vz/kvm boot-media and
 // host-networking surfaces. They compile everywhere (their pure parts
@@ -222,6 +224,11 @@ enum Cmd {
         #[command(subcommand)]
         action: SessionsCmd,
     },
+    /// Serve every VM's address on port 80 (`http://<vm>.appliance.localhost`).
+    /// Running VMs start it by themselves.
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    Gateway,
     /// Show the dev servers mirrored to this computer's localhost (JSON),
     /// or turn mirroring on or off for a development VM.
     Ports {
@@ -234,6 +241,10 @@ enum Cmd {
         /// Stop mirroring.
         #[arg(long, default_value_t = false)]
         off: bool,
+        /// The port to open at the VM's address without a port number,
+        /// `http://<vm>.appliance.localhost`. Persisted.
+        #[arg(long, value_name = "PORT")]
+        web: Option<u16>,
     },
     /// Print the VM's console log (boot log, kernel messages).
     Console {
@@ -1392,7 +1403,13 @@ fn run() -> Result<()> {
         }
 
         Cmd::Sessions { action } => run_sessions(action),
-        Cmd::Ports { name, on, off } => run_ports(&name, on, off),
+        #[cfg(target_os = "macos")]
+        Cmd::Gateway => {
+            ports::raise_file_limit();
+            gateway::run()
+        }
+
+        Cmd::Ports { name, on, off, web } => run_ports(&name, on, off, web),
 
         Cmd::Console { name, follow } => {
             let paths = VmPaths::for_name(&name);
@@ -2358,7 +2375,10 @@ fn run_runtime_policy(action: RuntimePolicyCmd) -> Result<()> {
     }
 }
 
-fn run_ports(name: &str, on: bool, off: bool) -> Result<()> {
+fn run_ports(name: &str, on: bool, off: bool, web: Option<u16>) -> Result<()> {
+    if let Some(port) = web {
+        ports::set_web_port(name, port)?;
+    }
     if on || off {
         ports::set_enabled(name, on)?;
     }
@@ -2376,6 +2396,8 @@ fn run_ports(name: &str, on: bool, off: bool) -> Result<()> {
             "needsRestart": running && spec.dev && cfg!(target_os = "macos") && !paths.ports_sock().exists(),
             // Where its `named` ports also answer, on their own numbers.
             "host": ports::hostname(name),
+            // Where its web port answers with no number at all.
+            "web": if running && spec.forward_ports { ports::web_address(&spec, &forwards) } else { None },
             "ports": forwards,
         })
     );

@@ -136,6 +136,10 @@ pub struct VmSpec {
     /// the guest chooses the port numbers.
     #[serde(default)]
     pub forward_ports: bool,
+    /// The guest port behind `http://<vm>.appliance.localhost`, which has
+    /// no port number of its own (see `ports.rs`).
+    #[serde(default)]
+    pub web_port: Option<u16>,
     /// Per-app Runtime payload grants. VZ materializes them as boot-configured
     /// VirtioFS devices (changes require a pool restart); WSL retains them as
     /// validation metadata and mounts drvfs payloads on demand.
@@ -356,6 +360,7 @@ impl VmSpec {
             cluster: false,
             published: Vec::new(),
             forward_ports: false,
+            web_port: None,
             runtime_mounts: Vec::new(),
             net_link: NetLink::Nat,
             wsl_mode: global_wsl_mode(),
