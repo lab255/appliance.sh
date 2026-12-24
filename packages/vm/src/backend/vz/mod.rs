@@ -240,6 +240,7 @@ impl VmBackend for VzBackend {
             shell::spawn_ports_relay(&queue, &vm, paths.ports_sock());
             crate::ports::spawn(spec.name.clone(), paths.ports_sock(), paths.ports_status());
         }
+        crate::gateway::keep_running(spec.name.clone());
 
         // Push host wall-clock time into the guest at bring-up and
         // periodically. The guest clock lags the host (no NTP), and the

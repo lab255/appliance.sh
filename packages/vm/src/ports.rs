@@ -14,6 +14,9 @@
 //! port reads the address the browser asked for and hands the connection
 //! to that VM. When the holder stops, another takes the port over.
 //!
+//! `http://<vm>.appliance.localhost` without a number is not handled here
+//! but by the gateway (`gateway.rs`), as is announcing `.appliance.local`.
+//!
 //! Opt-in per VM (`VmSpec::forward_ports`): the guest decides which
 //! ports exist, so a VM the user has not opted in never binds anything
 //! here. Binds `127.0.0.1` only, never a privileged port, and never a
@@ -39,7 +42,9 @@ const MISSED_POLLS: u8 = 5;
 
 /// What every VM's own address ends in. Browsers and curl send all of
 /// `*.localhost` to this computer without any setup.
-const DOMAIN: &str = ".appliance.localhost";
+pub const DOMAIN: &str = ".appliance.localhost";
+/// Also answered, by sending the browser to `DOMAIN`.
+pub const LOCAL_DOMAIN: &str = ".appliance.local";
 /// Longest request head read to find the address it asks for.
 const MAX_HEAD: usize = 16 * 1024;
 
@@ -48,7 +53,7 @@ pub fn hostname(vm: &str) -> Option<String> {
     is_label(vm).then(|| format!("{vm}{DOMAIN}"))
 }
 
-fn is_label(name: &str) -> bool {
+pub fn is_label(name: &str) -> bool {
     (1..=63).contains(&name.len())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !name.starts_with('-')
@@ -63,6 +68,8 @@ enum Asked {
     /// Plain `localhost`, or not HTTP at all.
     Nobody,
     Vm(String),
+    /// Asked by its `.local` name; the address to go to instead.
+    Elsewhere(String),
 }
 
 fn asked_for(head: &[u8]) -> Asked {
@@ -73,7 +80,8 @@ fn asked_for(head: &[u8]) -> Asked {
     }
     let text = String::from_utf8_lossy(head);
     // Only whole lines: a name cut in half would be a different one.
-    let mut lines = text.split_inclusive('\n').filter(|line| line.ends_with('\n')).skip(1);
+    let mut lines = text.split_inclusive('\n').filter(|line| line.ends_with('\n'));
+    let page = lines.next().and_then(|line| line.split_whitespace().nth(1)).filter(|page| page.starts_with('/')).unwrap_or("/");
     for line in &mut lines {
         let line = line.trim_end();
         if line.is_empty() {
@@ -82,7 +90,14 @@ fn asked_for(head: &[u8]) -> Asked {
         let Some((key, value)) = line.split_once(':') else { continue };
         if key.eq_ignore_ascii_case("host") {
             let host = value.trim().to_ascii_lowercase();
-            let host = host.rsplit_once(':').map_or(host.as_str(), |(name, _)| name);
+            let (host, port) = match host.rsplit_once(':') {
+                Some((name, port)) => (name, port.parse::<u16>().ok()),
+                None => (host.as_str(), None),
+            };
+            if let Some(vm) = host.strip_suffix(LOCAL_DOMAIN).filter(|vm| is_label(vm)) {
+                let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+                return Asked::Elsewhere(format!("http://{vm}{DOMAIN}{port}{page}"));
+            }
             return match host.strip_suffix(DOMAIN) {
                 Some(vm) if is_label(vm) => Asked::Vm(vm.to_string()),
                 _ => Asked::Nobody,
@@ -227,8 +242,45 @@ pub fn set_enabled(name: &str, enabled: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn set_web_port(name: &str, port: u16) -> Result<()> {
+    let Some(mut spec) = crate::store::load_spec(name)? else {
+        bail!("VM '{name}' does not exist");
+    };
+    if spec.web_port != Some(port) {
+        spec.web_port = Some(port);
+        crate::store::save_spec(&spec).context("save the VM's settings")?;
+    }
+    Ok(())
+}
+
+/// The guest port to open when an address has no number: the one that was
+/// chosen, or the only one there is.
+pub fn web_port(chosen: Option<u16>, forwards: &[Forward]) -> Option<u16> {
+    match (chosen, forwards) {
+        (Some(port), _) => Some(port),
+        (None, [only]) => Some(only.guest),
+        _ => None,
+    }
+}
+
+/// The VM's address without a port number, when it works right now.
+/// Another program may have port 80 on this computer.
+pub fn web_address(spec: &crate::spec::VmSpec, forwards: &[Forward]) -> Option<String> {
+    let port = web_port(spec.web_port, forwards)?;
+    if !forwards.iter().any(|forward| forward.guest == port) {
+        return None;
+    }
+    let host = hostname(&spec.name)?;
+    #[cfg(target_os = "macos")]
+    if crate::gateway::is_running() {
+        return Some(format!("http://{host}"));
+    }
+    let _ = host;
+    None
+}
+
 #[cfg(target_os = "macos")]
-pub use mirror::spawn;
+pub use mirror::{is_answered, spawn};
 
 /// A VM's own process holds about eight files per open connection, and
 /// one started from the Dock may hold 256 in all.
@@ -260,11 +312,16 @@ mod mirror {
     struct Open {
         local: u16,
         named: bool,
+        _server: Server,
+    }
+
+    /// A listener and the thread that accepts for it, until dropped.
+    struct Server {
         running: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
 
-    impl Drop for Open {
+    impl Drop for Server {
         fn drop(&mut self) {
             self.running.store(false, Ordering::Release);
             if let Some(thread) = self.thread.take() {
@@ -362,26 +419,34 @@ mod mirror {
     /// proof: macOS lets 127.0.0.1 be bound under someone's wildcard
     /// listener, which would quietly take over their port.
     fn is_free(port: u16) -> bool {
+        !is_answered(port) && TcpListener::bind(("127.0.0.1", port)).is_ok()
+    }
+
+    pub fn is_answered(port: u16) -> bool {
         let answers = |ip: std::net::IpAddr| {
             TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(200)).is_ok()
         };
-        !answers(std::net::Ipv4Addr::LOCALHOST.into())
-            && !answers(std::net::Ipv6Addr::LOCALHOST.into())
-            && TcpListener::bind(("127.0.0.1", port)).is_ok()
+        answers(std::net::Ipv4Addr::LOCALHOST.into()) || answers(std::net::Ipv6Addr::LOCALHOST.into())
     }
 
     fn listen(guest: u16, local: u16, name: &str, agent: &Path) -> Option<Open> {
         let listener = TcpListener::bind(("127.0.0.1", local)).ok()?;
+        let (agent, name) = (agent.to_path_buf(), name.to_string());
+        let server = serve(listener, move |stream| connect(stream, &name, &agent, guest, local))?;
+        Some(Open { local, named: local == guest, _server: server })
+    }
+
+    fn serve(listener: TcpListener, handle: impl Fn(TcpStream) -> Result<()> + Send + Sync + 'static) -> Option<Server> {
         listener.set_nonblocking(true).ok()?;
         let running = Arc::new(AtomicBool::new(true));
-        let (thread_running, agent, name) = (running.clone(), agent.to_path_buf(), name.to_string());
+        let (thread_running, handle) = (running.clone(), Arc::new(handle));
         let thread = std::thread::spawn(move || {
             while thread_running.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let (agent, name) = (agent.clone(), name.clone());
+                        let handle = handle.clone();
                         std::thread::spawn(move || {
-                            let _ = connect(stream, &name, &agent, guest, local);
+                            let _ = handle(stream);
                         });
                     }
                     // Woken by the next connection: macOS queues only 128,
@@ -394,12 +459,37 @@ mod mirror {
                 }
             }
         });
-        Some(Open { local, named: local == guest, running, thread: Some(thread) })
+        Some(Server { running, thread: Some(thread) })
     }
 
     /// Take one connection to the VM it asks for: this one, unless it is
     /// HTTP for another VM's address.
     fn connect(browser: TcpStream, name: &str, agent: &Path, guest: u16, local: u16) -> Result<()> {
+        let (asked, own) = hear(&browser, agent, guest)?;
+        let target = match asked {
+            Asked::Elsewhere(address) => return redirect(browser, &address),
+            Asked::Vm(vm) if vm != name => {
+                // Only a VM whose ports are open here at all.
+                let shared = matches!(crate::store::load_spec(&vm), Ok(Some(spec)) if spec.forward_ports);
+                let dialled = shared.then(|| dial(&VmPaths::for_name(&vm).ports_sock(), local).ok()).flatten();
+                match dialled {
+                    Some(stream) => stream,
+                    None => return refuse(browser, &vm, local),
+                }
+            }
+            _ => match own {
+                Some(stream) => stream,
+                None => dial(agent, guest)?,
+            },
+        };
+        splice(browser, target)?;
+        Ok(())
+    }
+
+    /// Wait for a connection to say where it is going, without taking what
+    /// it says. When it stays silent, the VM's side is dialled to see
+    /// whether that one speaks first.
+    fn hear(browser: &TcpStream, agent: &Path, guest: u16) -> Result<(Asked, Option<UnixStream>)> {
         browser.set_nonblocking(false)?;
         let mut own: Option<UnixStream> = None;
         let mut head = vec![0u8; MAX_HEAD];
@@ -408,7 +498,7 @@ mod mirror {
         browser.set_read_timeout(Some(Duration::from_millis(50)))?;
         let asked = loop {
             match browser.peek(&mut head) {
-                Ok(0) => return Ok(()),
+                Ok(0) => bail!("it hung up"),
                 Ok(n) => {
                     let asked = asked_for(&head[..n]);
                     if asked != Asked::Unknown || (n == seen && started.elapsed() > Duration::from_secs(10)) {
@@ -435,23 +525,7 @@ mod mirror {
             }
         };
         browser.set_read_timeout(None)?;
-        let target = match asked {
-            Asked::Vm(vm) if vm != name => {
-                // Only a VM whose ports are open here at all.
-                let shared = matches!(crate::store::load_spec(&vm), Ok(Some(spec)) if spec.forward_ports);
-                let dialled = shared.then(|| dial(&VmPaths::for_name(&vm).ports_sock(), local).ok()).flatten();
-                match dialled {
-                    Some(stream) => stream,
-                    None => return refuse(browser, &vm, local),
-                }
-            }
-            _ => match own {
-                Some(stream) => stream,
-                None => dial(agent, guest)?,
-            },
-        };
-        splice(browser, target)?;
-        Ok(())
+        Ok((asked, own))
     }
 
     /// Whether the VM's side has sent something (or hung up).
@@ -460,18 +534,26 @@ mod mirror {
         unsafe { libc::poll(&mut poll, 1, 0) > 0 }
     }
 
+    fn redirect(mut browser: TcpStream, address: &str) -> Result<()> {
+        answer(&mut browser, "307 Temporary Redirect", &format!("Location: {address}\r\nCache-Control: no-store\r\n"), "")
+    }
+
     fn refuse(mut browser: TcpStream, vm: &str, port: u16) -> Result<()> {
+        answer(&mut browser, "502 Bad Gateway", "", &format!("Nothing is running at {vm}{DOMAIN}:{port}.\n"))
+    }
+
+    fn answer(browser: &mut TcpStream, status: &str, headers: &str, body: &str) -> Result<()> {
         // Read what was sent first: closing on unread bytes resets the
         // connection, and the browser would never show the message.
         let mut sent = vec![0u8; MAX_HEAD];
         browser.set_read_timeout(Some(Duration::from_millis(200)))?;
         let _ = browser.read(&mut sent);
-        let body = format!("Nothing is running at {vm}{DOMAIN}:{port}.\n");
-        write!(
-            browser,
-            "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        // In one piece, not one packet for each part.
+        let whole = format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
-        )?;
+        );
+        browser.write_all(whole.as_bytes())?;
         let _ = browser.shutdown(Shutdown::Write);
         Ok(())
     }
@@ -589,6 +671,31 @@ mod tests {
         let many: BTreeSet<u16> = (20000..21000).collect();
         let (start, _) = reconcile(&set(&[]), &many, &mut BTreeMap::new());
         assert_eq!(start.len(), MAX_FORWARDS);
+    }
+
+    #[test]
+    fn a_dot_local_name_sends_the_browser_to_the_same_page_at_localhost() {
+        let go = |line: &str, host: &str| match asked_for(format!("{line}\r\nHost: {host}\r\n\r\n").as_bytes()) {
+            Asked::Elsewhere(address) => address,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(go("GET /a?b=c HTTP/1.1", "formsg.appliance.local"), "http://formsg.appliance.localhost/a?b=c");
+        assert_eq!(go("GET / HTTP/1.1", "FormSG.appliance.local:5173"), "http://formsg.appliance.localhost:5173/");
+        // Never to an address the request made up.
+        assert_eq!(go("GET http://evil.test/ HTTP/1.1", "formsg.appliance.local"), "http://formsg.appliance.localhost/");
+        for host in ["a.b.appliance.local", "formsg.appliance.local.evil.test", "appliance.local"] {
+            let head = format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            assert_eq!(asked_for(head.as_bytes()), Asked::Nobody, "{host}");
+        }
+    }
+
+    #[test]
+    fn the_web_port_is_the_chosen_one_or_the_only_one() {
+        let on = |guest| Forward { guest, local: guest, named: true };
+        assert_eq!(web_port(Some(5173), &[on(1080), on(5173)]), Some(5173));
+        assert_eq!(web_port(None, &[on(3000)]), Some(3000));
+        assert_eq!(web_port(None, &[on(1080), on(5173)]), None);
+        assert_eq!(web_port(None, &[]), None);
     }
 
     #[test]

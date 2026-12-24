@@ -1,6 +1,6 @@
 # `appliance workspace`: open an existing project
 
-`appliance workspace` takes a repository that already exists and gets it running inside the VM the way its own README would on your machine: clone, tools, services, dev server. You open it at the same `localhost` address you always would.
+`appliance workspace` takes a repository that already exists and gets it running inside the VM the way its own README would on your machine: clone, tools, services, dev server. You open it at `http://<vm>.appliance.local`, or at the same `localhost` address you always would.
 
 ```sh
 appliance workspace open opengovsg/FormSG --recipe docs/examples/formsg.workspace.json --agent claude-code
@@ -19,6 +19,19 @@ appliance workspace package formsg                    # turn it into an app (doc
 - Whether the project needs Docker (it has a compose file).
 - Which ports its servers listen on. Each appears on this computer at the same number, on `localhost` only, even when the server listens only on the VM's own `localhost`. If a number is taken here, the next free one is used and `open` says so.
 
+## Its address
+
+A project in the VM `formsg` opens at `http://formsg.appliance.localhost`, with no port number and nothing to set up. Typing `formsg.appliance.local` works too, and takes you there. `open` prints the address.
+
+It goes to the port in the recipe's `open`. To choose another, run `appliance-vm ports formsg --web 3000`; a VM with a single server needs no choosing. Every other port is at the same name with its number.
+
+- The names exist on this computer only. Other devices on the network cannot look them up or connect.
+- `.local` forwards to `.localhost` because browsers turn off encryption and service workers on plain `http` pages anywhere else, and many dev servers refuse names they do not know.
+- This uses port 80. If another program has it, `open` prints the address with its port number instead.
+- Apps deployed to the local cluster answer here too, at `http://<app>-<env>.appliance.localhost`, only under their `.localhost` name. If a VM and an app share a name, the VM gets it and the app stays at `:8081`.
+
+One small process, the gateway, does this for all VMs. The first VM starts it and it leaves soon after the last one stops. It answers only names it knows, routes each request separately, and stops one app from setting cookies for another. It logs to `~/.appliance/gateway.log`.
+
 ## Two branches at once
 
 Two copies of a project want the same ports, so give each branch its own VM:
@@ -30,8 +43,8 @@ appliance workspace open opengovsg/FormSG --vm formsg-nav --branch ia-ux-open-cl
 
 Both run on their usual ports, each at its VM's own address:
 
-- `http://formsg.appliance.localhost:5173`
-- `http://formsg-nav.appliance.localhost:5173`
+- `http://formsg.appliance.localhost`
+- `http://formsg-nav.appliance.localhost`
 
 Every port works this way, so the two mail inboxes are at `:1080` of the same names. Sign-ins and databases are separate. `localhost:5173` goes to whichever VM opened the port first; when that one stops, it goes to the other. The names work for HTTP (and WebSockets); for a database client, use the `localhost` port that `open` lists.
 

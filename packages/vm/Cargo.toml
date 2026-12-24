@@ -57,6 +57,13 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The gateway on port 80 (`gateway.rs`), the one async part of the engine.
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tower-service = "0.3"
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-virtualization = { version = "0.3", features = [

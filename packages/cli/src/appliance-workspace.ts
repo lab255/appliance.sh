@@ -202,6 +202,11 @@ async function open(text: string, opts: OpenOpts): Promise<void> {
     step(`Installing ${packages.join(', ')}`);
     guest(vm, packagesScript(packages), 'install the system packages', false, true);
   }
+  // What the VM's address opens without a port number. Older engines have
+  // no such setting, and still open the project on its own port.
+  const web = project.recipe.open && openPort(project.recipe.open);
+  if (web) runVmCapture(['ports', vm, '--web', String(web)]);
+
   step('Getting its tools');
   guest(vm, toolsScript(source.name, project), 'install its tools');
   if (adapter) guest(vm, `${enter(source.name)}; ${installCommandFor(adapter.install)}`, `install ${adapter.type}`);
@@ -300,6 +305,8 @@ interface Ports {
   needsRestart: boolean;
   /** This VM's own address. Absent from older engines. */
   host?: string | null;
+  /** Where its web port answers without a number, when it does. */
+  web?: string | null;
   ports: { guest: number; local: number; named?: boolean }[];
 }
 
@@ -321,10 +328,12 @@ function localAddress(vm: string, address: string): string | null {
   return url.href;
 }
 
-/** The address to give people. When another VM has the project's port at
- *  localhost, this VM's own name still reaches it on that port. */
+/** The VM's own address, without a port number if this computer's port 80
+ *  is ours. When another VM has the project's port at localhost, this one
+ *  still reaches it. */
 function namedAddress(vm: string, address: string): string | null {
   const state = ports(vm);
+  if (state?.web) return state.web + address.slice(new URL(address).origin.length);
   if (!state?.host || !state.ports.find((port) => port.guest === openPort(address))?.named) return null;
   const url = new URL(address);
   url.hostname = state.host;
@@ -338,12 +347,12 @@ function summary(vm: string, name: string, project: Project, agent?: { type: str
   const local = wanted && localAddress(vm, wanted);
   const named = wanted && namedAddress(vm, wanted);
   const usual = local && local === new URL(wanted).href;
-  const address = usual ? local : named || local;
+  const address = named || local;
   console.log();
   console.log(chalk.green(`${name} is ready`));
   if (address) {
     console.log(`  Open      ${chalk.bold(address)}`);
-    if (usual && named) console.log(`            ${named}`);
+    if (usual && named) console.log(`            ${local}`);
     if (!usual && !named) {
       console.log(chalk.yellow('            (its usual port is in use on this computer; sign-in links may expect it)'));
     }
