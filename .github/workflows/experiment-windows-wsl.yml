@@ -36,10 +36,22 @@ jobs:
           cargo build --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --release --target x86_64-unknown-linux-musl
-      - name: Collect
+      # The engine starts guest commands with `wsl.exe ... -- sh -c`. This second
+      # copy uses `--exec` instead, to test that as the cause of a failure.
+      # Only this build is patched; the product source in the branch is not.
+      - name: Build a second engine with one flag changed
         run: |
           mkdir bin | Out-Null
-          copy packages/vm/target/release/appliance-vm.exe bin/
+          copy packages/vm/target/release/appliance-vm.exe bin/appliance-vm.exe
+          foreach ($f in 'packages/vm/src/shell.rs', 'packages/vm/src/backend/wsl.rs') {
+            (Get-Content $f -Raw).Replace('"--"', '"--exec"') | Set-Content $f -NoNewline
+          }
+          git diff --stat
+          cargo build --release --locked --manifest-path packages/vm/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy packages/vm/target/release/appliance-vm.exe bin/appliance-vm-exec.exe
+      - name: Collect
+        run: |
           copy experiments/windows-wsl/probe/target/release/wslprobe.exe bin/
           copy experiments/windows-wsl/probe/target/x86_64-unknown-linux-musl/release/wslprobe bin/
       - uses: actions/upload-artifact@v4
@@ -50,7 +62,7 @@ jobs:
           retention-days: 3
 
   prove:
-    name: ${{ matrix.part }} (${{ matrix.runner }}, machine ${{ matrix.machine }})
+    name: ${{ matrix.part }} (${{ matrix.runner }}, ${{ matrix.engine }}, machine ${{ matrix.machine }})
     needs: build
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
@@ -58,8 +70,20 @@ jobs:
       fail-fast: false
       matrix:
         runner: [windows-2025, windows-2022]
-        part: [raw, engine, transport, shared, preview, cluster]
+        part: [raw, engine, transport, shared, preview, cluster, runtime]
+        # The patched copy; run 1 showed that the unpatched one starts no VM.
+        engine: [appliance-vm-exec]
         machine: [1]
+        cycles: [5]
+        include:
+          # More fresh machines, to see how often a cold start goes wrong.
+          - { runner: windows-2025, part: engine, engine: appliance-vm-exec, machine: 2, cycles: 5 }
+          - { runner: windows-2025, part: engine, engine: appliance-vm-exec, machine: 3, cycles: 5 }
+          - { runner: windows-2022, part: engine, engine: appliance-vm-exec, machine: 2, cycles: 5 }
+          - { runner: windows-2022, part: engine, engine: appliance-vm-exec, machine: 3, cycles: 5 }
+          # The engine exactly as it is on main, for comparison.
+          - { runner: windows-2025, part: engine, engine: appliance-vm, machine: 1, cycles: 2 }
+          - { runner: windows-2022, part: engine, engine: appliance-vm, machine: 1, cycles: 2 }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,7 +113,7 @@ jobs:
         shell: powershell
         run: >-
           ./experiments/windows-wsl/prove.ps1 -Part facts,${{ matrix.part }}
-          -Vm bin/appliance-vm.exe -Probe bin/wslprobe.exe -GuestProbe bin/wslprobe -Out results
+          -Cycles ${{ matrix.cycles }} -Vm bin/${{ matrix.engine }}.exe -Probe bin/wslprobe.exe -GuestProbe bin/wslprobe -Out results
       - name: Does "wsl --update" work, and does WSL2 still boot after it?
         if: ${{ !cancelled() && matrix.part == 'raw' }}
         shell: powershell
@@ -106,7 +130,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: results-${{ matrix.runner }}-${{ matrix.part }}-${{ matrix.machine }}
+          name: results-${{ matrix.runner }}-${{ matrix.part }}-${{ matrix.engine }}-${{ matrix.machine }}
           path: results*
           retention-days: 14
 
@@ -119,6 +143,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Install WSL (the image has only the Windows features)
+        shell: powershell
+        run: |
+          $env:WSL_UTF8 = '1'
+          wsl.exe --install --no-distribution --web-download
+          "exit $LASTEXITCODE"
+          wsl.exe --version
+          exit 0
       - name: Prove
         shell: powershell
         run: ./experiments/windows-wsl/prove.ps1 -Part facts,raw -Cycles 2 -Out results

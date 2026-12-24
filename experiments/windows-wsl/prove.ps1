@@ -15,8 +15,8 @@
   .\prove.ps1 -Vm appliance-vm.exe -Probe wslprobe.exe -GuestProbe wslprobe
 #>
 param(
-  [ValidateSet('facts', 'raw', 'engine', 'transport', 'shared', 'preview', 'cluster')]
-  [string[]]$Part = @('facts', 'raw', 'engine', 'transport', 'shared', 'preview', 'cluster'),
+  [ValidateSet('facts', 'raw', 'engine', 'transport', 'shared', 'preview', 'cluster', 'runtime')]
+  [string[]]$Part = @('facts', 'raw', 'engine', 'transport', 'shared', 'preview', 'cluster', 'runtime'),
   [string]$Vm,
   [string]$Probe,
   [string]$GuestProbe,
@@ -202,6 +202,13 @@ function Part-raw {
     Remove-Distro $d.Name
     Check "round $i removed" ((Distros) -notcontains $d.Name) ''
   }
+  # `--` hands the command line to the guest's login shell; `--exec` does not.
+  $d = ImportRaw 'quote'
+  foreach ($how in '--', '--exec') {
+    $r = Wsl @('-d', $d.Name, '-u', 'root', $how, 'sh', '-c', 'X=kept; echo "[$X]"; Y=a/b; echo "[${Y%/*}]"')
+    Row "wsl.exe $how sh -c 'X=kept; echo [`$X]'" 'finding' "$($r.Text) (right answer: [kept] / [a])"
+  }
+  Remove-Distro $d.Name
   Row 'import' 'measured' (Spread $import)
   Row 'first command (boots it)' 'measured' (Spread $boot)
   Row 'next command' 'measured' (Spread $again)
@@ -213,7 +220,7 @@ function New-Vm([string]$suffix, [string[]]$flags) {
   Claim "appliance-vm-$name"
   $c = Engine @('create', $name)
   if (-not $c.Ok) { throw "create failed: $($c.Text)" }
-  $u = Engine (@('up', $name, '--timeout', '600') + $flags) 660
+  $u = Engine (@('up', $name, '--timeout', '600') + @($flags | Where-Object { $_ })) 660
   [pscustomobject]@{ Name = $name; Distro = "appliance-vm-$name"; Create = $c; Up = $u; Dir = (Join-Path $env:HOME ".appliance\vm\$name") }
 }
 function VmLogs($name) {
@@ -345,10 +352,17 @@ function Part-preview {
   foreach ($round in 1, 2) {
     foreach ($r in $routes) {
       $edit = @('wsl.exe', '-d', $v.Distro, '-u', 'root', '--exec', '/bin/sh', '-c', 'echo//>>/persist/preview/src/m7.js')
-      $n = Run 'node' (@((Join-Path $Here 'preview.mjs'), "$($r.Port)", $r.Name) + $edit) 120
-      Check "$($r.Name), round $round" $n.Ok $n.Text
+      $page = Run 'node' (@((Join-Path $Here 'preview.mjs'), "$($r.Port)", $r.Name) + $edit) 120
+      Check "$($r.Name), round $round" $page.Ok $page.Text
     }
   }
+  VmLogs $v.Name
+}
+
+function Part-runtime {
+  Heading 'The engine with the packaged-app profile (one try)'
+  $v = New-Vm 'apps' @('--runtime')
+  Check 'up --runtime' $v.Up.Ok "$($v.Up.S) s; $($v.Up.Text)"
   VmLogs $v.Name
 }
 
@@ -378,8 +392,8 @@ try {
   foreach ($p in $script:Started) { try { if (-not $p.HasExited) { $p.Kill() } } catch { } }
   if ($Vm) {
     foreach ($d in $script:Made -like 'appliance-vm-*') {
-      $n = $d.Substring('appliance-vm-'.Length)
-      $null = Engine @('stop', $n); $null = Engine @('delete', $n)
+      $vmName = $d.Substring('appliance-vm-'.Length)
+      $null = Engine @('stop', $vmName); $null = Engine @('delete', $vmName)
     }
   }
   foreach ($d in $script:Made) { Remove-Distro $d }
