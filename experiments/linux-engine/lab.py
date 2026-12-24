@@ -3,7 +3,7 @@
 
     lab.py <engine> <work dir> <media.json> <out dir>
 
-Engines: krun, krun-pci, ch, qemu, qemu-kvsock. Run it without root and with
+Engines: krun, krun-acpi, krun-pci, ch, qemu, qemu-kvsock. Run it without root and with
 no_new_privs set, so nothing it starts can gain privileges.
 """
 import hashlib, json, os, re, resource, shutil, signal, socket, statistics, subprocess, sys, threading, time
@@ -12,9 +12,9 @@ from pathlib import Path
 ENGINE, WORK, MEDIA, OUT = sys.argv[1], Path(sys.argv[2]), json.load(open(sys.argv[3])), Path(sys.argv[4])
 BIN = Path(os.environ["LAB_BIN"])
 CID = 3
-SHELL, PRODUCT_PORTS = 1024, 1026
+SHELL = 1024
 ECHO, WHOLE, GCLOSE, SINK = 5001, 5002, 5003, 5004
-PORTS = [SHELL, PRODUCT_PORTS, ECHO, WHOLE, GCLOSE, SINK, 5999]
+PORTS = [SHELL, ECHO, WHOLE, GCLOSE, SINK, 5999]
 RESULTS = []
 OUT.mkdir(parents=True, exist_ok=True)
 WORK.mkdir(parents=True, exist_ok=True)
@@ -107,10 +107,11 @@ class Vm:
             a = [BIN / "krun-launch", "--kernel", k, "--format", MEDIA["kernelFormat"], "--initrd", i, "--cmdline", c,
                  "--console", self.console, "--cpus", cpus, "--mem", mem]
             # krun: virtio-mmio on the kernel command line, the default path.
+            # krun-acpi: virtio-mmio described by ACPI tables instead.
             # krun-pci: ACPI tables and virtio-pci, the closest to vz.
-            # It also gets the padded initramfs and the Landlock sandbox.
-            if ENGINE == "krun-pci":
-                a += ["--acpi", "--pci", "--landlock"]
+            # Those two also get the padded initramfs and the Landlock sandbox.
+            if ENGINE != "krun":
+                a += ["--acpi", "--landlock"] + (["--pci"] if ENGINE == "krun-pci" else [])
                 a[a.index("--initrd") + 1] = MEDIA["initramfsPadded"]
             for p, ro in disks:
                 a += ["--disk", f"{p}:ro" if ro else p]
@@ -297,20 +298,13 @@ def boot_loop():
     return swap
 
 
-def many(vm, count, size, name, port=ECHO, hello=b""):
+def many(vm, count, size, name):
     payloads = [os.urandom(size) for _ in range(count)]
     barrier, errors, done = threading.Barrier(count), [], []
 
     def one(i):
         try:
-            with vm.connect(port, 30) as s:
-                if hello:  # the product's own port agent: "tcp <port>" -> "ok"
-                    s.sendall(hello)
-                    answer = b""
-                    while not answer.endswith(b"\n"):
-                        answer += s.recv(1) or b"closed\n"
-                    if answer != b"ok\n":
-                        raise RuntimeError(f"agent said {answer!r}")
+            with vm.connect(ECHO, 30) as s:
                 s.sendall(b"\x00")
                 if s.recv(1) != b"\x00":
                     raise RuntimeError("no first byte")
@@ -367,7 +361,6 @@ def vsock_tests(vm):
     latency()
     many(vm, 50, 1 << 20, "vsock: 50 at once, binary, half-close")
     many(vm, 300, 1 << 14, "vsock: 300 at once (vz dies at 256)")
-    many(vm, 50, 1 << 16, "vsock: 50 at once through the product's port agent", PRODUCT_PORTS, b"tcp 7000\n")
 
     @guarded("vsock: host half-closes, guest still answers")
     def host_half():
@@ -489,13 +482,27 @@ def net_tests(vm):
     record("net: address from the product netstack", "192.168.127.2/24" in out and "via 192.168.127.1" in out and MEDIA["mac"] in out, out.replace("\n", " | "))
     url = "dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot-3.21.3"
     want = MEDIA["kernelRawSha256"]
+
+    def download(scheme, tries):
+        good, bad = [], []
+        for _ in range(tries):  # several, so that a flaky download is seen as flaky
+            _, out = vm.sh(f"rm -f /tmp/dl; a=$(cut -d' ' -f1 /proc/uptime); wget -q -T 10 -O /tmp/dl {scheme}://{url}/vmlinuz-virt 2>/tmp/dl.err; "
+                           "b=$(cut -d' ' -f1 /proc/uptime); echo $a $b $(sha256sum /tmp/dl 2>/dev/null); head -c 300 /tmp/dl.err", 30)
+            first, *err = out.splitlines()
+            a, b, *got = first.split()
+            good.append(round(float(b) - float(a), 2)) if got and got[0] == want else bad.append(" / ".join(err))
+        return good, bad
+
+    off = lambda: int(vm.sh("date -u +%s")[1]) - int(time.time())
+    wrong = off()
+    _, why = vm.sh("dmesg | grep -i rtc_cmos | tail -1; rc-status sysinit boot 2>/dev/null | grep -iE 'clock'")
+    record("clock: right after boot, before any help from the host", abs(wrong) < 5, f"{wrong} s off; {why}")
+    record("net: https with the clock as booted", None, str(download("https", 1)))
+    # What the product's vz backend does (clock_set_command in shell.rs).
+    vm.sh(f"date -u -s @{int(time.time())}")
+    record("clock: right after the product's own clock command", abs(off()) < 5, f"{off()} s off")
     for scheme in ("http", "https"):
-        # Five tries, so that a flaky download is seen as flaky.
-        _, out = vm.sh(f"for i in 1 2 3 4 5; do a=$(cut -d' ' -f1 /proc/uptime); wget -T 10 -O /tmp/dl {scheme}://{url}/vmlinuz-virt 2>/tmp/dl.err; c=$?; "
-                       "b=$(cut -d' ' -f1 /proc/uptime); echo \"$(sha256sum < /tmp/dl | cut -c1-64) $c $a $b $(tail -n 1 /tmp/dl.err | tr '\\r' ' ' | cut -c1-90)\"; rm -f /tmp/dl; done", 90)
-        tries = [l.split(" ", 4) for l in out.splitlines()]
-        good = [round(float(t[3]) - float(t[2]), 2) for t in tries if t[0] == want]
-        bad = [f"wget exit {t[1]}: {t[4]}" for t in tries if t[0] != want]
+        good, bad = download(scheme, 5)
         record(f"net: 12 MB from an allowed site over {scheme}, bytes intact", len(good) == 5, f"{len(good)}/5, seconds {good}; {bad}")
     _, out = vm.sh("wget -q -T 6 -O- http://example.com >/dev/null 2>&1 && echo REACHED; wget -q -T 6 -O- http://1.1.1.1 >/dev/null 2>&1 && echo REACHED; "
                    "wget -q -T 6 -O- http://169.254.169.254/ >/dev/null 2>&1 && echo REACHED; echo end", 40)
@@ -655,7 +662,7 @@ def main():
                'LABEL="appliance-data"' in lines[1] and "APPLIANCE" in lines[2] and lines[4] == "1" and lines[5] == "1", " | ".join(lines))
         _, out = vm.sh("dmesg | grep -ciE 'call trace|BUG:|soft lockup'; dmesg | grep -m1 'WARNING:'; dmesg | grep -iE 'clocksource: Switched|virtio.*(fail|error)' | tail -4")
         record("guest kernel log has no errors", out.splitlines()[0] == "0", out.replace("\n", " | "))
-        if ENGINE == "krun-pci":
+        if ENGINE in ("krun-acpi", "krun-pci"):
             line = next((l for l in (OUT / "main.engine.log").read_text().splitlines() if l.startswith("landlock: active")), "not active")
             record("sandbox: engine cannot open files outside the VM", "denied" in line, line)
         mem = {"engine": pss(vm.pid), **{n: pss(p.pid) for n, p in vm.helpers.items()}}

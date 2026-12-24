@@ -130,7 +130,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [krun, krun-pci, ch, qemu, qemu-kvsock]
+        engine: [krun, krun-acpi, krun-pci, ch, qemu, qemu-kvsock]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -153,6 +153,7 @@ jobs:
           test -w /dev/kvm && echo 'ACL grant: usable'
           python3 -c 'import fcntl,os; k=os.open("/dev/kvm",os.O_RDWR); os.close(fcntl.ioctl(k,0xAE01,0))'; sleep 1
           test -w /dev/kvm && echo 'after one VM: still usable' || echo 'after one VM: the ACL is gone'
+          getfacl -p /dev/kvm; udevadm info /dev/kvm | grep -i tags || true
       - name: The one root step that lasts, join the kvm group
         run: |
           sudo usermod -aG kvm "$USER"
