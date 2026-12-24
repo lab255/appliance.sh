@@ -207,8 +207,7 @@ function Assert-Alone {
   if (-not $all.Count) { return }
   $was = $env:WSL_UTF8; $env:WSL_UTF8 = '1'
   try { $r = Wsl @('--list', '--running', '--quiet') } finally { $env:WSL_UTF8 = $was }
-  # With none running it prints a sentence and its exit code differs by version.
-  if ($r.Code -notin 0, 1, -1) { Stop-Run "listing the running distros failed: exit $($r.Code): $($r.Text)" }
+  if (-not $r.Ok) { Stop-Run "listing the running distros failed: exit $($r.Code): $($r.Text)" }
   $busy = @($r.Stdout -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $all -contains $_ })
   if ($busy.Count) { Stop-Run "another distro is running ($($busy -join ', ')); stop it first, because all distros share one network" }
 }
@@ -671,6 +670,9 @@ function Part-refusals {
   foreach ($t in $theirs) { As-Owner $t { $null = Wsl @('--terminate', $t.Name) } }
   $r = Wsl @('--list', '--running', '--quiet')
   Row 'wsl --list --running, none running' 'info' "exit $($r.Code): $($r.Text)"
+  Expect-Stop 'listing the running distros fails' 'listing the running distros failed' {
+    With-Stub 'Get-Distros' { [pscustomobject]@{ Name = 'x' } } { With-Stub 'Wsl' $failing { Assert-Alone } }
+  }
   $profileWas = $env:USERPROFILE; $env:USERPROFILE = $elsewhere
   [IO.File]::WriteAllText((Join-Path $elsewhere '.wslconfig'), "[wsl2]`r`nnetworkingMode=mirrored`r`n")
   Expect-Stop 'WSL shares the PC''s own network' 'networkingMode' { Assert-Alone }

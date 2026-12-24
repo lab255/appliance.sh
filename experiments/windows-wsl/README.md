@@ -11,8 +11,8 @@ Throwaway. Not product code and not for merging. The results are in the pull req
 
 ## Run it on a Windows 11 PC
 
-**Do not run this on a personal PC yet.** An earlier version could remove a WSL distro it did not make. The new safety
-checks still have to pass in CI.
+The safety checks below pass in CI, on Windows Server. Nobody has run the script on a personal PC yet, so read
+"What it touches" first.
 
 You need WSL 2 (`wsl --version` works), Node 22 or newer, and an internet connection. No administrator rights.
 
