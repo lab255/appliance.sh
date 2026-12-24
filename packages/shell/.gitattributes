@@ -1,2 +1,4 @@
+src/** text eol=lf
+test/** text eol=lf
 aluminium/aluminium.patch -text
 spike/native.sh text eol=lf

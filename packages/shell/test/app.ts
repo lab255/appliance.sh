@@ -5,7 +5,7 @@ import { DesktopHost } from '../src/desktop-host.ts';
 import { app } from '../src/ui.ts';
 
 const desk = app(new DesktopHost({ cli: JSON.parse(process.env.APPLIANCE_CLI!) as string[] }), {
-  mac: true,
+  mac: process.platform === 'darwin',
   drawToolbar: true,
 });
 // Nor a sidebar's rows, so it is told the place, on the thread it runs on.
