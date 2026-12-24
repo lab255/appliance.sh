@@ -1,0 +1,26 @@
+{
+  "packages": [
+    "cmake",
+    "autoconf",
+    "automake",
+    "libtool",
+    "elfutils-dev",
+    "cairo-dev",
+    "pango-dev",
+    "giflib-dev",
+    "libjpeg-turbo-dev",
+    "librsvg-dev"
+  ],
+  "setup": [
+    "pnpm install --frozen-lockfile",
+    "pnpm -r --filter formsg-frontend... build",
+    "docker compose build backend",
+    "docker compose up -d database && timeout 180 sh -c 'until docker compose logs database | grep -q \"Transition to primary complete\"; do sleep 1; done' && docker compose stop database"
+  ],
+  "run": {
+    "services": "docker compose up",
+    "app": "pnpm dev:frontend"
+  },
+  "open": "http://localhost:5173",
+  "ready": "http://localhost:5173/api/v3/client/env"
+}

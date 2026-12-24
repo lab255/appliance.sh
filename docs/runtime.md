@@ -24,9 +24,43 @@ appliance builder package --out my-app.appliance.zip
 ```
 
 The default output is `<name>.appliance.zip`. `appliance package` is the same
-command. Container projects need a local Docker or BuildKit engine unless you
-provide a prebuilt image with `--image`; binary projects must already contain
-their declared Linux payloads.
+command. Binary projects must already contain their declared Linux payloads.
+
+Container images are built with Docker on this computer, or in the VM when
+there is none here (`--vm <name>` picks the VM). For an app with several
+services, say where each image comes from:
+
+```sh
+appliance package --build web=./web --build api=./api#Dockerfile.prod --image db=postgres:17-alpine
+```
+
+To package a project you opened with `appliance workspace`, use
+`appliance workspace package <name>` with the same options: it builds from the
+copy in the VM.
+
+## What a packaged app can rely on
+
+- **Storage.** Containers are thrown away when an app stops. Declare a mount to
+  keep something, on the service that writes it:
+
+  ```json
+  "mounts": [{ "name": "data", "source": "volume", "guest": "/data/db", "readOnly": false }]
+  ```
+
+  The volume starts empty, belongs to that app alone, and stays through restarts
+  and upgrades until the app is uninstalled (`--keep-data` leaves it).
+  `"source": "host"` is accepted but not attached yet; the app starts without it
+  and says so.
+
+- **Its own address.** The port is chosen at install.
+  `APPLIANCE_PUBLIC_URL` is where the app opens, and each published service of a
+  compound app has `APPLIANCE_PUBLIC_<SERVICE>_URL`.
+- **Its other services** are on `127.0.0.1` at their own ports, and at
+  `APPLIANCE_SVC_<SERVICE>_URL`.
+- **No root.** Everything runs as one ordinary user with no capabilities,
+  whatever `USER` the image names. `/run` and `/tmp` are writable. An image that
+  must start as root will not work, and a service starts its image as is: to
+  change the command, build a small image from it.
 
 ## Run or install a bundle
 
