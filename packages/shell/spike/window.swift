@@ -43,8 +43,12 @@ case "type":
     }
   }
 case "key":
-  let code: CGKeyCode = args[2] == "Return" ? 36 : 53
-  for down in [true, false] { post(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)) }
+  let code: CGKeyCode = args[2] == "Escape" ? 53 : 36
+  for down in [true, false] {
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+    if args[2] == "Submit" { e?.flags = .maskCommand }
+    post(e)
+  }
 case "resize":
   var found: CFTypeRef?
   AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &found)

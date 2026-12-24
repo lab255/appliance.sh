@@ -74,7 +74,7 @@ switch ($What) {
         [W]::mouse_event($up, 0, 0, 0, [IntPtr]::Zero)
     }
     'type' { [System.Windows.Forms.SendKeys]::SendWait($A) }
-    'key' { [System.Windows.Forms.SendKeys]::SendWait($(if ($A -eq 'Return') { '{ENTER}' } else { '{ESC}' })) }
+    'key' { [System.Windows.Forms.SendKeys]::SendWait(@{ Return = '{ENTER}'; Escape = '{ESC}'; Submit = '^{ENTER}' }[$A]) }
     'resize' {
         [W]::Size($main, $A, $B); Start-Sleep -Milliseconds 700
         $q = [W]::Frame($main); "now $($q.Right - $q.Left)x$($q.Bottom - $q.Top)"

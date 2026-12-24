@@ -83,7 +83,7 @@ async function steps(): Promise<void> {
   await tool('tree', join(OUT, '05-board.tree.txt'));
 
   // Real mouse and keys: the command line is at the bottom of the window.
-  await tool('click', 620, '~26');
+  await tool('click', 620, '~52');
   await wait(400);
   await tool('type', 'pnpm run test');
   await wait(500);
@@ -121,8 +121,15 @@ async function steps(): Promise<void> {
   );
   if (!desk.words.peek()) desk.words.set('Say how long it took');
   await shot('07-comment');
-  await tool('key', 'Escape');
-  await wait(300);
+  await tool('key', 'Submit');
+  await wait(1000);
+  check(
+    'real Command or Ctrl with Return added the comment, and closed it',
+    !desk.thread.peek() &&
+      shop()
+        .board.peek()
+        .notes.some((note) => note.text === 'Say how long it took')
+  );
   desk.closeComments();
 
   desk.go('settings');
@@ -152,8 +159,20 @@ async function steps(): Promise<void> {
   if (PAGES) {
     pages = true;
     desk.go('open:journal');
-    await shot('13-app-page-webview', 9000);
-    check(`the page of an app: ${desk.shelf.pageTrouble.peek() ?? 'no trouble'}`, !desk.shelf.pageTrouble.peek());
+    const from = performance.now();
+    const seconds = () => Math.round((performance.now() - from) / 100) / 10;
+    for (let n = 0; n < 50 && !desk.shelf.page.peek(); n++) await wait(100);
+    say(`  its address after ${seconds()} s: ${desk.shelf.page.peek() ?? desk.shelf.pageTrouble.peek()}`);
+    // The server counts who asked for the page: a web view that never starts
+    // leaves the last picture in place, with no trouble to tell.
+    let asked = '0';
+    for (let n = 0; n < 240 && asked === '0'; n++) {
+      if (n === 18) await shot('13-app-page-after-9-s', 0);
+      await wait(500);
+      asked = await (await fetch(`${PAGES}/asked`)).text();
+    }
+    check(`a web view asked for the app's page, after ${seconds()} s`, asked !== '0');
+    await shot('13-app-page-webview', 3000);
   }
   say(`done in ${Math.round((performance.now() - began) / 1000)} s`);
 }

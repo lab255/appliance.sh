@@ -1,7 +1,7 @@
 // Experiment only. What a person does to a window, by its process:
 //
 //   node window.mjs <pid> shot <file> | click <x> <y> | rightclick <x> <y> | type <text>
-//                         key Return|Escape | resize <w> <h> | tree <file> | prepare
+//                         key Return|Escape|Submit | resize <w> <h> | tree <file> | prepare
 //
 // x and y are in the window's frame. `~26` is 26 from the far side.
 
@@ -58,7 +58,7 @@ if (process.platform === 'win32') {
     run('xdotool', 'mousemove', '--sync', String(x + far(args[0], w)), String(y + far(args[1], h)));
     run('xdotool', 'click', what === 'click' ? '1' : '3');
   } else if (what === 'type') run('xdotool', 'type', '--delay', '30', args[0]);
-  else if (what === 'key') run('xdotool', 'key', args[0]);
+  else if (what === 'key') run('xdotool', 'key', args[0] === 'Submit' ? 'ctrl+Return' : args[0]);
   else if (what === 'resize') {
     run('xdotool', 'windowsize', id, args[0], args[1]);
     await new Promise((r) => setTimeout(r, 700));

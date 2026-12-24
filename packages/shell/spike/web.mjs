@@ -19,8 +19,11 @@ const TYPES = {
   '.wasm': 'application/wasm',
   '.png': 'image/png',
 };
+let asked = 0;
 const server = createServer((request, response) => {
   const path = normalize(new URL(request.url, 'http://x').pathname).replaceAll('\\', '/');
+  if (path === '/sample.html') asked++;
+  if (path === '/asked') return response.end(String(asked));
   const file = join(dist, path === '/' ? 'index.html' : path);
   if (!file.startsWith(dist) || !existsSync(file)) return response.writeHead(404).end();
   response
@@ -40,27 +43,38 @@ async function shots() {
   const check = (what, ok) => say(`${ok ? 'PASS' : 'FAIL'} ${what}`);
   const browser = [
     process.env.CHROME,
-    '/usr/bin/chromium',
     '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   ].find((path) => path && existsSync(path));
-  const profile = mkdtempSync(join(tmpdir(), 'spike-web-'));
-  const child = spawn(
-    browser,
-    [
-      '--headless=new',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${profile}`,
-      '--no-first-run',
-      '--window-size=1120,760',
-      'about:blank',
-    ],
-    { stdio: 'ignore' }
-  );
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const active = join(profile, 'DevToolsActivePort');
-  for (let n = 0; n < 200 && !existsSync(active); n++) await wait(100);
+  // A Linux runner may refuse Chromium its sandbox. All it opens is our own page.
+  let child, active;
+  for (const more of [[], ...(process.platform === 'linux' ? [['--no-sandbox']] : [])]) {
+    const profile = mkdtempSync(join(tmpdir(), 'spike-web-'));
+    active = join(profile, 'DevToolsActivePort');
+    let said = '';
+    child = spawn(
+      browser,
+      [
+        '--headless=new',
+        '--remote-debugging-port=0',
+        `--user-data-dir=${profile}`,
+        '--no-first-run',
+        '--window-size=1120,760',
+        ...more,
+        'about:blank',
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] }
+    );
+    child.stderr.on('data', (d) => (said += d));
+    for (let n = 0; n < 200 && !existsSync(active) && child.exitCode === null && !child.signalCode; n++)
+      await wait(100);
+    if (existsSync(active)) break;
+    say(`${browser} ${more} did not start: ${said.slice(0, 1500)}`);
+    child.kill();
+  }
   const debug = readFileSync(active, 'utf8').split('\n')[0];
   const version = await (await fetch(`http://127.0.0.1:${debug}/json/version`)).json();
   say(`browser ${version.Browser}`);
@@ -167,6 +181,7 @@ async function shots() {
       await wait(1000);
     });
     await part('04-installed', async () => {
+      await wait(6000); // The toast, which says the same word, goes.
       await click('Installed');
       await shot('04-installed');
     });
@@ -224,6 +239,10 @@ async function shots() {
       await shot('09a-narrow-board');
       await click('Catalogue');
       await shot('09b-narrow-catalogue');
+      await size(1120, 760);
+      await click('Settings');
+      await size(420, 700);
+      await shot('09c-narrow-settings');
     });
   } finally {
     child.kill();

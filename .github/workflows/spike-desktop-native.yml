@@ -111,10 +111,13 @@ jobs:
         continue-on-error: true
         timeout-minutes: 8
         run: |
-          mkdir -p "$RUNNER_TEMP/before"
-          git archive 4abbe385ff2ab5866d06591d21952daea7bdb9df . | tar -x -C "$RUNNER_TEMP/before"
-          node -e "require('fs').symlinkSync(require('path').resolve('.aluminium'), process.argv[1], 'junction')" "$RUNNER_TEMP/before/.aluminium"
-          cd "$RUNNER_TEMP/before"
+          # Git's tar takes `D:` for the name of a computer.
+          temp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
+          mkdir -p "$temp/before"
+          git archive 4abbe385ff2ab5866d06591d21952daea7bdb9df . | tar -x -C "$temp/before"
+          export BUILT="$PWD/.aluminium"
+          cd "$temp/before"
+          node -e "require('fs').symlinkSync(require('fs').realpathSync.native(process.env.BUILT), '.aluminium', 'junction')"
           node --test --test-timeout=60000 --test-force-exit --test-reporter=spec test/*.test.ts
       - name: Tests
         if: ${{ !cancelled() }}
