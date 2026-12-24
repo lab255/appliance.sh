@@ -1,0 +1,163 @@
+# Experiment, not for merging: does the new desktop (packages/shell) run on
+# Windows and Linux? Only for its own branch.
+name: Spike desktop native
+on:
+  push:
+    branches: [spike/desktop-native]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-desktop-native
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS is only for comparison.
+        os: [ubuntu-26.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/shell
+    env:
+      OUT: ${{ github.workspace }}/spike-out
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      # The GTK, WebKit, Xvfb and font packages are what Aluminium's own CI installs.
+      # The last line is for taking screenshots and pressing keys.
+      - name: Install GTK 4, Xvfb and fonts (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            xvfb at-spi2-core dbus fonts-cantarell fonts-adwaita \
+            xdotool imagemagick python3-gi gir1.2-atspi-2.0 xauth
+
+      - name: Prepare the screen (Windows)
+        if: runner.os == 'Windows'
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File spike/screen.ps1
+      - name: Prepare the screen (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          defaults write com.apple.dock autohide -bool true
+          defaults write com.apple.dock autohide-delay -float 1000
+          killall Dock || true
+          swiftc -O spike/window.swift -o "$RUNNER_TEMP/window"
+          echo "WINDOW_MAC=$RUNNER_TEMP/window" >> "$GITHUB_ENV"
+
+      - name: Install Vite and TypeScript
+        run: pnpm install --frozen-lockfile --filter @appliance.sh/app --filter @appliance.sh/api-server
+
+      - name: Built Aluminium
+        id: built
+        uses: actions/cache@v4
+        with:
+          path: |
+            packages/shell/.aluminium/packages
+            packages/shell/.aluminium/public
+            packages/shell/.aluminium/times.txt
+            packages/shell/.aluminium/target/release/libaluminium_node.so
+            packages/shell/.aluminium/target/release/libaluminium_node.dylib
+            packages/shell/.aluminium/target/release/aluminium_node.dll
+          key: spike-aluminium-${{ matrix.os }}-${{ hashFiles('packages/shell/aluminium/**', 'packages/shell/scripts/setup.mjs') }}
+      - name: Build Aluminium, native
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          start=$SECONDS
+          node scripts/setup.mjs --native
+          echo "native, from nothing: $((SECONDS - start)) s" >> .aluminium/times.txt
+      - name: Build Aluminium, web
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          start=$SECONDS
+          node scripts/setup.mjs --web
+          echo "web, after native: $((SECONDS - start)) s" >> .aluminium/times.txt
+          du -sh .aluminium/target >> .aluminium/times.txt
+      - name: Aluminium's wire tests, with our patch (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.built.outputs.cache-hit != 'true' }}
+        working-directory: packages/shell/.aluminium
+        run: cargo test -p aluminium-core --features wire --lib --locked
+
+      - name: Build the web version
+        if: ${{ !cancelled() }}
+        run: ../app/node_modules/.bin/vite build --configLoader native
+      - name: Typecheck
+        if: ${{ !cancelled() }}
+        run: ../app/node_modules/.bin/tsc -p . --typeRoots ../api-server/node_modules/@types
+
+      - name: Tests as they were before this branch
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          mkdir -p "$RUNNER_TEMP/before"
+          git archive 4abbe385ff2ab5866d06591d21952daea7bdb9df . | tar -x -C "$RUNNER_TEMP/before"
+          node -e "require('fs').symlinkSync(require('path').resolve('.aluminium'), process.argv[1], 'junction')" "$RUNNER_TEMP/before/.aluminium"
+          cd "$RUNNER_TEMP/before"
+          node --test --test-timeout=60000 --test-force-exit --test-reporter=spec test/*.test.ts
+      - name: Tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: node --test --test-timeout=60000 --test-force-exit --test-reporter=spec test/*.test.ts
+
+      - name: Open the windows
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        env:
+          GSK_RENDERER: cairo
+        run: |
+          mkdir -p "$OUT/native" "$RUNNER_TEMP/home"
+          export HOME="$RUNNER_TEMP/home" USERPROFILE="$RUNNER_TEMP/home"
+          node spike/web.mjs --serve 4173 & server=$!
+          export PAGES=http://127.0.0.1:4173
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export XDG_CONFIG_HOME="$RUNNER_TEMP/config"
+            mkdir -p "$XDG_CONFIG_HOME/gtk-4.0"
+            printf '[Settings]\ngtk-font-name=Adwaita Sans 11\n' > "$XDG_CONFIG_HOME/gtk-4.0/settings.ini"
+            fc-match 'Adwaita Sans'
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" spike/native.sh
+          else
+            spike/native.sh
+          fi
+          kill $server
+          ! grep -q '^FAIL' "$OUT/native/steps.txt"
+
+      - name: The web version in Chromium
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: node spike/web.mjs "$OUT/web"
+
+      - name: Sizes and build times
+        if: ${{ !cancelled() }}
+        run: |
+          node spike/pack.mjs "$RUNNER_TEMP/pack" | tee "$OUT/sizes.txt"
+          cat .aluminium/times.txt | tee -a "$OUT/sizes.txt"
+          nproc 2>/dev/null || sysctl -n hw.ncpu
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: shots-${{ matrix.os }}
+          path: spike-out
+          retention-days: 30

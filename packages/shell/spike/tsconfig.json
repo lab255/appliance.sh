@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "paths": { "aluminium": ["../.aluminium/packages/aluminium-ts/index.d.ts"] } },
+  "include": ["."]
+}
