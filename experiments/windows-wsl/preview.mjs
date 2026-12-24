@@ -35,6 +35,8 @@ const wrong = bodies.filter((body, i) => !body.includes(`export const id = ${i +
 if (wrong) throw new Error(`${wrong} modules have the wrong content`);
 const loaded = performance.now() - begun;
 
+console.log(`page and 300 modules in ${Math.round(loaded)} ms (first 3 files ${Math.round(first)} ms)`);
+
 let live = 'not tested';
 if (edit.length) {
   const token = client.match(/wsToken = "([^"]+)"/)?.[1] ?? '';

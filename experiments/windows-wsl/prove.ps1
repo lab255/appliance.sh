@@ -330,7 +330,13 @@ function Part-preview {
   $r = Guest $v.Distro 'i=0; until [ -f /persist/.dev-ready ]; do i=$((i+1)); [ $i -gt 280 ] && exit 1; sleep 1; done; node -v' 300
   Check 'development tools installed' $r.Ok "Node $($r.Stdout), $([math]::Round($w.Elapsed.TotalSeconds)) s after up; disk file $(VmxSize $v.Dir) MiB"
   if (-not $r.Ok) { VmLogs $v.Name; return }
-  $r = Guest $v.Distro 'i=0; until docker info >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 90 ] && break; sleep 1; done; docker run --rm public.ecr.aws/docker/library/alpine:3.21 uname -r 2>&1 | tail -5' 180
+  $r = Guest $v.Distro 'i=0; until docker info >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 90 ] && break; sleep 1; done; timeout 90 docker run --rm public.ecr.aws/docker/library/alpine:3.21 uname -r 2>&1 | tail -5' 180
+  $port = (Get-Content (Join-Path $v.Dir 'vm.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json).egressPort
+  if (-not $port) { $port = ((Engine @('status', $v.Name)).Stdout | ConvertFrom-Json).egressPort }
+  $p = Guest $v.Distro "g=`$(ip route | sed -n 's/^default via \([0-9.]*\).*/\1/p'); nc -z -w 5 `$g $port && echo reached `$g:$port || echo cannot reach `$g:$port"
+  Row 'guest reaches the engine''s outbound proxy on Windows' 'finding' $p.Text
+  $fw = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Enabled)" }) -join ', '
+  Row 'Windows Firewall profiles' 'info' $fw
   Check 'Docker runs a container' ($r.Stdout -match 'WSL2') $r.Text
 
   SendFile $v.Distro $GuestProbe '/opt/wslprobe'
@@ -357,7 +363,7 @@ function Part-preview {
   $null = Run 'node' @((Join-Path $Here 'preview.mjs'), '5173', 'warm-up') 120
   foreach ($round in 1, 2) {
     foreach ($r in $routes) {
-      $edit = @('wsl.exe', '-d', $v.Distro, '-u', 'root', '--exec', '/bin/sh', '-c', 'echo//>>/persist/preview/src/m7.js')
+      $edit = @('wsl.exe', '-d', $v.Distro, '-u', 'root', '--exec', '/bin/sh', '-c', 'echo // >> /persist/preview/src/m7.js')
       $page = Run 'node' (@((Join-Path $Here 'preview.mjs'), "$($r.Port)", $r.Name) + $edit) 120
       Check "$($r.Name), round $round" $page.Ok $page.Text
     }

@@ -82,6 +82,10 @@ jobs:
           - { runner: windows-2025, part: engine, engine: appliance-vm-exec, machine: 3, cycles: 5 }
           - { runner: windows-2022, part: engine, engine: appliance-vm-exec, machine: 2, cycles: 5 }
           - { runner: windows-2022, part: engine, engine: appliance-vm-exec, machine: 3, cycles: 5 }
+          # In run 3 one transport job never came back; does that repeat?
+          - { runner: windows-2025, part: transport, engine: appliance-vm-exec, machine: 2, cycles: 5 }
+          - { runner: windows-2025, part: transport, engine: appliance-vm-exec, machine: 3, cycles: 5 }
+          - { runner: windows-2022, part: transport, engine: appliance-vm-exec, machine: 2, cycles: 5 }
           # The engine exactly as it is on main, for comparison.
           - { runner: windows-2025, part: engine, engine: appliance-vm, machine: 1, cycles: 2 }
           - { runner: windows-2022, part: engine, engine: appliance-vm, machine: 1, cycles: 2 }
@@ -110,6 +114,14 @@ jobs:
           "wsl --update: exit $LASTEXITCODE after $([int]$t.TotalSeconds) s"
           wsl.exe --version
           exit 0
+      # Run 3 had no rule, and Docker in the VM could not reach the engine's
+      # outbound proxy. Only this throwaway machine is changed, never by prove.ps1.
+      - name: Let the engine accept connections from the VM
+        if: matrix.part == 'preview'
+        shell: powershell
+        run: |
+          New-NetFirewallRule -DisplayName wslproof -Direction Inbound -Action Allow -Protocol TCP `
+            -Program (Resolve-Path 'bin/${{ matrix.engine }}.exe').Path | Out-Null
       - name: Prove
         shell: powershell
         run: >-
