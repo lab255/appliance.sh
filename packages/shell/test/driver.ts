@@ -18,6 +18,8 @@ interface Widget {
   items?: string[];
   /** x, y, width and height, in what it is in. */
   frame: number[];
+  /** The id of what it is in, unless that is the window. */
+  parent: { surface?: number; scroll?: number; split?: number };
 }
 interface Alert {
   title: string;
@@ -74,6 +76,17 @@ export function fits(room: number): void {
   const pages = widgets().filter((w) => w.kind === 'Scroll' && w.frame[2] > 220);
   const tallest = Math.max(...pages.map((w) => w.frame[3]));
   assert.ok(tallest > 0 && tallest <= room, `scrolls in ${tallest}, with room for ${room}`);
+}
+/** The top and bottom, in the window, of what holds the button called this. */
+export function around(label: string): [number, number] {
+  const all = new Map(widgets().map((w) => [w.id, w]));
+  const within = ({ parent: { surface, scroll, split } }: Widget) => all.get((surface ?? scroll ?? split)!);
+  const button = [...all.values()].find((w) => w.text === label || w.a11yLabel === label);
+  assert.ok(button, `no button “${label}”`);
+  const box = within(button)!;
+  let top = 0;
+  for (let at: Widget | undefined = box; at; at = within(at)) top += at.frame[1];
+  return [top, top + box.frame[3]];
 }
 /** Press a key as a person would, wherever the focus is, or in the question that is up. */
 export const press = (key: string | { Character: string }, modifiers = 0) =>
