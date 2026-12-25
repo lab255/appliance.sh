@@ -86,9 +86,43 @@ pub fn restrict_to_current_user(path: &Path) -> Result<()> {
         .with_context(|| format!("restrict {} to the current user", path.display()))
 }
 
+/// Write a file with a secret in it: nobody else can open it at any time, and
+/// on failure the old file stays.
+pub fn write_secret_file(path: &Path, value: &[u8]) -> Result<()> {
+    appliance_credential_store::write_secret_file(path, value)
+        .with_context(|| format!("write {}", path.display()))
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Runs `write`, which must put `secret` in `path`, while another program
+    /// has the file `watched` open: one that `write` could use on the way.
+    pub(crate) fn assert_written_privately(
+        path: &Path,
+        watched: &Path,
+        secret: &str,
+        write: impl FnOnce(),
+    ) {
+        use std::io::Read as _;
+
+        std::fs::write(watched, "").unwrap();
+        let mut watcher = std::fs::File::open(watched).unwrap();
+        write();
+        let mut seen = String::new();
+        watcher.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "", "another program could read the secret");
+        assert!(std::fs::read_to_string(path).unwrap().contains(secret));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        assert_windows_acl(path);
+    }
 
     fn test_path(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!(

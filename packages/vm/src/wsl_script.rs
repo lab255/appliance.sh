@@ -27,9 +27,89 @@ pub(crate) fn guest_script<'a>(cmd: &'a mut Command, shell: Shell, script: &str)
     cmd.args(["--exec", "/bin/sh", flag, script])
 }
 
+/// The command that saves its input as the script `path`, for root only from
+/// the start: the start script has the bootstrap token in it.
+pub(crate) fn save_script(path: &str) -> String {
+    format!("mkdir -p \"$(dirname {path})\" && rm -f {path} && (umask 077; cat > {path}) && chmod 0700 {path}")
+}
+
+/// Saves the bootstrap token, for root only from the start. The start script
+/// runs under `set -x`, which would write the token to the host's console.log.
+pub(crate) const SAVE_BOOTSTRAP_TOKEN: &str = r#"{ set +x; } 2>/dev/null
+rm -f /etc/appliance/bootstrap-token
+(umask 077; printf '%s' '__APISERVER_TOKEN__' > /etc/appliance/bootstrap-token)
+set -x
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_bootstrap_token_is_saved_privately_and_not_logged() {
+        use std::io::Read as _;
+
+        let dir = std::env::temp_dir().join(format!("appliance-token-step-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("bootstrap-token");
+        // A file of an older version that another user has open.
+        std::fs::write(&file, "").unwrap();
+        let mut watcher = std::fs::File::open(&file).unwrap();
+
+        let step = SAVE_BOOTSTRAP_TOKEN
+            .replace("/etc/appliance", dir.to_str().unwrap())
+            .replace("__APISERVER_TOKEN__", "made-up-token");
+        let script = format!("umask 022; set -x\necho before\n{step}echo after\n");
+        let out = Command::new("/bin/sh").args(["-c", &script]).output().unwrap();
+        let log = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+
+        assert!(!log.contains("made-up-token"), "{log}");
+        assert!(!log.contains("set +x"), "{log}");
+        assert!(log.contains("+ echo before") && log.contains("+ echo after"), "{log}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "made-up-token");
+        assert_eq!(mode(&file), 0o600);
+        let mut seen = String::new();
+        watcher.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_is_only_for_root_before_it_is_written() {
+        use std::io::Write as _;
+
+        let dir = std::env::temp_dir().join(format!("appliance-save-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("start.sh");
+        std::fs::write(&file, "old").unwrap();
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", &format!("umask 022; {}", save_script(file.to_str().unwrap()))])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        // The script is not sent yet: the empty new file is private already.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::fs::read(&file).map_or(true, |text| !text.is_empty()) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(mode(&file), 0o600);
+        input.write_all(b"echo new").unwrap();
+        drop(input);
+        assert!(child.wait().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "echo new");
+        assert_eq!(mode(&file), 0o700);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_script_is_one_unchanged_argument_after_exec() {

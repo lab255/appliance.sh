@@ -436,6 +436,8 @@ pub fn ensure_bootstrap_token(vm_dir: &Path) -> Result<String> {
     if let Ok(existing) = fs::read_to_string(&path) {
         let token = existing.trim().to_string();
         if !token.is_empty() {
+            // Older versions did not make it private.
+            crate::fs_acl::restrict_to_current_user(&path)?;
             return Ok(token);
         }
     }
@@ -446,13 +448,13 @@ pub fn ensure_bootstrap_token(vm_dir: &Path) -> Result<String> {
         .map_err(|_| anyhow::anyhow!("system rng unavailable for bootstrap token"))?;
     let token: String = buf.iter().map(|b| format!("{b:02x}")).collect();
     fs::create_dir_all(vm_dir)?;
-    fs::write(&path, &token)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
+    crate::fs_acl::write_secret_file(&path, token.as_bytes())?;
     Ok(token)
+}
+
+/// The kubeconfig has the cluster administrator's private key.
+fn save_kubeconfig(vm_dir: &Path, kubeconfig: &str) -> Result<()> {
+    crate::fs_acl::write_secret_file(&vm_dir.join("kubeconfig.yaml"), kubeconfig.as_bytes())
 }
 
 /// The guest bootstrap that openrc's `local` service runs once the
@@ -810,8 +812,9 @@ fi
 
 # Single-node dev cluster. Traefik (bundled) terminates ingress on
 # node port 80 via servicelb — the host forwards 127.0.0.1:<hostPort>
-# here. The kubeconfig is world-readable on purpose: it never leaves
-# the VM except over the host handoff below.
+# here. The kubeconfig is world-readable on purpose: everyone in the VM
+# may use its cluster, and the file never leaves the VM except over the
+# host handoff below.
 /usr/local/bin/k3s server \
   --data-dir "$PERSIST/k3s" \
   --write-kubeconfig-mode 644 \
@@ -3750,6 +3753,43 @@ fn build_apkovl_for_readiness(
     Ok(gz.finish()?)
 }
 
+/// The image has the bootstrap token in it: only the user can open the new
+/// file, from the start. A file that is there is not used again, as another
+/// program could have it open. The WSL2 backend has no boot media.
+#[cfg_attr(windows, allow(dead_code))]
+fn create_boot_media(path: &Path) -> std::io::Result<fs::File> {
+    if path.exists() {
+        fs::remove_file(path)?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Where one build writes its image. Two starts at once must not share it, or
+/// one could put the other's unfinished image in place. Removed on failure.
+struct PartialMedia(PathBuf);
+
+impl PartialMedia {
+    fn new(vm_dir: &Path) -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static BUILD: AtomicU32 = AtomicU32::new(0);
+        let build = BUILD.fetch_add(1, Ordering::Relaxed);
+        Self(vm_dir.join(format!("boot-media.img.{}-{build}.partial", std::process::id())))
+    }
+}
+
+impl Drop for PartialMedia {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// Assemble the FAT32 boot-media image. Rebuilt whenever inputs
 /// change is overkill for now — we rebuild on every `up`/`run`; it
 /// takes well under a second and guarantees the media matches the
@@ -3877,14 +3917,9 @@ pub fn build_boot_media(
     // before VZ/KVM can attach it. Without this boundary a cold VZ boot can
     // observe the directory entry before the apkovl payload has reached the
     // backing file, producing an intermittent "invalid magic / short read".
-    let partial = vm_dir.join("boot-media.img.partial");
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&partial)
-        .with_context(|| format!("create {}", partial.display()))?;
+    let partial = PartialMedia::new(vm_dir);
+    let file = create_boot_media(&partial.0)
+        .with_context(|| format!("create {}", partial.0.display()))?;
     file.set_len(volume_bytes)?;
 
     let buf = fscommon::BufStream::new(&file);
@@ -3941,7 +3976,7 @@ pub fn build_boot_media(
     fs.unmount().context("unmount FAT volume")?;
     file.sync_all().context("sync FAT boot media")?;
     drop(file);
-    fs::rename(&partial, &image_path)
+    fs::rename(&partial.0, &image_path)
         .with_context(|| format!("publish {}", image_path.display()))?;
 
     Ok(BootMedia {
@@ -4248,7 +4283,7 @@ pub(crate) fn wait_platform_ready(
     // kubeconfig path helpers gate on this file); it no longer implies
     // readiness — `up` gates on the terminal `Ready` phase, which only
     // lands after the last mile answers.
-    fs::write(vm_dir.join("kubeconfig.yaml"), kubeconfig)?;
+    save_kubeconfig(vm_dir, &kubeconfig)?;
     hostlog(&format!(
         "kubeconfig written to {}",
         vm_dir.join("kubeconfig.yaml").display()
@@ -5300,6 +5335,70 @@ mod tests {
         let second = ensure_bootstrap_token(&dir).unwrap();
         assert_eq!(first, second, "the token is generated once and reused");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bootstrap_token_is_written_privately() {
+        let dir = std::env::temp_dir().join(format!("appliance-token-private-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bootstrap-token");
+        crate::fs_acl::tests::assert_written_privately(&path, &path, "", || {
+            ensure_bootstrap_token(&dir).unwrap();
+        });
+        assert_eq!(fs::read(&path).unwrap().len(), 64);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn boot_media_is_written_privately() {
+        let dir = std::env::temp_dir().join(format!("appliance-media-private-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("boot-media.img.partial");
+        crate::fs_acl::tests::assert_written_privately(&path, &path, "s3cret", || {
+            create_boot_media(&path).unwrap().write_all(b"s3cret").unwrap();
+        });
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn each_build_has_its_own_partial_image_and_removes_it() {
+        let dir = std::env::temp_dir().join(format!("appliance-media-partial-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (first, second) = (PartialMedia::new(&dir), PartialMedia::new(&dir));
+        create_boot_media(&first.0).unwrap();
+        create_boot_media(&second.0).unwrap();
+        drop(first);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        drop(second);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_token_of_an_older_version_is_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("appliance-token-old-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bootstrap-token");
+        fs::write(&path, "tok3n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(ensure_bootstrap_token(&dir).unwrap(), "tok3n");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn kubeconfig_is_written_privately() {
+        let dir = std::env::temp_dir().join(format!("appliance-kubeconfig-private-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kubeconfig.yaml");
+        crate::fs_acl::tests::assert_written_privately(&path, &path, "s3cret", || {
+            save_kubeconfig(&dir, "client-key-data: s3cret").unwrap();
+        });
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
