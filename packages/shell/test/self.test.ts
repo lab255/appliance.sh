@@ -179,7 +179,8 @@ if (process.env.REOPEN && !existsSync(once)) {
   let errors = '';
   child.stdout.on('data', (data) => (out += data));
   child.stderr.on('data', (data) => (errors += data));
-  await new Promise((resolve) => child.on('close', resolve));
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  assert.equal(code, 0, `the launcher ended with ${code}: ${out}${errors}`);
   return [...out.trim().split('\n'), ...errorsIn(errors)];
 }
 

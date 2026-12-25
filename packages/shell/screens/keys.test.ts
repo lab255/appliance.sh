@@ -20,8 +20,8 @@ test(
     {
       linux: {
         why: "Aluminium's GTK looks for a shortcut only on its own buttons, and Add Comment is a surface: crates/aluminium-gtk/src/linux/keys.rs",
-        // The letters arrive, so the window has the keyboard. Only the shortcut does nothing.
-        error: { actual: { typed: 'Longer', comments: [] } },
+        // The letters arrive, so the window has the keyboard. Only the shortcut does nothing, and nothing is lost.
+        error: { actual: { typed: 'Longer', draft: 'Longer', open: true, comments: [] } },
       },
     },
     async () => {
@@ -39,7 +39,7 @@ test(
         // It did not get that far.
       }
       rmSync(home, { recursive: true, force: true });
-      assert.deepEqual(said, { typed: 'Longer', comments: ['Longer'] });
+      assert.deepEqual(said, { typed: 'Longer', draft: '', open: false, comments: ['Longer'] });
     }
   )
 );

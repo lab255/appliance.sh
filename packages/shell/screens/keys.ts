@@ -24,6 +24,9 @@ async function press(): Promise<object> {
   await wait(1000);
   return {
     typed,
+    // What is still there to add: as it would be, as GTK may take the Enter for a new line.
+    draft: desk.words.peek().trim(),
+    open: desk.thread.peek() !== null,
     comments: desk
       .current()!
       .board.peek()

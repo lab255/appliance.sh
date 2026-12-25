@@ -64,7 +64,6 @@ const settled = () => new Promise((r) => setTimeout(r, 150));
 
 /** What is stopped here ends by itself after this many seconds, and then says so. */
 const LONG = 12;
-const RAN_ON = 'stopping it did nothing: it ran to its own end';
 /** It was stopped, long before its own end. */
 async function stopped(out: ReturnType<typeof sink>): Promise<void> {
   let timer: NodeJS.Timeout;
@@ -73,15 +72,23 @@ async function stopped(out: ReturnType<typeof sink>): Promise<void> {
   clearTimeout(timer!);
   if (!status) {
     // Leave nothing for the next test to run into.
-    await out.ended;
-    assert.fail(/^over$/m.test(out.text) ? RAN_ON : `it ended too late, after: ${out.text}`);
+    const actual = { status: await out.ended, text: plainly(out.text) };
+    throw new assert.AssertionError({ message: `it ended too late: ${JSON.stringify(actual)}`, actual });
   }
   assert.deepEqual(status, { is: 'done', code: -1 });
 }
-const NO_TERMINAL = {
-  why: 'On Windows the shell is over pipes, with no terminal to make an interrupt of Control-C. Going by the code, wsl.exe has none either: src/session.ts',
-  error: { message: RAN_ON },
-};
+/** Without what differs from run to run, and from one bash to another. */
+const plainly = (text: string) =>
+  text.replace(/^pid \d+$/m, 'pid').replace(/^bash: .*: command not found$/m, 'bash: command not found');
+/** Stopping does nothing on Windows: what runs goes on to its own end, having said `text` in all. */
+const ranOn = (text: string) => ({
+  win32: {
+    why: 'On Windows the shell is over pipes, with no terminal to make an interrupt of Control-C. Going by the code, wsl.exe has none either: src/session.ts',
+    error: { actual: { status: { is: 'done', code: -1 }, text } },
+  },
+});
+/** Only then does the shell read what was typed to end it: control characters, which it takes for a command, and `exit`. */
+const LEFT = 'bash: command not found\nexit\n\nThe shell ended. The next command starts a new one.\n';
 
 before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-')));
@@ -120,8 +127,8 @@ test('odd commands do not break it', async () => {
 });
 
 test(
-  'stop interrupts a command and keeps the shell; again ends it',
-  failsOn({ win32: NO_TERMINAL }, async () => {
+  'stop interrupts a command and keeps the shell',
+  failsOn(ranOn('begun\nover\n'), async () => {
     await shell('KEPT=yes');
     const slow = sink();
     host.shell('shop', `echo begun; sleep ${LONG}; echo over`, slow);
@@ -130,7 +137,15 @@ test(
     host.interrupt('shop');
     await stopped(slow);
     assert.equal((await shell('echo $KEPT')).text, 'yes\n');
+  })
+);
 
+test(
+  'stop again ends a command that ignores it, and the shell',
+  failsOn(ranOn(`begun\nover\n${LEFT}`), async () => {
+    // Where the first stop did nothing, its Control-C still waits, and spoils one command.
+    await shell('true');
+    assert.deepEqual(await shell('KEPT=yes'), { status: { is: 'done', code: 0 }, text: '' });
     const stubborn = sink();
     host.shell('shop', `bash -c 'trap "" INT; echo begun; sleep ${LONG}; echo over'`, stubborn);
     await until(() => stubborn.text.includes('begun'));
@@ -154,7 +169,7 @@ test('blocks run beside the shell', async () => {
 
 test(
   'a block stops on its own',
-  failsOn({ win32: NO_TERMINAL }, async () => {
+  failsOn(ranOn(`listening\nover\n${LEFT}`), async () => {
     const server = sink();
     host.run('shop', 'server', `echo listening; sleep ${LONG}; echo over`, server);
     await until(() => server.text.includes('listening'));
@@ -165,7 +180,7 @@ test(
 
 test(
   'a stopped block leaves nothing running in the machine',
-  failsOn({ win32: NO_TERMINAL }, async () => {
+  failsOn(ranOn(`pid\nover\n${LEFT}`), async () => {
     const stubborn = sink();
     // It ignores Control-\ as well, which bash's manual says of every bash. The Mac's does not.
     const script = `trap "" INT QUIT; echo pid ${PID}; for n in {1..${LONG * 5}}; do sleep 0.2; done; echo over`;
