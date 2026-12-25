@@ -3,25 +3,26 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { restrictWindowsAcl } from './fs-acl.js';
+import { daclAccounts, isOwnerOnlyDacl, restrictWindowsAcl } from './fs-acl.js';
 
+const EVERYONE = '*S-1-1-0';
+const GUESTS = '*S-1-5-32-546';
 const directories: string[] = [];
 
-function secretFile(): string {
+function temporaryDirectory(): string {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-fs-acl-'));
   directories.push(directory);
-  const file = path.join(directory, 'secret');
+  return directory;
+}
+
+function secretFile(): string {
+  const file = path.join(temporaryDirectory(), 'secret');
   fs.writeFileSync(file, 'secret');
   return file;
 }
 
-function entries(file: string): string[] {
-  const listing = execFileSync('icacls', [file], { encoding: 'utf8', windowsHide: true });
-  return listing
-    .replace(file, '')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.includes(':('));
+function icacls(...args: string[]): void {
+  execFileSync('icacls', args, { windowsHide: true });
 }
 
 afterEach(() => {
@@ -29,19 +30,156 @@ afterEach(() => {
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
+describe('owner-only DACL', () => {
+  const user = 'S-1-5-21-1-2-3-1001';
+  const file = `(A;;FA;;;${user})(A;;FA;;;SY)(A;;FA;;;BA)`;
+  const folder = file.replaceAll('A;;FA', 'A;OICI;FA');
+
+  it('accepts one full-access entry for each accepted account, in any order', () => {
+    expect(isOwnerOnlyDacl(`D:P${file}`, user)).toBe(true);
+    expect(isOwnerOnlyDacl(`D:PAI(A;;FA;;;BA)(A;;FA;;;${user})(A;;FA;;;SY)`, user)).toBe(true);
+    expect(isOwnerOnlyDacl(`D:PAI${folder}`, user, true)).toBe(true);
+    // The current user is the built-in Administrator, or SYSTEM.
+    expect(isOwnerOnlyDacl('D:P(A;;FA;;;LA)(A;;FA;;;SY)(A;;FA;;;BA)', 'S-1-5-21-1-2-3-500')).toBe(true);
+    expect(isOwnerOnlyDacl('D:P(A;;FA;;;SY)(A;;FA;;;BA)', 'S-1-5-18')).toBe(true);
+  });
+
+  it.each([
+    ['entries that can be inherited', `D:AI${file}`],
+    ['no entry', 'D:P'],
+    ['no DACL', 'D:NO_ACCESS_CONTROL'],
+    ['a missing account', `D:P(A;;FA;;;${user})(A;;FA;;;SY)`],
+    ['another user in place of the current one', `D:P${file.replace('1001', '1002')}`],
+    ['the built-in Administrator in place of the current user', `D:P${file.replace(user, 'LA')}`],
+    ['another account', `D:P${file}(A;;FR;;;WD)`],
+    ['an account twice', `D:P${file}(A;;FA;;;SY)`],
+    ['less than full access', `D:P${file.replace('FA;;;SY', 'FR;;;SY')}`],
+    ['a denial for an accepted account', `D:P(D;;FR;;;${user})${file}`],
+    ['an inherited entry', `D:P${file.replace('A;;FA;;;BA', 'A;ID;FA;;;BA')}`],
+    ['inheritance flags on a file', `D:P${folder}`],
+    ['a conditional entry', `D:P${file}(XA;;FA;;;WD;(@USER.x==1))`],
+  ])('refuses %s', (_, dacl) => {
+    expect(isOwnerOnlyDacl(dacl, user)).toBe(false);
+  });
+
+  it.each([
+    ['missing', file],
+    ['for children only', folder.replace('OICI;FA;;;BA', 'OICIIO;FA;;;BA')],
+    ['for files only', folder.replace('OICI;FA;;;SY', 'OI;FA;;;SY')],
+  ])('refuses a folder with inheritance flags that are %s', (_, aces) => {
+    expect(isOwnerOnlyDacl(`D:P${aces}`, user, true)).toBe(false);
+  });
+
+  it('names every account once', () => {
+    expect(daclAccounts(`D:PAI(D;;FR;;;${user})${file}(XA;;FA;;;WD;(@USER.x==1))`)).toEqual([user, 'SY', 'BA', 'WD']);
+  });
+});
+
 describe.skipIf(process.platform !== 'win32')('restrictWindowsAcl', () => {
-  it('leaves full access for the three accepted accounts and nothing else', () => {
-    const file = secretFile();
-    // A new file inherits its entries. Later ones are explicit.
-    for (const extra of [[], ['/grant', '*S-1-1-0:(R)'], ['/deny', '*S-1-5-32-546:(R)']]) {
-      if (extra.length) execFileSync('icacls', [file, ...extra], { windowsHide: true });
+  const user =
+    process.platform === 'win32' ? /S-1-5-21-[\d-]+/.exec(String(execFileSync('whoami', ['/user'])))![0] : '';
+  const accounts = [user, 'S-1-5-18', 'S-1-5-32-544'];
+
+  /** Asks .NET, so that the test does not trust the code it tests. */
+  function entries(target: string): string[] {
+    const script = `$i = Get-Item -LiteralPath $env:ACL_TARGET -Force
+$a = $i.GetAccessControl()
+"owner $($a.GetOwner([Security.Principal.SecurityIdentifier]))"
+"protected $($a.AreAccessRulesProtected)"
+$a.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object {
+  "$($_.IdentityReference) $($_.AccessControlType) $($_.FileSystemRights) [$($_.InheritanceFlags)] $($_.PropagationFlags) inherited=$($_.IsInherited)" }`;
+    return execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, ACL_TARGET: target, PSModulePath: '' },
+    })
+      .trim()
+      .split(/\r?\n/)
+      .sort();
+  }
+  const exact = (flags: string, inherited = false) =>
+    [
+      `owner ${user}`,
+      `protected ${inherited ? 'False' : 'True'}`,
+      ...accounts.map((sid) => `${sid} Allow FullControl [${flags}] None inherited=${inherited ? 'True' : 'False'}`),
+    ].sort();
+
+  it.each([
+    ['inherited entries', []],
+    ['inherited and explicit entries', [['/grant', `${EVERYONE}:(R)`]]],
+    ['a denial for another account', [['/deny', `${GUESTS}:(R)`]]],
+    ['a denial for the current user', [['/deny', `*${user}:(W)`]]],
+  ])(
+    'leaves a file with exactly the accepted entries: %s',
+    (_, changes) => {
+      const file = secretFile();
+      for (const change of changes) icacls(file, ...change);
       restrictWindowsAcl(file);
-      const left = entries(file);
-      expect(left).toHaveLength(3);
-      for (const entry of left) expect(entry).toMatch(/:\(F\)$/);
-    }
-    expect(fs.readFileSync(file, 'utf8')).toBe('secret');
-  }, 20_000);
+      expect(entries(file)).toEqual(exact('None'));
+      expect(fs.readFileSync(file, 'utf8')).toBe('secret');
+    },
+    30_000
+  );
+
+  it('removes more accounts than one call can', () => {
+    const file = secretFile();
+    const services = execFileSync('sc', ['query', 'type=', 'service', 'state=', 'all', 'bufsize=', '200000'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    const names = [...services.matchAll(/^SERVICE_NAME: (\S+)\s*$/gm)].slice(0, 60).map((service) => service[1]);
+    expect(names).toHaveLength(60);
+    icacls(file, '/grant', ...names.map((name) => `NT SERVICE\\${name}:(R)`));
+    restrictWindowsAcl(file);
+    expect(entries(file)).toEqual(exact('None'));
+  }, 30_000);
+
+  it('fails, and gives nobody more, when an entry cannot be removed', () => {
+    // icacls does not remove the entry of a deleted account.
+    const file = secretFile();
+    const list = `${file}.acl`;
+    fs.writeFileSync(list, Buffer.from(`secret\r\nD:P(A;;FA;;;${user})(A;;FR;;;S-1-5-21-9-9-9-1234)\r\n`, 'utf16le'));
+    icacls(path.dirname(file), '/restore', list);
+    expect(() => restrictWindowsAcl(file)).toThrow(/^cannot restrict .*S-1-5-21-9-9-9-1234/s);
+    expect(entries(file)).toEqual(
+      [...exact('None'), 'S-1-5-21-9-9-9-1234 Allow Read, Synchronize [None] None inherited=False'].sort()
+    );
+  }, 30_000);
+
+  it.each([
+    ['inherited entries', []],
+    [
+      'explicit entries',
+      [
+        ['/grant', `${EVERYONE}:(OI)(CI)(R)`],
+        ['/deny', `${GUESTS}:(OI)(CI)(R)`],
+      ],
+    ],
+    [
+      'entries for children only',
+      [
+        ['/grant', `*${user}:(OI)(CI)(IO)(R)`],
+        ['/grant', `${EVERYONE}:(OI)(CI)(IO)(R)`],
+      ],
+    ],
+  ])(
+    'leaves a folder, and what is made in it, with exactly the accepted entries: %s',
+    (_, changes) => {
+      const folder = path.join(temporaryDirectory(), 'private');
+      fs.mkdirSync(folder);
+      for (const change of changes) icacls(folder, ...change);
+      restrictWindowsAcl(folder, { directory: true });
+      expect(entries(folder)).toEqual(exact('ContainerInherit, ObjectInherit'));
+      fs.writeFileSync(path.join(folder, 'file'), '');
+      fs.mkdirSync(path.join(folder, 'folder'));
+      const owner = (lines: string[]) => lines.filter((line) => !line.startsWith('owner'));
+      expect(owner(entries(path.join(folder, 'file')))).toEqual(owner(exact('None', true)));
+      expect(owner(entries(path.join(folder, 'folder')))).toEqual(
+        owner(exact('ContainerInherit, ObjectInherit', true))
+      );
+    },
+    30_000
+  );
 
   it('never takes the file away from a process that reads it meanwhile', async () => {
     const file = secretFile();
@@ -51,18 +189,23 @@ describe.skipIf(process.platform !== 'win32')('restrictWindowsAcl', () => {
     const script = `import { execFileSync } from 'node:child_process';
 import { restrictWindowsAcl } from ${JSON.stringify(moduleUrl)};
 const file = ${JSON.stringify(file)};
+console.log('started');
 for (let i = 0; i < 10; i++) {
   if (i % 2) execFileSync('icacls', [file, '/grant', '*S-1-1-0:(R)'], { windowsHide: true });
   restrictWindowsAcl(file);
 }`;
     const child = spawn(process.execPath, ['--input-type=module', '--eval', script], {
-      stdio: ['ignore', 'ignore', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
     let stderr = '';
     child.stderr.on('data', (chunk) => (stderr += String(chunk)));
     let code: number | null | undefined;
     child.on('close', (value) => (code = value));
+    await new Promise<void>((resolve) => {
+      child.stdout.once('data', () => resolve());
+      child.once('close', () => resolve());
+    });
 
     const refused = new Set<string>();
     let reads = 0;
