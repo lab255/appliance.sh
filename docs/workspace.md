@@ -19,6 +19,8 @@ appliance workspace package formsg                    # turn it into an app (doc
 - Whether the project needs Docker (it has a compose file).
 - Which ports its servers listen on. Each appears on this computer at the same number, on `localhost` only, even when the server listens only on the VM's own `localhost`. If a number is taken here, the next free one is used and `open` says so.
 
+On Windows the engine opens no ports yet, so there are no `.appliance.localhost` addresses. WSL itself passes the app's port on to `localhost`; `open` checks that and says when it does not work. All VMs share their ports there, so two projects cannot use the same one at once.
+
 ## Its address
 
 A project in the VM `formsg` opens at `http://formsg.appliance.localhost`, with no port number and nothing to set up. Typing `formsg.appliance.local` works too, and takes you there. `open` prints the address.

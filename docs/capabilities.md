@@ -40,16 +40,16 @@ This is what the engine supports on a computer that can run VMs.
 | `agent-sign-in`   | Let a coding agent in a VM use a credential kept on this computer | yes   | no      | no    |
 | `memory-return`   | Give memory a running VM no longer needs back to this computer    | no    | unknown | no    |
 
-| System  | Name              | Why not                                                                                                           |
-| ------- | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
-| macOS   | `memory-return`   | A VM keeps the memory it has used until it stops.                                                                 |
-| Windows | `vm-size`         | WSL has one size for all its VMs. Set it under `[wsl2]` in `%USERPROFILE%\.wslconfig`, then run `wsl --shutdown`. |
-| Windows | `copy-files`      | Not built for Windows yet. A shared folder works.                                                                 |
-| Windows | `dev-ports`       | Not built for Windows yet. WSL may forward some ports itself; the engine does not check.                          |
-| Windows | `short-addresses` | Not built for Windows yet.                                                                                        |
-| Windows | `agent-sign-in`   | VMs share one network address on Windows, so the engine cannot tell which one is asking for the credential.       |
-| Windows | `memory-return`   | WSL decides this for all its VMs together; the engine does not check.                                             |
-| Linux   | all of them       | The engine cannot run VMs on Linux yet.                                                                           |
+| System  | Name              | Why not                                                                                                                     |
+| ------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| macOS   | `memory-return`   | A VM keeps the memory it has used until it stops.                                                                           |
+| Windows | `vm-size`         | WSL has one size for all its VMs. Set it under `[wsl2]` in `%USERPROFILE%\.wslconfig`; it applies the next time WSL starts. |
+| Windows | `copy-files`      | Not built for Windows yet. A shared folder works.                                                                           |
+| Windows | `dev-ports`       | Not built for Windows yet. WSL may forward some ports itself; the engine does not check.                                    |
+| Windows | `short-addresses` | Not built for Windows yet.                                                                                                  |
+| Windows | `agent-sign-in`   | VMs share one network address on Windows, so the engine cannot tell which one is asking for the credential.                 |
+| Windows | `memory-return`   | WSL decides this for all its VMs together; the engine does not check.                                                       |
+| Linux   | all of them       | The engine cannot run VMs on Linux yet.                                                                                     |
 
 <!-- End of the written part. -->
 

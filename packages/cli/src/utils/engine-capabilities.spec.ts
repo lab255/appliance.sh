@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { engineCapability, findCapability } from './engine-capabilities.js';
+import { engineCapabilities, findCapability } from './engine-capabilities.js';
 
 const entry = { name: 'dev-ports', status: 'available' };
 const report = (capabilities: unknown, formatVersion: unknown = 1) =>
@@ -36,9 +36,9 @@ describe('findCapability', () => {
   });
 });
 
-describe('engineCapability', () => {
+describe('engineCapabilities', () => {
   const ask = (script: string, timeout?: number) =>
-    engineCapability('dev-ports', [process.execPath, '-e', script, '--'], timeout);
+    engineCapabilities([process.execPath, '-e', script, '--'], timeout)('dev-ports');
   const print = `process.stdout.write(${JSON.stringify(report([entry]))});`;
 
   it('asks the engine', () => {
@@ -60,7 +60,7 @@ describe('engineCapability', () => {
     const failed = { status: 'unknown', reason: 'The engine failed when asked what it can do.' };
     expect(ask(`${print} process.exitCode = 1`)).toEqual(failed);
     expect(ask(`${print} process.kill(process.pid, 'SIGKILL')`)).toEqual(failed);
-    expect(engineCapability('dev-ports', ['/no/such/engine'])).toEqual(failed);
+    expect(engineCapabilities(['/no/such/engine'])('dev-ports')).toEqual(failed);
     expect(ask(`${print} setInterval(() => {}, 1000)`, 1500)).toEqual({
       status: 'unknown',
       reason: 'The engine did not answer in time.',

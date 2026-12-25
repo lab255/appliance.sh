@@ -369,6 +369,17 @@ export function runScript(name: string, run: Record<string, string>): string {
     .join('\n');
 }
 
+/** Says `answers` once the app does, seen from inside the VM. A server error
+ *  is not an answer yet, as in `answers` for this computer. */
+export const answersScript = (address: string, seconds: number): string =>
+  [
+    `while [ $SECONDS -lt ${seconds} ]; do`,
+    `  CODE=$(curl -sL --noproxy '*' -m 3 -o /dev/null -w '%{http_code}' ${shQuote(address)})`,
+    '  if [ "${CODE:-0}" -ge 100 ] && [ "$CODE" -lt 500 ]; then echo answers; break; fi',
+    '  sleep 1',
+    'done',
+  ].join('\n');
+
 export const stopScript = (name: string, run: Record<string, string>, compose: boolean): string =>
   [
     ...Object.keys(run).map((key) => `${TMUX} kill-session -t =appliance-${sessionId(name, key)} 2>/dev/null`),

@@ -882,10 +882,7 @@ fn run() -> Result<()> {
             store::ensure_disk(&spec)?;
             store::ensure_control_plane_disk(&spec)?;
             prefetch_boot_artifacts(&spec)?;
-            println!(
-                "created VM '{name}' ({cpus} cpus, {memory} MiB, {disk} GiB disk{})",
-                if dev { ", dev environment" } else { "" }
-            );
+            println!("{}", created(Platform::HERE, &spec));
             println!("  ingress :{host_port}  kubernetes :{api_port}  registry :{registry_port}  egress :{egress_port}  buildkit :{buildkit_port}");
             Ok(())
         }
@@ -2799,6 +2796,19 @@ fn prefetch_boot_artifacts(spec: &VmSpec) -> Result<()> {
     Ok(())
 }
 
+/// What `create` made, with its size only where that is what the VM gets.
+fn created(platform: Platform, spec: &VmSpec) -> String {
+    let mut facts = Vec::new();
+    if platform.support(Capability::VmSize) == Support::Available {
+        facts.push(format!("{} cpus, {} MiB, {} GiB disk", spec.cpus, spec.memory_mib, spec.disk_gib));
+    }
+    if spec.dev {
+        facts.push("dev environment".to_string());
+    }
+    let facts = if facts.is_empty() { String::new() } else { format!(" ({})", facts.join(", ")) };
+    format!("created VM '{}'{facts}", spec.name)
+}
+
 /// WSL exposes CPU, memory, and VHD sizing at the utility-VM/user level,
 /// not per imported distro. Preserve defaults for compatibility, but never
 /// claim an explicit per-VM override succeeded when Windows ignores it.
@@ -2907,6 +2917,16 @@ fn tail_of(path: &std::path::Path, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_says_only_a_size_the_vm_gets() {
+        let mut spec = VmSpec { cpus: 4, memory_mib: 6144, disk_gib: 20, ..VmSpec::defaults("x") };
+        assert_eq!(created(Platform::Vz, &spec), "created VM 'x' (4 cpus, 6144 MiB, 20 GiB disk)");
+        assert_eq!(created(Platform::Wsl, &spec), "created VM 'x'");
+        spec.dev = true;
+        assert_eq!(created(Platform::Vz, &spec), "created VM 'x' (4 cpus, 6144 MiB, 20 GiB disk, dev environment)");
+        assert_eq!(created(Platform::Wsl, &spec), "created VM 'x' (dev environment)");
+    }
 
     #[test]
     fn windows_refuses_explicit_per_vm_sizing_flags() {

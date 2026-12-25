@@ -1,9 +1,13 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import {
+  answersScript,
   needsDocker,
   openPort,
   parseFiles,
@@ -129,8 +133,29 @@ describe('guest scripts', () => {
       toolsScript('formsg', project),
       setupScript('formsg', ["echo 'it'\"'\"'s' # note", 'cd x && make'], false),
       runScript('formsg', { app: "FOO='a b' pnpm dev" }),
+      answersScript("http://localhost:1/'; id; '", 1),
     ];
     for (const script of scripts) execFileSync('bash', ['-n'], { input: script });
+  });
+
+  it.skipIf(process.platform === 'win32')('waits until the app answers with something but a server error', async () => {
+    const ask = async (seconds: number, ...codes: number[]) => {
+      const server = createServer((_, response) => {
+        response.statusCode = codes.length > 1 ? codes.shift()! : codes[0];
+        response.end('page');
+      });
+      await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
+      const { port } = server.address() as AddressInfo;
+      const script = answersScript(`http://127.0.0.1:${port}/`, seconds);
+      const { stdout } = await promisify(execFile)('bash', ['-c', script]);
+      server.close();
+      return stdout;
+    };
+    expect(await ask(60, 200)).toBe('answers\n');
+    expect(await ask(60, 404)).toBe('answers\n');
+    expect(await ask(60, 503, 200)).toBe('answers\n');
+    expect(await ask(1, 500)).toBe('');
+    expect(execFileSync('bash', ['-c', answersScript('http://127.0.0.1:1/', 1)], { encoding: 'utf8' })).toBe('');
   });
 
   // The script runs in the Linux guest; a Windows path cannot stand in for one.

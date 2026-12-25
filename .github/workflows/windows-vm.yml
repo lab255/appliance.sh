@@ -54,7 +54,7 @@ jobs:
         run: wsl.exe --version
         env:
           WSL_UTF8: '1'
-      - name: Start, use, restart and delete five VMs, and open a project in one
+      - name: Start, use, restart and delete five VMs, and open a project in a sixth
         timeout-minutes: 7
         run: >-
           node packages/vm/scripts/windows-lifecycle.mjs

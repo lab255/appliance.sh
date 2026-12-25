@@ -21,7 +21,7 @@ import {
   readAgentCredential,
   writeAgentCredential,
 } from './credential-store.js';
-import { engineCapability } from './engine-capabilities.js';
+import { engineCapabilities } from './engine-capabilities.js';
 import { shQuote } from './sh-quote.js';
 
 // Agent runner + the pluggable agent-type adapter seam (Phase 5, A1).
@@ -933,7 +933,7 @@ function resolveProxyUrl(vm: string): string {
 }
 
 function assertAgentSignInSupported(vm: string): void {
-  const signIn = engineCapability('agent-sign-in');
+  const signIn = engineCapabilities()('agent-sign-in');
   // An engine from before `capabilities` still names its backend, and this is
   // the one that can. Any other answer but a clear yes is a no.
   if (signIn?.status === 'available' || (!signIn && vmBackend(vm) === 'vz')) return;

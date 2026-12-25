@@ -133,27 +133,28 @@ function transfer(name) {
 
 // `appliance workspace open` with a VM that does not exist yet. The engine
 // opens no ports here, so the page answers only through WSL's own forwarding.
+// It starts late, so "ready" too early would show.
 async function workspace(name) {
   const recipe = join(work, 'recipe.json');
-  const page = `require('http').createServer((_, r) => r.end('from the VM')).listen(5173, '127.0.0.1')`;
+  const word = randomBytes(8).toString('hex');
+  const page = `require('http').createServer((_, r) => r.end('${word}')).listen(5173, '127.0.0.1')`;
   const open = 'http://localhost:5173';
-  writeFileSync(recipe, JSON.stringify({ setup: [], run: { app: `node -e "${page}"` }, open }));
+  writeFileSync(recipe, JSON.stringify({ setup: [], run: { app: `sleep 5; node -e "${page}"` }, open }));
   run('wsl.exe', ['--shutdown']);
   const { out } = run(
     cli,
     ['workspace', 'open', 'octocat/Hello-World', '--vm', name, '--recipe', recipe, '--memory', '4096'],
+    // Less than its own five minutes, so that the job has time left to say why.
     { seconds: 200, env: { USERPROFILE: home, APPLIANCE_VM: engine } }
   );
   console.log(out);
   assert.match(out, /The VM's size was not set\. WSL has one size/);
-  assert.match(out, /Try +http:\/\/localhost:5173\n +Appliance opened no ports/);
-  const deadline = Date.now() + 30_000;
-  let answer;
-  while (answer !== 'from the VM' && Date.now() < deadline) {
-    answer = await fetch(open, { signal: AbortSignal.timeout(3000) }).then((r) => r.text(), String);
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-  assert.equal(answer, 'from the VM');
+  assert.match(out, /hello-world is ready\n +Open +http:\/\/localhost:5173\/\n/);
+  const response = await fetch(open, { signal: AbortSignal.timeout(3000) });
+  assert.equal(await response.text(), word);
+  // Nothing about ports is kept for the VM that the engine could not do.
+  const spec = JSON.parse(readFileSync(join(home, '.appliance', 'vm', name, 'vm.json'), 'utf8'));
+  assert.deepEqual([spec.forwardPorts, spec.webPort], [false, null]);
 }
 
 let name;
@@ -186,8 +187,13 @@ try {
 } catch (error) {
   console.error(error.message);
   for (const file of ['host.log', 'console.log']) {
-    const path = join(home, '.appliance', 'vm', name, file);
+    const path = join(home, '.appliance', 'vm', name ?? '', file);
     if (existsSync(path)) console.error(`--- end of ${file}\n${readFileSync(path, 'utf8').slice(-6000)}`);
   }
-  process.exit(1);
+  process.exitCode = 1;
+} finally {
+  // Already gone, unless something above failed.
+  for (const command of name ? ['stop', 'delete'] : []) {
+    spawnSync(engine, [command, name], { stdio: 'ignore', timeout: 60_000, env: { ...process.env, HOME: home } });
+  }
 }

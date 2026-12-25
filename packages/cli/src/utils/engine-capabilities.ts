@@ -4,13 +4,12 @@ import { vmBinary } from './sandbox.js';
 /** One entry of `appliance-vm capabilities --json` (docs/capabilities.md). */
 export type EngineCapability = { status: 'available' } | { status: 'unavailable' | 'unknown'; reason: string };
 
-/** What the engine says about one thing it may be able to do. Undefined only
- *  for an engine from before `capabilities`; no clear answer is `unknown`. */
-export function engineCapability(
-  name: string,
+/** Ask the engine once what it can do, and look things up by name. Undefined
+ *  only for an engine from before `capabilities`; no clear answer is `unknown`. */
+export function engineCapabilities(
   engine: string[] = [vmBinary()],
   timeout = 30_000
-): EngineCapability | undefined {
+): (name: string) => EngineCapability | undefined {
   const [program, ...args] = engine;
   const { error, status, stdout, stderr } = spawnSync(program, [...args, 'capabilities', '--json'], {
     encoding: 'utf8',
@@ -18,11 +17,11 @@ export function engineCapability(
     timeout,
     killSignal: 'SIGKILL',
   });
-  if (status === 0 && !error) return findCapability(stdout, name);
+  if (status === 0 && !error) return (name) => findCapability(stdout, name);
   // How the engine's argument parser turns down a command it does not have.
-  if (status === 2 && stderr.includes("unrecognized subcommand 'capabilities'")) return undefined;
+  if (status === 2 && stderr.includes("unrecognized subcommand 'capabilities'")) return () => undefined;
   const late = (error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
-  return unknown(late ? 'The engine did not answer in time.' : 'The engine failed when asked what it can do.');
+  return () => unknown(late ? 'The engine did not answer in time.' : 'The engine failed when asked what it can do.');
 }
 
 export function findCapability(json: string, name: string): EngineCapability {
