@@ -603,6 +603,19 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_does_not_stop_a_write() {
+        let root = test_root("reader");
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("target");
+        fs::write(&target, b"old").unwrap();
+        let reader = File::open(&target).unwrap();
+        write_secret_file(&target, b"new").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        drop(reader);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn failed_rights_check_writes_nothing() {
         let root = test_root("failed-check");
         fs::create_dir_all(&root).unwrap();
