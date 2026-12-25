@@ -26,7 +26,9 @@ import { entitlementAnchorFile } from './credential-store';
 const roots: string[] = [];
 
 afterEach(() => {
-  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+  // Windows can hold a file for a moment after the process using it exits.
+  for (const root of roots.splice(0))
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 function home(): string {
@@ -187,9 +189,11 @@ grantManifestEntitlements({manifest:'v2',kind:'runnable',type:'container',name:'
         let stderr = '';
         child.stderr.on('data', (chunk) => (stderr += String(chunk)));
         child.on('error', reject);
-        child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(stderr || `child exited ${code}`))));
+        child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(stderr || `child exited ${code}`))));
       });
     });
+    // Let every child finish before a failure starts the clean-up.
+    await Promise.allSettled(children);
     await Promise.all(children);
     expect(
       readEntitlementStore({ home: directory })

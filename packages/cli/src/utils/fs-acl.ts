@@ -1,10 +1,15 @@
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
 export interface WindowsAclOptions {
   /** Give child files and directories the same owner-only ACL. */
   directory?: boolean;
 }
+
+/** A SID has at most 184 characters, a command line 32,767. */
+const ACCOUNTS_PER_CALL = 50;
 
 function currentWindowsSid(p: string): string {
   const result = spawnSync('whoami', ['/user', '/fo', 'csv', '/nh'], {
@@ -54,17 +59,46 @@ function runIcacls(p: string, args: string[], action: string): string {
   return result.stdout;
 }
 
-function windowsAclPrincipals(p: string, listing: string): string[] {
-  const pathPrefix = p.toLocaleLowerCase();
-  return listing.split(/\r?\n/).flatMap((line) => {
-    const marker = line.lastIndexOf(':(');
-    if (marker < 0) return [];
-    let principal = line.slice(0, marker).trimStart();
-    if (principal.toLocaleLowerCase().startsWith(pathPrefix)) {
-      principal = principal.slice(p.length).trim();
+/** The DACL as SDDL: accounts as SIDs, whatever the language of Windows. */
+function windowsDacl(p: string): string {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-acl-'));
+  try {
+    const saved = path.join(directory, 'acl');
+    runIcacls(p, ['/save', saved], 'read the ACEs');
+    // The first line is the file's name.
+    return fs.readFileSync(saved, 'utf16le').trim().split(/\r?\n/).pop()!;
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** The account of every ACE. SDDL has short names for well-known accounts. */
+export function daclAccounts(dacl: string): string[] {
+  return [...new Set([...dacl.matchAll(/\([^;()]*(?:;[^;()]*){4};([^;()]+)/g)].map((ace) => ace[1]!))];
+}
+
+/** Protected, and exactly one full-access entry for each accepted account. */
+export function isOwnerOnlyDacl(dacl: string, sid: string, directory = false): boolean {
+  const aces = /^D:P(?:AI|AR)*((?:\([^()]*\))+)$/.exec(dacl)?.[1]?.slice(1, -1).split(')(');
+  // The built-in Administrator can be the current user.
+  const user = sid.endsWith('-500') && aces?.some((ace) => ace.endsWith(';LA')) ? 'LA' : sid;
+  const accounts = new Set([user === 'S-1-5-18' ? 'SY' : user, 'SY', 'BA']);
+  const expected = [...accounts].map((account) => `A;${directory ? 'OICI' : ''};FA;;;${account}`);
+  return aces?.sort().join() === expected.sort().join();
+}
+
+/** Remove every account's grants (g) or denials (d), and grant the accepted ones again. */
+function removeAces(p: string, kind: 'g' | 'd', dacl: string, grant: string[]): void {
+  const accounts = daclAccounts(dacl).map((account) => `*${account}`);
+  // In groups, because Windows limits the length of a command line.
+  for (let start = 0; start < accounts.length; start += ACCOUNTS_PER_CALL) {
+    const group = accounts.slice(start, start + ACCOUNTS_PER_CALL);
+    try {
+      runIcacls(p, [`/remove:${kind}`, ...group, ...grant], 'replace the other ACEs with the accepted ones');
+    } catch {
+      // icacls gives no reason, for a deleted account say. The caller checks what is left.
     }
-    return principal ? [principal] : [];
-  });
+  }
 }
 
 /**
@@ -73,26 +107,32 @@ function windowsAclPrincipals(p: string, listing: string): string[] {
  * take ownership regardless of the DACL. Secret-file callers let errors
  * propagate; directory callers may catch and warn because the file itself is
  * tightened after every write.
+ *
+ * Other processes use these files meanwhile, so every icacls call must leave
+ * the current user its access: one call writes the DACL once.
  */
 export function restrictWindowsAcl(p: string, options: WindowsAclOptions = {}): void {
   if (process.platform !== 'win32') return;
   const sid = currentWindowsSid(p);
-  const principal = `*${sid}`;
   const permission = options.directory ? '(OI)(CI)F' : 'F';
-  runIcacls(p, ['/setowner', principal], `set owner to ${principal}`);
-  runIcacls(p, ['/inheritance:r'], 'remove inherited ACEs');
+  const accepted = [...new Set([sid, 'S-1-5-18', 'S-1-5-32-544'])];
+  const grant = ['/grant:r', ...accepted.map((account) => `*${account}:${permission}`)];
+  runIcacls(p, ['/setowner', `*${sid}`], `set owner to *${sid}`);
+  runIcacls(p, ['/inheritance:r', ...grant], 'remove inherited ACEs and grant the accepted accounts access');
 
-  // /grant:r only replaces grants for the named SID, so remove every explicit
-  // principal left by the parent before installing the accepted set.
-  const listing = runIcacls(p, [], 'list explicit ACEs');
-  for (const existing of windowsAclPrincipals(p, listing)) {
-    runIcacls(p, ['/remove', existing], `remove explicit ACE for ${existing}`);
+  let dacl = windowsDacl(p);
+  if (isOwnerOnlyDacl(dacl, sid, options.directory)) return;
+  // /grant:r leaves other accounts' entries, and denials. A denial can be all
+  // that keeps an account out of a wider grant, so every grant goes first.
+  removeAces(p, 'g', dacl, grant);
+  dacl = windowsDacl(p);
+  if (isOwnerOnlyDacl(dacl.replace(/\(D;[^()]*\)/g, ''), sid, options.directory)) {
+    if (isOwnerOnlyDacl(dacl, sid, options.directory)) return;
+    removeAces(p, 'd', dacl, grant);
+    dacl = windowsDacl(p);
+    if (isOwnerOnlyDacl(dacl, sid, options.directory)) return;
   }
-  runIcacls(
-    p,
-    ['/grant:r', `${principal}:${permission}`, `*S-1-5-18:${permission}`, `*S-1-5-32-544:${permission}`],
-    `grant the accepted principals access`
-  );
+  throw new Error(`cannot restrict ${p}: other access entries are still there: ${dacl}`);
 }
 
 /** Create an owner-only directory, warning if Windows cannot tighten its ACL. */

@@ -7,6 +7,7 @@ import {
   CREDENTIAL_STORE_SCHEMA,
   CredentialStoreError,
   encodeAgentCredential,
+  getOrCreateDeviceSigningKey,
   parseStoredAgentCredential,
   probeProfileCredential,
   readCredentialMigrationConflicts,
@@ -267,6 +268,36 @@ describe('verified Windows agent and entitlement migration', () => {
     expect(readCredentialMigrationConflicts({ home: conflictHome })).toEqual([
       { key: 'entitlement-anchor', files: [conflictFile] },
     ]);
+  });
+});
+
+describe('device key file', () => {
+  const wire = `ed25519:${Buffer.alloc(32, 7).toString('base64url')}`;
+
+  it('says that it could not read the file, and does not make a second key', () => {
+    const home = temporaryDirectory('device-key-unreadable');
+    // A folder cannot be read as a file on any system, not even by root.
+    const file = path.join(home, 'device-entitlement-key.json');
+    fs.mkdirSync(file);
+    const attempt = () => getOrCreateDeviceSigningKey({ home, forceFile: true });
+    expect(attempt).toThrow(/^Could not read the device entitlement key file .*\((EISDIR|EPERM|EACCES)\)\.$/);
+    expect(attempt).toThrow(expect.objectContaining({ state: 'denied' }));
+    expect(fs.readdirSync(home)).toEqual(['device-entitlement-key.json']);
+    expect(fs.statSync(file).isDirectory()).toBe(true);
+  });
+
+  it.each([
+    ['cut off', `{"privateKey":"${wire}`],
+    ['without a key', '{}'],
+    ['with a bad key', '{"privateKey":"ed25519:AAAA"}'],
+  ])('still calls a file %s invalid, without showing its content', (_, content) => {
+    const home = temporaryDirectory('device-key-malformed');
+    const file = path.join(home, 'device-entitlement-key.json');
+    fs.writeFileSync(file, content);
+    const attempt = () => getOrCreateDeviceSigningKey({ home, forceFile: true });
+    expect(attempt).toThrow(/^The device entitlement key file is invalid\.$/);
+    expect(attempt).toThrow(expect.objectContaining({ state: 'malformed' }));
+    expect(fs.readFileSync(file, 'utf8')).toBe(content);
   });
 });
 

@@ -716,12 +716,19 @@ function parseEntitlementKeyWire(value: Buffer | string): string {
 
 function legacyDeviceKey(home: string): { file: string; wire: Buffer } | null {
   const file = path.join(home, 'device-entitlement-key.json');
+  let text: string;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { privateKey?: unknown };
+    text = fs.readFileSync(file, 'utf8');
+  } catch (cause) {
+    const { code } = cause as NodeJS.ErrnoException;
+    if (code === 'ENOENT') return null;
+    throw new CredentialStoreError('denied', `Could not read the device entitlement key file ${file} (${code}).`);
+  }
+  try {
+    const parsed = JSON.parse(text) as { privateKey?: unknown };
     if (typeof parsed.privateKey !== 'string') throw new Error('missing privateKey');
     return { file, wire: Buffer.from(parseEntitlementKeyWire(parsed.privateKey), 'utf8') };
   } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw new CredentialStoreError('malformed', 'The device entitlement key file is invalid.', { cause });
   }
 }
