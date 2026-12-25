@@ -284,21 +284,22 @@ fn atomic_replace(source: &Path, destination: &Path) -> Result<(), StoreError> {
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     };
 
-    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let destination: Vec<u16> = destination
+    let wide_source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let wide_destination: Vec<u16> = destination
         .as_os_str()
         .encode_wide()
         .chain(Some(0))
         .collect();
     let moved = unsafe {
         MoveFileExW(
-            source.as_ptr(),
-            destination.as_ptr(),
+            wide_source.as_ptr(),
+            wide_destination.as_ptr(),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
         )
     };
     if moved == 0 {
-        Err(map_io_error(std::io::Error::last_os_error()))
+        // Refused while another program reads the old file. This is not.
+        fs::rename(source, destination).map_err(map_io_error)
     } else {
         Ok(())
     }
