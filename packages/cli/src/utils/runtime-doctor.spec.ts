@@ -300,6 +300,7 @@ describe('triangulateAuth', () => {
     bootstrapReachable: true,
     signed: { kind: 'http', status: 401 },
     clockSkewSeconds: 2,
+    vm: 'appliance',
     bootstrapTokenPresent: true,
   };
 
@@ -330,11 +331,11 @@ describe('triangulateAuth', () => {
     expect(f.remediation).toContain('--fix');
   });
 
-  it('offers no re-mint when the bootstrap token is missing (no heal path)', () => {
+  it('names the recovery command when the bootstrap token is missing', () => {
     const f = triangulateAuth({ ...base, bootstrapTokenPresent: false });
     expect(f.severity).toBe('fail');
     expect(f.fix).toBeUndefined();
-    expect(f.remediation).toContain('No bootstrap token');
+    expect(f.remediation).toContain('appliance vm recover-key appliance');
   });
 
   it('reports ambiguity honestly when engine skew data is unavailable — and NEVER attaches the re-mint fix', () => {

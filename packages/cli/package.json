@@ -57,5 +57,17 @@
     "typescript": "5.9.3",
     "vitest": "^3.2.4",
     "zod": "^4.3.6"
+  },
+  "nx": {
+    "targets": {
+      "test": {
+        "inputs": [
+          "default",
+          "^default",
+          "{workspaceRoot}/packages/api-server/src/services/**/*",
+          "{workspaceRoot}/packages/vm/src/guest.rs"
+        ]
+      }
+    }
   }
 }

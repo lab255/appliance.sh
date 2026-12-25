@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createApplianceClient, PINNED_RELEASE_TRUST, VERSION, type ReleaseTrustPolicy } from '@appliance.sh/sdk';
-import { apiServerUrlForHostPort, IN_CLUSTER_API_SERVER_HOSTNAME, mintApiKey } from '@appliance.sh/helper';
+import { apiServerUrlForHostPort, IN_CLUSTER_API_SERVER_HOSTNAME, ServerHasKeysError } from '@appliance.sh/helper';
 import { readProfiles, removeProfile, upsertProfile, type Profile } from './profile-store.js';
 import {
   type CredentialMigrationConflict,
@@ -11,7 +11,14 @@ import {
   readCredentialMigrationConflicts,
   resolveProfileSecret,
 } from './credential-store.js';
-import { DEFAULT_VM_NAME, LEGACY_MICROVM_PROFILE, profileForVm, resolveVmBinary, vmDir } from './microvm-up.js';
+import {
+  DEFAULT_VM_NAME,
+  LEGACY_MICROVM_PROFILE,
+  mintVmKey,
+  profileForVm,
+  resolveVmBinary,
+  vmDir,
+} from './microvm-up.js';
 import { guestAssetsDir, releaseTrustFromEnvironment } from './api-server-artifact.js';
 
 // Runtime doctor: "why doesn't my ALREADY-SET-UP runtime work?" — the
@@ -243,8 +250,9 @@ export interface AuthProbeInput {
   signed: SignedProbe;
   /** Engine's guest-vs-host skew, when engine checks ran. */
   clockSkewSeconds: number | null;
+  vm: string;
   /** Whether ~/.appliance/vm/<vm>/bootstrap-token exists (the re-mint
-   *  credential — without it there is no heal path). */
+   *  credential). */
   bootstrapTokenPresent: boolean;
 }
 
@@ -315,7 +323,7 @@ export function triangulateAuth(input: AuthProbeInput): RuntimeFinding {
         'signed request 401s while the server is reachable and the clock is in tolerance — the server does not know this key (dead/rotated key store)',
       remediation: input.bootstrapTokenPresent
         ? 'Run `appliance doctor --fix` to re-mint a key with the VM bootstrap token.'
-        : 'No bootstrap token at ~/.appliance/vm/<vm>/bootstrap-token — no automatic heal path. Recreate the VM: `appliance vm delete && appliance vm up`.',
+        : `Run \`appliance vm recover-key ${input.vm}\` to get a working key back from the VM.`,
       ...(input.bootstrapTokenPresent ? { fix: { kind: 'remint-key' } } : {}),
     };
   }
@@ -739,7 +747,7 @@ async function probeBootstrapReachable(apiUrl: string): Promise<boolean> {
   }
 }
 
-async function probeSigned(apiUrl: string, keyId: string, secret: string): Promise<SignedProbe> {
+export async function probeSigned(apiUrl: string, keyId: string, secret: string): Promise<SignedProbe> {
   try {
     const client = createApplianceClient({ baseUrl: apiUrl, credentials: { keyId, secret } });
     const result = await client.getClusterInfo();
@@ -975,6 +983,7 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
         bootstrapReachable,
         signed,
         clockSkewSeconds,
+        vm,
         bootstrapTokenPresent: tokenPresent,
       });
       if (opts.fix && authFinding.fix?.kind === 'remint-key') {
@@ -1198,8 +1207,7 @@ async function applyRemintFix(
     }
     const token = fs.readFileSync(bootstrapTokenPath(vm), 'utf8').trim();
     if (!token) throw new Error(`empty bootstrap token at ${bootstrapTokenPath(vm)}`);
-    const keyName = vm === DEFAULT_VM_NAME ? 'Dev Machine' : `Dev Machine (${vm})`;
-    const minted = await mintApiKey(apiUrl, token, keyName);
+    const minted = await mintVmKey(vm, apiUrl, token);
     const creds: Profile = { apiUrl, keyId: minted.id, secret: minted.secret, managed: 'cli' };
     // Persist under the VM's canonical profile ids (persistVmCredentials'
     // dual-write), but WITHOUT makeActive — repairs don't switch clusters.
@@ -1228,8 +1236,9 @@ async function applyRemintFix(
       fix: { kind: 'remint-key', applied: true },
     };
   } catch (err) {
-    fixes.push({ label, status: 'failed', detail: err instanceof Error ? err.message : String(err) });
-    return finding;
+    const detail = err instanceof Error ? err.message : String(err);
+    fixes.push({ label, status: 'failed', detail });
+    return err instanceof ServerHasKeysError ? { ...finding, remediation: detail, fix: undefined } : finding;
   }
 }
 

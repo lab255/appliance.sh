@@ -4848,6 +4848,25 @@ async fn heal_mint(
     Ok(key.id)
 }
 
+/// What the app gets when the server makes no key because it has one. The
+/// person then needs `appliance vm recover-key`.
+const SERVER_HAS_KEYS: &str = "server-has-keys";
+
+/// curl's words for the server's answer.
+fn says_server_has_keys(error: &str) -> bool {
+    error.contains("returned error: 409")
+}
+
+/// The key saved for the CLI, when only its secret differs from the one this
+/// app holds. `sync_microvm_cluster` looks at the id alone.
+fn recovered_key(saved: &SharedProfileEntry, held: Option<&ApiKey>) -> Option<ApiKey> {
+    let same = held.is_some_and(|key| key.id == saved.key_id && key.secret == saved.secret);
+    (!same && !saved.key_id.is_empty() && !saved.secret.is_empty()).then(|| ApiKey {
+        id: saved.key_id.clone(),
+        secret: saved.secret.clone(),
+    })
+}
+
 /// Recover from a rejected microVM credential: re-mint via the VM's
 /// on-disk bootstrap token and persist everywhere the old key lived.
 /// Returns `true` when fresh credentials are in place (retry now),
@@ -4950,15 +4969,30 @@ async fn microvm_heal_credentials(
     }
 
     let result = heal_mint(&app, &name, &cluster_id, &token).await;
+    let server_has_keys = matches!(&result, Err(error) if says_server_has_keys(error));
 
     {
         let mut st = heal_state().lock().unwrap();
         let record = st.entry(name.clone()).or_default();
         record.in_flight = false;
-        record.last_attempt = Some(std::time::Instant::now());
+        // No key was made then, so there is nothing to space out.
+        if !server_has_keys {
+            record.last_attempt = Some(std::time::Instant::now());
+        }
         if let Ok(key_id) = &result {
             record.last_minted_key = Some(key_id.clone());
         }
+    }
+    if server_has_keys {
+        let account = cluster_keychain_account(&cluster_id);
+        let recovered = read_shared_profiles()
+            .and_then(|file| file.profiles.get(&cluster_id).cloned())
+            .and_then(|saved| recovered_key(&saved, read_api_key(&account).as_ref()));
+        let Some(key) = recovered else {
+            return Err(SERVER_HAS_KEYS.to_string());
+        };
+        write_api_key(&account, &key).map_err(|e| e.to_string())?;
+        return Ok(true);
     }
     match result {
         Ok(key_id) => {
@@ -8332,6 +8366,42 @@ mod tests {
                 HealDecision::Skip("server says the failure is not credential-shaped")
             );
         }
+    }
+
+    #[test]
+    fn a_server_that_has_keys_is_told_from_other_failures() {
+        use std::io::{Read, Write};
+        let answer = |status: &'static str| {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", server.local_addr().unwrap());
+            let served = std::thread::spawn(move || {
+                let (mut client, _) = server.accept().unwrap();
+                let _ = client.read(&mut [0u8; 4096]);
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                client.write_all(head.as_bytes()).unwrap();
+            });
+            let made = tauri::async_runtime::block_on(mint_api_key_url(&url, "token", "Dev Machine"));
+            served.join().unwrap();
+            made.err().unwrap()
+        };
+        assert!(says_server_has_keys(&answer("409 Conflict")));
+        assert!(!says_server_has_keys(&answer("401 Unauthorized")));
+    }
+
+    #[test]
+    fn a_recovered_key_with_the_same_id_is_taken_over_once() {
+        let saved = SharedProfileEntry {
+            key_id: "key".into(),
+            secret: "recovered".into(),
+            ..Default::default()
+        };
+        let key = |id: &str, secret: &str| ApiKey { id: id.into(), secret: secret.into() };
+        assert_eq!(recovered_key(&saved, None).unwrap().secret, "recovered");
+        assert_eq!(recovered_key(&saved, Some(&key("key", "lost"))).unwrap().secret, "recovered");
+        assert!(recovered_key(&saved, Some(&key("key", "recovered"))).is_none());
+        // On Windows the file has no secret: both read the same store.
+        let empty = SharedProfileEntry { secret: String::new(), ..saved };
+        assert!(recovered_key(&empty, None).is_none());
     }
 
     #[test]

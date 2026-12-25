@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearAuthFailure, reportAuthFailure } from '@/lib/auth-signal';
 import { AppShell } from './app-shell';
 
 vi.mock('@/providers/host-provider', () => ({ useHost: () => ({ vm: {}, platform: 'macos' }) }));
@@ -156,6 +157,35 @@ describe('navigation reveal lifetime', () => {
       await act(() => root.unmount());
       vi.useRealTimers();
       readiness.mode = readiness.cluster = false;
+    }
+  });
+});
+
+describe('banner after a refused key', () => {
+  it('names the command when the VM has a key that this computer lost', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(() =>
+      root.render(
+        <MemoryRouter>
+          <AppShell />
+        </MemoryRouter>
+      )
+    );
+    const banner = () => container.querySelector('[role="alert"]')?.textContent;
+    try {
+      await act(() => reportAuthFailure());
+      expect(banner()).toContain('Your connection to the server expired.');
+      await act(() => reportAuthFailure('dev'));
+      // Other failing requests do not know the reason.
+      await act(() => reportAuthFailure());
+      expect(banner()).toContain('no working key for Dev Machine (dev)');
+      expect(container.querySelector('[role="alert"] code')?.textContent).toBe('appliance vm recover-key dev');
+      expect(banner()).toContain('Try again');
+      expect(banner()).not.toContain('Reconnect');
+    } finally {
+      await act(() => clearAuthFailure());
+      await act(() => root.unmount());
     }
   });
 });

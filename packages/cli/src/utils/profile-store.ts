@@ -107,7 +107,7 @@ function ensureDir(): void {
  * migration. The helper is module-reentrant so lock order stays
  * profiles.json → credential-store without self-deadlocking.
  */
-function withProfilesLock<T>(fn: () => T): T {
+export function withProfilesLock<T>(fn: () => T): T {
   return withProfilesFileLock(DEFAULT_PROFILE_PATHS.lockFile, fn);
 }
 

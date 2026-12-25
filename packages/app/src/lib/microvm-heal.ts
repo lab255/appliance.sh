@@ -63,6 +63,13 @@ export function handleAuthShapedError(cause?: AuthFailureCause): void {
     });
 }
 
+/** The person has got the key back: ask again, with what is saved now. */
+export async function retryAfterRecovery(): Promise<void> {
+  lastSettledAt = 0;
+  clearAuthFailure();
+  await healQueryClient?.invalidateQueries();
+}
+
 async function attemptHeal(cause?: AuthFailureCause): Promise<boolean> {
   const host = healHost;
   const queryClient = healQueryClient;
@@ -77,7 +84,11 @@ async function attemptHeal(cause?: AuthFailureCause): Promise<boolean> {
   const instance = host.vm?.instance(vmName);
   if (!instance?.healCredentials) return false;
 
-  const healed = await instance.healCredentials(config.apiKey?.id, cause);
+  const healed = await instance.healCredentials(config.apiKey?.id, cause).catch((error: unknown) => {
+    // The host's word for it: the server makes no second key.
+    if (String(error).includes('server-has-keys')) reportAuthFailure(vmName);
+    throw error;
+  });
   if (!healed) return false;
 
   // Fresh credentials are on disk: rebuild the client (the config
