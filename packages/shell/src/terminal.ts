@@ -17,6 +17,10 @@
  * the title are read past and dropped. Everything kept has a limit: the
  * screen, the history, a sequence's parameters, the title, and the marks on
  * one character.
+ *
+ * Time has none. Some output costs far more than plain text: a few bytes can
+ * clear a whole screen, as in any terminal. Whoever connects a program has to
+ * `write` in slices, stop when a time is up, and go on after the next frame.
  */
 
 import type {
@@ -26,14 +30,12 @@ import type {
   CellEdit,
   CellInput,
   CellLine,
-  CellPointer,
   CellStyle,
   CursorShape,
-  Key,
-  Modifiers,
   Underline,
 } from 'aluminium/wire.js';
 import { cellWidths } from './cell-widths.ts';
+import { encode, inputModes, type Mouse } from './terminal-input.ts';
 
 // ---------------------------------------------------------------------------
 // Cells. A row is a Uint32Array with three numbers a cell:
@@ -68,6 +70,12 @@ const MAX_SIDE = 2000;
 const MAX_MARKS = 8;
 /** The most parameters of one control sequence. */
 const MAX_PARAMS = 32;
+/** The most runs of one style the history keeps, however few its lines. */
+const MAX_RUNS = 200_000;
+/** The most cells in rows that wait to be painted. */
+const MAX_WAITING = 3 << 20;
+/** The most styles kept to be used again. */
+const MAX_STYLES = 4096;
 /** The longest title. */
 const MAX_TITLE = 256;
 
@@ -127,6 +135,12 @@ const dropped = (code: number) =>
   (code >= 0xfe00 && code <= 0xfe0f) ||
   code === 0xfeff ||
   code >= 0xe0000;
+
+/**
+ * Characters the grid gives a cell that are no mark to see, and that end a
+ * line or hide text where they are read or copied. They show as a blank.
+ */
+const unseen = (code: number) => code === 0x2028 || code === 0x2029 || (code >= 0xfff9 && code <= 0xfffb);
 
 /**
  * Characters the grid never joins with their neighbours, so a run of them
@@ -195,6 +209,10 @@ class Row {
   erase(low: number, high: number, bg: number): void {
     this.split(low);
     this.split(high);
+    this.blank(low, high, bg);
+  }
+
+  private blank(low: number, high: number, bg: number): void {
     const { cells } = this;
     cells.fill(0, low * CELL, high * CELL);
     if (bg) for (let x = low; x < high; x++) cells[x * CELL + 2] = bg;
@@ -230,8 +248,9 @@ class Row {
       this.marks = moved;
     }
     this.touch(x, end);
-    if (by > 0) this.erase(x, x + by, bg);
-    else this.erase(end + by, end, bg);
+    // What is still there was copied: nothing beside it is cut in half.
+    if (by > 0) this.blank(x, x + by, bg);
+    else this.blank(end + by, end, bg);
   }
 
   /**
@@ -359,19 +378,29 @@ interface Saved {
   lines: [boolean, boolean];
 }
 
+/** The main or the alternate screen, with a cursor of its own to go back to. */
+interface Screen {
+  rows: Row[];
+  saved: Saved | null;
+}
+
+/** The modes a program sets, as they are at the start. */
+const modes = () => ({
+  insert: false,
+  origin: false,
+  wrap: true,
+  visible: true,
+  shape: 'Block' as CursorShape,
+  blink: true,
+  /** Which of the two character sets draw lines, and the one in use. */
+  lines: [false, false] as [boolean, boolean],
+  charset: 0 as 0 | 1,
+});
+
 /** What a row the grid shows holds: nothing, or something not known. */
 const BLANK: unique symbol = Symbol('blank');
 const UNKNOWN: unique symbol = Symbol('unknown');
 type Shown = Row | typeof BLANK | typeof UNKNOWN;
-
-/** The bits of the wire's `Modifiers`. */
-const SHIFT = 1;
-const CONTROL = 2;
-const ALT = 4;
-const META = 8;
-
-/** The xterm mode that says which mouse reports a program wants, or 0. */
-type Mouse = 0 | 9 | 1000 | 1002 | 1003;
 
 /** The screen and history that a program's output makes. */
 export class Emulator {
@@ -382,13 +411,18 @@ export class Emulator {
   /** The history, oldest first, from `from` on. What is before it is dropped. */
   private history: (CellLine | null)[] = [];
   private from = 0;
+  /** How many runs it has. */
+  private runs = 0;
   /** Rows that left the screen and are not in the history yet, from `leftFrom` on. */
   private left: (Row | null)[] = [];
   private leftFrom = 0;
+  /** Some were dropped before they were painted. */
+  private skipped = false;
   /** Rows to use again. */
   private spare: Row[] = [];
   private name = '';
   private readonly styles = new Map<number, Map<number, CellStyle>>();
+  private styled = 0;
 
   /** What the grid shows, by row. */
   private shown: Shown[];
@@ -400,9 +434,11 @@ export class Emulator {
   /** The next frame shows old text again: screen readers skip it. */
   private quiet = false;
 
-  private main: Row[];
-  /** The main or the alternate screen. */
-  private rows: Row[];
+  private main: Screen;
+  /** Null until it is used. */
+  private alternate: Screen | null = null;
+  /** The one of them in use. */
+  private screen: Screen;
 
   // The sequence being read.
   private state: State = 'ground';
@@ -422,26 +458,10 @@ export class Emulator {
   /** The scrolling region. */
   private top = 0;
   private bottom: number;
-  private saved: Saved | null = null;
-  private savedMain: Saved | null = null;
-  private insert = false;
-  private origin = false;
-  private wrap = true;
-  private visible = true;
-  private shape: CursorShape = 'Block';
-  private blink = true;
-  /** Which of the two character sets draw lines, and the one in use. */
-  private lines: [boolean, boolean] = [false, false];
-  private charset: 0 | 1 = 0;
+  private modes = modes();
+  private input = inputModes();
   /** The character printed just before, or 0. */
   private last = 0;
-
-  // How input is encoded.
-  private appCursor = false;
-  private bracketed = false;
-  private focusReports = false;
-  private reports: Mouse = 0;
-  private sgrMouse = false;
 
   /** A screen of `columns` by `rows` (2,000 at most) and `history` lines. */
   constructor(columns: number, rows: number, history = 10000) {
@@ -450,8 +470,8 @@ export class Emulator {
     this.bottom = this.height - 1;
     this.limit = history;
     this.shown = new Array<Shown>(this.height).fill(UNKNOWN);
-    this.main = this.blankRows();
-    this.rows = this.main;
+    this.main = this.blankScreen();
+    this.screen = this.main;
   }
 
   /** The title the program set, without controls, or `''`. */
@@ -461,7 +481,7 @@ export class Emulator {
 
   /** The program wants the mouse: 0 for no, or the xterm mode that says which reports. */
   get mouse(): Mouse {
-    return this.reports;
+    return this.input.mouse;
   }
 
   /**
@@ -473,11 +493,15 @@ export class Emulator {
     return this.late;
   }
 
-  private blankRows(): Row[] {
-    return Array.from({ length: this.height }, () => new Row(this.columns));
+  private get rows(): Row[] {
+    return this.screen.rows;
   }
 
-  /** Modes, cursor and pen as at the start (`ESC c`). */
+  private blankScreen(): Screen {
+    return { rows: Array.from({ length: this.height }, () => new Row(this.columns)), saved: null };
+  }
+
+  /** Modes, cursor and pen as at the start. */
   private reset(): void {
     this.x = 0;
     this.y = 0;
@@ -485,23 +509,10 @@ export class Emulator {
     this.b = 0;
     this.top = 0;
     this.bottom = this.height - 1;
-    this.saved = null;
-    this.savedMain = null;
-    this.insert = false;
-    this.origin = false;
-    this.wrap = true;
-    this.visible = true;
-    this.shape = 'Block';
-    this.blink = true;
-    this.lines = [false, false];
-    this.charset = 0;
     this.last = 0;
-    // How input is encoded.
-    this.appCursor = false;
-    this.bracketed = false;
-    this.focusReports = false;
-    this.reports = 0;
-    this.sgrMouse = false;
+    this.screen.saved = null;
+    this.modes = modes();
+    this.input = inputModes();
   }
 
   private get bg(): number {
@@ -548,9 +559,10 @@ export class Emulator {
 
   /** Write the printable ASCII from `i`; returns where it ends. */
   private ascii(text: string, i: number, n: number): number {
-    if (this.lines[this.charset] || this.insert) {
+    const { lines, charset, insert } = this.modes;
+    if (lines[charset] || insert) {
       const c = text.charCodeAt(i);
-      this.print(this.lines[this.charset] && c >= 0x5f ? LINES.charCodeAt(c - 0x5f) : c);
+      this.print(lines[charset] && c >= 0x5f ? LINES.charCodeAt(c - 0x5f) : c);
       return i + 1;
     }
     const { a, b, columns } = this;
@@ -589,7 +601,7 @@ export class Emulator {
   /** Make room for `width` cells, on the next row if need be; false if there is none. */
   private fit(width: number): boolean {
     if (this.x + width <= this.columns) return true;
-    if (!this.wrap) {
+    if (!this.modes.wrap) {
       this.x = this.columns - 1;
       return width === 1;
     }
@@ -608,10 +620,11 @@ export class Emulator {
     if (width > this.columns || !this.fit(width)) return;
     const row = this.rows[this.y];
     const { x } = this;
-    if (this.insert) row.shift(x, Math.min(width, this.columns - x), this.columns, this.bg);
+    if (this.modes.insert) row.shift(x, Math.min(width, this.columns - x), this.columns, this.bg);
     row.split(x);
     row.split(x + width);
     const at = x * CELL;
+    if (unseen(code)) code = 0x20;
     row.cells[at] = width === 2 ? code | WIDE : code;
     row.cells[at + 1] = this.a;
     row.cells[at + 2] = this.b;
@@ -658,10 +671,10 @@ export class Emulator {
         this.x = 0;
         break;
       case 0x0e:
-        this.charset = 1;
+        this.modes.charset = 1;
         break;
       case 0x0f:
-        this.charset = 0;
+        this.modes.charset = 0;
         break;
       case 0x1b:
         this.state = 'escape';
@@ -702,7 +715,7 @@ export class Emulator {
     const whole = top === 0 && bottom === this.height - 1;
     for (let i = 0; i < n; i++) {
       const gone = whole ? rows.shift()! : rows.splice(top, 1)[0];
-      if (top === 0 && rows === this.main && this.limit > 0) this.leave(gone);
+      if (top === 0 && this.screen === this.main && this.limit > 0) this.leave(gone);
       else this.free(gone);
       if (whole) rows.push(this.row());
       else rows.splice(bottom, 0, this.row());
@@ -721,15 +734,12 @@ export class Emulator {
   /** A row goes to the history, once it is painted. */
   private leave(row: Row): void {
     this.left.push(row);
-    if (this.left.length - this.leftFrom > this.limit) {
-      // More than the history holds: the oldest would not be in it.
-      this.free(this.left[this.leftFrom]!);
-      this.left[this.leftFrom++] = null;
-      if (this.leftFrom > 1024 && this.leftFrom > this.left.length / 2) {
-        this.left.splice(0, this.leftFrom);
-        this.leftFrom = 0;
-      }
-    }
+    const waiting = this.left.length - this.leftFrom;
+    if (waiting <= this.limit && waiting * this.columns <= MAX_WAITING) return;
+    // The oldest goes, and what is before it: the history has no gaps.
+    this.free(this.next());
+    this.dropLines();
+    this.skipped = true;
   }
 
   // ---- sequences ----------------------------------------------------------
@@ -792,8 +802,8 @@ export class Emulator {
     if (this.state === 'escapeMore') {
       if (c < 0x30) return; // another intermediate
       this.state = 'ground';
-      if (this.marker === 0x28) this.lines[0] = c === 0x30;
-      else if (this.marker === 0x29) this.lines[1] = c === 0x30;
+      if (this.marker === 0x28) this.modes.lines[0] = c === 0x30;
+      else if (this.marker === 0x29) this.modes.lines[1] = c === 0x30;
       return;
     }
     // CSI.
@@ -851,9 +861,11 @@ export class Emulator {
         else if (this.y > 0) this.y--;
         break;
       case 0x63: // c
-        this.alternate(false);
+        this.screen = this.main;
+        this.alternate = null;
         this.reset();
         for (const row of this.rows) row.reset(0);
+        this.forget();
         break;
       default:
         if (c < 0x30) {
@@ -864,32 +876,33 @@ export class Emulator {
   }
 
   private save(): void {
-    const { x, y, a, b, origin, charset } = this;
-    this.saved = { x, y, a, b, origin, charset, lines: [...this.lines] };
+    const { x, y, a, b } = this;
+    const { origin, charset, lines } = this.modes;
+    this.screen.saved = { x, y, a, b, origin, charset, lines: [...lines] };
   }
 
   private restore(): void {
-    Object.assign(this, this.saved ?? { x: 0, y: 0, a: 0, b: 0, origin: false, charset: 0, lines: [false, false] });
-    this.lines = [...this.lines];
-    this.x = clamp(this.x, 0, this.columns);
-    this.y = clamp(this.y, 0, this.height - 1);
+    const { saved } = this.screen;
+    this.x = Math.min(saved?.x ?? 0, this.columns);
+    this.a = saved?.a ?? 0;
+    this.b = saved?.b ?? 0;
+    this.modes.origin = saved?.origin ?? false;
+    this.y = Math.min(saved?.y ?? 0, this.modes.origin ? this.bottom : this.height - 1);
+    this.modes.charset = saved?.charset ?? 0;
+    this.modes.lines = saved ? [...saved.lines] : [false, false];
   }
 
-  private alternate(on: boolean): void {
-    if ((this.rows !== this.main) === on) return;
-    if (on) {
-      this.rows = this.blankRows();
-      this.savedMain = this.saved;
-      this.saved = null;
-    } else {
-      this.rows = this.main;
-      this.saved = this.savedMain;
-    }
+  /** As in xterm, 1047 clears the alternate screen as it goes, 1049 as it comes, and 47 never. */
+  private switch(mode: number, on: boolean): void {
+    if (on === (this.screen === this.alternate)) return;
+    if (mode === 1047 && !on) this.eraseScreen(2);
+    this.screen = on ? (this.alternate ??= this.blankScreen()) : this.main;
+    if (mode === 1049 && on) this.eraseScreen(2);
   }
 
   private moveTo(x: number, y: number): void {
-    const low = this.origin ? this.top : 0;
-    const high = this.origin ? this.bottom : this.height - 1;
+    const low = this.modes.origin ? this.top : 0;
+    const high = this.modes.origin ? this.bottom : this.height - 1;
     this.x = clamp(x, 0, this.columns - 1);
     this.y = clamp(low + y, low, high);
   }
@@ -938,7 +951,6 @@ export class Emulator {
         this.x = c === 0x46 ? 0 : x;
         break;
       case 'B':
-      case 'e':
       case 'E':
         this.y = Math.min(this.y <= this.bottom ? this.bottom : this.height - 1, this.y + p(0));
         this.x = c === 0x45 ? 0 : x;
@@ -960,6 +972,9 @@ export class Emulator {
         break;
       case 'd':
         this.moveTo(x, p(0) - 1);
+        break;
+      case 'e':
+        this.moveTo(x, this.y - (this.modes.origin ? this.top : 0) + p(0));
         break;
       case 'I':
         this.tab(p(0));
@@ -987,13 +1002,14 @@ export class Emulator {
         if (params.length === 1) this.scrollDown(this.top, p(0));
         break;
       case 'b':
-        // Never more than a screenful, whatever it asks for.
-        if (last) for (let i = Math.min(p(0), columns * this.height); i > 0; i--) this.print(last);
+        // Never more than a line's width, whatever it asks for: this is much
+        // work for few bytes, and programs repeat within a line.
+        if (last) for (let i = Math.min(p(0), columns); i > 0; i--) this.print(last);
         this.last = 0;
         break;
       case 'h':
       case 'l':
-        if (params.some(({ value }) => value === 4)) this.insert = c === 0x68;
+        if (params.some(({ value }) => value === 4)) this.modes.insert = c === 0x68;
         break;
       case 'm':
         this.style();
@@ -1048,10 +1064,16 @@ export class Emulator {
     });
   }
 
-  /** Drop the history. */
-  private forget(): void {
+  private dropLines(): void {
+    if (!this.history.length) return;
     this.history = [];
     this.from = 0;
+    this.runs = 0;
+  }
+
+  /** Drop the history, and the grid's. */
+  private forget(): void {
+    this.dropLines();
     this.left = [];
     this.leftFrom = 0;
     this.stale = true;
@@ -1059,48 +1081,51 @@ export class Emulator {
 
   /** Drop the history and all but the cursor's line, which goes to the top. */
   clear(): void {
-    if (this.rows === this.main) {
-      const [line] = this.rows.splice(this.y, 1);
-      for (const row of this.rows) row.reset(0);
-      this.rows.unshift(line);
+    if (this.screen === this.main) {
+      const { rows } = this;
+      const [line] = rows.splice(this.y, 1);
+      for (const row of rows) row.reset(0);
+      rows.unshift(line);
       this.y = 0;
     }
     this.forget();
   }
 
   private softReset(): void {
-    const { x, y, reports, sgrMouse, focusReports, bracketed, savedMain } = this;
+    const { x, y, input } = this;
     this.reset();
-    Object.assign(this, { x, y, reports, sgrMouse, focusReports, bracketed, savedMain });
+    this.x = x;
+    this.y = y;
+    this.input = { ...input, appCursor: false };
   }
 
   private cursorStyle(n: number): void {
     if (n > 6) return;
-    this.shape = n <= 2 ? 'Block' : n <= 4 ? 'Underline' : 'Bar';
-    this.blink = n === 0 || n % 2 === 1;
+    this.modes.shape = n <= 2 ? 'Block' : n <= 4 ? 'Underline' : 'Bar';
+    this.modes.blink = n === 0 || n % 2 === 1;
   }
 
   private setMode(mode: number, on: boolean): void {
     switch (mode) {
       case 1:
-        this.appCursor = on;
+        this.input.appCursor = on;
         break;
       case 6:
-        this.origin = on;
+        this.modes.origin = on;
         this.moveTo(0, 0);
         break;
       case 7:
-        this.wrap = on;
+        this.modes.wrap = on;
         break;
       case 12:
-        this.blink = on;
+        this.modes.blink = on;
         break;
       case 25:
-        this.visible = on;
+        this.modes.visible = on;
         break;
       case 47:
       case 1047:
-        this.alternate(on);
+        this.switch(mode, on);
         break;
       case 1048:
         if (on) this.save();
@@ -1109,9 +1134,9 @@ export class Emulator {
       case 1049:
         if (on) {
           this.save();
-          this.alternate(true);
+          this.switch(mode, true);
         } else {
-          this.alternate(false);
+          this.switch(mode, false);
           this.restore();
         }
         break;
@@ -1119,16 +1144,16 @@ export class Emulator {
       case 1000:
       case 1002:
       case 1003:
-        this.reports = on ? mode : 0;
+        this.input.mouse = on ? mode : 0;
         break;
       case 1004:
-        this.focusReports = on;
+        this.input.focusReports = on;
         break;
       case 1006:
-        this.sgrMouse = on;
+        this.input.sgrMouse = on;
         break;
       case 2004:
-        this.bracketed = on;
+        this.input.bracketed = on;
         break;
     }
   }
@@ -1244,24 +1269,23 @@ export class Emulator {
     while (this.leaving) this.keep(this.next());
     columns = clamp(columns, 1, MAX_SIDE);
     rows = clamp(rows, 1, MAX_SIDE);
-    const alternate = this.rows !== this.main;
     if (columns !== this.columns || rows !== this.height) {
+      const was = this.columns;
       this.columns = columns;
-      this.main = this.resized(this.main, rows, alternate ? (this.savedMain?.y ?? 0) : this.y, true, (gone) => {
-        if (alternate && this.savedMain) this.savedMain.y = Math.max(0, this.savedMain.y - gone);
-        else this.y -= gone;
-      });
-      this.rows = alternate
-        ? this.resized(this.rows, rows, this.y, false, (gone) => {
-            this.y -= gone;
-          })
-        : this.main;
       this.height = rows;
       this.top = 0;
       this.bottom = rows - 1;
-      this.x = clamp(this.x, 0, columns);
-      this.y = clamp(this.y, 0, rows - 1);
       this.spare = [];
+      // A cursor that waits past the last column goes on waiting.
+      const column = (x: number) => (columns < was ? Math.min(x, x === was ? columns : columns - 1) : x);
+      this.x = column(this.x);
+      for (const screen of [this.main, this.alternate]) {
+        if (!screen) continue;
+        const { saved } = screen;
+        const gone = this.fitRows(screen, screen === this.screen ? this.y : (saved?.y ?? 0));
+        if (screen === this.screen) this.y = clamp(this.y - gone, 0, rows - 1);
+        if (saved) Object.assign(saved, { x: column(saved.x), y: Math.max(0, saved.y - gone) });
+      }
       // And the rows that no longer fit.
       while (this.leaving) this.keep(this.next());
     }
@@ -1271,15 +1295,20 @@ export class Emulator {
     this.late = true;
   }
 
-  private resized(rows: Row[], height: number, cursor: number, keep: boolean, moved: (gone: number) => void): Row[] {
+  /** Make a screen's rows fit the size; returns how many left at the top. */
+  private fitRows({ rows }: Screen, cursor: number): number {
+    const { columns, height } = this;
     const blank = (row: Row) => !row.wrapped && row.cells.every((v) => v === 0);
     while (rows.length > height && rows.length - 1 > cursor && blank(rows[rows.length - 1])) rows.pop();
-    const gone = Math.max(0, rows.length - height);
-    for (const row of rows.splice(0, gone)) if (keep && this.limit > 0) this.leave(row);
-    moved(gone);
-    for (const row of rows) row.widen(this.columns);
-    while (rows.length < height) rows.push(new Row(this.columns));
-    return rows;
+    const gone = rows.splice(0, Math.max(0, rows.length - height));
+    if (rows === this.main.rows && this.limit > 0) for (const row of gone) this.leave(row);
+    for (const row of rows) {
+      // Half a wide character does not stay at the edge.
+      row.split(columns);
+      row.widen(columns);
+    }
+    while (rows.length < height) rows.push(new Row(columns));
+    return gone.length;
   }
 
   // ---- painting -----------------------------------------------------------
@@ -1309,15 +1338,16 @@ export class Emulator {
 
   private wire(a: number, b: number): CellStyle {
     if (a === 0 && b === 0) return PLAIN;
-    let row = this.styles.get(a);
-    if (!row) {
-      if (this.styles.size > 1024) this.styles.clear();
-      this.styles.set(a, (row = new Map()));
+    if (this.styled >= MAX_STYLES) {
+      this.styles.clear();
+      this.styled = 0;
     }
+    let row = this.styles.get(a);
+    if (!row) this.styles.set(a, (row = new Map()));
     let style = row.get(b);
     if (!style) {
-      if (row.size > 1024) row.clear();
       row.set(b, (style = wireStyle(a, b)));
+      this.styled++;
     }
     return style;
   }
@@ -1325,6 +1355,7 @@ export class Emulator {
   /** The edits that make the grid's row `y` show `row`. */
   private paintRow(edits: CellEdit[], y: number, row: Row): void {
     const was = this.shown[y];
+    let wrapped = was === row ? row.sentWrapped : was === BLANK ? false : undefined;
     const low = was === row ? row.low : 0;
     const high = Math.min(was === row ? row.high : this.columns, this.columns);
     if (low < high) {
@@ -1334,10 +1365,13 @@ export class Emulator {
       const to = high < this.columns && cells[high * CELL] & TRAIL ? high + 1 : high;
       row.runs(from, to, (first, end, text, a, b) => {
         if (text) edits.push({ Put: { row: y, column: first, text, style: this.wire(a, b) } });
-        else if (was !== BLANK) edits.push({ Clear: { row: y, first, end } });
+        else if (was !== BLANK) {
+          edits.push({ Clear: { row: y, first, end } });
+          // The grid takes a row that is cleared whole for one that ends.
+          if (first === 0 && end === this.columns) wrapped = false;
+        }
       });
     }
-    const wrapped = was === row ? row.sentWrapped : was === BLANK ? false : undefined;
     if (wrapped !== row.wrapped) edits.push({ Wrapped: { row: y, wrapped: row.wrapped } });
     row.sentWrapped = row.wrapped;
     row.low = Infinity;
@@ -1355,12 +1389,14 @@ export class Emulator {
       runs.push([text || ' '.repeat(last - first), this.wire(a, b)]);
     });
     this.history.push({ runs, wrapped: row.wrapped });
-    if (this.history.length - this.from > this.limit) {
+    this.runs += runs.length;
+    while (this.history.length - this.from > this.limit || this.runs > MAX_RUNS) {
+      this.runs -= this.history[this.from]!.runs.length;
       this.history[this.from++] = null;
-      if (this.from > 1024 && this.from > this.history.length / 2) {
-        this.history.splice(0, this.from);
-        this.from = 0;
-      }
+    }
+    if (this.from > 1024 && this.from > this.history.length / 2) {
+      this.history.splice(0, this.from);
+      this.from = 0;
     }
   }
 
@@ -1374,10 +1410,11 @@ export class Emulator {
     const edits: CellEdit[] = [];
     const { height, shown, rows } = this;
     const left = this.left.length - this.leftFrom;
-    if (this.stale || left > lines) {
+    if (this.stale || this.skipped || left > lines) {
       while (this.leaving) this.keep(this.next());
       if (this.stale) edits.push({ ReplaceHistory: this.history.slice(this.from) as CellLine[] });
       this.late = !this.stale;
+      this.skipped = false;
       this.quiet ||= this.stale;
       this.stale = false;
       this.shown = new Array<Shown>(height).fill(UNKNOWN);
@@ -1411,8 +1448,8 @@ export class Emulator {
   private next(): Row {
     const row = this.left[this.leftFrom]!;
     this.left[this.leftFrom++] = null;
-    if (this.leftFrom === this.left.length) {
-      this.left = [];
+    if (this.leftFrom === this.left.length || (this.leftFrom > 1024 && this.leftFrom > this.left.length / 2)) {
+      this.left.splice(0, this.leftFrom);
       this.leftFrom = 0;
     }
     return row;
@@ -1421,124 +1458,17 @@ export class Emulator {
   private paintCursor(edits: CellEdit[]): void {
     const column = Math.min(this.x, this.columns - 1);
     const code = this.rows[this.y].cells[column * CELL];
-    const cursor: CellCursor | null = !this.visible
+    const cursor: CellCursor | null = !this.modes.visible
       ? null
-      : { row: this.y, column, shape: this.shape, wide: (code & WIDE) !== 0, blink: this.blink };
+      : { row: this.y, column, shape: this.modes.shape, wide: (code & WIDE) !== 0, blink: this.modes.blink };
     const sent = JSON.stringify(cursor);
     if (sent === this.sentCursor) return;
     this.sentCursor = sent;
     edits.push({ Cursor: cursor });
   }
 
-  // ---- input --------------------------------------------------------------
-
-  /** What a program reads for a `CellInput`; '' for nothing. */
+  /** What the program reads for what the user did; '' for nothing. */
   encode(input: CellInput): string {
-    if ('Text' in input) return input.Text;
-    if ('Paste' in input) return this.paste(input.Paste);
-    if ('Key' in input) return this.key(input.Key.key, input.Key.modifiers);
-    if ('Pointer' in input) return this.pointer(input.Pointer);
-    if (this.focusReports) return input.Focus ? '\x1b[I' : '\x1b[O';
-    return '';
+    return encode(input, this.input, this.columns, this.height);
   }
-
-  /**
-   * Pasted text: line ends as Return, and no other control characters but
-   * tabs, so what was copied cannot end the bracket or press a key.
-   */
-  paste(text: string): string {
-    // eslint-disable-next-line no-control-regex
-    const clean = text.replace(/\r?\n/g, '\r').replace(/[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
-    if (!clean) return '';
-    return this.bracketed ? `\x1b[200~${clean}\x1b[201~` : clean;
-  }
-
-  private key(key: Key, modifiers: Modifiers): string {
-    const shift = (modifiers & SHIFT) !== 0;
-    const control = (modifiers & CONTROL) !== 0;
-    const escape = modifiers & (ALT | META) ? '\x1b' : '';
-    /** xterm's modifier parameter. */
-    const m = 1 + (modifiers & SHIFT) + (modifiers & ALT ? 2 : 0) + (control ? 4 : 0) + (modifiers & META ? 8 : 0);
-    const letter = (c: string) => (m > 1 ? `\x1b[1;${m}${c}` : `\x1b${this.appCursor ? 'O' : '['}${c}`);
-    const tilde = (n: number) => (m > 1 ? `\x1b[${n};${m}~` : `\x1b[${n}~`);
-    if (typeof key === 'object') {
-      if ('F' in key) {
-        if (key.F >= 1 && key.F <= 4) {
-          const c = 'PQRS'[key.F - 1];
-          return m > 1 ? `\x1b[1;${m}${c}` : `\x1bO${c}`;
-        }
-        const n = [15, 17, 18, 19, 20, 21, 23, 24][key.F - 5];
-        return n ? tilde(n) : '';
-      }
-      return escape + (control ? controlled(key.Character) : key.Character);
-    }
-    switch (key) {
-      case 'Enter':
-        return `${escape}\r`;
-      case 'Tab':
-        return shift ? '\x1b[Z' : `${escape}\t`;
-      case 'Space':
-        return escape + (control ? '\0' : ' ');
-      case 'Escape':
-        return `${escape}\x1b`;
-      case 'Backspace':
-        return escape + (control ? '\b' : '\x7f');
-      case 'Insert':
-        return tilde(2);
-      case 'Delete':
-        return tilde(3);
-      case 'PageUp':
-        return tilde(5);
-      case 'PageDown':
-        return tilde(6);
-      case 'ArrowUp':
-        return letter('A');
-      case 'ArrowDown':
-        return letter('B');
-      case 'ArrowRight':
-        return letter('C');
-      case 'ArrowLeft':
-        return letter('D');
-      case 'Home':
-        return letter('H');
-      case 'End':
-        return letter('F');
-      default:
-        return '';
-    }
-  }
-
-  private pointer({ action, row, column, modifiers }: CellPointer): string {
-    if (!this.reports) return '';
-    const moved = 'Move' in action;
-    const released = 'Release' in action;
-    const button = moved ? action.Move.held : released ? action.Release : action.Press;
-    if (moved && (this.reports < 1002 || (this.reports === 1002 && !button))) return '';
-    if (released && this.reports === 9) return '';
-    let code = button ? ['Primary', 'Middle', 'Secondary'].indexOf(button) : 3;
-    if (moved) code += 32;
-    if (this.reports !== 9) {
-      code += (modifiers & SHIFT ? 4 : 0) + (modifiers & (ALT | META) ? 8 : 0) + (modifiers & CONTROL ? 16 : 0);
-    }
-    const x = clamp(column, 0, this.columns - 1) + 1;
-    const y = clamp(row, 0, this.height - 1) + 1;
-    if (this.sgrMouse) return `\x1b[<${code};${x};${y}${released ? 'm' : 'M'}`;
-    // The old form has one byte for each, and cannot say more than 94
-    // without leaving ASCII.
-    if (x > 94 || y > 94) return '';
-    if (released) code |= 3;
-    return `\x1b[M${String.fromCharCode(32 + code, 32 + x, 32 + y)}`;
-  }
-}
-
-/** The control character Ctrl makes of a key's character. */
-function controlled(char: string): string {
-  const upper = char.toUpperCase();
-  if (upper >= '@' && upper <= '_') return String.fromCharCode(upper.charCodeAt(0) & 31);
-  const digit = '2345678'.indexOf(char);
-  if (digit >= 0) return '\0\x1b\x1c\x1d\x1e\x1f\x7f'[digit];
-  if (char === ' ') return '\0';
-  if (char === '/' || char === '-') return '\x1f';
-  if (char === '?') return '\x7f';
-  return char;
 }

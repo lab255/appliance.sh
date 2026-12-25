@@ -2,15 +2,50 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { CellCursor, CellEdit, CellPointerAction, Key } from 'aluminium/wire.js';
+import type { CellCursor, CellEdit, CellPointerAction, CellStyle, Key } from 'aluminium/wire.js';
 import { charWidth, Emulator } from '../src/terminal.ts';
 
+/** A cell's text, '' for the second half of a wide character, and its style. */
+interface Cell {
+  text: string;
+  style: string;
+}
+
 interface Line {
-  cells: string[];
+  cells: Cell[];
   wrapped: boolean;
 }
 
-/** What Aluminium's core does with `CellEdit`s, as far as the emulator uses them. */
+const PLAIN: CellStyle = {
+  foreground: 'Default',
+  background: 'Default',
+  bold: false,
+  dim: false,
+  italic: false,
+  underline: 'None',
+  strikethrough: false,
+  inverse: false,
+  hidden: false,
+};
+const plain = JSON.stringify(PLAIN);
+
+/** The cells that `text` takes: a mark is in its character's, a wide character has two. */
+function cellsOf(text: string, style: CellStyle): Cell[] {
+  const cells: Cell[] = [];
+  const own = JSON.stringify(style);
+  for (const char of text) {
+    const width = charWidth(char.codePointAt(0)!);
+    if (width === 0) cells.at(cells.at(-1)?.text === '' ? -2 : -1)!.text += char;
+    else cells.push({ text: char, style: own });
+    if (width === 2) cells.push({ text: '', style: own });
+  }
+  return cells;
+}
+
+/**
+ * What Aluminium's core does with `CellEdit`s, as far as the emulator uses
+ * them. The core cuts what is outside of the grid: here it is a fault.
+ */
 class Grid {
   readonly columns: number;
   readonly rows: number;
@@ -26,10 +61,19 @@ class Grid {
     this.lines = Array.from({ length: rows }, () => this.blank());
   }
   blank(): Line {
-    return { cells: new Array(this.columns).fill(' '), wrapped: false };
+    return { cells: Array.from({ length: this.columns }, () => ({ text: ' ', style: plain })), wrapped: false };
+  }
+  /** Blank a wide character whose halves are on either side of `x`. */
+  split({ cells }: Line, x: number): void {
+    if (x <= 0 || cells[x]?.text !== '') return;
+    cells[x - 1] = { ...cells[x - 1], text: ' ' };
+    cells[x] = { ...cells[x], text: ' ' };
   }
   static text(line: Line): string {
-    return line.cells.join('').trimEnd();
+    return line.cells
+      .map(({ text }) => text)
+      .join('')
+      .trimEnd();
   }
   apply(edits: CellEdit[]): void {
     this.echo = false;
@@ -40,24 +84,20 @@ class Grid {
       }
       assert.ok(typeof edit === 'object', `unexpected edit ${JSON.stringify(edit)}`);
       if ('Put' in edit) {
-        const { row, column, text } = edit.Put;
-        assert.ok(row < this.rows && text !== '', JSON.stringify(edit));
-        const { cells } = this.lines[row];
-        let x = column;
-        for (const char of text) {
-          const width = charWidth(char.codePointAt(0)!);
-          if (width === 0) {
-            cells[cells[x - 1] === '' ? x - 2 : x - 1] += char;
-            continue;
-          }
-          assert.ok(x + width <= this.columns, `past the edge: ${JSON.stringify(edit)}`);
-          cells[x] = char;
-          if (width === 2) cells[x + 1] = '';
-          x += width;
-        }
+        const { row, column, text, style } = edit.Put;
+        const cells = cellsOf(text, style);
+        const end = column + cells.length;
+        assert.ok(row < this.rows && cells.length > 0 && end <= this.columns, `outside: ${JSON.stringify(edit)}`);
+        this.split(this.lines[row], column);
+        this.split(this.lines[row], end);
+        this.lines[row].cells.splice(column, cells.length, ...cells);
       } else if ('Clear' in edit) {
         const { row, first, end } = edit.Clear;
-        this.lines[row].cells.fill(' ', first, end);
+        assert.ok(row < this.rows && first < end && end <= this.columns, `outside: ${JSON.stringify(edit)}`);
+        this.split(this.lines[row], first);
+        this.split(this.lines[row], end);
+        this.lines[row].cells.splice(first, end - first, ...this.blank().cells.slice(first, end));
+        // A row that is cleared whole ends there.
         if (first === 0 && end === this.columns) this.lines[row].wrapped = false;
       } else if ('Scroll' in edit) {
         const { top, bottom, by } = edit.Scroll;
@@ -67,11 +107,14 @@ class Grid {
           this.lines.push(this.blank());
         }
       } else if ('Wrapped' in edit) this.lines[edit.Wrapped.row].wrapped = edit.Wrapped.wrapped;
-      else if ('Cursor' in edit) this.cursor = edit.Cursor;
-      else if ('Title' in edit) this.title = edit.Title;
+      else if ('Cursor' in edit) {
+        this.cursor = edit.Cursor;
+        const { row, column, wide } = edit.Cursor ?? { row: 0, column: 0, wide: false };
+        assert.ok(row < this.rows && column + (wide ? 2 : 1) <= this.columns, `outside: ${JSON.stringify(edit)}`);
+      } else if ('Title' in edit) this.title = edit.Title;
       else if ('ReplaceHistory' in edit) {
         this.history = edit.ReplaceHistory.map(({ runs, wrapped }) => ({
-          cells: [...runs.map(([text]) => text).join('')],
+          cells: runs.flatMap(([text, style]) => cellsOf(text, style)),
           wrapped,
         }));
       } else assert.fail(`unexpected edit ${JSON.stringify(edit)}`);
@@ -121,9 +164,14 @@ test('text wraps, scrolls and moves with the cursor', () => {
   assert.deepEqual(screen('1\r\n2\r\n3\r\n4', 5, 3), ['2', '3', '4']);
   assert.deepEqual(screen('a\tb\bc'), ['a       c']);
   assert.deepEqual(screen('abc\x1b[2D\x1b[1P\x1b[5Gx\x1b[2@'), ['ac  x']);
+  assert.deepEqual(screen('abcd\x1b[2G\x1b[2@x'), ['ax bcd']);
+  assert.deepEqual(screen('abcd\x1b[2G\x1b[2@', 5), ['a  bc']);
   assert.deepEqual(screen('1\r\n2\r\n3\x1b[2;1H\x1b[Lnew'), ['1', 'new', '2', '3']);
   assert.deepEqual(screen('\x1b(0lqk\x1b(B'), ['┌─┐']);
   assert.deepEqual(screen('ab\x1b[3b'), ['abbbb']);
+  // `CSI e` goes to a row, past the scrolling region; `CSI B` stops at its end.
+  assert.deepEqual(screen('\x1b[1;2r\x1b[9Bb\x1b[ee'), ['', 'b', ' e']);
+  assert.deepEqual(screen('\x1b[1;2r\x1b[?6h\x1b[9ee'), ['', 'e']);
 });
 
 test('an erase after a full row keeps its last character', () => {
@@ -167,6 +215,52 @@ test('wide and combining characters take the cells the grid gives them', () => {
   assert.deepEqual(split.grid.screen[0], '😀!');
 });
 
+test('a wide character moves whole when others are deleted or inserted', () => {
+  // The last columns still held what had moved, and half of it was erased with them.
+  assert.deepEqual(screen('a漢\r\x1b[P\x1b[3G!', 3), ['漢!']);
+  assert.deepEqual(screen('ab漢c\r\x1b[2P', 5), ['漢c']);
+  assert.deepEqual(screen('漢字a\r\x1b[@', 5), [' 漢字']);
+  // One that no longer fits is gone, and so is one cut in half.
+  assert.deepEqual(screen('ab漢\r\x1b[@', 4), [' ab']);
+  assert.deepEqual(screen('漢字\r\x1b[P', 4), [' 字']);
+});
+
+test('characters that end a line or hide text show as a blank', () => {
+  const t = terminal(8, 2);
+  t.write('a\u2028\u2029\ufff9\ufffa\ufffbb');
+  assert.deepEqual(t.grid.screen, ['a     b', '']);
+  assert.equal(t.grid.cursor?.column, 7);
+});
+
+test('only mode 47 finds the alternate screen as it was left', () => {
+  const again = (mode: number) => screen(`\x1b[?${mode}h\x1b[Hold\x1b[?${mode}l\x1b[?${mode}h\x1b[2;1Hnew`);
+  assert.deepEqual(again(47), ['old', 'new']);
+  assert.deepEqual(again(1047), ['', 'new']);
+  assert.deepEqual(again(1049), ['', 'new']);
+  assert.deepEqual(screen('\x1b[?1047hold\x1b[?1047l\x1b[?47h'), ['']);
+  assert.deepEqual(screen('\x1b[?47h\x1b[Hold\x1b[?47l\x1b[?1049h\x1b[2;1Hnew'), ['', 'new']);
+  assert.deepEqual(screen('\x1b[?47hold\x1bc\x1b[?47h\x1b[2;1Hnew'), ['', 'new']);
+});
+
+test('a reset drops the history', () => {
+  const t = terminal(5, 2);
+  t.write('1\r\n2\r\n3');
+  assert.deepEqual(t.grid.past, ['1']);
+  t.write('\x1bc$');
+  assert.deepEqual([t.grid.past, t.grid.screen], [[], ['$', '']]);
+});
+
+test('that a row goes on does not depend on when it was painted', () => {
+  const goesOn = (...writes: string[]) => {
+    const t = terminal(3, 3);
+    for (const text of writes) t.write(text);
+    return t.grid.lines.map(({ wrapped }) => wrapped);
+  };
+  assert.deepEqual(goesOn('abcX\x1b[H\x1b[3X'), [true, false, false]);
+  assert.deepEqual(goesOn('abcX', '\x1b[H\x1b[3X'), [true, false, false]);
+  assert.deepEqual(goesOn('abcX', '\x1b[H\x1b[2K'), [false, false, false]);
+});
+
 test('styles are the wire styles', () => {
   const style = (sgr: string) => puts(terminal().write(`\x1b[${sgr}mx`))[0].style;
   assert.deepEqual(style('1;3;9;31;104'), {
@@ -207,61 +301,51 @@ test('a frame has only what changed', () => {
   assert.deepEqual(t.write('\r\nnext').map(kind), ['Scroll', 'Put']);
 });
 
-test('random output, painted at random moments, leaves the grid as the emulator', () => {
+test('random output, split and painted at random, leaves the grid as the emulator', () => {
   let seed = 7;
   const random = (n: number) => {
     seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
     return (seed >> 8) % n;
   };
-  const words = [
-    'hello world ',
-    'abcdefghijklmnopqrstuvwxyz',
-    '\r\n',
-    '\n',
-    '\r',
-    '\t',
-    '\b',
-    '漢字',
-    'e\u0301',
-    '\x1bM',
-    '\x1b7',
-    '\x1b8',
-    '\x1b[r',
-    '\x1b[?1049h',
-    '\x1b[?1049l',
-    '\x1b[4h',
-    '\x1b[4l',
-    '\x1b[m',
-    '\x1b[7;31m',
-  ];
-  const finals = [...'ABCDGHJKLMPSTXZ@bdr'];
-  for (let round = 0; round < 300; round++) {
-    // A grid painted now and then, and one that is given everything at the end.
-    const often = terminal(20, 6, 30);
-    const once = terminal(20, 6, 30);
+  const words = ['hello world ', 'abcdefghijklmnopqrstuvwxyz', '\r\n', '\n', '\r', '\t', '\b', '漢字', '漢', 'e\u0301'];
+  words.push('😀', '\u2028', '\x1bM', '\x1b7', '\x1b8', '\x1bc', '\x1b[r', '\x1b[?1049h', '\x1b[?1049l', '\x1b[?47h');
+  words.push('\x1b[?47l', '\x1b[4h', '\x1b[4l', '\x1b[m', '\x1b[7;31m', '\x1b[4:3;48;5;200m', '\x1b]0;title\x1b\\');
+  const finals = [...'ABCDGHJKLMPPSTXZ@@bder'];
+  const all = ({ lines, history }: Grid) => ({
+    lines,
+    history: history.map(({ cells, wrapped }) => {
+      const end = cells.findLastIndex(({ text, style }) => text !== ' ' || style !== plain) + 1;
+      return { cells: cells.slice(0, end), wrapped };
+    }),
+  });
+  for (let round = 0; round < 500; round++) {
+    const [columns, rows] = [2 + random(20), 1 + random(6)];
+    // A grid painted now and then, from output in pieces, and one that is given everything at the end.
+    const often = terminal(columns, rows, 30);
+    const once = terminal(columns, rows, 30);
     for (let i = 0; i < 80; i++) {
       const word = random(2)
         ? words[random(words.length)]
         : `\x1b[${random(8)};${random(22)}${finals[random(finals.length)]}`;
-      often.emulator.write(word);
       once.emulator.write(word);
-      if (random(4) === 0) often.show(random(2) ? undefined : random(8));
+      const at = random(word.length + 1);
+      for (const piece of [word.slice(0, at), word.slice(at)]) {
+        often.emulator.write(piece);
+        if (random(8) === 0) often.show(random(2) ? undefined : random(8));
+      }
       if (random(20) === 0) often.emulator.catchUp();
     }
     often.show();
     once.emulator.repaint();
     once.show();
-    assert.deepEqual(often.grid.screen, once.grid.screen, `round ${round}`);
-    assert.deepEqual(often.grid.cursor, once.grid.cursor);
-    assert.deepEqual(
-      often.grid.lines.map((l) => l.wrapped),
-      once.grid.lines.map((l) => l.wrapped)
-    );
     if (often.emulator.behind) {
       often.emulator.catchUp();
       often.show();
     }
-    assert.deepEqual(often.grid.past.slice(-once.grid.past.length || Infinity), once.grid.past, `round ${round}`);
+    // The grid keeps more lines than the emulator until it is given the history again.
+    often.grid.history.splice(0, often.grid.history.length - once.grid.history.length);
+    assert.deepEqual(all(often.grid), all(once.grid), `round ${round}`);
+    assert.deepEqual([often.grid.cursor, often.grid.title], [once.grid.cursor, once.grid.title]);
   }
 });
 
@@ -303,8 +387,53 @@ test('a new size keeps every line, as the core does', () => {
     ]
   );
   assert.deepEqual([grid.cursor?.row, grid.cursor?.column], [1, 1]);
+  resized(10, 4);
+  assert.deepEqual(
+    [grid.past, grid.screen],
+    [
+      ['1', '2'],
+      ['3', '4', '', ''],
+    ]
+  );
   resized(3000, 5000);
   assert.deepEqual([t.emulator['columns'], t.emulator['height']], [2000, 2000], 'limited');
+});
+
+test('a narrower grid cuts lines, and the cursor stays in them', () => {
+  /** What the grid shows for `before`, a new size, then `after`. */
+  const resized = (from: [number, number], before: string, to: [number, number], after: string) => {
+    const { emulator } = terminal(...from);
+    emulator.write(before);
+    emulator.resize(...to);
+    emulator.write(after);
+    const grid = new Grid(...to);
+    emulator.catchUp();
+    grid.apply(emulator.paint());
+    return [...grid.past, ...grid.screen];
+  };
+  // As in xterm: the cursor is in the new last column, and writes there.
+  assert.deepEqual(resized([5, 2], 'abc', [3, 2], 'X'), ['abX', '']);
+  // One that waited past the last column still does.
+  assert.deepEqual(resized([5, 2], 'abcde', [3, 2], 'X'), ['abc', 'X']);
+  // The same for the cursor that was saved.
+  assert.deepEqual(resized([5, 2], 'abc\x1b7', [3, 2], '\r\x1b8X'), ['abX', '']);
+  // Half a wide character is none.
+  assert.deepEqual(resized([4, 2], 'ab漢', [3, 2], ''), ['ab', '']);
+  assert.deepEqual(resized([4, 2], 'ab漢', [3, 2], '\r\x1b[P'), ['b', '']);
+  // What was cut comes back.
+  const { emulator } = terminal(5, 1);
+  emulator.write('abcde');
+  emulator.resize(3, 1);
+  emulator.resize(6, 1);
+  assert.deepEqual(
+    puts(emulator.paint()).map(({ text }) => text),
+    ['abcde']
+  );
+  // The alternate screen's cursor moves with its row, and only once.
+  const four = '\x1b[Ha\r\nb\r\nc\r\nd';
+  for (const mode of [47, 1047, 1049]) {
+    assert.deepEqual(resized([5, 4], `1\r\n2\r\n3\r\n4\x1b[?${mode}h${four}`, [5, 3], '!'), ['1', 'b', 'c', 'd!']);
+  }
 });
 
 test('no output is answered, and no string reaches the screen', () => {
@@ -383,8 +512,46 @@ test('hostile output keeps memory and time within limits', () => {
   assert.ok(emulator['spare'].length <= 100);
   const repeated = terminal(20, 5);
   repeated.write('y\x1b[65535b');
-  assert.ok(repeated.grid.past.length <= 5, 'a repeat is a screenful at most');
+  assert.deepEqual(repeated.grid.screen, ['y'.repeat(20), 'y', '', '', ''], 'a repeat is a line at most');
   assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+});
+
+test('the history has a limit however its lines are made', () => {
+  const runs = ({ emulator }: ReturnType<typeof terminal>) =>
+    emulator['history'].reduce((sum, line) => sum + (line?.runs.length ?? 0), 0);
+  // A colour of its own for every cell: 300,000 of them.
+  const colours = terminal(2000, 2, 10_000);
+  for (let line = 0; line < 150; line++) {
+    let text = `${line} `;
+    for (let i = text.length; i < 2000; i++) text += `\x1b[38;2;${line};${i >> 8};${i & 255}mz`;
+    colours.write(`${text}\x1b[m\r\n`);
+  }
+  assert.ok(runs(colours) <= 200_000, `${runs(colours)} runs`);
+  assert.equal(runs(colours), colours.emulator['runs']);
+  let styles = 0;
+  for (const row of colours.emulator['styles'].values()) styles += row.size;
+  assert.ok(styles <= 4096, `${styles} styles`);
+  // The oldest went first.
+  colours.emulator.catchUp();
+  colours.show();
+  assert.match(colours.grid.past.at(-1)!, /^148 z/);
+  assert.ok(colours.grid.past.length >= 98 && colours.grid.past.length <= 101, `${colours.grid.past.length} lines`);
+
+  // Lines that wait to be painted take the room of whole rows: the oldest go, and all before them.
+  const waiting = terminal(2000, 2, 10_000);
+  waiting.write('older\r\n\r\n\r\n');
+  for (let line = 0; line < 3000; line++) waiting.emulator.write(`${line}\r\n`);
+  const rows = waiting.emulator['left'].length - waiting.emulator['leftFrom'];
+  assert.ok(rows > 1000 && rows * 2000 <= 3 << 20, `${rows} rows`);
+  // However many lines a frame may scroll, some are missing: it says so.
+  waiting.show(10_000);
+  assert.equal(waiting.emulator.behind, true);
+  waiting.emulator.catchUp();
+  waiting.show();
+  assert.deepEqual(
+    waiting.grid.past,
+    Array.from({ length: rows }, (_, i) => `${2999 - rows + i}`)
+  );
 });
 
 test('keys are what xterm sends', () => {
