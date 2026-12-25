@@ -15,7 +15,8 @@
     "build": "node scripts/with-aluminium.mjs web vite build --config vite.config.ts",
     "test": "node scripts/with-aluminium.mjs native node --test --test-timeout=60000 test/*.test.ts",
     "typecheck": "node scripts/with-aluminium.mjs source tsc -p .",
-    "screens": "node screens/run.mjs"
+    "screens": "node screens/run.mjs",
+    "focus": "node screens/focus.ts"
   },
   "devDependencies": {
     "@types/node": "24.12.2",

@@ -14,6 +14,7 @@ import type { Duplex } from 'node:stream';
 import type { PageComments } from './host.ts';
 import { parseSpot } from './model.ts';
 import { HERE, proxyScript } from './page-comments.ts';
+import { cssRoles, systemOf } from './tokens.ts';
 
 const SCRIPT = `${HERE}.js`;
 /** Past this much without a `<head>`, a page has none. */
@@ -60,7 +61,8 @@ export const direct = (socketPath: string, port: number): Promise<Duplex | null>
 
 const escaped = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 const waiting = (why: string) => `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="2">
-<title>Waiting</title><body style="font:14px system-ui;color:#ddd;background:#171717;padding:16px">
+<title>Waiting</title><style>${cssRoles('body', systemOf(navigator.platform))}</style>
+<body style="font:var(--alu-body-size) system-ui;color:var(--alu-label);background:var(--alu-window-background);padding:16px">
 <p>${escaped(why)}</p><p>This page tries again by itself.</p>`;
 
 /** Put our script first in a page's head. What comes later is passed on as it arrives. */

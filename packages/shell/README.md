@@ -59,6 +59,7 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | `src/desktop-store.ts`      | Installed appliances, over `appliance runtime`; `demo-store.ts`  |
 | `src/windows.ts`            | What a window asks of `bin/appliance-shell.mjs`                  |
 | `src/parts.ts`              | Icons, logs, alerts, toasts and commands, over Aluminium         |
+| `src/tokens.ts`             | The colours and text sizes of each system, by role. Only here    |
 | `src/model.ts`              | The board file                                                   |
 | `src/feedback.ts`           | Comments, what an agent is told, and what its board would change |
 | `src/agents.ts`             | The agents there are; `desktop-agents.ts` runs them              |
@@ -235,7 +236,15 @@ pass: take the mark off then. The same workflow keeps pictures of the main
 screens at three widths, made by `screens/run.mjs`, for looking at.
 
 On Linux it also presses real keys in a real window (`screens/keys.test.ts`), which
-the headless one can't stand in for. macOS is left out while a pull request is a
+the headless one can't stand in for, and Tab in the web version in Chrome
+(`screens/focus.ts`): each control has to show a ring that nothing cuts and that can
+be told from what is round it. With Chrome here, or another Chromium in `CHROME`:
+
+```sh
+pnpm run build && pnpm run focus
+```
+
+macOS is left out while a pull request is a
 draft: marking it as ready runs it.
 
 ## Known limits

@@ -47,19 +47,16 @@ import {
   type BlockKind,
 } from './model.ts';
 import {
-  BAD,
-  BUSY,
   caption,
   fill,
-  GOOD,
   heading,
   hearShellEvents,
   icon,
   log,
   message,
+  mono,
   own,
   scroll,
-  SECONDARY,
   setCommands,
   setCommandState,
   title,
@@ -68,6 +65,7 @@ import {
 
 import { active, BUILT_IN, type Plugin } from './plugins.ts';
 import { pluginsPage } from './plugins-ui.ts';
+import { colors } from './tokens.ts';
 
 /** Where the sidebar folds away, and what it takes when it does not. */
 const NARROW = 700;
@@ -437,7 +435,7 @@ function newAppliance(desk: Desk) {
       Text(
         'A place for what you’re building. Its code, tools and servers stay inside it, apart from this computer’s own files.'
       )
-        .color(SECONDARY)
+        .color(colors.secondaryLabel)
         .wrap(),
       Column(
         caption('Name'),
@@ -538,8 +536,8 @@ function power(desk: Desk, live: Live) {
   const still = now === 'stopped' || now === 'missing';
   return Column(
     title(words[0]),
-    Text(words[1]).color(SECONDARY).wrap(),
-    ...(error ? [Text(error).color(BAD).wrap().testId('power.error')] : []),
+    Text(words[1]).color(colors.secondaryLabel).wrap(),
+    ...(error ? [Text(error).color(colors.danger).wrap().testId('power.error')] : []),
     ...(still
       ? [
           Row(
@@ -629,9 +627,9 @@ function blocks(desk: Desk, live: Live, width: () => number) {
 }
 
 const statusColor = (status: Status) => {
-  if (status.is === 'running') return BUSY;
-  if (status.is === 'failed' || (status.is === 'done' && status.code > 0)) return BAD;
-  return status.is === 'done' && status.code === 0 ? GOOD : SECONDARY;
+  if (status.is === 'running') return colors.info;
+  if (status.is === 'failed' || (status.is === 'done' && status.code > 0)) return colors.danger;
+  return status.is === 'done' && status.code === 0 ? colors.success : colors.secondaryLabel;
 };
 
 function card(desk: Desk, live: Live, block: Block) {
@@ -649,8 +647,7 @@ function card(desk: Desk, live: Live, block: Block) {
   head.push(pin(desk, live, `block.${id}`));
   if (runs(kind)) {
     head.push(
-      Text(() => statusLabel(now.status.get()))
-        .fontSize(12)
+      caption(() => statusLabel(now.status.get()))
         .color(() => statusColor(now.status.get()))
         .testId(`block.${id}.status`)
     );
@@ -683,9 +680,11 @@ function card(desk: Desk, live: Live, block: Block) {
       .align('center'),
     body(desk, live, block)
   )
-    .background('#ffffff0a')
+    .background(colors.groupBackground)
     .borderColor(() =>
-      desk.thread.get()?.about === 'part' && desk.thread.get()?.part === `block.${id}` ? BUSY : '#ffffff1f'
+      desk.thread.get()?.about === 'part' && desk.thread.get()?.part === `block.${id}`
+        ? colors.mark
+        : colors.groupBorder
     )
     .borderWidth(1)
     .cornerRadius(8)
@@ -710,7 +709,7 @@ function body(desk: Desk, live: Live, { id, kind, source }: Block): Child {
       }
       const status = now.status.get();
       return status.is === 'failed'
-        ? Text(status.why).color(BAD).wrap().testId(`block.${id}.problem`)
+        ? Text(status.why).color(colors.danger).wrap().testId(`block.${id}.problem`)
         : caption(source || 'No address yet. Load opens its settings.').truncation('middle');
     }).grow();
   }
@@ -721,10 +720,8 @@ function body(desk: Desk, live: Live, { id, kind, source }: Block): Child {
           .height(132)
           .align('stretch')
       : // What Run will do, before it does: the board may be someone else's.
-        Text(source || 'No command yet. Run opens its settings.')
-          .fontFamily(source ? 'mono' : 'system')
-          .fontSize(12)
-          .color(SECONDARY)
+        (source ? mono(source) : caption('No command yet. Run opens its settings.'))
+          .color(colors.secondaryLabel)
           .wrap()
           .lineLimit(4)
           .truncation('end')
@@ -858,10 +855,8 @@ function shell(desk: Desk, live: Live) {
 /** Lines of code in one colour, as one text. */
 const code = ({ is, lines }: Run) => {
   const mark = { same: '  ', out: '− ', in: '+ ' }[is];
-  return Text(lines.map((line) => mark + plainly(line)).join('\n'))
-    .fontFamily('mono')
-    .fontSize(12)
-    .color({ same: SECONDARY, out: BAD, in: GOOD }[is])
+  return mono(lines.map((line) => mark + plainly(line)).join('\n'))
+    .color({ same: colors.secondaryLabel, out: colors.danger, in: colors.success }[is])
     .wrap()
     .selectable();
 };
@@ -912,8 +907,8 @@ function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
           Column(...runs.map(code)).align('stretch'),
         ])
       )
-        .background('#ffffff0a')
-        .borderColor('#ffffff1f')
+        .background(colors.groupBackground)
+        .borderColor(colors.groupBorder)
         .borderWidth(1)
         .cornerRadius(8)
         .padding(12)
@@ -938,7 +933,9 @@ function agentsPage(desk: Desk) {
             .testId('agents.done')
             .onClick(() => desk.goBack())
         ).align('center'),
-        Text('Who can work on your comments. The one you choose here is offered first.').color(SECONDARY).wrap(),
+        Text('Who can work on your comments. The one you choose here is offered first.')
+          .color(colors.secondaryLabel)
+          .wrap(),
         ...(states
           ? desk.kinds.get().map((kind) => {
               const state = states.find((s) => s.id === kind.id);
@@ -979,7 +976,7 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
     Row(
       heading(name),
       caption(state.detail)
-        .color(state.ready ? GOOD : SECONDARY)
+        .color(state.ready ? colors.success : colors.secondaryLabel)
         .wrap()
         .grow()
         .width(0)
@@ -1068,8 +1065,8 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
     }
   }
   return Surface(...rows)
-    .background('#ffffff0a')
-    .borderColor(() => (chosen() ? BUSY : '#ffffff1f'))
+    .background(colors.groupBackground)
+    .borderColor(() => (chosen() ? colors.mark : colors.groupBorder))
     .borderWidth(1)
     .cornerRadius(8)
     .padding(14)

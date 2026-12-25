@@ -42,20 +42,6 @@ const ROLES = {
   Row: 'row',
   Cell: 'cell',
 };
-const SYSTEM = {
-  Label: 'rgba(255,255,255,.92)',
-  SecondaryLabel: 'rgba(255,255,255,.62)',
-  TertiaryLabel: 'rgba(255,255,255,.4)',
-  PlaceholderText: 'rgba(255,255,255,.4)',
-  Link: '#6cb4ff',
-  Accent: '#4c9dff',
-  WindowBackground: '#111',
-  ControlBackground: '#404040',
-  Separator: 'rgba(255,255,255,.12)',
-  SelectedContentBackground: '#2b6fc4',
-  TextOnAccent: '#fff',
-  SelectedContentText: '#fff',
-};
 const CURSORS = {
   PointingHand: 'pointer',
   Text: 'text',
@@ -78,7 +64,8 @@ const lineHeight = (size, multiple) => Math.round(size * LINE * (multiple || 1))
 
 function color(value) {
   if (!value) return '';
-  if (value.System) return SYSTEM[value.System] ?? 'currentColor';
+  // The app sets these: see dom.css.
+  if (value.System) return `var(--alu${value.System.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}, currentColor)`;
   const { r, g, b, a } = value.Rgba;
   return `rgba(${r},${g},${b},${a / 255})`;
 }
@@ -117,6 +104,9 @@ export async function mount(root, source, onEvents) {
   const live = document.createElement('div');
   live.className = 'alu-live';
   live.setAttribute('aria-live', 'polite');
+  const set = getComputedStyle(root);
+  const bodySize = parseFloat(set.getPropertyValue('--alu-body-size'));
+  const sidebar = parseInt(set.getPropertyValue('--alu-sidebar-background').trim().slice(1), 16);
   const ruler = document.createElement('div');
   ruler.className = 'alu-ruler';
   document.body.append(live, ruler);
@@ -328,6 +318,8 @@ export async function mount(root, source, onEvents) {
         el.setAttribute('role', 'log');
         break;
     }
+    // Chrome gives the focus to any SVG element that listens for it.
+    if (shape) return w;
     el.addEventListener('focusin', (e) => {
       if (e.target.closest('[data-alu]') !== el) return;
       // A drawn control shows its ring for this, so only when the keyboard got it here.
@@ -341,7 +333,7 @@ export async function mount(root, source, onEvents) {
   }
 
   function font(w) {
-    const size = w.fontSize ?? 13;
+    const size = w.fontSize ?? bodySize;
     const s = w.el.style;
     s.fontSize = px(size);
     s.fontFamily = w.mono || w.kind === 'LogView' ? MONO : SANS;
@@ -922,7 +914,7 @@ export async function mount(root, source, onEvents) {
   };
   const { instance } = await WebAssembly.instantiateStreaming(source, imports);
   wasm = instance.exports;
-  wasm.alu_create(platformCode());
+  wasm.alu_create(platformCode(), bodySize, sidebar);
 
   let running = false;
   const settle = () => {

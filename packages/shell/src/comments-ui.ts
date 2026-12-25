@@ -20,26 +20,21 @@ import { AGENTS_PAGE, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
 import type { Board, Note } from './model.ts';
-import { BAD, BUSY, caption, heading, iconButton, SECONDARY } from './parts.ts';
+import { caption, heading, iconButton } from './parts.ts';
+import { colors } from './tokens.ts';
 
 const PANEL = 340;
-const RAISED = '#1c1c1e';
-const LINE = '#ffffff24';
-const ON_BLUE = '#0b1a2b';
 /** Under this many comments there is no need to scroll them. */
 const ROOM = { thread: 2, list: 4 };
+/** How far the ring of a button with the focus is outside it. What is round it leaves that, besides its own border. */
+const RING = 4;
 
 export const notesOn = (live: Live, part: string): Note[] => live.board.get().notes.filter((n) => n.on === part);
 const counted = (n: number) => `${n} ${n === 1 ? 'comment' : 'comments'}`;
 
 const number = (count: () => number) =>
-  Surface(
-    Text(() => String(count()))
-      .fontSize(11)
-      .fontWeight(600)
-      .color(ON_BLUE)
-  )
-    .background(BUSY)
+  Surface(caption(() => String(count())).color(colors.onMark))
+    .background(colors.mark)
     .cornerRadius(9)
     .padding([6, 1])
     .shrink(0);
@@ -52,6 +47,7 @@ export const pin = (desk: Desk, live: Live, part: string) => {
     () =>
       number(() => count.get())
         .accessibilityLabel(() => `${counted(count.get())} on ${partName(live.board.get(), part)}`)
+        .accessibilityRole('button')
         .testId(`${part}.pin`)
         .onClick(() => void desk.comment([part]))
   ).shrink(0);
@@ -60,10 +56,10 @@ export const pin = (desk: Desk, live: Live, part: string) => {
 /** Something over the page, set off from it. */
 const raised = (...children: Child[]) =>
   Surface(...children)
-    .background(RAISED)
-    .borderColor(LINE)
+    .background(colors.elevatedBackground)
+    .borderColor(colors.border)
     .borderWidth(1)
-    .shadow({ color: '#000000b3', blur: 32, x: 0, y: 12 });
+    .shadow({ color: colors.shadow, blur: 32, x: 0, y: 12 });
 
 const panel = (width: number, ...children: Child[]) =>
   raised(...children)
@@ -75,7 +71,7 @@ const panel = (width: number, ...children: Child[]) =>
     .shrink(0)
     .testId('comments.panel');
 
-const line = () => Surface().background(LINE).height(1).shrink(0);
+const line = () => Surface().background(colors.separator).height(1).shrink(0);
 
 const panelHead = (text: string, close: () => void, ...actions: Child[]) =>
   Row(
@@ -102,9 +98,9 @@ export function floating(desk: Desk, live: Live, width: () => number, mac: boole
     if (shown.get()) parts.push(pill(desk, live, mac, keys));
     return Column(
       Column(...parts)
-        .gap(8)
+        .gap(7)
         .align('center')
-        .margin({ bottom: 12 })
+        .margin({ bottom: 11 })
         .shrink(0)
     )
       .height(0)
@@ -162,7 +158,7 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
             }).testId('comments.list'),
             Show(
               () => count() > 0,
-              () => number(count).margin({ right: 8 })
+              () => number(count).margin({ left: RING + 1, right: 8 })
             ).shrink(0)
           ).align('center'),
           Show(
@@ -175,7 +171,7 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
                 .onClick(() => !desk.listing.peek() && toggle())
                 .margin({ left: 4, right: 8 })
           ).shrink(0),
-          Surface().background(LINE).width(1).height(18).margin([4, 0]),
+          Surface().background(colors.separator).width(1).height(18).margin([4, 0]),
           iconButton('edit', 'Customize Board', () => desk.customize(null), { size: 32 }).testId('comments.customize')
         )
           .gap(2)
@@ -186,7 +182,7 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
       .align('center')
   )
     .cornerRadius(21)
-    .padding(4)
+    .padding(RING + 1)
     .shrink(0)
     .testId('comments.pill');
 }
@@ -212,7 +208,9 @@ export function popover(desk: Desk, size: { get(): { width: number; height: numb
         .shrink(0)
         .accessibilityHidden()
         .testId('comments.outside')
-        .onClick(() => desk.closeComments()),
+        .onClick(() => desk.closeComments())
+        // Close and Escape do the same, so the keyboard has no need to stop here.
+        .focusable(false),
       Column(comments(desk, live, thread, wide, mac))
         .height(0)
         .width(wide)
@@ -284,7 +282,7 @@ function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boo
     Column(
       Show(
         () => desk.words.get() === '',
-        () => Text(asks).color(SECONDARY).accessibilityHidden().margin({ top: -66, left: 5 })
+        () => Text(asks).color(colors.secondaryLabel).accessibilityHidden().margin({ top: -66, left: 5 })
       )
     ).height(0),
     Row(
@@ -304,9 +302,9 @@ function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boo
       .gap(8)
       .align('center')
   )
-    .background('#0d0d0e')
-    .borderColor(() => (focused.get() ? BUSY : LINE))
-    .borderWidth(1)
+    .background(colors.controlBackground)
+    .borderColor(() => (focused.get() ? colors.mark : colors.fieldBorder))
+    .borderWidth(() => (focused.get() ? 2 : 1))
     .cornerRadius(10)
     .padding(6)
     .gap(4)
@@ -343,7 +341,11 @@ function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
       .gap(8)
       .align('stretch');
     const room = only ? ROOM.thread : ROOM.list;
-    return all.length > room ? Scroll(rows.alignSelf('stretch')).height(room * 56) : rows;
+    if (all.length <= room) return rows;
+    // It cuts what is outside it, so it is larger than the rows, which stay where they are.
+    return Scroll(rows.padding(RING).alignSelf('stretch'))
+      .height(room * 56 + 2 * RING)
+      .margin(-RING);
   });
 }
 
@@ -405,7 +407,7 @@ function list(desk: Desk, live: Live, width: number) {
             : 'It may change the app’s code. Changes to this board are shown to you first.')
         );
       })
-        .color(() => (live.trouble.get() ? BAD : SECONDARY))
+        .color(() => (live.trouble.get() ? colors.danger : colors.secondaryLabel))
         .wrap()
         .margin([4, 0])
         .testId('comments.says')

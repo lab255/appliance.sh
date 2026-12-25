@@ -19,7 +19,7 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::runtime::tree::Op;
 use aluminium_core::runtime::UiCore;
-use aluminium_core::theme::Platform;
+use aluminium_core::theme::{ColorToken, Platform};
 use aluminium_core::{App, ControlSize, Rgba, Size};
 use std::cell::RefCell;
 
@@ -84,20 +84,25 @@ impl TextMeasurer for DomMeasurer {
     }
 }
 
-struct DomMetrics(Platform);
+struct DomMetrics {
+    platform: Platform,
+    body_size: f32,
+}
 
 impl PlatformMetrics for DomMetrics {
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
         DefaultMetrics.control_metrics(kind, size)
     }
     fn body_font(&self) -> TextStyle {
-        DefaultMetrics.body_font()
+        let mut font = DefaultMetrics.body_font();
+        font.size = self.body_size;
+        font
     }
     fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
         DefaultMetrics.system_color(color, appearance)
     }
     fn platform(&self) -> Platform {
-        self.0
+        self.platform
     }
     fn local_now(&self) -> DateTime {
         let seconds = unsafe { now() / 1000.0 + offset() * 60.0 };
@@ -162,19 +167,30 @@ fn send(batch: &[Mutation]) {
 
 /// Make the core. Ops may be applied from here on; nothing shows until
 /// `alu_run`. `platform` is what `dom.js` detected: 0 macOS, 1 Windows,
-/// else Linux. It decides ⌘ or Ctrl, button order and the like.
+/// else Linux. It decides ⌘ or Ctrl, button order and the like. `body_size` is
+/// what `dom.js` draws text at that has no size of its own, and `sidebar` the
+/// background of one as 0xRRGGBB, which the theme has no system colour for.
 #[no_mangle]
-pub extern "C" fn alu_create(platform: u32) {
+pub extern "C" fn alu_create(platform: u32, body_size: f32, sidebar: u32) {
     std::panic::set_hook(Box::new(|info| console(&format!("aluminium web: {info}"))));
     let platform = match platform {
         0 => Platform::MacOS,
         1 => Platform::Windows,
         _ => Platform::Linux,
     };
-    let core = UiCore::new(App::new());
+    let [_, r, g, b] = sidebar.to_be_bytes();
+    let core = UiCore::new(App::new().map_theme(move |mut theme| {
+        // The accent is for focus too, so one that is right for text on it may not be for that.
+        theme.components.badge.rest.background =
+            Some(SystemColor::SelectedContentBackground.into());
+        theme.with_color(ColorToken::SidebarBackground, Rgba::rgb(r, g, b))
+    }));
     core.set_capabilities(capabilities());
     core.set_measurer(DomMeasurer);
-    core.set_metrics(DomMetrics(platform));
+    core.set_metrics(DomMetrics {
+        platform,
+        body_size,
+    });
     core.set_keyboard_platform(platform);
     core.set_waker(|| unsafe { wake() });
     // The page queues these: a sink must not call back into the core.

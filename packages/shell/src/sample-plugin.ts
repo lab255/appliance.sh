@@ -12,7 +12,7 @@ export default function start(shell) {
     icon: 'list',
     view: () =>
       Column(
-        Text(${JSON.stringify(title)}).fontSize(18).fontWeight(600),
+        Text(${JSON.stringify(title)}).fontWeight(600),
         ...shell.appliances().map((appliance) =>
           Row(
             Text(appliance.title).grow(),
@@ -26,7 +26,7 @@ export default function start(shell) {
   // A line along the bottom of the window.
   shell.strip(() => {
     const running = shell.appliances().filter((appliance) => appliance.running).length;
-    return Text(running + ' of ' + shell.appliances().length + ' running').fontSize(12);
+    return Text(running + ' of ' + shell.appliances().length + ' running');
   });
 
   // An entry in the menus.

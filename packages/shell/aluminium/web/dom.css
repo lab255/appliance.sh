@@ -1,9 +1,13 @@
 /* The look of the DOM controls. Composed components carry their own paint
-   from the theme; this covers what the theme leaves to the platform. */
+   from the theme; this covers what the theme leaves to the platform. The
+   colours are the app's to set, on .alu-root: `--alu-` and the name of a
+   system colour or of a role. So is `--alu-body-size`, in px, which text has
+   that has no size of its own. */
 .alu-root {
   position: relative;
   overflow: hidden;
-  color: rgba(255, 255, 255, 0.92);
+  color: var(--alu-label);
+  background: var(--alu-window-background);
   color-scheme: dark;
   user-select: none;
   -webkit-user-select: none;
@@ -30,65 +34,96 @@
 }
 .alu-scroll {
   overflow: auto;
+  /* Room for the ring of what the keyboard brings into view. */
+  scroll-padding: 6px;
 }
 .alu-clickable:not([aria-disabled='true']) {
   cursor: default;
 }
-.alu:focus-visible,
-.alu input:focus-visible {
-  outline: 2px solid #6cb4ff;
+.alu:focus-visible {
+  outline: 2px solid var(--alu-focus-ring);
   outline-offset: -1px;
 }
+/* On what a button is on, not on the button: the ring can't be told from every fill. */
+.alu-button:focus-visible,
+.alu[role='button']:focus-visible,
+.alu-checkbox input:focus-visible,
+.alu-switch input:focus-visible {
+  outline: 2px solid var(--alu-focus-ring);
+  outline-offset: 2px;
+}
 .alu-button {
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  /* One background for each state, never one over another: they add up. */
+  --rest: var(--alu-button);
+  --hover: var(--alu-button-hover);
+  --pressed: var(--alu-button-pressed);
+  --off: var(--alu-button-disabled);
+  border: 1px solid var(--alu-border);
   border-radius: 6px;
   padding: 0 10px;
-  background: #242424;
+  background: var(--rest);
   color: inherit;
   white-space: nowrap;
   overflow: hidden;
 }
-@media (hover: hover) {
-  .alu-button:hover:enabled {
-    background: #2e2e2e;
-  }
-}
-.alu-button:active:enabled {
-  background: #383838;
-}
-.alu-button:disabled {
-  opacity: 0.45;
-}
 .alu-button[data-style='Plain'],
 .alu-button[data-style='Link'] {
+  --rest: transparent;
+  --hover: var(--alu-fill-hover);
+  --pressed: var(--alu-fill-pressed);
+  --off: transparent;
   border-color: transparent;
-  background: transparent;
 }
 .alu-button[data-style='Prominent'],
 .alu-button.alu-default {
-  background: #f2f2f2;
-  color: #111;
+  --rest: var(--alu-mark);
+  --hover: var(--alu-mark-hover);
+  --pressed: var(--alu-mark-pressed);
+  color: var(--alu-on-mark);
+}
+.alu-button.alu-destructive {
+  /* Its red can't be read on the others' fills. */
+  --rest: var(--alu-danger-button);
+  --hover: var(--alu-danger-button-hover);
+  --pressed: var(--alu-danger-button-pressed);
+  color: var(--alu-danger);
 }
 @media (hover: hover) {
-  .alu-button[data-style='Prominent']:hover:enabled,
-  .alu-button.alu-default:hover:enabled {
-    background: #fff;
+  .alu-button:hover {
+    background: var(--hover);
   }
 }
-.alu-button[data-style='Prominent']:active:enabled,
-.alu-button.alu-default:active:enabled {
-  background: #d4d4d4;
+.alu-button:active {
+  background: var(--pressed);
+}
+.alu-button:disabled {
+  background: var(--off);
+  color: var(--alu-tertiary-label);
 }
 .alu-textinput,
 .alu-secureinput,
 .alu-numberinput,
 .alu-textarea,
 .alu-select {
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  /* Its edge is all that says there is a field here: the fill is close to the page's. */
+  border: 1px solid var(--alu-field-border);
   border-radius: 6px;
   padding: 0 6px;
-  background: #0c0c0c;
+  background: var(--alu-control-background);
   color: inherit;
+}
+.alu-textinput:focus-visible,
+.alu-secureinput:focus-visible,
+.alu-numberinput:focus-visible,
+.alu-textarea:focus-visible,
+.alu-select:focus-visible {
+  /* Over the edge, and as much again outside it. */
+  outline: 2px solid var(--alu-mark);
+  outline-offset: -1px;
+}
+.alu::placeholder {
+  color: var(--alu-secondary-label);
+  opacity: 1;
 }
 .alu-field .alu-textinput,
 .alu-field .alu-secureinput,
@@ -103,6 +138,16 @@
   resize: none;
   padding: 4px 6px;
 }
+/* The core draws a ring inside its edge. This goes on from there. */
+.alu[role='radiogroup']:focus-visible {
+  outline-offset: 0;
+}
+/* Chrome stops at what scrolls, too. */
+.alu-logview:focus-visible,
+.alu-scroll:focus-visible {
+  /* It may be as wide as what it is in, which would cut a ring outside it. */
+  outline-offset: -2px;
+}
 .alu-logview {
   overflow: auto;
   padding: 8px 10px;
@@ -112,7 +157,7 @@
 .alu-checkbox,
 .alu-switch {
   font:
-    13px/1.4 system-ui,
+    var(--alu-body-size) / 1.4 system-ui,
     sans-serif;
 }
 .alu-checkbox label,
@@ -123,15 +168,16 @@
   height: 100%;
 }
 .alu-divider {
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-top: 1px solid var(--alu-separator);
 }
 .alu-divider.alu-vertical {
   border-top: 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 1px solid var(--alu-separator);
 }
 .alu-webview {
   border: 0;
-  background: #fff;
+  /* What a page that says nothing is on. */
+  background: white;
 }
 .alu-shape {
   overflow: visible;
@@ -141,20 +187,21 @@
   width: min(340px, calc(100vw - 32px));
   box-sizing: border-box;
   padding: 20px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--alu-border);
   border-radius: 12px;
-  background: #1b1b1b;
+  background: var(--alu-question-background);
+  box-shadow: 0 12px 32px var(--alu-shadow);
   color: inherit;
   font:
-    13px/1.4 system-ui,
+    var(--alu-body-size) / 1.4 system-ui,
     sans-serif;
 }
 .alu-alert::backdrop {
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--alu-scrim);
 }
 .alu-alert h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: inherit;
 }
 .alu-alert p {
   margin: 8px 0 0;
@@ -162,7 +209,7 @@
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--alu-secondary-label);
 }
 .alu-alert div {
   display: flex;
@@ -173,9 +220,6 @@
 .alu-alert button {
   height: 30px;
   font: inherit;
-}
-.alu-button.alu-destructive {
-  color: #ff7b72;
 }
 .alu-ruler {
   position: absolute;

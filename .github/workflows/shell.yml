@@ -111,6 +111,10 @@ jobs:
       - name: Build the web version
         if: ${{ !cancelled() }}
         run: pnpm run build
+      # GitHub's Linux has Chrome.
+      - name: Look at the focus of each control on the web (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: pnpm run focus
 
       - name: Make the screen large enough (Windows)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
