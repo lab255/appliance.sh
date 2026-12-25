@@ -265,9 +265,12 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
     await pressAt(at, button);
   };
   const go = async (place: string) => {
-    if (await find(place, 5)) return press(place);
-    // A narrow window has its sidebar behind a button, and keeps it open if the place was open already. A press beside
-    // it closes it.
+    // A narrow window has its sidebar behind a button. A page that is still loading has neither.
+    for (let n = 0; n < 20; n++) {
+      if (await find(place, 5)) return press(place);
+      if (await find('Show Sidebar', 5)) break;
+    }
+    // It stays open if the place was open already. A press beside it closes it.
     await press('Show Sidebar');
     await press(place);
     if (!(await find('Show Sidebar', 5))) await pressAt([width - 4, 300]);
