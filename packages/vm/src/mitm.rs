@@ -53,6 +53,8 @@ pub fn ensure_ca(name: &str) -> Result<Ca> {
     let key_path = ca_key_path(name);
 
     if cert_path.exists() && key_path.exists() {
+        // Older versions did not make it private.
+        crate::fs_acl::restrict_to_current_user(&key_path)?;
         let cert_pem = std::fs::read_to_string(&cert_path)?;
         let key_pem = std::fs::read_to_string(&key_path)?;
         let key = KeyPair::from_pem(&key_pem).context("parse CA key")?;
@@ -784,6 +786,14 @@ mod tests {
         crate::fs_acl::tests::assert_written_privately(&key_path, &guessed, "PRIVATE KEY", || {
             ensure_ca(name).unwrap();
         });
+        // One of an older version is made private when it is read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            ensure_ca(name).unwrap();
+            assert_eq!(std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

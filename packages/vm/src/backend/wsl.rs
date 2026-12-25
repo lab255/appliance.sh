@@ -31,7 +31,7 @@ use super::runtime_guest::{shell_squote, strip_verbatim};
 use super::VmBackend;
 use crate::login_gate;
 use crate::spec::{VmPaths, VmSpec};
-use crate::wsl_script::{guest_script, Shell};
+use crate::wsl_script::{guest_script, save_script, Shell, SAVE_BOOTSTRAP_TOKEN};
 use anyhow::{bail, Context, Result};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr};
@@ -862,10 +862,7 @@ fn stream_boot_artifacts(
 /// translation, no automount dependency, works on a distro that has
 /// nothing but busybox yet.
 fn push_bootstrap(distro: &str, script: &str) -> Result<()> {
-    let receive = format!(
-        "mkdir -p /opt/appliance && cat > {BOOTSTRAP_GUEST_PATH} && chmod 0755 {BOOTSTRAP_GUEST_PATH}"
-    );
-    let mut child = root_script(distro, &receive)
+    let mut child = root_script(distro, &save_script(BOOTSTRAP_GUEST_PATH))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -1109,8 +1106,6 @@ RELEASE_PROPERTIES=/opt/appliance/artifacts/control-plane-release.properties
 RELEASE_PAYLOAD=/opt/appliance/artifacts/control-plane-release.json
 RELEASE_ENVELOPE=/opt/appliance/artifacts/control-plane-release.sig.json
 RELEASE_POISON=/opt/appliance/artifacts/control-plane-release.invalid
-printf '%s' '__APISERVER_TOKEN__' > /etc/appliance/bootstrap-token
-chmod 600 /etc/appliance/bootstrap-token
 "#;
 
 const WSL_CONTROL_PLANE_PROVISION: &str = r#"CONTROL_PLANE_ROOT=/var/lib/appliance-control-plane
@@ -1243,7 +1238,7 @@ fn build_bootstrap_with_inputs(spec: &VmSpec, inputs: BootstrapInputs<'_>) -> Re
     let apiserver_block = match (spec.runtime, spec.cluster, spec.agent_only, release_gate) {
         (false, true, false, Some(gate)) => {
             format!(
-                "{WSL_APISERVER_COPY}{}{}",
+                "{WSL_APISERVER_COPY}{SAVE_BOOTSTRAP_TOKEN}{}{}",
                 crate::guest::apiserver_seed_copy(),
                 crate::guest::APISERVER_COMMON
             )
@@ -2050,6 +2045,9 @@ mod tests {
         assert!(script.contains(
             "CONSOLE_SRC=/opt/appliance/artifacts/appliance-console.tar.gz"
         ));
+        // The token is only in the step that turns tracing off.
+        assert!(script.contains(&SAVE_BOOTSTRAP_TOKEN.replace("__APISERVER_TOKEN__", "tok3n")));
+        assert_eq!(script.matches("tok3n").count(), 1);
         assert!(script.contains("RELEASE_PAYLOAD=/opt/appliance/artifacts/control-plane-release.json"));
         assert!(script.contains("RELEASE_POISON=/opt/appliance/artifacts/control-plane-release.invalid"));
         assert!(script.contains(
