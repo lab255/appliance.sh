@@ -446,13 +446,13 @@ pub fn ensure_bootstrap_token(vm_dir: &Path) -> Result<String> {
         .map_err(|_| anyhow::anyhow!("system rng unavailable for bootstrap token"))?;
     let token: String = buf.iter().map(|b| format!("{b:02x}")).collect();
     fs::create_dir_all(vm_dir)?;
-    fs::write(&path, &token)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
+    crate::fs_acl::write_secret_file(&path, token.as_bytes())?;
     Ok(token)
+}
+
+/// The kubeconfig has the cluster administrator's private key.
+fn save_kubeconfig(vm_dir: &Path, kubeconfig: &str) -> Result<()> {
+    crate::fs_acl::write_secret_file(&vm_dir.join("kubeconfig.yaml"), kubeconfig.as_bytes())
 }
 
 /// The guest bootstrap that openrc's `local` service runs once the
@@ -4248,7 +4248,7 @@ pub(crate) fn wait_platform_ready(
     // kubeconfig path helpers gate on this file); it no longer implies
     // readiness — `up` gates on the terminal `Ready` phase, which only
     // lands after the last mile answers.
-    fs::write(vm_dir.join("kubeconfig.yaml"), kubeconfig)?;
+    save_kubeconfig(vm_dir, &kubeconfig)?;
     hostlog(&format!(
         "kubeconfig written to {}",
         vm_dir.join("kubeconfig.yaml").display()
@@ -5300,6 +5300,29 @@ mod tests {
         let second = ensure_bootstrap_token(&dir).unwrap();
         assert_eq!(first, second, "the token is generated once and reused");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bootstrap_token_is_written_privately() {
+        let dir = std::env::temp_dir().join(format!("appliance-token-private-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bootstrap-token");
+        crate::fs_acl::tests::assert_written_privately(&path, &path, "", || {
+            ensure_bootstrap_token(&dir).unwrap();
+        });
+        assert_eq!(fs::read(&path).unwrap().len(), 64);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn kubeconfig_is_written_privately() {
+        let dir = std::env::temp_dir().join(format!("appliance-kubeconfig-private-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kubeconfig.yaml");
+        crate::fs_acl::tests::assert_written_privately(&path, &path, "s3cret", || {
+            save_kubeconfig(&dir, "client-key-data: s3cret").unwrap();
+        });
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

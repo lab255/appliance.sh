@@ -579,10 +579,7 @@ fn save_runtime_policy_inner(runtime: &RuntimePolicy, preserve_credential: bool)
         app: runtime.app.clone(),
         principals,
     };
-    let tmp = parent.join(".effective.json.tmp");
-    let bytes = serde_json::to_vec_pretty(&stored)?;
-    write_private(&tmp, &bytes)?;
-    std::fs::rename(&tmp, &path).with_context(|| format!("replace {}", path.display()))?;
+    crate::fs_acl::write_secret_file(&path, &serde_json::to_vec_pretty(&stored)?)?;
     invalidate_runtime_policy_cache(&path);
     Ok(())
 }
@@ -602,15 +599,12 @@ pub fn remove_runtime_policy(vm: &str, principal: &str) -> Result<bool> {
     if principals.is_empty() {
         std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
     } else {
-        let parent = path.parent().context("runtime policy parent")?;
         let stored = RuntimePolicyFile {
             version: 1,
             app: principal.to_string(),
             principals,
         };
-        let tmp = parent.join(".effective.json.tmp");
-        write_private(&tmp, &serde_json::to_vec_pretty(&stored)?)?;
-        std::fs::rename(&tmp, &path).with_context(|| format!("replace {}", path.display()))?;
+        crate::fs_acl::write_secret_file(&path, &serde_json::to_vec_pretty(&stored)?)?;
     }
     invalidate_runtime_policy_cache(&path);
     Ok(true)
@@ -636,34 +630,6 @@ fn load_runtime_file(path: &Path) -> Result<Vec<RuntimePolicy>> {
             validate_runtime_policy(runtime)
         })
         .collect()
-}
-
-#[cfg(unix)]
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    if let Err(error) = crate::fs_acl::restrict_to_current_user(path) {
-        let _ = std::fs::remove_file(path);
-        return Err(error);
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    std::fs::write(path, bytes)?;
-    if let Err(error) = crate::fs_acl::restrict_to_current_user(path) {
-        let _ = std::fs::remove_file(path);
-        return Err(error);
-    }
-    Ok(())
 }
 
 fn runtime_file_stamp(path: &Path) -> Option<RuntimeFileStamp> {
@@ -2787,6 +2753,35 @@ mod tests {
     }
 
     #[test]
+    fn proxy_credentials_are_written_privately() {
+        with_runtime_test_root("private", |_root| {
+            let runtime = runtime_policy("journal", Ipv4Addr::new(192, 168, 127, 10), 443);
+            save_runtime_policy(&runtime).unwrap();
+            let path = runtime_policy_path("journal").unwrap();
+            // The temporary name that the file used to have is easy to guess.
+            let guessed = path.with_file_name(".effective.json.tmp");
+            crate::fs_acl::tests::assert_written_privately(
+                &path,
+                &guessed,
+                "proxyCredential",
+                || {
+                    issue_runtime_proxy_credential("appliance-runtime", "journal").unwrap();
+                },
+            );
+
+            // Removing one principal writes the file again for the others.
+            let mut service = runtime.clone();
+            service.service = Some("api".into());
+            service.principal = "journal/api".into();
+            service.source = Ipv4Addr::new(192, 168, 127, 11);
+            save_runtime_policy(&service).unwrap();
+            crate::fs_acl::tests::assert_written_privately(&path, &guessed, "journal/api", || {
+                assert!(remove_runtime_policy("appliance-runtime", "journal").unwrap());
+            });
+        });
+    }
+
+    #[test]
     fn app_credential_is_never_issued_to_or_selected_from_a_compound_service_principal() {
         with_runtime_test_root("compound-proxy-credential", |_root| {
             let app = runtime_policy("notes", Ipv4Addr::new(192, 168, 127, 10), 443);
@@ -2972,7 +2967,7 @@ mod tests {
             replacement.policy.mitm = false;
             let policy_path = runtime_policy_path("journal").unwrap();
             let replacement_path = policy_path.with_extension("replacement");
-            write_private(
+            std::fs::write(
                 &replacement_path,
                 serde_json::to_vec_pretty(&replacement).unwrap().as_slice(),
             )

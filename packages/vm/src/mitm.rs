@@ -87,23 +87,7 @@ pub fn ensure_ca(name: &str) -> Result<Ca> {
     }
     std::fs::write(&cert_path, &cert_pem)
         .with_context(|| format!("write {}", cert_path.display()))?;
-    let key_tmp = key_path.with_file_name(format!(
-        "{}.tmp",
-        key_path
-            .file_name()
-            .context("CA key path has no file name")?
-            .to_string_lossy()
-    ));
-    std::fs::write(&key_tmp, key.serialize_pem())
-        .with_context(|| format!("write {}", key_tmp.display()))?;
-    if let Err(error) = crate::fs_acl::restrict_to_current_user(&key_tmp) {
-        let _ = std::fs::remove_file(&key_tmp);
-        return Err(error);
-    }
-    if let Err(error) = std::fs::rename(&key_tmp, &key_path) {
-        let _ = std::fs::remove_file(&key_tmp);
-        return Err(error).with_context(|| format!("replace {}", key_path.display()));
-    }
+    crate::fs_acl::write_secret_file(&key_path, key.serialize_pem().as_bytes())?;
 
     Ok(Ca { cert, key })
 }
@@ -787,6 +771,20 @@ mod tests {
         let key = KeyPair::generate().unwrap();
         let cert = params.self_signed(&key).unwrap();
         Arc::new(Ca { cert, key })
+    }
+
+    #[test]
+    fn ca_key_is_written_privately() {
+        let name = "ca-key-private";
+        let key_path = ca_key_path(name);
+        let dir = key_path.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        // The temporary name that the file used to have is easy to guess.
+        let guessed = dir.join("egress-ca-key.pem.tmp");
+        crate::fs_acl::tests::assert_written_privately(&key_path, &guessed, "PRIVATE KEY", || {
+            ensure_ca(name).unwrap();
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
