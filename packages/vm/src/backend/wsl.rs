@@ -13,7 +13,7 @@
 //!     `/persist` is a plain directory (no data disk to format).
 //!   * networking — WSL2's NAT provides the guest address; the host
 //!     dials it directly, so the standard TCP forwards + the HTTP
-//!     kubeconfig handoff work unchanged.
+//!     readiness markers work unchanged.
 //!   * shell — `wsl.exe -d <distro>` is already a ConPTY channel into
 //!     the guest, so there is no vsock agent or relay socket; see
 //!     `shell.rs`'s Windows client.
@@ -1141,6 +1141,7 @@ fi
 # hand the prefix over or the unprivileged install EACCESes.
 chown appliance /persist/npm-global 2>/dev/null || true
 mkdir -p /srv/handoff
+rm -f /srv/handoff/*
 (
   while [ ! -f /persist/.dev-ready ]; do sleep 1; done
   echo agent-ready > /srv/handoff/agent-ready
@@ -1911,7 +1912,8 @@ mod tests {
         assert!(!script.contains("EGRESSCA"));
         // The k3s control plane and its handoff are present.
         assert!(script.contains("k3s server"));
-        assert!(script.contains("/srv/handoff/k3s.yaml"));
+        assert!(script.contains("k3s-api-up >> /srv/handoff/progress"));
+        assert!(!script.contains("/srv/handoff/k3s.yaml"));
         // tmux config is baked for reattachable sessions.
         assert!(script.contains("destroy-unattached off"));
     }
@@ -1988,6 +1990,8 @@ mod tests {
         assert!(!script.contains("buildkitd"), "agent-only provisions no buildkit either");
         assert!(script.contains("while [ ! -f /persist/.dev-ready ]"));
         assert!(script.contains("echo agent-ready > /srv/handoff/agent-ready"));
+        let emptied = script.find("rm -f /srv/handoff/*\n").unwrap();
+        assert!(emptied < script.find("httpd -f").unwrap());
         // The honest-failure docker stub is present without --docker…
         assert!(script.contains("docker is not provisioned in this agent sandbox."));
         // …and absent with it.

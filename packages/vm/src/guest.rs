@@ -44,9 +44,9 @@ const K3S_SHA256_ARM64: &str =
 const K3S_SHA256_AMD64: &str =
     "74897e4af26ea383ce50f445752f40ca63a0aef0d90994fb74073c43063eeeb2";
 
-/// Kubeconfig HTTP handoff port served by busybox httpd inside the
-/// guest (bound to the shared-network interface; the host fetches
-/// http://<guest-ip>:9991/k3s.yaml once k3s is up).
+/// Where busybox httpd in the guest serves the readiness markers the host
+/// polls: `/progress`, or `/agent-ready`. The kubeconfig itself goes through
+/// the engine's own channel (`read_kubeconfig`).
 pub const KUBECONFIG_PORT: u16 = 9991;
 
 /// NodePort the in-VM registry service binds (inside the NodePort
@@ -699,11 +699,14 @@ pub(crate) const K3S_COMMON: &str = r#"
 mkdir -p "$PERSIST/k3s" /etc/rancher/k3s
 
 # --- bring-up progress handoff ---------------------------------------
+# Readiness markers only; the host reads the kubeconfig through its own
+# channel. A WSL distro keeps this folder, so empty it first.
 # Serve /srv/handoff from the START of the k3s block, not once k3s.yaml
 # exists: the host polls /progress to advance honest sub-phases through
-# the long "cluster" window, and later fetches /k3s.yaml off the same
-# httpd. Grippable markers only — the host never scrapes console echo.
+# the long "cluster" window. Grippable markers only — the host never
+# scrapes console echo.
 mkdir -p /srv/handoff
+rm -f /srv/handoff/*
 : > /srv/handoff/progress
 httpd -f -p __KUBECONFIG_PORT__ -h /srv/handoff &
 echo base-system-ready >> /srv/handoff/progress
@@ -813,20 +816,18 @@ fi
 # Single-node dev cluster. Traefik (bundled) terminates ingress on
 # node port 80 via servicelb — the host forwards 127.0.0.1:<hostPort>
 # here. The kubeconfig is world-readable on purpose: everyone in the VM
-# may use its cluster, and the file never leaves the VM except over the
-# host handoff below.
+# may use its cluster, and the file never leaves the VM except through
+# the engine's own channel.
 /usr/local/bin/k3s server \
   --data-dir "$PERSIST/k3s" \
   --write-kubeconfig-mode 644 \
   >/var/log/k3s.log 2>&1 &
 
 # --- kubeconfig handoff ----------------------------------------------
-# Publish the admin kubeconfig into the already-running handoff httpd
-# once k3s writes it, and mark the API up for the progress poller. The
-# host rewrites the server address to its forwarded localhost port.
+# Tell the progress poller once k3s has written the kubeconfig. The host
+# then reads it and changes the server address to its forwarded port.
 (
   while [ ! -s /etc/rancher/k3s/k3s.yaml ]; do sleep 1; done
-  cp /etc/rancher/k3s/k3s.yaml /srv/handoff/k3s.yaml
   echo k3s-api-up >> /srv/handoff/progress
 ) &
 "#;
@@ -4119,7 +4120,7 @@ pub fn host_services(
                     let _ = crate::net::spawn_proxy_netstack(port, port, ns.clone());
                 }
             }
-            // The kubeconfig/agent-ready handoff has no OS route under the
+            // The readiness markers have no OS route under the
             // netstack — forward it onto a loopback port and fetch from
             // there. RETAINED in agent-only mode (Quinn gap #4b): the
             // agent-ready sentinel is served over it too.
@@ -4148,7 +4149,7 @@ pub fn host_services(
                 }
             }
             // Under NAT the handoff httpd is reachable directly at the guest
-            // IP (k3s.yaml or agent-ready) — no loopback forward needed.
+            // IP (progress or agent-ready) — no loopback forward needed.
             (guest_ip, guest_ip, KUBECONFIG_PORT)
         }
     };
@@ -4212,6 +4213,37 @@ pub fn host_services(
     wait_platform_ready(spec, vm_dir, handoff_host, handoff_port, apiserver_staged)
 }
 
+/// Read the guest's admin kubeconfig through the engine's own channel.
+fn read_kubeconfig(name: &str, api_port: u16) -> Result<String> {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let answer = crate::guest_exec::run_wrapped(name, "cat /etc/rancher/k3s/k3s.yaml");
+        if let Some(kubeconfig) = answer.ok().and_then(|text| kubeconfig_for_host(&text, api_port)) {
+            return Ok(kubeconfig);
+        }
+        if Instant::now() >= deadline {
+            // Not the answer itself: it could have the key in it.
+            anyhow::bail!("could not read the guest's kubeconfig within 30s");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The kubeconfig with the port the host forwards, or None if it is cut off.
+/// k3s writes `server: https://127.0.0.1:6443`; our forward keeps the same
+/// loopback shape, only the port can differ.
+fn kubeconfig_for_host(text: &str, api_port: u16) -> Option<String> {
+    let complete = ["certificate-authority-data: ", "client-certificate-data: ", "client-key-data: "]
+        .iter()
+        .all(|field| text.contains(field));
+    complete.then(|| {
+        let server = "server: https://127.0.0.1:";
+        format!("{}\n", text.replace(&format!("{server}6443"), &format!("{server}{api_port}")))
+    })
+}
+
 /// Drive the honest cluster sub-phases through the long "cluster" window
 /// and only declare `Ready` once the platform actually answers:
 /// kubeconfig fetched, the in-VM registry's `/v2/` reachable through its
@@ -4242,7 +4274,6 @@ pub(crate) fn wait_platform_ready(
     // while waiting on the k3s API — same 600s cold budget the plain
     // k3s.yaml wait had (first boot installs packages / imports images).
     let progress_url = format!("http://{handoff_host}:{handoff_port}/progress");
-    let kubeconfig_url = format!("http://{handoff_host}:{handoff_port}/k3s.yaml");
     let deadline = Instant::now() + Duration::from_secs(600);
     let mut node_seen = false;
     let mut images_seen = false;
@@ -4262,21 +4293,14 @@ pub(crate) fn wait_platform_ready(
                 break;
             }
         }
-        // Belt and braces: the kubeconfig answering IS the API being up,
-        // marker or no marker (e.g. a guest predating the marker).
-        if crate::net::http_get_text(&kubeconfig_url).is_some() {
-            break;
-        }
         if Instant::now() >= deadline {
             anyhow::bail!("guest kubeconfig handoff did not answer within 600s");
         }
         std::thread::sleep(Duration::from_secs(1));
     }
     set(vm_dir, Phase::ClusterApi, None);
-    hostlog("kubernetes api up (kubeconfig served)");
-    // The marker can beat a first fetch by a beat — give it patience.
-    crate::net::wait_http(&kubeconfig_url, Duration::from_secs(30))?;
-    let kubeconfig = crate::net::fetch_kubeconfig(handoff_host, handoff_port, spec.api_port)?;
+    hostlog("kubernetes api up (kubeconfig written)");
+    let kubeconfig = read_kubeconfig(&spec.name, spec.api_port)?;
     // Persist the kubeconfig the moment it exists — BEFORE the last-mile
     // waits below, exactly like main always did. A registry/ingress
     // failure then still leaves kubectl usable for debugging (the CLI's
@@ -5408,7 +5432,7 @@ mod tests {
         let start = apkovl_file(&k3s, "etc/local.d/appliance.start").unwrap();
         assert!(!start.contains("__K3S_PROVISION__"), "marker must be substituted");
         assert!(start.contains("k3s server"), "k3s launches on a normal VM");
-        assert!(start.contains("/srv/handoff/k3s.yaml"), "the kubeconfig handoff is served");
+        assert!(start.contains("k3s-api-up >> /srv/handoff/progress"), "the host learns when to read the kubeconfig");
         // No agent-runtime handoff on a normal VM.
         assert!(!start.contains("agent-ready"));
 
@@ -5448,10 +5472,36 @@ mod tests {
         let api_at = start.find("echo k3s-api-up >> /srv/handoff/progress").unwrap();
         assert!(base_at < k3s_at, "base-system-ready precedes the k3s launch");
         assert!(k3s_at < api_at, "k3s-api-up follows the k3s launch");
-        // The kubeconfig is still published for the host fetch, before the
-        // API marker fires (the marker means "the file is fetchable").
-        let copy_at = start.find("cp /etc/rancher/k3s/k3s.yaml /srv/handoff/k3s.yaml").unwrap();
-        assert!(copy_at < api_at, "k3s.yaml is published before k3s-api-up");
+        // The API marker means that the host can read the kubeconfig.
+        let wait_at = start.find("while [ ! -s /etc/rancher/k3s/k3s.yaml ]").unwrap();
+        assert!(wait_at < api_at, "k3s has written the kubeconfig before k3s-api-up");
+    }
+
+    #[test]
+    fn the_handoff_serves_readiness_markers_only() {
+        for script in [K3S_COMMON, AGENT_HANDOFF] {
+            for line in script.lines().filter(|line| !line.trim_start().starts_with('#')) {
+                if line.contains("/srv/handoff") {
+                    let line = line.trim();
+                    let allowed = ["mkdir -p /srv/handoff", "rm -f /srv/handoff/*", "-h /srv/handoff &", "/srv/handoff/progress", "/srv/handoff/agent-ready"];
+                    assert!(allowed.iter().any(|end| line.ends_with(end)), "{line}");
+                    assert!(!line.contains("k3s.yaml"), "{line}");
+                }
+            }
+        }
+        // Files of an older version are gone before the server starts.
+        let removed = K3S_COMMON.find("rm -f /srv/handoff/*\n").unwrap();
+        assert!(removed < K3S_COMMON.find("httpd -f").unwrap());
+    }
+
+    #[test]
+    fn the_kubeconfig_gets_the_forwarded_port_and_must_be_complete() {
+        let text = "clusters:\n- cluster:\n    certificate-authority-data: QQ==\n    server: https://127.0.0.1:6443\nusers:\n- user:\n    client-certificate-data: QQ==\n    client-key-data: QQ==";
+        let kubeconfig = kubeconfig_for_host(text, 16443).unwrap();
+        assert!(kubeconfig.contains("server: https://127.0.0.1:16443\n"));
+        assert!(kubeconfig.ends_with("client-key-data: QQ==\n"));
+        assert_eq!(kubeconfig_for_host(text.split("client-key").next().unwrap(), 6443), None);
+        assert_eq!(kubeconfig_for_host("", 6443), None);
     }
 
     #[test]
