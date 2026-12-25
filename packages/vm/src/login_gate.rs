@@ -3,9 +3,11 @@
 //! Windows, so the rules are tested on every system.
 
 use std::io::Read;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
+
+use crate::shell::MAX_ANSWER;
 
 /// Where the bootstrap says which boot it has finished setting up. A distro
 /// keeps its user and files, so without this a restart looks ready too early:
@@ -131,6 +133,9 @@ where
     })
 }
 
+/// For ending a program, and for reading the rest of what it said.
+const GRACE: Duration = Duration::from_secs(1);
+
 /// `Command::output`, but a program still running after `limit` is ended.
 pub(crate) fn output_within(cmd: &mut Command, limit: Duration) -> Result<Output, Miss> {
     let failed = |error: std::io::Error| Miss::Said(error.to_string());
@@ -144,28 +149,45 @@ pub(crate) fn output_within(cmd: &mut Command, limit: Duration) -> Result<Output
     // Read while it runs: a full pipe would stop it from ever ending.
     let stdout = read_all(child.stdout.take().expect("piped"));
     let stderr = read_all(child.stderr.take().expect("piped"));
-    while child.try_wait().map_err(failed)?.is_none() {
+    let status = ended_by(deadline, || child.try_wait()).inspect_err(|_| {
+        let _ = child.kill();
+        // Not for ever: ending it may have failed.
+        let _ = ended_by(Instant::now() + GRACE, || child.try_wait());
+    })?;
+    // Something it started may still hold the pipes.
+    let deadline = Instant::now() + GRACE;
+    let rest = |pipe: Receiver<Vec<u8>>| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let all = pipe.recv_timeout(left).map_err(|_| Miss::NoAnswer)?;
+        if all.len() >= MAX_ANSWER {
+            return Err(Miss::Said("the answer is too long".to_string()));
+        }
+        Ok(all)
+    };
+    Ok(Output { status, stdout: rest(stdout)?, stderr: rest(stderr)? })
+}
+
+/// Ask `poll` until the program has ended, or the deadline is there.
+fn ended_by(
+    deadline: Instant,
+    mut poll: impl FnMut() -> std::io::Result<Option<ExitStatus>>,
+) -> Result<ExitStatus, Miss> {
+    loop {
+        if let Some(status) = poll().map_err(|error| Miss::Said(error.to_string()))? {
+            return Ok(status);
+        }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
             return Err(Miss::NoAnswer);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    // Something it started may still hold the pipes.
-    let rest = |pipe: Receiver<Vec<u8>>| pipe.recv_timeout(Duration::from_secs(1)).map_err(|_| Miss::NoAnswer);
-    Ok(Output {
-        status: child.wait().map_err(failed)?,
-        stdout: rest(stdout)?,
-        stderr: rest(stderr)?,
-    })
 }
 
-fn read_all(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+fn read_all(pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
     let (send, receive) = channel();
     std::thread::spawn(move || {
         let mut all = Vec::new();
-        let _ = pipe.read_to_end(&mut all);
+        let _ = pipe.take(MAX_ANSWER as u64).read_to_end(&mut all);
         let _ = send.send(all);
     });
     receive
@@ -396,6 +418,36 @@ mod tests {
             Miss::NoAnswer
         );
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn waiting_ends_at_the_deadline_or_with_an_error() {
+        let started = Instant::now();
+        assert_eq!(ended_by(started + Duration::from_millis(50), || Ok(None)).unwrap_err(), Miss::NoAnswer);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let error = ended_by(started + Duration::from_secs(60), || Err(std::io::ErrorKind::PermissionDenied.into()));
+        assert!(matches!(error, Err(Miss::Said(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_that_is_too_long_is_refused() {
+        for stream in ["", " >&2"] {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", &format!("tr '\\0' x < /dev/zero | head -c {}{stream}", MAX_ANSWER * 2)]);
+            let error = output_within(&mut cmd, Duration::from_secs(60)).unwrap_err();
+            assert_eq!(error, Miss::Said("the answer is too long".to_string()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_held_by_another_program_is_not_waited_for() {
+        let started = Instant::now();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 8 & echo done"]);
+        assert_eq!(output_within(&mut cmd, Duration::from_secs(60)).unwrap_err(), Miss::NoAnswer);
+        assert!(started.elapsed() < Duration::from_secs(6));
     }
 
     #[cfg(unix)]

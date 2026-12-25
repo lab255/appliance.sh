@@ -49,21 +49,26 @@ fn read_with(
 /// The same file with the port the host forwards, or None while it is
 /// incomplete: k3s does not write it in one step.
 fn for_host(text: &str, api_port: u16) -> Option<String> {
-    let file = YamlLoader::load_from_str(text).ok()?.into_iter().next()?;
-    let context = named(&file, "contexts", "context", &file["current-context"])?;
-    let cluster = named(&file, "clusters", "cluster", &context["cluster"])?;
-    let user = named(&file, "users", "user", &context["user"])?;
-    let complete = cluster["server"].as_str() == Some(GUEST_SERVER)
+    is_complete(text, GUEST_SERVER)?;
+    let server = format!("https://127.0.0.1:{api_port}");
+    let host = text.replace(&format!("server: {GUEST_SERVER}"), &format!("server: {server}"));
+    let host = format!("{}\n", host.trim_end());
+    // Written in another way, the address would not have been found above.
+    is_complete(&host, &server)?;
+    Some(host)
+}
+
+fn is_complete(text: &str, server: &str) -> Option<()> {
+    let files = YamlLoader::load_from_str(text).ok()?;
+    let [file] = files.as_slice() else { return None };
+    let context = named(file, "contexts", "context", &file["current-context"])?;
+    let cluster = named(file, "clusters", "cluster", &context["cluster"])?;
+    let user = named(file, "users", "user", &context["user"])?;
+    let complete = cluster["server"].as_str() == Some(server)
         && is_pem(&cluster["certificate-authority-data"], "CERTIFICATE")
         && is_pem(&user["client-certificate-data"], "CERTIFICATE")
         && is_pem(&user["client-key-data"], "PRIVATE KEY");
-    complete.then(|| {
-        let host = text.replace(
-            &format!("server: {GUEST_SERVER}"),
-            &format!("server: https://127.0.0.1:{api_port}"),
-        );
-        format!("{}\n", host.trim_end())
-    })
+    complete.then_some(())
 }
 
 /// The entry of `list` that has this name.
@@ -130,6 +135,20 @@ mod tests {
             assert_ne!(broken, file(), "{part}");
             assert_eq!(for_host(&broken, 6443), None, "{instead}");
         }
+    }
+
+    #[test]
+    fn a_file_whose_port_would_not_change_is_refused() {
+        for other in ["server: \"https://127.0.0.1:6443\"", "server:  https://127.0.0.1:6443"] {
+            let file = file().replace("server: https://127.0.0.1:6443", other);
+            assert!(for_host(&file, 6443).is_some(), "{other} is the right address");
+            assert_eq!(for_host(&file, 16443), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn more_than_one_document_is_refused() {
+        assert_eq!(for_host(&format!("{0}---\n{0}", file()), 6443), None);
     }
 
     #[test]

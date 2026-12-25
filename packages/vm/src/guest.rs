@@ -821,7 +821,9 @@ fi
 # may use its cluster, and the file never leaves the VM except through
 # the engine's own channel. k3s writes it at every start; without the
 # old one, the marker below means the new one.
-rm -f /etc/rancher/k3s/k3s.yaml
+rm -f /etc/rancher/k3s/k3s.yaml || {
+  echo "FATAL: could not remove the old k3s.yaml" >&2; exit 1
+}
 /usr/local/bin/k3s server \
   --data-dir "$PERSIST/k3s" \
   --write-kubeconfig-mode 644 \
@@ -5553,11 +5555,19 @@ mod tests {
             .replace("/var/log/k3s.log", &at("log"));
         // At the moment of the marker, not some time after it.
         let seen = format!(
-            "{script}\nfor i in $(seq 200); do grep -q k3s-api-up {} && break; sleep 0.05; done; cat {}",
+            "{script}\nfor i in $(seq 200); do grep -q k3s-api-up {} && exec cat {}; sleep 0.05; done; echo no marker",
             at("progress"),
             at("k3s.yaml")
         );
         assert_eq!(String::from_utf8(guest_sh(&seen).stdout).unwrap(), "new\n");
+
+        // A folder cannot be removed like a file, by root neither.
+        fs::remove_file(at("k3s.yaml")).unwrap();
+        fs::create_dir(at("k3s.yaml")).unwrap();
+        fs::write(at("progress"), "").unwrap();
+        let refused = guest_sh(&seen);
+        assert_eq!((refused.status.code(), refused.stdout.as_slice()), (Some(1), b"".as_slice()));
+        assert_eq!(fs::read_to_string(at("progress")).unwrap(), "");
         fs::remove_dir_all(root).unwrap();
     }
 
