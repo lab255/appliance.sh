@@ -1,5 +1,5 @@
 // The question before an existing machine is changed, answered as a person
-// would. The test driver can't press an alert, so this plays the window's part.
+// would. The test driver can't click an alert's buttons, so this plays the window's part.
 
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -69,9 +69,19 @@ test('a machine made for something else is only changed after asking', async () 
   answer(1);
   await new Promise((r) => setTimeout(r, 300));
   assert.deepEqual(await machine(), { dev: false, running: true }, 'untouched after Cancel');
+});
 
+test('one that starts while it is asked about is not taken down on that answer', async () => {
+  await writeFile(spec, JSON.stringify({ dev: false, running: false }));
   send('power.start', 'Clicked');
-  await until('the question again', () => alerts().length === 2);
+  await until('the question', () => alerts().length === 2);
+  assert.doesNotMatch(alerts()[1].options.message, /restarts/);
+  await writeFile(spec, JSON.stringify({ dev: false, running: true }));
+  answer(0);
+  await until('the question about how it is now', () => alerts().length === 3);
+  assert.match(alerts()[2].options.message, /running now, so it restarts/);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.deepEqual(await machine(), { dev: false, running: true }, 'untouched so far');
   answer(0);
   await until('it went down', async () => !(await machine()).running);
   await until('it came back with tools', async () => (await machine()).dev && (await machine()).running);

@@ -1,0 +1,69 @@
+name: Windows VM
+# Real VMs on a hosted Windows machine. GitHub does not officially support
+# virtualization there, and about 3 in 100 machines stopped reporting in testing
+# (PR 208), so the last job tells that from a failed test.
+on:
+  pull_request:
+    # Remove this filter before making the result a required check: GitHub waits
+    # for ever for a required check that a filter keeps from starting.
+    paths:
+      - 'packages/vm/**'
+      - '.github/workflows/windows-vm.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-vm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lifecycle:
+    name: Windows VM lifecycle
+    runs-on: windows-2025
+    timeout-minutes: 10
+    outputs:
+      answered: ${{ steps.answer.outputs.answered }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: packages/vm
+      - name: Build the engine
+        run: cargo build --locked --manifest-path packages/vm/Cargo.toml
+      - name: WSL version
+        run: wsl.exe --version
+        env:
+          WSL_UTF8: '1'
+      - name: Start, use, restart and delete five VMs
+        timeout-minutes: 6
+        run: node packages/vm/scripts/windows-lifecycle.mjs packages/vm/target/debug/appliance-vm.exe
+      # A machine that stopped reporting never gets here, whatever the step.
+      - name: Show that the machine still reports
+        id: answer
+        if: always()
+        run: echo "answered=yes" >> $env:GITHUB_OUTPUT
+
+  result:
+    name: Windows VM result
+    needs: lifecycle
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          LIFECYCLE: ${{ needs.lifecycle.result }}
+          ANSWERED: ${{ needs.lifecycle.outputs.answered }}
+        run: |
+          case "$LIFECYCLE/$ANSWERED" in
+            success/yes) echo "Passed." ;;
+            */yes)
+              echo "::error title=Windows VM test failed::The machine kept reporting, so this is a real failure. See the lifecycle job."
+              exit 1 ;;
+            *)
+              echo "::error title=Windows machine stopped reporting::The test did not finish, so it proves nothing. Hosted machines sometimes freeze, but this check cannot tell why. Run the failed jobs again."
+              exit 1 ;;
+          esac

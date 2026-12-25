@@ -30,6 +30,8 @@ export const machineOf = (name: string, board: Board) => (board.isolation === 'v
 
 /** `missing`: it has a board, but its machine was never set up. */
 export type Power = 'running' | 'stopped' | 'missing';
+/** The state of a machine that starting would change for good, or null if it would not. */
+export type Converts = null | 'stopped' | 'running';
 
 export interface Appliance {
   name: string;
@@ -119,9 +121,13 @@ export interface Host {
    * Whether starting it would turn a machine made for something else, like
    * deploys, into one to build on too. That can't be undone, so ask first.
    */
-  converts(name: string): Promise<null | 'stopped' | 'running'>;
-  /** Boot the appliance's machine, making it first if it does not exist. */
-  start(name: string, sink: Sink): void;
+  converts(name: string): Promise<Converts>;
+  /**
+   * Boot the appliance's machine, making it first if it does not exist.
+   * `agreed` is what `converts` said when the person agreed. Returns false, with
+   * nothing done, if by now it says something they did not agree to.
+   */
+  start(name: string, sink: Sink, agreed: Converts): Promise<boolean>;
   /** Shut its machine down, and with it every appliance on that machine. */
   shutDown(name: string, sink: Sink): void;
   save(name: string, board: Board): Promise<void>;

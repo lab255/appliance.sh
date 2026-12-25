@@ -143,8 +143,9 @@ export class DemoHost implements Host {
   async converts(): Promise<null> {
     return null;
   }
-  start(name: string, sink: Sink): void {
+  async start(name: string, sink: Sink): Promise<boolean> {
     this.power(name, 'running', 'Starting the appliance…\nWorkspace ready.\n', sink);
+    return true;
   }
   shutDown(name: string, sink: Sink): void {
     this.power(name, 'stopped', 'Shutting down…\n', sink);

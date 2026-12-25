@@ -304,6 +304,9 @@ shipping app, which should not be retired until each row here has a home.
   address on it never means a server on your computer.
 - **A button can ask first.** Its title then ends in an ellipsis and the alert
   shows the command.
+- **Cancel is the default** where a yes ends, deletes or undoes something, or may.
+  Escape cancels. So does Return, unless the keyboard was moved to another button
+  first: on Windows and the web, Return presses the button that has it.
 - **The file is the truth.** Changes made outside the app are never
   overwritten, and a file that cannot be read is left alone.
 - **One definition, two places.** The same TypeScript and Aluminium UI runs on

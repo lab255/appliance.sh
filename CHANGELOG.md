@@ -1,3 +1,14 @@
+## 1.65.1 (2026-12-25)
+
+### Bug Fixes
+
+- **shell:** make Cancel the default when a yes could lose something ([#211](https://github.com/lab255/appliance.sh/pull/211))
+- **vm:** start VMs on Windows with WSL 3.0.5 ([#209](https://github.com/lab255/appliance.sh/pull/209))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.65.0 (2026-12-24)
 
 ### Features

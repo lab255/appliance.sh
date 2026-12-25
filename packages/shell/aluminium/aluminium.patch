@@ -1,16 +1,16 @@
 diff --git a/crates/aluminium-capi/src/driver.rs b/crates/aluminium-capi/src/driver.rs
-index c4910a6c..a640ab26 100644
+index c4910a6c..6ba3c91d 100644
 --- a/crates/aluminium-capi/src/driver.rs
 +++ b/crates/aluminium-capi/src/driver.rs
 @@ -31,6 +31,7 @@
  //! | `clickId` | `id` | clicks the widget | `null` |
  //! | `type` | `id`, `text` | replaces an input's text, as typed | `null` |
  //! | `submit` | `id` | presses Enter in an input | `null` |
-+//! | `key` | `window`, `key`, `modifiers` (as on the wire) | presses a key in a window | `null` |
++//! | `key` | `window`, `key`, `modifiers` (as on the wire) | presses a key in a window, or in the alert that blocks it | `null` |
  //! | `toggle` | `label` | flips the checkbox with this text | `null` |
  //! | `flip` | `id` | flips a checkbox or switch | `null` |
  //! | `slide` | `id`, `value` | moves a slider | `null` |
-@@ -169,6 +170,14 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
+@@ -169,6 +170,24 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
              let id = widget(ui, command)?;
              ui.submit(id);
          }
@@ -20,11 +20,59 @@ index c4910a6c..a640ab26 100644
 +                .map_err(|e| format!("`key` is not a key: {e}"))?;
 +            let modifiers = serde_json::from_value(field(command, "modifiers")?.clone())
 +                .map_err(|e| format!("`modifiers` are not modifiers: {e}"))?;
-+            ui.press_key(window, key, modifiers);
++            match ui.front_alert(window) {
++                // An alert that blocks the window has the keyboard.
++                Some(alert) if ui.alert_blocks_window(window) => {
++                    if ui.platform_modifiers(modifiers).is_empty() {
++                        ui.press_alert_key(alert, key);
++                    }
++                }
++                _ => {
++                    ui.press_key(window, key, modifiers);
++                }
++            }
 +        }
          "toggle" => ui.toggle(text(command, "label")?),
          "flip" => {
              let id = widget(ui, command)?;
+@@ -260,7 +279,9 @@ fn widget_json(id: WidgetId, w: &FakeWidget) -> Value {
+ /// widgets in creation order, each with its id, kind, native parent,
+ /// frame, text, placeholder, state (enabled, hidden, checked, value, min,
+ /// max, step, items, selected), font size, weight, text and background
+-/// colour (`[r, g, b, a]` or `null`) and accessibility label.
++/// colour (`[r, g, b, a]` or `null`) and accessibility label. `alerts` are
++/// those on screen, by id: `{ id, window, title, message, buttons: [{ title,
++/// role }] }`.
+ pub fn dump(ui: &HeadlessUi) -> Value {
+     let mut windows: Vec<(&WindowId, _)> = ui.windows.iter().filter(|(_, w)| w.open).collect();
+     windows.sort_by_key(|(id, _)| **id);
+@@ -276,5 +297,25 @@ pub fn dump(ui: &HeadlessUi) -> Value {
+         .into_iter()
+         .map(|(id, w)| widget_json(*id, w))
+         .collect();
+-    json!({ "windows": windows, "widgets": widgets })
++    let mut alerts: Vec<_> = ui
++        .alerts
++        .iter()
++        .filter(|(id, _)| ui.alert_is_on_screen(**id))
++        .collect();
++    alerts.sort_by_key(|(id, _)| **id);
++    let alerts: Vec<Value> = alerts
++        .into_iter()
++        .map(|(id, a)| {
++            json!({
++                "id": id,
++                "window": a.window.map(|w| w.0),
++                "title": a.title,
++                "message": a.message,
++                "buttons": a.buttons.iter()
++                    .map(|b| json!({ "title": b.title, "role": format!("{:?}", b.role) }))
++                    .collect::<Vec<_>>(),
++            })
++        })
++        .collect();
++    json!({ "windows": windows, "widgets": widgets, "alerts": alerts })
+ }
 diff --git a/crates/aluminium-core/src/headless.rs b/crates/aluminium-core/src/headless.rs
 index 83b4cb38..3ae0c3a5 100644
 --- a/crates/aluminium-core/src/headless.rs

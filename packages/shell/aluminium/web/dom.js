@@ -846,6 +846,7 @@ export async function mount(root, source, onEvents) {
         button.type = 'button';
         button.className = 'alu-button';
         button.classList.toggle('alu-default', b.role === 'Default');
+        button.classList.toggle('alu-destructive', b.role === 'Destructive');
         button.textContent = b.title;
         button.onclick = () => done(index);
         if (b.role === 'Default') first = button;

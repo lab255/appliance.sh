@@ -887,13 +887,16 @@ function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
       'Read them first. Appliance has full access to your computer, and so will this code. When you use it, Appliance opens again, and what runs in shells and cards stops.'
     ).wrap(),
     Row(
+      // It ends what is running, so as in a question the way out is the default.
       Button(() => (busy.get() ? 'Checking That It Starts…' : 'Use and Reopen'))
-        .role('default')
+        .role('destructive')
         .testId('review.use')
         .enabled(() => !busy.get())
         .onClick(() => void use()),
       Button('Not Now')
+        .role('default')
         .testId('review.later')
+        .enabled(() => !busy.get())
         .onClick(() => live.edits.set(null)),
       Button('Discard')
         .testId('review.discard')

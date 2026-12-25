@@ -179,11 +179,16 @@ export class Shelf {
   }
 
   uninstall({ id, name }: Owned): void {
-    ask(`Uninstall ${name}?`, 'What it has saved on this computer is deleted too.', 'Uninstall', () => {
-      void this.during(id, 'Not uninstalled', async () => {
-        await this.store.uninstall(id);
-        await this.list();
-      });
-    });
+    ask(
+      `Uninstall ${name}?`,
+      'What it has saved on this computer is deleted too.',
+      { title: 'Uninstall', destructive: true },
+      () => {
+        void this.during(id, 'Not uninstalled', async () => {
+          await this.store.uninstall(id);
+          await this.list();
+        });
+      }
+    );
   }
 }

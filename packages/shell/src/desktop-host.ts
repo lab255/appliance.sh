@@ -12,7 +12,16 @@ import { direct, Page, published, type Upstream } from './desktop-pages.ts';
 import { DesktopPlugins } from './desktop-plugins.ts';
 import { DesktopSelf } from './desktop-self.ts';
 import { DesktopStore } from './desktop-store.ts';
-import { machineOf, SHARED, type Appliance, type Host, type PageComments, type Sink, type Status } from './host.ts';
+import {
+  machineOf,
+  SHARED,
+  type Appliance,
+  type Converts,
+  type Host,
+  type PageComments,
+  type Sink,
+  type Status,
+} from './host.ts';
 import { boardJson, installedApp, isLocal, newBoard, parseBoard, type Board } from './model.ts';
 import { Plain } from './output.ts';
 import { quoted, Session, spawnCli, spawnProblem } from './session.ts';
@@ -188,21 +197,29 @@ export class DesktopHost implements Host {
     return new Session(this.cli, machine, machine === SHARED ? `appliances/${name}` : null, onIdle);
   }
 
-  async converts(name: string): Promise<null | 'stopped' | 'running'> {
+  async converts(name: string): Promise<Converts> {
     const machine = this.machine(name);
     const vm = (await this.vms()).find((vm) => vm.name === machine);
     if (!vm || (await this.hasWorkspace(machine))) return null;
     return vm.running ? 'running' : 'stopped';
   }
 
-  start(name: string, sink: Sink): void {
+  async start(name: string, sink: Sink, agreed: Converts = null): Promise<boolean> {
     const machine = this.machine(name);
     const up = () => this.command(['vm', 'dev', 'up', '--name', machine], sink);
-    this.converts(name).then(
-      // The tools are only put in at boot, so one that is up goes down first.
-      (from) => (from === 'running' ? this.takeDown(machine, sink, up) : up()),
-      (error) => sink.status({ is: 'failed', why: (error as Error).message })
-    );
+    let from: Converts;
+    try {
+      from = await this.converts(name);
+    } catch (error) {
+      sink.status({ is: 'failed', why: (error as Error).message });
+      return true;
+    }
+    // It may have been started or made since. Agreeing to a restart covers a start.
+    if (from && from !== agreed && agreed !== 'running') return false;
+    // The tools are only put in at boot, so one that is up goes down first.
+    if (from === 'running') this.takeDown(machine, sink, up);
+    else up();
+    return true;
   }
 
   shutDown(name: string, sink: Sink): void {
