@@ -30,7 +30,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -1707,9 +1707,10 @@ fn proxy_authentication_response() -> String {
 /// or when one has and nothing moves any more.
 fn exchange(mut client: TcpStream, upstream: TcpStream, head: String, patience: Patience) -> Result<()> {
     use std::net::Shutdown;
-    let mut from_client = Counted::new(client.try_clone()?);
-    let mut from_server = Counted::new(upstream.try_clone()?);
+    let mut from_client = Incoming::new(client.try_clone()?)?;
+    let mut from_server = Incoming::new(upstream.try_clone()?)?;
     let (sent, answered) = (from_client.bytes.clone(), from_server.bytes.clone());
+    let (stop_client, stop_server) = (from_client.stop.clone(), from_server.stop.clone());
     let (client_ended, client_end) = mpsc::channel::<()>();
     let (answer_ended, answer_end) = mpsc::channel::<()>();
     let client_side = std::thread::spawn(move || {
@@ -1723,14 +1724,14 @@ fn exchange(mut client: TcpStream, upstream: TcpStream, head: String, patience: 
             let _ = upstream.shutdown(Shutdown::Write);
             wait_while_moving(&answer_end, &answered, patience.answer);
         }
-        let _ = upstream.shutdown(Shutdown::Both);
+        stop_server.store(true, Ordering::Relaxed);
     });
     let _ = std::io::copy(&mut from_server, &mut client);
     drop(answer_ended);
     let _ = client.shutdown(Shutdown::Write);
     // Closing under a client that is still sending could cost it the answer.
     wait_while_moving(&client_end, &sent, patience.rest);
-    let _ = client.shutdown(Shutdown::Both);
+    stop_client.store(true, Ordering::Relaxed);
     let _ = client_side.join();
     Ok(())
 }
@@ -1747,23 +1748,37 @@ fn wait_while_moving(end: &mpsc::Receiver<()>, bytes: &AtomicU64, limit: Duratio
     }
 }
 
-/// Counts what is read from a connection.
-struct Counted {
+/// The reading side of a connection: counts the bytes, and ends when told to.
+/// On Windows, a shutdown from another thread does not wake a waiting read.
+struct Incoming {
     stream: TcpStream,
     bytes: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
 }
 
-impl Counted {
-    fn new(stream: TcpStream) -> Self {
-        Counted { stream, bytes: Arc::default() }
+impl Incoming {
+    fn new(stream: TcpStream) -> Result<Self> {
+        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+        Ok(Incoming { stream, bytes: Arc::default(), stop: Arc::default() })
     }
 }
 
-impl Read for Counted {
+impl Read for Incoming {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.stream.read(buf)?;
-        self.bytes.fetch_add(n as u64, Ordering::Relaxed);
-        Ok(n)
+        use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+        while !self.stop.load(Ordering::Relaxed) {
+            // Only look while waiting: a read that times out just as data
+            // arrives could lose it.
+            match self.stream.peek(&mut [0; 1]) {
+                Err(e) if matches!(e.kind(), Interrupted | TimedOut | WouldBlock) => continue,
+                Err(e) => return Err(e),
+                Ok(_) => {}
+            }
+            let n = self.stream.read(buf)?;
+            self.bytes.fetch_add(n as u64, Ordering::Relaxed);
+            return Ok(n);
+        }
+        Ok(0)
     }
 }
 
