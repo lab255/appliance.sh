@@ -11,13 +11,9 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { here, patch, REV, root, setReady } from './aluminium.mjs';
 
-const REV = '19fe7d6a6526a47ab08415a99181602d9fe838ed';
 const SOURCE = process.env.ALUMINIUM_SOURCE ?? 'https://github.com/lab255/aluminium';
-const here = fileURLToPath(new URL('..', import.meta.url));
-const root = join(here, '.aluminium');
-const patch = join(here, 'aluminium', 'aluminium.patch');
 
 function run(command, args, cwd) {
   const { status, error } = spawnSync(command, args, { cwd, stdio: 'inherit' });
@@ -27,14 +23,23 @@ function run(command, args, cwd) {
   }
 }
 
-if (!existsSync(join(root, '.git')))
-  run('git', ['clone', '--template=', '--no-checkout', '--quiet', SOURCE, root], here);
+if (!existsSync(join(root, '.git'))) {
+  run('git', ['init', '--template=', '--quiet', root], here);
+  // The patch has Unix line endings, so on Windows too the files it changes need them.
+  run('git', ['config', 'core.autocrlf', 'false'], root);
+}
+const has = spawnSync('git', ['cat-file', '-e', `${REV}^{commit}`], { cwd: root }).status === 0;
+if (!has) run('git', ['fetch', '--quiet', '--depth=1', SOURCE, REV], root);
 // Only ever our own checkout: it is made here, and ignored by git.
-run('git', ['checkout', '--quiet', '--force', REV], root);
+run('git', ['checkout', '--quiet', '--force', '--detach', REV], root);
 run('git', ['apply', patch], root);
+setReady('source');
 
 const only = process.argv[2];
-if (only !== '--web') run('cargo', ['build', '--locked', '--release', '-p', 'aluminium-node'], root);
+if (only !== '--web') {
+  run('cargo', ['build', '--locked', '--release', '-p', 'aluminium-node'], root);
+  setReady('native');
+}
 if (only !== '--native') {
   const web = join(here, 'aluminium', 'web');
   const target = join(root, 'target');
@@ -44,5 +49,6 @@ if (only !== '--native') {
     join(target, 'wasm32-unknown-unknown', 'release', 'aluminium_web.wasm'),
     join(root, 'public', 'aluminium_web.wasm')
   );
+  setReady('web');
 }
 console.log('Aluminium is ready.');
