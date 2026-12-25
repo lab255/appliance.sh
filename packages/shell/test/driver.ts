@@ -38,8 +38,10 @@ export const log = () =>
     .filter((w) => w.kind === 'LogView')
     .map((w) => w.text)
     .join('\n');
+/** Long enough for Windows, where the stand-in's shell takes seconds over many files. */
+const PATIENCE = 20_000;
 export async function until(what: string, ready: () => boolean): Promise<void> {
-  for (let n = 0; n < 400; n++) {
+  for (const end = Date.now() + PATIENCE; Date.now() < end; ) {
     await ui.settle();
     if (ready()) return;
     await new Promise((r) => setTimeout(r, 10));
