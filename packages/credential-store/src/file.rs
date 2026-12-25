@@ -202,12 +202,15 @@ impl CredentialStore for AclFileStore {
 /// mode 0600 from the start; an access list that it inherits from a folder is
 /// not looked at.
 pub fn write_secret_file(path: &Path, value: &[u8]) -> Result<(), StoreError> {
-    write_secret_file_with(path, value, |folder| fs::remove_dir_all(folder))
+    write_secret_file_with(path, value, verify_restricted, |folder| {
+        fs::remove_dir_all(folder)
+    })
 }
 
 fn write_secret_file_with(
     path: &Path,
     value: &[u8],
+    verify: impl Fn(&Path) -> Result<(), StoreError>,
     remove: impl Fn(&Path) -> std::io::Result<()>,
 ) -> Result<(), StoreError> {
     let mut name = path
@@ -217,10 +220,10 @@ fn write_secret_file_with(
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     name.push(format!(".tmp.{}.{sequence}", std::process::id()));
     let folder = path.with_file_name(name);
-    fs::create_dir(&folder).map_err(map_io_error)?;
+    create_private_folder(&folder).map_err(map_io_error)?;
 
     let result = (|| {
-        let (mut output, temp) = new_private_file(&folder)?;
+        let (mut output, temp) = new_private_file(&folder, verify)?;
         output.write_all(value).map_err(map_io_error)?;
         output.sync_all().map_err(map_io_error)?;
         drop(output);
@@ -235,13 +238,26 @@ fn write_secret_file_with(
     result
 }
 
+#[cfg(unix)]
+fn create_private_folder(folder: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(folder)
+}
+
+#[cfg(not(unix))]
+fn create_private_folder(folder: &Path) -> std::io::Result<()> {
+    fs::create_dir(folder)
+}
+
 /// An empty file that nobody else could open at any time. Windows checks the
 /// rights when a file is opened, so a program that opened it before it was
 /// restricted could read it later: the folder is restricted first.
-fn new_private_file(folder: &Path) -> Result<(File, PathBuf), StoreError> {
+fn new_private_file(
+    folder: &Path,
+    verify: impl Fn(&Path) -> Result<(), StoreError>,
+) -> Result<(File, PathBuf), StoreError> {
     restrict_to_current_user(folder)?;
-    #[cfg(windows)]
-    verify_restricted(folder)?;
+    verify(folder)?;
     let path = folder.join("new");
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -252,8 +268,7 @@ fn new_private_file(folder: &Path) -> Result<(File, PathBuf), StoreError> {
     }
     let file = options.open(&path).map_err(map_io_error)?;
     restrict_to_current_user(&path)?;
-    #[cfg(windows)]
-    verify_restricted(&path)?;
+    verify(&path)?;
     Ok((file, path))
 }
 
@@ -434,15 +449,35 @@ fn verify_restricted(path: &Path) -> Result<(), StoreError> {
     }
     let actual = dacl_to_string(&LocalSecurityDescriptor(descriptor))?;
     let expected = dacl_to_string(&protected_descriptor(path, &current_user_sid()?)?)?;
-    // Windows adds the flag AI to the P of a protected DACL.
-    let entries = |dacl: &str| dacl.find('(').map(|start| dacl[start..].to_owned());
-    if actual.starts_with("D:P") && entries(&actual) == entries(&expected) {
+    if is_same_protected_dacl(&actual, &expected) {
         return Ok(());
     }
     Err(StoreError::Denied(format!(
         "cannot restrict {}: its rights are {actual}",
         path.display()
     )))
+}
+
+/// Only the mode is promised here, and `restrict_to_current_user` sets it.
+#[cfg(not(windows))]
+fn verify_restricted(_path: &Path) -> Result<(), StoreError> {
+    Ok(())
+}
+
+/// Protected, and with exactly the expected entries in any order: the same
+/// rule as `isOwnerOnlyDacl` in the CLI. Windows can add flags to the P.
+#[cfg(any(windows, test))]
+fn is_same_protected_dacl(actual: &str, expected: &str) -> bool {
+    let entries = |dacl: &str| {
+        let start = dacl.find('(')?;
+        let mut entries: Vec<_> = dacl[start..]
+            .split_inclusive(')')
+            .map(str::to_owned)
+            .collect();
+        entries.sort();
+        Some(entries)
+    };
+    actual.starts_with("D:P") && entries(actual).is_some() && entries(actual) == entries(expected)
 }
 
 #[cfg(windows)]
@@ -557,12 +592,75 @@ mod tests {
         fs::create_dir_all(root.join("folder/old")).unwrap();
         let remove = |_: &Path| Err(std::io::Error::other("clean-up failed"));
 
-        write_secret_file_with(&root.join("file"), b"secret", remove).unwrap();
+        write_secret_file_with(&root.join("file"), b"secret", verify_restricted, remove).unwrap();
         assert_eq!(fs::read(root.join("file")).unwrap(), b"secret");
 
-        let error = write_secret_file_with(&root.join("folder"), b"secret", remove).unwrap_err();
+        let error =
+            write_secret_file_with(&root.join("folder"), b"secret", verify_restricted, remove)
+                .unwrap_err();
         assert!(!error.to_string().contains("clean-up"), "{error}");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_rights_check_writes_nothing() {
+        let root = test_root("failed-check");
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("target");
+        fs::write(&target, b"old").unwrap();
+        for refuse_folder in [true, false] {
+            let verify = |path: &Path| {
+                if path.is_dir() != refuse_folder {
+                    return Ok(());
+                }
+                assert!(refuse_folder || fs::metadata(path).unwrap().len() == 0);
+                Err(StoreError::Denied("refused".to_owned()))
+            };
+            let remove = |folder: &Path| fs::remove_dir_all(folder);
+            let error = write_secret_file_with(&target, b"secret", verify, remove).unwrap_err();
+            assert!(matches!(error, StoreError::Denied(message) if message == "refused"));
+            assert_eq!(fs::read(&target).unwrap(), b"old");
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rights_check_accepts_any_order_and_nothing_else() {
+        let expected = "D:P(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)(A;;FA;;;BA)";
+        for accepted in [
+            expected,
+            "D:PAI(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)(A;;FA;;;BA)",
+            "D:PAI(A;;FA;;;BA)(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)",
+        ] {
+            assert!(is_same_protected_dacl(accepted, expected), "{accepted}");
+        }
+        for refused in [
+            "D:P",
+            "D:NO_ACCESS_CONTROL",
+            "D:AI(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)(A;;FA;;;BA)",
+            "D:P(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)",
+            "D:P(A;;FA;;;S-1-5-21-1-2-3-1002)(A;;FA;;;SY)(A;;FA;;;BA)",
+            "D:P(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;WD)",
+            "D:P(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)(A;;FA;;;SY)(A;;FA;;;BA)",
+            "D:P(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FR;;;SY)(A;;FA;;;BA)",
+            "D:P(D;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)(A;;FA;;;BA)",
+            "D:P(A;ID;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)(A;;FA;;;BA)",
+        ] {
+            assert!(!is_same_protected_dacl(refused, expected), "{refused}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temporary_folder_is_private_from_the_start() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = test_root("private-folder");
+        create_private_folder(&folder).unwrap();
+        let mode = fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        fs::remove_dir(folder).unwrap();
     }
 
     #[test]
@@ -573,7 +671,7 @@ mod tests {
         icacls(&root, &["/grant", "*S-1-1-0:(OI)(CI)(R)"]);
         let folder = root.join("folder");
         fs::create_dir(&folder).unwrap();
-        let (file, path) = new_private_file(&folder).unwrap();
+        let (file, path) = new_private_file(&folder, verify_restricted).unwrap();
         assert_eq!(file.metadata().unwrap().len(), 0);
         #[cfg(unix)]
         {
@@ -586,6 +684,19 @@ mod tests {
             drop(file);
             verify_restricted(&folder).unwrap();
             assert_windows_acl(&path);
+            // The CLI's icacls stores the same entries in another order.
+            let whoami = std::process::Command::new("whoami").output().unwrap();
+            let user = String::from_utf8_lossy(&whoami.stdout).trim().to_owned();
+            icacls(&path, &["/reset"]);
+            let grants = [
+                format!("{user}:F"),
+                "*S-1-5-18:F".into(),
+                "*S-1-5-32-544:F".into(),
+            ];
+            let mut args = vec!["/inheritance:r", "/grant:r"];
+            args.extend(grants.iter().map(String::as_str));
+            icacls(&path, &args);
+            verify_restricted(&path).unwrap();
             // The check notices one more reader, and a file that inherits.
             icacls(&path, &["/grant", "*S-1-1-0:(R)"]);
             assert!(matches!(
