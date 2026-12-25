@@ -1,3 +1,18 @@
+## 1.68.0 (2026-12-25)
+
+### Features
+
+- **shell:** name the colours and text sizes, one set for each system ([#216](https://github.com/lab255/appliance.sh/pull/216))
+
+### Bug Fixes
+
+- **cli:** open a project on Windows ([#217](https://github.com/lab255/appliance.sh/pull/217))
+- **cli:** make a secret's file private before writing the secret ([#218](https://github.com/lab255/appliance.sh/pull/218))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.67.0 (2026-12-25)
 
 ### Features
