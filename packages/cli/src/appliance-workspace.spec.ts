@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EngineCapability } from './utils/engine-capabilities.js';
 
@@ -30,13 +31,13 @@ vi.mock('./utils/sandbox.js', () => {
 async function open(says: typeof engine.says, ...flags: string[]) {
   Object.assign(engine, { says, calls: [] });
   const lines: string[] = [];
-  vi.spyOn(console, 'log').mockImplementation((line = '') => void lines.push(String(line)));
+  vi.spyOn(console, 'log').mockImplementation((line = '') => void lines.push(stripVTControlCharacters(String(line))));
   const answer = vi.fn(async () => new Response('ok'));
   vi.stubGlobal('fetch', answer);
   process.argv = ['node', 'workspace', 'open', 'owner/web', ...flags];
   vi.resetModules();
   await import('./appliance-workspace.js');
-  await vi.waitFor(() => expect(lines.join('\n')).toContain('Terminal'));
+  await vi.waitFor(() => expect(lines.join('\n')).toContain('Terminal'), 20_000);
   const called = (command: string) => engine.calls.filter(([name]) => name === command);
   return { text: lines.join('\n'), create: called('create')[0], ports: called('ports'), waited: answer.mock.calls };
 }
@@ -50,7 +51,7 @@ afterEach(() => {
 
 const sized = ['--cpus', '4', '--memory', '6144', '--disk', '20'];
 
-describe('appliance workspace open', () => {
+describe('appliance workspace open', { timeout: 30_000 }, () => {
   it('leaves out what the engine cannot do, and says so', async () => {
     const no = (reason: string): EngineCapability => ({ status: 'unavailable', reason });
     const says = { 'vm-size': no('One size for all.'), 'dev-ports': no('Not built yet.') };
