@@ -32,8 +32,8 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: packages/vm
-      - name: Build the engine
-        run: cargo build --locked --manifest-path packages/vm/Cargo.toml
+      - name: Build the engine and the console test
+        run: cargo build --locked --manifest-path packages/vm/Cargo.toml --bins --example windows-console
       - name: WSL version
         run: wsl.exe --version
         env:

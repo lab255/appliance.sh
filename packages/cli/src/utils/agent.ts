@@ -21,6 +21,7 @@ import {
   readAgentCredential,
   writeAgentCredential,
 } from './credential-store.js';
+import { engineCapability } from './engine-capabilities.js';
 import { shQuote } from './sh-quote.js';
 
 // Agent runner + the pluggable agent-type adapter seam (Phase 5, A1).
@@ -783,7 +784,7 @@ export function connectAgent(
 ): string {
   if (!cred) throw new Error(`${adapter.type} is not connected. Run \`appliance agent login --type ${adapter.type}\`.`);
   const authMode = resolveAuthMode(adapter, cred.kind);
-  configureBroker(vm, adapter, authMode, vmBackend(vm));
+  configureBroker(vm, adapter, authMode);
   const command = composeAgentCommand(adapter, authMode, resolveProxyUrl(vm), opts);
   return `(${installCommandFor(adapter.install)}) && ${command}`;
 }
@@ -931,24 +932,15 @@ function resolveProxyUrl(vm: string): string {
   throw new Error(`could not resolve the egress proxy URL for VM '${vm}' (egress gateway gave no HTTPS_PROXY)`);
 }
 
-/** Apply the broker's cred rule for the selected auth mode + turn MITM on for
- *  this VM (A2). Idempotent. The single `apiHost` rule is inject + capture:false
- *  with the pinned-absolute `print-key` helper, on the mode's header
- *  (`x-api-key` for api-key, `authorization` for oauth). The write is an upsert
- *  keyed on host, so switching modes REPLACES the rule (never a dual rule, so
- *  `first_matching(inject)` stays unambiguous — docs/agent-login.md §2). The
- *  placeholder never enters egress-secrets.json (capture:false). */
-export function assertAgentBrokerBackendSupported(backend: string | undefined, platform = process.platform): void {
-  if (backend === 'wsl') {
-    throw new Error(
-      'Brokered sign-in is unavailable on WSL: exact-lease re-attribution cannot survive SNAT. The API key is not placed in the VM; no in-guest key fallback is supported.'
-    );
-  }
-  if (platform === 'win32' && backend === undefined) {
-    throw new Error(
-      'Brokered sign-in is unavailable because the VM backend could not be resolved on Windows. The API key is not placed in the VM; no in-guest key fallback is supported.'
-    );
-  }
+function assertAgentSignInSupported(vm: string): void {
+  const signIn = engineCapability('agent-sign-in');
+  // An engine from before `capabilities` still names its backend, and this is
+  // the one that can. Any other answer but a clear yes is a no.
+  if (signIn?.status === 'available' || (!signIn && vmBackend(vm) === 'vz')) return;
+  throw new Error(
+    `Brokered sign-in is unavailable. ${signIn?.reason ?? 'This engine cannot say whether it supports it: update Appliance.'} ` +
+      'The API key is not placed in the VM; no in-guest key fallback is supported.'
+  );
 }
 
 function vmBackend(vm: string): string | undefined {
@@ -962,14 +954,15 @@ function vmBackend(vm: string): string | undefined {
   }
 }
 
-export function configureBroker(
-  vm: string,
-  adapter: AgentAdapter,
-  mode: AuthMode,
-  backend?: string,
-  platform = process.platform
-): void {
-  assertAgentBrokerBackendSupported(backend, platform);
+/** Apply the broker's cred rule for the selected auth mode + turn MITM on for
+ *  this VM (A2). Idempotent. The single `apiHost` rule is inject + capture:false
+ *  with the pinned-absolute `print-key` helper, on the mode's header
+ *  (`x-api-key` for api-key, `authorization` for oauth). The write is an upsert
+ *  keyed on host, so switching modes REPLACES the rule (never a dual rule, so
+ *  `first_matching(inject)` stays unambiguous — docs/agent-login.md §2). The
+ *  placeholder never enters egress-secrets.json (capture:false). */
+export function configureBroker(vm: string, adapter: AgentAdapter, mode: AuthMode): void {
+  assertAgentSignInSupported(vm);
   // `--helper` crosses one process argv boundary, so encode the helper array as
   // JSON. appliance-vm parses it back into CredentialHelper::Argv and persists
   // the array itself (not this transport string) in egress-credentials.json.
@@ -1058,7 +1051,7 @@ export async function runAgent(opts: RunAgentOpts = {}): Promise<RunAgentResult>
   console.log(
     chalk.cyan(`» configuring the host credential broker (${cred.kind} injected at the proxy on ${authMode.header})`)
   );
-  configureBroker(vm, adapter, authMode, vmBackend(vm));
+  configureBroker(vm, adapter, authMode);
 
   const proxyUrl = resolveProxyUrl(vm);
   const sessionId = opts.sessionId ? ensureAgentSessionId(opts.sessionId) : mintAgentSessionId();

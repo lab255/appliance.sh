@@ -25,7 +25,7 @@ use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::AnyThread;
-use objc2_foundation::{NSArray, NSError, NSFileHandle, NSInteger, NSString, NSURL};
+use objc2_foundation::{NSArray, NSError, NSFileHandle, NSInteger, NSNumber, NSObject, NSString, NSURL};
 use objc2_virtualization::{
     VZDirectorySharingDeviceConfiguration, VZDiskImageStorageDeviceAttachment,
     VZFileHandleNetworkDeviceAttachment, VZFileSerialPortAttachment, VZLinuxBootLoader, VZMACAddress,
@@ -37,12 +37,59 @@ use objc2_virtualization::{
     VZVirtioSocketDeviceConfiguration, VZVirtualMachine, VZVirtualMachineConfiguration,
     VZVirtualMachineState,
 };
+use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub struct VzBackend;
+
+const ENTITLEMENT: &str = "com.apple.security.virtualization";
+
+#[link(name = "Security", kind = "framework")]
+extern "C" {
+    fn SecTaskCreateFromSelf(allocator: *const c_void) -> *mut NSObject;
+    fn SecTaskCopyValueForEntitlement(
+        task: *const NSObject,
+        entitlement: *const NSString,
+        error: *mut *mut c_void,
+    ) -> *mut NSObject;
+}
+
+/// Whether this program was signed with the right to start VMs, by anyone.
+/// None when macOS does not say.
+fn entitled() -> Option<bool> {
+    // SAFETY: both functions return an object we own, or null. A CFString is
+    // an NSString and a CFBoolean an NSNumber.
+    unsafe {
+        let task = Retained::from_raw(SecTaskCreateFromSelf(std::ptr::null()))?;
+        let mut error = std::ptr::null_mut();
+        let name = NSString::from_str(ENTITLEMENT);
+        let value = SecTaskCopyValueForEntitlement(&*task, &*name, &mut error);
+        let error = Retained::from_raw(error.cast::<NSObject>());
+        granted(Retained::from_raw(value), error.is_some())
+    }
+}
+
+/// An entitlement that is not there has no value and no error.
+fn granted(value: Option<Retained<NSObject>>, failed: bool) -> Option<bool> {
+    match value {
+        Some(value) => value.downcast_ref::<NSNumber>().map(|value| value.as_bool()),
+        None => (!failed).then_some(false),
+    }
+}
+
+/// An error is certain, and the text of `Ok` is a doubt.
+fn vz_state(entitled: Option<bool>, supported: bool) -> Result<Option<&'static str>> {
+    if entitled == Some(false) {
+        bail!("this build of the engine may not start VMs: it lacks the {ENTITLEMENT} entitlement. Sign it with packages/vm/scripts/sign-dev.sh");
+    }
+    if !supported {
+        bail!("Virtualization.framework reports virtualization unsupported on this machine");
+    }
+    Ok(entitled.is_none().then_some("macOS does not say whether this build of the engine may start VMs."))
+}
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -62,12 +109,8 @@ impl VmBackend for VzBackend {
         "vz"
     }
 
-    fn availability(&self) -> Result<()> {
-        let supported = unsafe { VZVirtualMachine::isSupported() };
-        if !supported {
-            bail!("Virtualization.framework reports virtualization unsupported on this machine");
-        }
-        Ok(())
+    fn readiness(&self) -> Result<Option<&'static str>> {
+        vz_state(entitled(), unsafe { VZVirtualMachine::isSupported() })
     }
 
     fn run_foreground(&self, spec: &VmSpec) -> Result<()> {
@@ -634,4 +677,66 @@ fn file_url(path: &Path) -> Retained<NSURL> {
 
 fn error_text(error: &NSError) -> String {
     error.localizedDescription().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::vz_support::support;
+    use super::*;
+    use crate::capabilities::{Capability, Capability::*, Support};
+    use objc2::msg_send;
+
+    #[test]
+    fn an_entitlement_that_cannot_be_read_is_a_doubt_not_a_no() {
+        let number = |yes| Some(Retained::into_super(Retained::into_super(NSNumber::new_bool(yes))));
+        let text = Some(Retained::into_super(NSString::from_str("yes")));
+        assert_eq!(granted(number(true), false), Some(true));
+        assert_eq!(granted(number(false), false), Some(false));
+        assert_eq!(granted(None, false), Some(false));
+        assert_eq!(granted(None, true), None);
+        assert_eq!(granted(text, false), None);
+
+        assert_eq!(vz_state(Some(true), true).unwrap(), None);
+        assert!(vz_state(None, true).unwrap().is_some());
+        assert!(vz_state(Some(false), true).is_err());
+        assert!(vz_state(None, false).is_err());
+    }
+
+    /// What this backend says it can do against the VM it would start.
+    #[test]
+    fn the_list_matches_the_vm_that_is_built() {
+        let spec = VmSpec {
+            cpus: 3,
+            memory_mib: 1536,
+            dev_mount: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+            ..VmSpec::defaults("capabilities-test")
+        };
+        let paths = VmPaths { dir: std::env::temp_dir().join(format!("vm-config-{}", std::process::id())) };
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        let media = paths.dir.join("media.img");
+        for disk in [&paths.disk(), &paths.control_plane_disk(), &media] {
+            std::fs::File::create(disk).unwrap().set_len(1 << 20).unwrap();
+        }
+        let built = build_configuration(&spec, &media, &media, &media, None, None, &paths);
+        std::fs::remove_dir_all(&paths.dir).unwrap();
+        let built = built.unwrap();
+        let config = &built.config;
+        let balloons: Retained<NSArray> = unsafe { msg_send![config, memoryBalloonDevices] };
+        let (sized, folders, channels) = unsafe {
+            (
+                config.CPUCount() == 3 && config.memorySize() == 1536 << 20,
+                config.directorySharingDevices().count(),
+                config.socketDevices().count(),
+            )
+        };
+
+        let available = |capability: Capability| support(capability) == Support::Available;
+        assert_eq!(available(VmSize), sized);
+        assert_eq!(available(SharedFolders), folders == 1);
+        assert_eq!(available(MemoryReturn), balloons.count() > 0);
+        // These all go over the VM's socket device.
+        for capability in [RunCommand, Terminal, Sessions, CopyFiles, DevPorts, ShortAddresses] {
+            assert_eq!(available(capability), channels == 1, "{}", capability.name());
+        }
+    }
 }

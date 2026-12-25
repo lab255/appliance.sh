@@ -1,4 +1,5 @@
 use super::VmBackend;
+use crate::capabilities::{Capability, Support};
 use crate::spec::VmSpec;
 use anyhow::{bail, Result};
 
@@ -9,12 +10,16 @@ use anyhow::{bail, Result};
 /// CLI surface is already stable on Linux.
 pub struct KvmBackend;
 
+pub const fn support(_: Capability) -> Support {
+    Support::Unavailable("The engine cannot run VMs on Linux yet.")
+}
+
 impl VmBackend for KvmBackend {
     fn name(&self) -> &'static str {
         "kvm"
     }
 
-    fn availability(&self) -> Result<()> {
+    fn readiness(&self) -> Result<Option<&'static str>> {
         if !std::path::Path::new("/dev/kvm").exists() {
             bail!("/dev/kvm not present — KVM is unavailable on this machine");
         }

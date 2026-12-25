@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 
 const runVmMock = vi.hoisted(() => vi.fn<(_args: string[]) => number>());
 const runVmCaptureMock = vi.hoisted(() => vi.fn<(_args: string[]) => { status: number; stdout: string }>());
+const engineCapabilityMock = vi.hoisted(() => vi.fn<(_name: string) => EngineCapability | undefined>());
 const homeState = vi.hoisted(() => ({ home: undefined as string | undefined }));
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
@@ -15,7 +16,9 @@ vi.mock('./sandbox.js', async () => {
   const actual = await vi.importActual<typeof import('./sandbox.js')>('./sandbox.js');
   return { ...actual, runVm: runVmMock, runVmCapture: runVmCaptureMock };
 });
+vi.mock('./engine-capabilities.js', () => ({ engineCapability: engineCapabilityMock }));
 
+import type { EngineCapability } from './engine-capabilities.js';
 import {
   ANTHROPIC_HOST,
   ANTHROPIC_OAUTH_PLACEHOLDER,
@@ -25,7 +28,6 @@ import {
   OPENAI_PLACEHOLDER_KEY,
   adapterForType,
   agentResultPaths,
-  assertAgentBrokerBackendSupported,
   classifyAutonomousResult,
   claudeCodeAdapter,
   codexAdapter,
@@ -310,7 +312,8 @@ describe('printKeyHelperCommand', () => {
 
   it('round-trips the argv array through configureBroker JSON without shell quoting', () => {
     runVmMock.mockReset().mockReturnValue(0);
-    configureBroker('ap-194-test', claudeCodeAdapter, apiKeyMode, 'vz');
+    engineCapabilityMock.mockReset().mockReturnValue({ status: 'available' });
+    configureBroker('ap-194-test', claudeCodeAdapter, apiKeyMode);
 
     expect(runVmMock).toHaveBeenCalledTimes(2);
     const credsArgs = runVmMock.mock.calls[0][0];
@@ -324,28 +327,33 @@ describe('printKeyHelperCommand', () => {
 });
 
 describe('resolveAuthMode (per stored kind)', () => {
-  it('disables brokered credential injection on WSL v1 before writing a rule', () => {
-    expect(() => assertAgentBrokerBackendSupported('wsl')).toThrow(
-      'The API key is not placed in the VM; no in-guest key fallback is supported.'
-    );
-    expect(() => assertAgentBrokerBackendSupported('vz')).not.toThrow();
-    runVmMock.mockReset();
-    expect(() => configureBroker('wsl-test', claudeCodeAdapter, apiKeyMode, 'wsl')).toThrow(
-      'exact-lease re-attribution cannot survive SNAT'
-    );
-    expect(runVmMock).not.toHaveBeenCalled();
-  });
-
-  it('refuses broker rule writes when Windows cannot resolve the VM backend', () => {
-    expect(() => assertAgentBrokerBackendSupported(undefined, 'win32')).toThrow(
-      'VM backend could not be resolved on Windows. The API key is not placed in the VM; no in-guest key fallback is supported.'
-    );
-    expect(() => assertAgentBrokerBackendSupported(undefined, 'darwin')).not.toThrow();
-    runVmMock.mockReset();
-    expect(() => configureBroker('unknown-backend', claudeCodeAdapter, apiKeyMode, undefined, 'win32')).toThrow(
-      'VM backend could not be resolved on Windows'
-    );
-    expect(runVmMock).not.toHaveBeenCalled();
+  it('writes no credential rule unless the engine says agent sign-in works', () => {
+    const refusal = (signIn?: EngineCapability, backend?: string) => () => {
+      runVmMock.mockReset().mockReturnValue(0);
+      engineCapabilityMock.mockReset().mockReturnValue(signIn);
+      runVmCaptureMock
+        .mockReset()
+        .mockReturnValue(backend ? { status: 0, stdout: JSON.stringify({ backend }) } : { status: 1, stdout: '' });
+      configureBroker('shared', claudeCodeAdapter, apiKeyMode);
+    };
+    const keyStaysOut = 'The API key is not placed in the VM; no in-guest key fallback is supported.';
+    const refused: [() => void, string][] = [
+      [refusal({ status: 'unavailable', reason: 'One address for all.' }, 'vz'), 'One address for all.'],
+      // The backend counts only for an engine too old to be asked.
+      [refusal({ status: 'unknown', reason: 'VMs cannot start here.' }, 'vz'), 'VMs cannot start here.'],
+      [refusal(undefined, 'wsl'), 'update Appliance.'],
+      [refusal(undefined, 'kvm'), 'update Appliance.'],
+      [refusal(undefined, undefined), 'update Appliance.'],
+    ];
+    for (const [attempt, why] of refused) {
+      expect(attempt).toThrow(`Brokered sign-in is unavailable. ${why === 'update Appliance.' ? '' : why}`);
+      expect(attempt).toThrow(`${why} ${keyStaysOut}`);
+      expect(runVmMock).not.toHaveBeenCalled();
+    }
+    expect(refusal(undefined, 'vz')).not.toThrow();
+    expect(refusal({ status: 'available' })).not.toThrow();
+    expect(engineCapabilityMock).toHaveBeenCalledWith('agent-sign-in');
+    expect(runVmMock).toHaveBeenCalledTimes(2);
   });
 
   it('selects the api-key mode for an api-key credential', () => {
@@ -730,6 +738,7 @@ describe('parseStoredCred accepts the pat kind (Copilot)', () => {
 
 describe('prepareAgent', () => {
   it('wires the broker and returns a command that holds no secret and stays in the current folder', () => {
+    engineCapabilityMock.mockReset().mockReturnValue({ status: 'available' });
     runVmMock.mockReset().mockReturnValue(0);
     runVmCaptureMock
       .mockReset()
