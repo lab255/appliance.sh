@@ -1,3 +1,13 @@
+## 1.66.0 (2026-12-25)
+
+### Features
+
+- **shell:** a terminal emulator for untrusted output ([#213](https://github.com/lab255/appliance.sh/pull/213), [#149](https://github.com/lab255/appliance.sh/issues/149))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.65.1 (2026-12-25)
 
 ### Bug Fixes
