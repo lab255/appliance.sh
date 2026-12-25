@@ -20,7 +20,8 @@ describe('standalone cloud installer bundle', () => {
       expect(help).toContain('install the Appliance control plane in AWS with CloudFormation');
       expect(help).toContain('--arch <architecture>');
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      // Windows can hold the program's file for a moment after it exits.
+      rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   }, 30_000);
 });
