@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import type { Color } from 'aluminium';
+import type { Color, SystemColorName } from 'aluminium';
 import { proxyScript, sampleScript } from '../src/page-comments.ts';
 import { cssRoles, MORE_CONTRAST, PALETTES, REFERENCE, systemOf, TEXT, WEB, type System } from '../src/tokens.ts';
 
@@ -22,14 +22,23 @@ function strays(source: string): string[] {
     /\bfont(?:-size)?:[^;}]*?\b[\d.]+(?:px|pt|r?em)\b/gi,
   ].flatMap((kind) => source.match(kind) ?? []);
 }
+/** One that is put into the text of a style, whatever it is. An id in a selector and a character by its number are not. */
+const putIn = (source: string): string[] =>
+  source.match(
+    /(?<!&)#\$\{(?!CSS\.escape\()|\b(?:opacity|font(?:-size)?|color|background(?:-color)?|border(?:-[a-z]+)*|outline(?:-color)?|box-shadow|fill|stroke):[^;:`{}#]*\$\{/g
+  ) ?? [];
 
 test('no file of src has a colour, an opacity or a text size of its own', () => {
   const files = readdirSync(new URL('../src/', import.meta.url), { recursive: true, encoding: 'utf8' })
     .filter((name) => name.endsWith('.ts') && name !== 'tokens.ts')
     .map((name) => `src/${name}`);
   assert.ok(files.includes('src/ui.ts') && files.includes('src/page-comments.ts'));
-  for (const file of [...files, 'web/main.ts', 'aluminium/web/dom.css', 'aluminium/web/dom.js'])
+  for (const file of [...files, 'web/main.ts', 'aluminium/web/dom.css']) {
     assert.deepEqual(strays(read(file)), [], file);
+    assert.deepEqual(putIn(read(file)), [], file);
+  }
+  // It draws what the core tells it to, so there a size is put in.
+  assert.deepEqual(strays(read('aluminium/web/dom.js')), []);
 });
 
 test('what looks for them finds them', () => {
@@ -49,6 +58,14 @@ test('what looks for them finds them', () => {
     `const size = w.fontSize ?? 13;`,
   ];
   for (const source of each) assert.equal(strays(source).length, 1, source);
+  const put = [
+    'color: #${grey};',
+    'opacity: ${faint};',
+    'font-size: ${12}px;',
+    'font: ${size}px/1.4 system-ui;',
+    'border: 1px solid ${line};',
+  ];
+  for (const source of put) assert.equal(putIn(source).length, 1, source);
   const fine = [
     '`#${CSS.escape(id)}`',
     '`&#${code};`',
@@ -56,7 +73,7 @@ test('what looks for them finds them', () => {
     'font: var(--alu-body-size)/1.4 x;',
     '`rgba(${r},${g},${b},${a / 255})`',
   ];
-  for (const source of fine) assert.deepEqual(strays(source), [], source);
+  for (const source of fine) assert.deepEqual([...strays(source), ...putIn(source)], [], source);
 });
 
 type Rgb = [number, number, number];
@@ -146,6 +163,8 @@ const ON_THE_WEB: Drawn[] = [
     4.5,
   ],
   [['focusRing'], [['questionBackground']], 3],
+  // A list's chosen row on a Mac, and the badges in a sidebar on the others.
+  [['selectedContentText'], [['selectedContentBackground']], 4.5],
 ];
 
 const inComments = (selector: string, property: string) => role(declared(COMMENTS_CSS, selector, property));
@@ -176,7 +195,9 @@ const FIELDS = ['textinput', 'secureinput', 'numberinput', 'textarea', 'select']
 });
 /** The buttons' ring, and whether some of it is on the button. */
 const RING = /^2px solid (var\(.*\))$/.exec(declared(WEB_CSS, '.alu-button:focus-visible', 'outline')!)![1];
-const RING_OFF = parseInt(declared(WEB_CSS, '.alu-button:focus-visible', 'outline-offset')!) >= 1;
+const RING_OFF = ['.alu-button', '.alu-checkbox input', '.alu-switch input'].every(
+  (one) => parseInt(declared(WEB_CSS, `${one}:focus-visible`, 'outline-offset')!) >= 1
+);
 
 for (const system of Object.keys(PALETTES) as System[]) {
   for (const more of [false, true]) {
@@ -185,7 +206,7 @@ for (const system of Object.keys(PALETTES) as System[]) {
     const look = (own: Partial<Record<string, string>>) => {
       const all: Partial<Record<string, Color>> = { ...PALETTES[system], ...(own as Partial<Record<string, Color>>) };
       const hex = (name: string) => {
-        const color = all[name];
+        const color = all[name] ?? natives[name as SystemColorName];
         assert.ok(color, name);
         return typeof color === 'string' ? color : natives[color.system];
       };

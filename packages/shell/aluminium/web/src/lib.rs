@@ -179,7 +179,10 @@ pub extern "C" fn alu_create(platform: u32, body_size: f32, sidebar: u32) {
         _ => Platform::Linux,
     };
     let [_, r, g, b] = sidebar.to_be_bytes();
-    let core = UiCore::new(App::new().map_theme(move |theme| {
+    let core = UiCore::new(App::new().map_theme(move |mut theme| {
+        // The accent is for focus too, so one that is right for text on it may not be for that.
+        theme.components.badge.rest.background =
+            Some(SystemColor::SelectedContentBackground.into());
         theme.with_color(ColorToken::SidebarBackground, Rgba::rgb(r, g, b))
     }));
     core.set_capabilities(capabilities());

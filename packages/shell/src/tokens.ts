@@ -229,7 +229,9 @@ type WebRole =
  * makes it lighter or darker: a grey of the palette, `windowBackground` say,
  * can be given here too, and the test checks the text on it.
  */
-export const WEB: Readonly<Record<System, Readonly<Record<WebRole, HexColor> & Partial<Record<Role, HexColor>>>>> = {
+export const WEB: Readonly<
+  Record<System, Readonly<Record<WebRole, HexColor> & Partial<Record<Role | SystemColorName, HexColor>>>>
+> = {
   mac: {
     button: '#4c4c4c',
     buttonHover: '#585858',
@@ -266,6 +268,8 @@ export const WEB: Readonly<Record<System, Readonly<Record<WebRole, HexColor> & P
     dangerButtonHover: '#2b2b2b',
     dangerButtonPressed: '#333333',
     questionBackground: '#383838',
+    // GNOME's next darker blue. White on its accent is 3.77:1, and the sidebar's badges are this with text on it.
+    selectedContentBackground: '#1c71d8',
   },
 };
 

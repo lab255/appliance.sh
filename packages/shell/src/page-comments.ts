@@ -76,7 +76,10 @@ export function commentLayer(bridge: Bridge, roles: string): void {
     .panel ul { margin: 0; padding: 0; max-height: 168px; overflow: auto; list-style: none; }
     .panel li { padding: 8px 4px; overflow-wrap: anywhere; }
     .panel li + li { border-top: 1px solid var(--alu-separator); }
-    .panel li > button { all: unset; display: block; width: 100%; cursor: pointer; }
+    /* A little larger than its words, so that its ring is round them and inside the list, which cuts what is not. */
+    .panel li > button { all: unset; box-sizing: border-box; display: block; width: calc(100% + 8px); margin: -4px;
+      padding: 4px; border-radius: 6px; cursor: pointer; }
+    .panel li > button:focus-visible { outline: 2px solid var(--alu-focus-ring); outline-offset: -2px; }
     .panel li > button:hover { background: var(--alu-fill-hover); }
     .panel li > button:hover .note { color: var(--alu-label); }
     .note { color: var(--alu-secondary-label); font-size: var(--alu-caption-size); }
@@ -97,7 +100,7 @@ export function commentLayer(bridge: Bridge, roles: string): void {
       stroke-linejoin: round; }
     .pill .icon { width: 32px; height: 32px; border-radius: 16px; }
     .icon.round { border-radius: 13px; }
-    .pill .count { margin: 0 8px 0 -2px; }
+    .pill .count { margin: 0 8px 0 2px; }
     .stop { margin-right: 6px; padding: 2px 8px; color: var(--alu-label); background: var(--alu-fill-hover);
       border: 0; border-radius: 6px;
       font-size: var(--alu-caption-size); cursor: pointer; }

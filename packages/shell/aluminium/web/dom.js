@@ -318,6 +318,8 @@ export async function mount(root, source, onEvents) {
         el.setAttribute('role', 'log');
         break;
     }
+    // Chrome gives the focus to any SVG element that listens for it.
+    if (shape) return w;
     el.addEventListener('focusin', (e) => {
       if (e.target.closest('[data-alu]') !== el) return;
       // A drawn control shows its ring for this, so only when the keyboard got it here.

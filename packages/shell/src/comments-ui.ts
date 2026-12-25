@@ -26,6 +26,8 @@ import { colors } from './tokens.ts';
 const PANEL = 340;
 /** Under this many comments there is no need to scroll them. */
 const ROOM = { thread: 2, list: 4 };
+/** How far the ring of a button with the focus is outside it. What is round it leaves that, besides its own border. */
+const RING = 4;
 
 export const notesOn = (live: Live, part: string): Note[] => live.board.get().notes.filter((n) => n.on === part);
 const counted = (n: number) => `${n} ${n === 1 ? 'comment' : 'comments'}`;
@@ -45,6 +47,7 @@ export const pin = (desk: Desk, live: Live, part: string) => {
     () =>
       number(() => count.get())
         .accessibilityLabel(() => `${counted(count.get())} on ${partName(live.board.get(), part)}`)
+        .accessibilityRole('button')
         .testId(`${part}.pin`)
         .onClick(() => void desk.comment([part]))
   ).shrink(0);
@@ -95,9 +98,9 @@ export function floating(desk: Desk, live: Live, width: () => number, mac: boole
     if (shown.get()) parts.push(pill(desk, live, mac, keys));
     return Column(
       Column(...parts)
-        .gap(8)
+        .gap(7)
         .align('center')
-        .margin({ bottom: 12 })
+        .margin({ bottom: 11 })
         .shrink(0)
     )
       .height(0)
@@ -155,7 +158,7 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
             }).testId('comments.list'),
             Show(
               () => count() > 0,
-              () => number(count).margin({ right: 8 })
+              () => number(count).margin({ left: RING + 1, right: 8 })
             ).shrink(0)
           ).align('center'),
           Show(
@@ -179,7 +182,7 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
       .align('center')
   )
     .cornerRadius(21)
-    .padding(4)
+    .padding(RING + 1)
     .shrink(0)
     .testId('comments.pill');
 }
@@ -205,7 +208,9 @@ export function popover(desk: Desk, size: { get(): { width: number; height: numb
         .shrink(0)
         .accessibilityHidden()
         .testId('comments.outside')
-        .onClick(() => desk.closeComments()),
+        .onClick(() => desk.closeComments())
+        // Close and Escape do the same, so the keyboard has no need to stop here.
+        .focusable(false),
       Column(comments(desk, live, thread, wide, mac))
         .height(0)
         .width(wide)
@@ -336,7 +341,11 @@ function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
       .gap(8)
       .align('stretch');
     const room = only ? ROOM.thread : ROOM.list;
-    return all.length > room ? Scroll(rows.alignSelf('stretch')).height(room * 56) : rows;
+    if (all.length <= room) return rows;
+    // It cuts what is outside it, so it is larger than the rows, which stay where they are.
+    return Scroll(rows.padding(RING).alignSelf('stretch'))
+      .height(room * 56 + 2 * RING)
+      .margin(-RING);
   });
 }
 

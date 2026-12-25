@@ -236,7 +236,15 @@ pass: take the mark off then. The same workflow keeps pictures of the main
 screens at three widths, made by `screens/run.mjs`, for looking at.
 
 On Linux it also presses real keys in a real window (`screens/keys.test.ts`), which
-the headless one can't stand in for. macOS is left out while a pull request is a
+the headless one can't stand in for, and Tab in the web version in Chrome
+(`screens/focus.ts`): each control has to show a ring that nothing cuts and that can
+be told from what is round it. With Chrome here, or another Chromium in `CHROME`:
+
+```sh
+pnpm run build && pnpm run focus
+```
+
+macOS is left out while a pull request is a
 draft: marking it as ready runs it.
 
 ## Known limits
