@@ -7,7 +7,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
 import { connect, createServer as createSocket, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DesktopHost } from '../src/desktop-host.ts';
@@ -66,7 +66,7 @@ before(async () => {
   await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
   at = `http://localhost:${(app.address() as AddressInfo).port}`;
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-pages-')));
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;
   host = new DesktopHost({ cli, home });
   await host.save('shop', newBoard('Corner Shop'));
   await new Promise<void>((resolve) =>
@@ -173,7 +173,8 @@ test('a page without a head gets the script after its doctype', () => {
 });
 
 test('goes straight to the engine where it has a way in, and says when nothing answers', async () => {
-  const path = join(home, 'ports.sock');
+  // On Windows such a socket is a named pipe.
+  const path = process.platform === 'win32' ? `\\\\.\\pipe\\${basename(home)}` : join(home, 'ports.sock');
   const engine = createSocket((from) => {
     from.once('data', (line) => {
       const port = Number(/^tcp (\d+)\n$/.exec(String(line))![1]);

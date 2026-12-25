@@ -23,7 +23,7 @@
     "node": ">=24.14.1 <25"
   },
   "scripts": {
-    "build": "nx run-many --target=build --all",
+    "build": "nx run-many --target=build --all && node packages/shell/scripts/aluminium.mjs web",
     "clean": "rm -rf ./node_modules && pnpm -r run clean",
     "lint:check": "node scripts/check-design-tokens.mjs && pnpm exec eslint . && prettier . --check",
     "lint:fix": "pnpm exec eslint --fix . && prettier . --fix --write",

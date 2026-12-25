@@ -2,7 +2,7 @@
 // were told, and what is kept of the choice between agents.
 
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -21,12 +21,26 @@ async function program(name: string, body: string): Promise<void> {
   const file = join(home, 'bin', name);
   await writeFile(file, `#!/bin/sh\necho "${name} $*" >> "$HOME/told"\n${body}\n`);
   await chmod(file, 0o755);
+  // Windows starts only real programs: this one is Node, which runs that script.
+  if (process.platform === 'win32') await copyFile(process.execPath, `${file}.exe`);
 }
+/** What such a copy of Node does before anything else. */
+const RUN_SCRIPT = `import { spawnSync } from 'node:child_process';
+import { basename } from 'node:path';
+const script = process.execPath.replace(/\\.exe$/, '');
+if (/[\\\\](bb|herdr)$/.test(script)) {
+  // Node takes the first word for a file, and has made it a full path.
+  const [first, ...rest] = process.argv.slice(1);
+  process.exit(spawnSync('bash', [script, basename(first), ...rest], { stdio: 'inherit' }).status ?? 1);
+}`;
 
 before(async () => {
   home = await mkdtemp(join(tmpdir(), 'appliance-shell-agents-'));
-  process.env.HOME = home;
-  process.env.PATH = `${join(home, 'bin')}${delimiter}/usr/bin${delimiter}/bin`;
+  process.env.HOME = process.env.USERPROFILE = home;
+  if (process.platform === 'win32') {
+    process.env.PATH = `${join(home, 'bin')}${delimiter}${process.env.PATH}`;
+    process.env.NODE_OPTIONS = `--import "data:text/javascript,${encodeURIComponent(RUN_SCRIPT)}"`;
+  } else process.env.PATH = `${join(home, 'bin')}${delimiter}/usr/bin${delimiter}/bin`;
   delete process.env.BB_CLI;
   delete process.env.BB_DATA_DIR;
   delete process.env.APPLIANCE_VM;

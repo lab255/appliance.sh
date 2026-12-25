@@ -16,7 +16,7 @@ interface Op {
 const ops: Op[] = [];
 let runtime: { loaded(): number; start(): void; dispatch(events: object[]): void };
 const home = await mkdtemp(join(tmpdir(), 'appliance-shell-convert-'));
-process.env.HOME = home;
+process.env.HOME = process.env.USERPROFILE = home;
 process.env.APPLIANCE_CLI = JSON.stringify([
   process.execPath,
   fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url)),
@@ -40,9 +40,14 @@ registerHooks({
 });
 after(() => rm(home, { recursive: true, force: true }));
 
+/** Windows won't open a file while it is being replaced: that is only not yet. */
+const busy = (error: NodeJS.ErrnoException) => {
+  if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code ?? '')) throw error;
+  return false;
+};
 const until = async (what: string, ready: () => boolean | Promise<boolean>) => {
-  for (let n = 0; n < 500; n++) {
-    if (await ready()) return;
+  for (const end = Date.now() + 20_000; Date.now() < end; ) {
+    if (await Promise.resolve(ready()).catch(busy)) return;
     await new Promise((r) => setTimeout(r, 10));
   }
   assert.fail(`never: ${what}`);
