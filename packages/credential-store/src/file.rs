@@ -22,6 +22,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const MAX_FOLDER_ATTEMPTS: u64 = 100;
 
 #[cfg(windows)]
 struct OwnedHandle(HANDLE);
@@ -213,15 +214,7 @@ fn write_secret_file_with(
     verify: impl Fn(&Path) -> Result<(), StoreError>,
     remove: impl Fn(&Path) -> std::io::Result<()>,
 ) -> Result<(), StoreError> {
-    let mut name = path
-        .file_name()
-        .ok_or_else(|| StoreError::Internal("secret path has no file name".to_owned()))?
-        .to_os_string();
-    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    name.push(format!(".tmp.{}.{sequence}", std::process::id()));
-    let folder = path.with_file_name(name);
-    create_private_folder(&folder).map_err(map_io_error)?;
-
+    let folder = new_private_folder(path)?;
     let result = (|| {
         let (mut output, temp) = new_private_file(&folder, verify)?;
         output.write_all(value).map_err(map_io_error)?;
@@ -236,6 +229,29 @@ fn write_secret_file_with(
         eprintln!("warn: could not remove {}: {error}", folder.display());
     }
     result
+}
+
+/// A new folder next to `path`. A crash can leave one behind, and the system can
+/// use its process id again: that folder stays, and the next number is tried.
+fn new_private_folder(path: &Path) -> Result<PathBuf, StoreError> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| StoreError::Internal("secret path has no file name".to_owned()))?;
+    let mut attempts = 0;
+    loop {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let mut temporary = name.to_os_string();
+        temporary.push(format!(".tmp.{}.{sequence}", std::process::id()));
+        let folder = path.with_file_name(temporary);
+        attempts += 1;
+        match create_private_folder(&folder) {
+            Ok(()) => return Ok(folder),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && attempts < MAX_FOLDER_ATTEMPTS => {}
+            Err(error) => return Err(map_io_error(error)),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -601,6 +617,36 @@ mod tests {
                 .unwrap_err();
         assert!(!error.to_string().contains("clean-up"), "{error}");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn folders_left_by_a_crash_do_not_stop_a_write() {
+        // Other tests use numbers too, so more are taken than the next one.
+        for (left, saved) in [
+            (MAX_FOLDER_ATTEMPTS / 2, true),
+            (MAX_FOLDER_ATTEMPTS * 3, false),
+        ] {
+            let root = test_root("left-folders");
+            fs::create_dir_all(&root).unwrap();
+            let target = root.join("target");
+            fs::write(&target, b"old").unwrap();
+            let next = TEMP_SEQUENCE.load(Ordering::Relaxed);
+            let folders: Vec<_> = (next..next + left)
+                .map(|number| root.join(format!("target.tmp.{}.{number}", std::process::id())))
+                .collect();
+            for folder in &folders {
+                fs::create_dir(folder).unwrap();
+                fs::write(folder.join("new"), b"left").unwrap();
+            }
+
+            assert_eq!(write_secret_file(&target, b"new").is_ok(), saved);
+            let expected: &[u8] = if saved { b"new" } else { b"old" };
+            assert_eq!(fs::read(&target).unwrap(), expected);
+            for folder in &folders {
+                assert_eq!(fs::read(folder.join("new")).unwrap(), b"left");
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]
