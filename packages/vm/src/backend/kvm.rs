@@ -19,7 +19,7 @@ impl VmBackend for KvmBackend {
         "kvm"
     }
 
-    fn availability(&self) -> Result<()> {
+    fn readiness(&self) -> Result<Option<&'static str>> {
         if !std::path::Path::new("/dev/kvm").exists() {
             bail!("/dev/kvm not present — KVM is unavailable on this machine");
         }

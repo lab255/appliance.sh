@@ -6,7 +6,7 @@
 //! written from them. Tests hold them to what is really there.
 //!
 //! A system's answers hold when it can run VMs at all, which the backend finds
-//! out (`VmBackend::availability`); `report` puts the two together. Nothing
+//! out (`VmBackend::readiness`); `report` puts the two together. Nothing
 //! here says how well VMs are kept apart: that differs per running VM.
 
 use crate::backend;
@@ -131,10 +131,13 @@ struct Entry {
     reason: Option<String>,
 }
 
-/// `availability` and `doubt` are the backend's own answers for this computer
-/// and build. Unless VMs can start, nothing past starting can be told.
-pub fn report(platform: Platform, availability: Result<()>, doubt: Option<&str>) -> Report {
-    let blocked = availability.err().map(|error| format!("{error:#}"));
+/// `readiness` is the backend's own answer for this computer and build. Unless
+/// VMs can start, nothing past starting can be told.
+pub fn report(platform: Platform, readiness: Result<Option<&str>>) -> Report {
+    let (blocked, doubt) = match readiness {
+        Ok(doubt) => (None, doubt),
+        Err(error) => (Some(format!("{error:#}")), None),
+    };
     let capabilities = Capability::ALL
         .into_iter()
         .map(|capability| {
@@ -258,7 +261,7 @@ mod tests {
 
     #[test]
     fn a_computer_that_cannot_start_vms_leaves_the_rest_unknown() {
-        let report = report(Wsl, Err(anyhow::anyhow!("WSL is not installed")), None);
+        let report = report(Wsl, Err(anyhow::anyhow!("WSL is not installed")));
         for entry in &report.capabilities {
             let capability = Capability::ALL.into_iter().find(|c| c.name() == entry.name).unwrap();
             let expected = match (capability, Wsl.support(capability)) {
@@ -273,7 +276,7 @@ mod tests {
 
     #[test]
     fn a_doubt_leaves_starting_unknown_too() {
-        let report = report(Wsl, Ok(()), Some("Windows does not say."));
+        let report = report(Wsl, Ok(Some("Windows does not say.")));
         for entry in &report.capabilities {
             let capability = Capability::ALL.into_iter().find(|c| c.name() == entry.name).unwrap();
             if Wsl.support(capability) == Available {
@@ -285,7 +288,7 @@ mod tests {
 
     #[test]
     fn a_no_known_beforehand_is_not_replaced_by_the_state_of_the_computer() {
-        let report = report(Kvm, Err(anyhow::anyhow!("/dev/kvm not present")), None);
+        let report = report(Kvm, Err(anyhow::anyhow!("/dev/kvm not present")));
         for entry in &report.capabilities {
             assert_eq!(entry.status, "unavailable");
             assert_eq!(entry.reason.as_deref(), Some("The engine cannot run VMs on Linux yet."));

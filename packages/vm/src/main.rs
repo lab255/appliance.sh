@@ -819,7 +819,7 @@ fn run() -> Result<()> {
         }
 
         Cmd::Capabilities { json } => {
-            let report = capabilities::report(Platform::HERE, backend.availability(), backend.doubt());
+            let report = capabilities::report(Platform::HERE, backend.readiness());
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {

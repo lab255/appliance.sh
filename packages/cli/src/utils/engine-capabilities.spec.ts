@@ -52,6 +52,7 @@ describe('engineCapability', () => {
       ask(`console.error(${JSON.stringify(text)}); process.exitCode = ${code}`);
     expect(say("error: unrecognized subcommand 'capabilities'", 2)).toBeUndefined();
     expect(say("error: unrecognized subcommand 'capabilities'", 1)).toMatchObject({ status: 'unknown' });
+    expect(say("error: unrecognized subcommand 'other'", 2)).toMatchObject({ status: 'unknown' });
     expect(say("error: unexpected argument '--json' found", 2)).toMatchObject({ status: 'unknown' });
   });
 

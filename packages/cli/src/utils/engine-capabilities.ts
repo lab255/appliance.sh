@@ -20,7 +20,7 @@ export function engineCapability(
   });
   if (status === 0 && !error) return findCapability(stdout, name);
   // How the engine's argument parser turns down a command it does not have.
-  if (status === 2 && stderr.includes('unrecognized subcommand')) return undefined;
+  if (status === 2 && stderr.includes("unrecognized subcommand 'capabilities'")) return undefined;
   const late = (error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
   return unknown(late ? 'The engine did not answer in time.' : 'The engine failed when asked what it can do.');
 }

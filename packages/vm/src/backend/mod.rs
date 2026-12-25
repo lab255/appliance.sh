@@ -61,12 +61,13 @@ pub trait VmBackend {
 
     /// Err with an actionable message when the backend can't work on
     /// this machine (missing hypervisor, no entitlement, no /dev/kvm).
-    fn availability(&self) -> Result<()>;
+    /// The text of `Ok` is what it could not find out: reported, but never a
+    /// reason to refuse to start.
+    fn readiness(&self) -> Result<Option<&'static str>>;
 
-    /// What `availability` could not find out, when it found nothing wrong.
-    /// Reported, but never a reason to refuse to start.
-    fn doubt(&self) -> Option<&'static str> {
-        None
+    /// `readiness`, for a caller about to try.
+    fn availability(&self) -> Result<()> {
+        self.readiness().map(drop)
     }
 
     /// Host the VM in this process; return once the guest has stopped.

@@ -104,21 +104,21 @@ fn root_script(distro: &str, script: &str) -> Command {
     cmd
 }
 
-fn wsl2_state() -> std::result::Result<Option<&'static str>, String> {
-    // The service `wsl --status` looks for itself.
-    crate::wsl_config::wsl2_state(service_exists("vmcompute"), hypervisor_runs())
-}
-
-/// Whether Windows has a service of this name, or None when it does not say.
-/// Any user may ask.
-fn service_exists(name: &str) -> Option<bool> {
+/// What Windows says about a service of this name, or None when it does not
+/// say. Any user may ask.
+fn service(name: &str) -> Option<Service> {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_SERVICE_DOES_NOT_EXIST};
     use windows_sys::Win32::System::Services::{
-        CloseServiceHandle, OpenSCManagerW, OpenServiceW, SC_MANAGER_CONNECT, SERVICE_QUERY_CONFIG,
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceConfigW, QUERY_SERVICE_CONFIGW,
+        SC_MANAGER_CONNECT, SERVICE_DISABLED, SERVICE_QUERY_CONFIG,
     };
     let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // The most Windows ever fills in, 8 KiB, aligned for the struct at its start.
+    let mut config = [0u64; 1024];
+    let mut needed = 0;
     // SAFETY: `name` ends in a NUL and outlives the calls; each handle is
-    // closed once, and only when it was opened.
+    // closed once, and only when it was opened. The struct is read only when
+    // Windows filled it in.
     unsafe {
         let manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
         if manager.is_null() {
@@ -127,11 +127,17 @@ fn service_exists(name: &str) -> Option<bool> {
         let service = OpenServiceW(manager, name.as_ptr(), SERVICE_QUERY_CONFIG);
         let error = GetLastError();
         CloseServiceHandle(manager);
-        if !service.is_null() {
-            CloseServiceHandle(service);
-            return Some(true);
+        if service.is_null() {
+            return (error == ERROR_SERVICE_DOES_NOT_EXIST).then_some(Service::Missing);
         }
-        (error == ERROR_SERVICE_DOES_NOT_EXIST).then_some(false)
+        let filled = config.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+        let read = QueryServiceConfigW(service, filled, size_of_val(&config) as u32, &mut needed);
+        CloseServiceHandle(service);
+        match read {
+            0 => None,
+            _ if (*filled).dwStartType == SERVICE_DISABLED => Some(Service::Disabled),
+            _ => Some(Service::Enabled),
+        }
     }
 }
 
@@ -163,7 +169,7 @@ impl VmBackend for WslBackend {
         "wsl"
     }
 
-    fn availability(&self) -> Result<()> {
+    fn readiness(&self) -> Result<Option<&'static str>> {
         if crate::wsl_config::current_uses_mirrored_networking() {
             bail!(
                 "WSL mirrored networking is not supported by the managed VM. {}",
@@ -187,15 +193,8 @@ impl VmBackend for WslBackend {
                     ),
                 }
             }
-            Ok(_) => {
-                wsl2_state().map_err(anyhow::Error::msg)?;
-                Ok(())
-            }
+            Ok(_) => wsl2_state(service(VM_SERVICE), hypervisor_runs()).map_err(anyhow::Error::msg),
         }
-    }
-
-    fn doubt(&self) -> Option<&'static str> {
-        wsl2_state().ok().flatten()
     }
 
     fn run_foreground(&self, spec: &VmSpec) -> Result<()> {
@@ -541,7 +540,7 @@ fn wait_watching_for_wake(total: Duration, tick: Duration, stop: &AtomicBool) ->
 /// is UTF-8. Interior NULs in the head are the UTF-16 tell. pub(crate)
 /// so `shell.rs`'s Windows capture path decodes wsl.exe-level errors
 /// the same way.
-use crate::wsl_config::classify_wsl_failure;
+use crate::wsl_config::{classify_wsl_failure, wsl2_state, Service, VM_SERVICE};
 pub(crate) use crate::wsl_config::decode_wsl;
 
 /// Both streams of a finished command, decoded — wsl.exe splits its
@@ -1675,9 +1674,17 @@ mod tests {
     }
 
     #[test]
-    fn windows_says_which_services_it_has() {
-        assert_eq!(service_exists("EventLog"), Some(true));
-        assert_eq!(service_exists("appliance-no-such-service"), Some(false));
+    fn windows_says_which_services_it_has_and_which_are_disabled() {
+        assert_eq!(service("EventLog"), Some(Service::Enabled));
+        assert_eq!(service("appliance-no-such-service"), Some(Service::Missing));
+        // Every Windows has some that are disabled, but not always the same.
+        const SERVICES: &str = r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\";
+        let out = Command::new("reg").args(["query", SERVICES.trim_end_matches('\\'), "/s", "/v", "Start"]).output();
+        let text = String::from_utf8_lossy(&out.unwrap().stdout).into_owned();
+        let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+        let disabled = lines.windows(2).filter(|pair| pair[1].trim_end().ends_with("0x4"));
+        let mut names = disabled.filter_map(|pair| pair[0].trim().strip_prefix(SERVICES));
+        assert!(names.any(|name| service(name) == Some(Service::Disabled)));
     }
 
     #[test]

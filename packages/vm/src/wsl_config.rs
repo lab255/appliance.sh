@@ -72,19 +72,32 @@ pub(crate) const KERNEL_REMEDIATION: &str =
 pub(crate) const NOT_INSTALLED_REMEDIATION: &str =
     "Open PowerShell as Administrator, run `wsl --install`, reboot, then re-run `appliance init`.";
 
+/// The service that runs VMs, which `wsl --status` looks for too.
+pub(crate) const VM_SERVICE: &str = "vmcompute";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Service {
+    Missing,
+    Disabled,
+    Enabled,
+}
+
 /// Whether WSL 2 can run VMs, once `wsl --status` succeeded: it succeeds
-/// without these, with a warning in the user's language. `service` is whether
-/// Windows has the service that runs VMs, when it would say; `hypervisor`
-/// whether a hypervisor is seen running. An error is certain, and the text of
-/// `Ok` is a doubt.
-pub(crate) fn wsl2_state(service: Option<bool>, hypervisor: bool) -> Result<Option<&'static str>, String> {
+/// without these, with a warning in the user's language. `service` is the one
+/// that runs VMs, when Windows would say; `hypervisor` whether a hypervisor is
+/// seen running. An error is certain, and the text of `Ok` is a doubt.
+pub(crate) fn wsl2_state(service: Option<Service>, hypervisor: bool) -> Result<Option<&'static str>, String> {
     match (service, hypervisor) {
-        (Some(false), _) => {
+        (Some(Service::Missing), _) => {
             Err(format!("WSL 2 cannot run VMs: part of Windows is turned off. {VIRTUALIZATION_REMEDIATION}"))
         }
-        (Some(true), true) => Ok(None),
+        (Some(Service::Disabled), _) => Err(format!(
+            "WSL 2 cannot run VMs: the Windows service `{VM_SERVICE}` is disabled. Open PowerShell as Administrator, \
+             run `Set-Service {VM_SERVICE} -StartupType Manual`, then retry."
+        )),
+        (Some(Service::Enabled), true) => Ok(None),
         (None, _) => Ok(Some("Windows does not say whether it can run VMs.")),
-        (Some(true), false) => Ok(Some("Windows does not show that virtualization is on.")),
+        (Some(Service::Enabled), false) => Ok(Some("Windows does not show that virtualization is on.")),
     }
 }
 
@@ -184,12 +197,13 @@ mod tests {
 
     #[test]
     fn wsl_2_is_ready_only_when_both_signs_are_there() {
-        assert_eq!(wsl2_state(Some(true), true), Ok(None));
+        assert_eq!(wsl2_state(Some(Service::Enabled), true), Ok(None));
         for hypervisor in [true, false] {
-            assert!(wsl2_state(Some(false), hypervisor).unwrap_err().contains("VirtualMachinePlatform"));
+            assert!(wsl2_state(Some(Service::Missing), hypervisor).unwrap_err().contains("VirtualMachinePlatform"));
+            assert!(wsl2_state(Some(Service::Disabled), hypervisor).unwrap_err().contains("`vmcompute` is disabled"));
             assert!(wsl2_state(None, hypervisor).unwrap().is_some());
         }
-        assert!(wsl2_state(Some(true), false).unwrap().is_some());
+        assert!(wsl2_state(Some(Service::Enabled), false).unwrap().is_some());
     }
 
     #[test]

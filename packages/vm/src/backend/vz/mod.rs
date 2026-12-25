@@ -58,25 +58,37 @@ extern "C" {
 }
 
 /// Whether this program was signed with the right to start VMs, by anyone.
-/// Only a clear no is false.
-fn entitled() -> bool {
+/// None when macOS does not say.
+fn entitled() -> Option<bool> {
     // SAFETY: both functions return an object we own, or null. A CFString is
     // an NSString and a CFBoolean an NSNumber.
     unsafe {
-        let Some(task) = Retained::from_raw(SecTaskCreateFromSelf(std::ptr::null())) else {
-            return true;
-        };
+        let task = Retained::from_raw(SecTaskCreateFromSelf(std::ptr::null()))?;
         let mut error = std::ptr::null_mut();
         let name = NSString::from_str(ENTITLEMENT);
         let value = SecTaskCopyValueForEntitlement(&*task, &*name, &mut error);
-        match Retained::from_raw(value) {
-            Some(value) => value.downcast_ref::<NSNumber>().is_none_or(|value| value.as_bool()),
-            None => match Retained::from_raw(error.cast::<NSObject>()) {
-                Some(_could_not_tell) => true,
-                None => false,
-            },
-        }
+        let error = Retained::from_raw(error.cast::<NSObject>());
+        granted(Retained::from_raw(value), error.is_some())
     }
+}
+
+/// An entitlement that is not there has no value and no error.
+fn granted(value: Option<Retained<NSObject>>, failed: bool) -> Option<bool> {
+    match value {
+        Some(value) => value.downcast_ref::<NSNumber>().map(|value| value.as_bool()),
+        None => (!failed).then_some(false),
+    }
+}
+
+/// An error is certain, and the text of `Ok` is a doubt.
+fn vz_state(entitled: Option<bool>, supported: bool) -> Result<Option<&'static str>> {
+    if entitled == Some(false) {
+        bail!("this build of the engine may not start VMs: it lacks the {ENTITLEMENT} entitlement. Sign it with packages/vm/scripts/sign-dev.sh");
+    }
+    if !supported {
+        bail!("Virtualization.framework reports virtualization unsupported on this machine");
+    }
+    Ok(entitled.is_none().then_some("macOS does not say whether this build of the engine may start VMs."))
 }
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -97,15 +109,8 @@ impl VmBackend for VzBackend {
         "vz"
     }
 
-    fn availability(&self) -> Result<()> {
-        if !entitled() {
-            bail!("this build of the engine may not start VMs: it lacks the {ENTITLEMENT} entitlement. Sign it with packages/vm/scripts/sign-dev.sh");
-        }
-        let supported = unsafe { VZVirtualMachine::isSupported() };
-        if !supported {
-            bail!("Virtualization.framework reports virtualization unsupported on this machine");
-        }
-        Ok(())
+    fn readiness(&self) -> Result<Option<&'static str>> {
+        vz_state(entitled(), unsafe { VZVirtualMachine::isSupported() })
     }
 
     fn run_foreground(&self, spec: &VmSpec) -> Result<()> {
@@ -680,6 +685,22 @@ mod tests {
     use super::*;
     use crate::capabilities::{Capability, Capability::*, Support};
     use objc2::msg_send;
+
+    #[test]
+    fn an_entitlement_that_cannot_be_read_is_a_doubt_not_a_no() {
+        let number = |yes| Some(Retained::into_super(Retained::into_super(NSNumber::new_bool(yes))));
+        let text = Some(Retained::into_super(NSString::from_str("yes")));
+        assert_eq!(granted(number(true), false), Some(true));
+        assert_eq!(granted(number(false), false), Some(false));
+        assert_eq!(granted(None, false), Some(false));
+        assert_eq!(granted(None, true), None);
+        assert_eq!(granted(text, false), None);
+
+        assert_eq!(vz_state(Some(true), true).unwrap(), None);
+        assert!(vz_state(None, true).unwrap().is_some());
+        assert!(vz_state(Some(false), true).is_err());
+        assert!(vz_state(None, false).is_err());
+    }
 
     /// What this backend says it can do against the VM it would start.
     #[test]
