@@ -29,6 +29,7 @@ mod runtime;
 
 use super::runtime_guest::{shell_squote, strip_verbatim};
 use super::VmBackend;
+use crate::login_gate;
 use crate::spec::{VmPaths, VmSpec};
 use crate::wsl_script::{guest_script, Shell};
 use anyhow::{bail, Context, Result};
@@ -262,8 +263,9 @@ impl VmBackend for WslBackend {
             .open(paths.console_log())
             .context("open console.log")?;
         let log_err = log.try_clone()?;
+        let boot = login_gate::new_boot();
         let mut child = wsl_cmd()
-            .args(["-d", &distro, "-u", "root", "--", "sh", BOOTSTRAP_GUEST_PATH])
+            .args(["-d", &distro, "-u", "root", "--", "sh", BOOTSTRAP_GUEST_PATH, &boot])
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err))
@@ -289,7 +291,7 @@ impl VmBackend for WslBackend {
             let apiserver_staged = apiserver.is_some();
             let stop = clock_sync_stop.clone();
             std::thread::spawn(move || {
-                if let Err(err) = host_services(&spec, &paths_dir, &distro, apiserver_staged, &stop) {
+                if let Err(err) = host_services(&spec, &paths_dir, &distro, apiserver_staged, &boot, &stop) {
                     eprintln!("host services: {err:#}");
                     crate::bringup::set(
                         &paths_dir,
@@ -835,7 +837,8 @@ fn push_bootstrap(distro: &str, script: &str) -> Result<()> {
 const WSL_BOOTSTRAP: &str = r#"#!/bin/sh
 # appliance bootstrap — WSL2 backend. Runs as root inside the imported
 # Alpine distro on every boot; stdout/stderr land in the host's
-# console.log (the primary debugging surface).
+# console.log (the primary debugging surface). $1 names this boot.
+BOOT=$1
 set -x
 
 # WSL wires eth0 + resolv.conf itself. Make the mount table shareable
@@ -925,6 +928,10 @@ __BUILDKIT_PROVISION__
 __K3S_PROVISION__
 # --- appliance api-server (control plane as a guest binary) ---------------
 __APISERVER_PROVISION__
+# Everything above is done (long installs carry on in the background): the
+# host waits for this before it calls the VM ready.
+printf '%s\n' "$BOOT" > /run/appliance-boot
+chmod 0644 /run/appliance-boot
 # Keep the boot session resident: the host process owns this child, and
 # `appliance-vm stop` terminates the whole distro.
 while :; do sleep 3600; done
@@ -976,9 +983,6 @@ const WSL_RUNTIME_READINESS_PROBE: &str = "test -x /usr/local/bin/appliance-runt
 /// The first boot installs packages before it creates the user, so this allows
 /// for a slow connection.
 const USER_LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
-
-/// Really writes: permission bits say nothing about a read-only folder.
-const USER_LOGIN_PROBE: &str = r#"T=$(mktemp "$HOME/.appliance-login.XXXXXX") && rm -f "$T""#;
 
 /// WSL imports the Alpine minirootfs without init. OpenRC supports standalone
 /// service invocation once its softlevel marker exists; if that attempt still
@@ -1361,6 +1365,7 @@ fn host_services(
     vm_dir: &Path,
     distro: &str,
     apiserver_staged: bool,
+    boot: &str,
     stop: &AtomicBool,
 ) -> Result<()> {
     let readiness = wsl_host_readiness(spec);
@@ -1445,24 +1450,20 @@ fn host_services(
         std::thread::sleep(Duration::from_millis(250));
     }
 
-    // Root answers while the bootstrap is still creating the normal user, so
-    // "ready" also needs a login the way `appliance vm shell` does it.
+    // Root answers long before the VM is usable: the bootstrap may still be
+    // creating the normal user or mounting the shared folder.
     crate::bringup::hostlog("waiting for the normal user's login");
-    let (login_wait, _) =
-        crate::bringup::budgeted_wait(USER_LOGIN_TIMEOUT, crate::bringup::remaining_budget());
-    super::wait_for_login(login_wait, |limit| {
+    crate::bringup::set(vm_dir, crate::bringup::Phase::Login, None);
+    let login_wait = crate::bringup::wait_for_caller(USER_LOGIN_TIMEOUT, crate::bringup::remaining_budget());
+    let probe = login_gate::probe(Some(boot));
+    login_gate::wait(login_wait, |limit| {
         // As in the clock sync: a stopped distro must not be started again.
         if !super::clock_sync_should_tick(stop) {
-            return Err("the VM is stopping".to_string());
+            return Err(login_gate::Miss::Said("the VM is stopping".to_string()));
         }
-        let mut login = crate::shell::captured_command(&spec.name, USER_LOGIN_PROBE, false)
-            .map_err(|error| format!("{error:#}"))?;
-        let out = super::output_within(&mut login, limit)?;
-        if out.status.success() {
-            return Ok(());
-        }
-        Err(format!("{}: {}", out.status, combined_output(&out).trim()))
-    })?;
+        crate::shell::try_login(&spec.name, &probe, limit)
+    })
+    .map_err(anyhow::Error::msg)?;
     std::fs::write(vm_dir.join("core-ready"), b"core-ready\n")?;
 
     // Runtime is selected before the agent-only profile: it has no dev

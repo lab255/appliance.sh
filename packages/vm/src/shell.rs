@@ -31,7 +31,10 @@ use crate::spec::VmPaths;
 #[cfg(unix)]
 use anyhow::anyhow;
 #[cfg(windows)]
-use crate::wsl_script::{guest_script, Shell};
+use crate::{
+    login_gate,
+    wsl_script::{guest_script, Shell},
+};
 #[cfg(windows)]
 use anyhow::Context;
 #[cfg(unix)]
@@ -198,6 +201,16 @@ pub(crate) fn captured_command(name: &str, command: &str, root: bool) -> Result<
     hide_console(&mut cmd);
     guest_script(cmd.args(["--cd", "~"]), Shell::Login, command);
     Ok(cmd)
+}
+
+/// One login as the normal user, the way `run_client` does it.
+#[cfg(windows)]
+pub(crate) fn try_login(name: &str, probe: &str, limit: std::time::Duration) -> Result<(), login_gate::Miss> {
+    let mut cmd = captured_command(name, probe, false)
+        .map_err(|error| login_gate::Miss::Said(format!("{error:#}")))?;
+    let out = login_gate::output_within(&mut cmd, limit)?;
+    let decode = crate::backend::wsl::decode_wsl;
+    login_gate::judge(out.status.success(), &decode(&out.stdout), &decode(&out.stderr))
 }
 
 /// Windows: `wsl.exe` is the channel and propagates the exit code

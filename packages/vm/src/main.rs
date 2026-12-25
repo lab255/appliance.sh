@@ -18,6 +18,8 @@ mod guest_exec;
 mod guest;
 #[cfg_attr(windows, allow(dead_code))]
 mod images;
+#[cfg(any(windows, test))]
+mod login_gate;
 mod mint;
 mod mitm;
 mod network_lease;
@@ -1052,7 +1054,8 @@ fn run() -> Result<()> {
             } else {
                 paths.core_ready()
             };
-            if store::read_live_pid(&name).is_none() {
+            let already_running = store::read_live_pid(&name).is_some();
+            if !already_running {
                 // Clear stale readiness markers from a previous boot
                 // *before* spawning — the poll below must only ever
                 // observe files written by this boot. Remove BOTH markers
@@ -1142,6 +1145,14 @@ fn run() -> Result<()> {
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }
             println!();
+            #[cfg(windows)]
+            login_gate::recheck(
+                &name,
+                already_running,
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                |limit| shell::try_login(&name, &login_gate::probe(None), limit),
+            )
+            .map_err(anyhow::Error::msg)?;
             // Regression tripwire: readiness was reached, but did it fit
             // the budget? Checked on BOTH readiness shapes (k3s and
             // agent-only); failures already exit non-zero above.

@@ -31,6 +31,9 @@ pub enum Phase {
     Booting,
     /// Guest network is up and host port-forwards are wired. Waiting on k3s.
     Network,
+    /// Windows: the guest answers. Waiting until it has set itself up and
+    /// its normal user can log in.
+    Login,
     /// k3s is coming up — on first boot this installs packages and pulls
     /// the registry/traefik images, which is the slow part. The honest
     /// sub-phases below slice this window open; `Cluster` itself is still
@@ -67,6 +70,7 @@ impl Phase {
             Phase::Media => "preparing boot media",
             Phase::Booting => "booting guest",
             Phase::Network => "guest network up",
+            Phase::Login => "waiting for the normal user's login",
             Phase::Cluster => "starting k3s (first boot pulls images — can take a few minutes)",
             Phase::ClusterNode => "guest base system up, starting k3s",
             Phase::ClusterImages => "platform images staged for import",
@@ -242,6 +246,19 @@ pub fn budgeted_wait(original: Duration, remaining: Duration) -> (Duration, bool
     (capped, capped < original)
 }
 
+/// Cap a wait so that its error still reaches the `up` that is waiting: end a
+/// little before the budget does. Once the budget is gone nobody is waiting any
+/// more, and the VM gets the usual 60s for the next `up` to find it ready. Pure.
+#[cfg(any(windows, test))]
+pub fn wait_for_caller(original: Duration, remaining: Duration) -> Duration {
+    // `up` looks every 2 seconds.
+    const REPORT: Duration = Duration::from_secs(5);
+    if remaining.is_zero() {
+        return original.min(Duration::from_secs(60));
+    }
+    original.min(remaining.saturating_sub(REPORT).max(remaining / 2))
+}
+
 // --- timestamped host-side logging -----------------------------------
 // host.log is created fresh per boot, so an elapsed-since-start prefix
 // is exactly the delta a "where did the time go" read cares about (and
@@ -397,6 +414,19 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_ends_before_its_caller_gives_up() {
+        let s = Duration::from_secs;
+        assert_eq!(wait_for_caller(s(300), s(800)), s(300));
+        assert_eq!(wait_for_caller(s(300), s(45)), s(40));
+        for remaining in [1, 3, 6, 59, 61, 299, 301] {
+            let wait = wait_for_caller(s(300), s(remaining));
+            assert!(!wait.is_zero() && wait < s(remaining), "{wait:?} of {remaining}s");
+        }
+        // Nobody is waiting any more.
+        assert_eq!(wait_for_caller(s(300), s(0)), s(60));
+    }
+
+    #[test]
     fn elapsed_prefix_is_stable() {
         assert_eq!(fmt_elapsed(0.0), "[+0.0s]");
         assert_eq!(fmt_elapsed(12.34), "[+12.3s]");
@@ -406,6 +436,7 @@ mod tests {
     #[test]
     fn phase_serializes_kebab_case_for_the_ui() {
         // The desktop reads these strings off `status` — pin the wire form.
+        assert_eq!(serde_json::to_string(&Phase::Login).unwrap(), "\"login\"");
         assert_eq!(serde_json::to_string(&Phase::Cluster).unwrap(), "\"cluster\"");
         assert_eq!(serde_json::to_string(&Phase::ClusterNode).unwrap(), "\"cluster-node\"");
         assert_eq!(serde_json::to_string(&Phase::ClusterImages).unwrap(), "\"cluster-images\"");
@@ -422,6 +453,7 @@ mod tests {
             Phase::Media,
             Phase::Booting,
             Phase::Network,
+            Phase::Login,
             Phase::Cluster,
             Phase::ClusterNode,
             Phase::ClusterImages,
