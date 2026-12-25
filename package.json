@@ -1,6 +1,6 @@
 {
   "name": "appliance.sh",
-  "version": "1.65.0",
+  "version": "1.65.1",
   "description": "Appliance is a platform to install and run applications on the cloud",
   "homepage": "https://github.com/lab255/appliance.sh#readme",
   "bugs": {
@@ -23,7 +23,7 @@
     "node": ">=24.14.1 <25"
   },
   "scripts": {
-    "build": "nx run-many --target=build --all",
+    "build": "nx run-many --target=build --all && node packages/shell/scripts/aluminium.mjs web",
     "clean": "rm -rf ./node_modules && pnpm -r run clean",
     "lint:check": "node scripts/check-design-tokens.mjs && pnpm exec eslint . && prettier . --check",
     "lint:fix": "pnpm exec eslint --fix . && prettier . --fix --write",

@@ -1,6 +1,6 @@
 {
   "name": "@appliance.sh/shell",
-  "version": "0.0.0",
+  "version": "1.65.1",
   "private": true,
   "description": "Appliance's desktop and web shell: get and use appliances, build your own, and change the shell itself with plugins",
   "license": "MIT",
@@ -12,8 +12,24 @@
     "setup": "node scripts/setup.mjs",
     "start": "node bin/appliance-shell.mjs",
     "web": "vite --config vite.config.ts",
-    "build": "vite build --config vite.config.ts",
-    "test": "node --test test/*.test.ts",
-    "typecheck": "tsc -p ."
+    "build": "node scripts/with-aluminium.mjs web vite build --config vite.config.ts",
+    "test": "node scripts/with-aluminium.mjs native node --test --test-timeout=60000 test/*.test.ts",
+    "typecheck": "node scripts/with-aluminium.mjs source tsc -p .",
+    "screens": "node screens/run.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.12.2",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.3"
+  },
+  "nx": {
+    "targets": {
+      "build": {
+        "cache": false
+      },
+      "test": {
+        "cache": false
+      }
+    }
   }
 }

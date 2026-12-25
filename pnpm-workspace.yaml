@@ -11,6 +11,7 @@ packages:
   - packages/console
   - packages/desktop
   - packages/bootstrap
+  - packages/shell
 
 onlyBuiltDependencies:
   - '@pulumi/aws-native'

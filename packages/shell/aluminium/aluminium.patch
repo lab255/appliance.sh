@@ -1,16 +1,16 @@
 diff --git a/crates/aluminium-capi/src/driver.rs b/crates/aluminium-capi/src/driver.rs
-index c4910a6..a640ab2 100644
+index c4910a6c..6ba3c91d 100644
 --- a/crates/aluminium-capi/src/driver.rs
 +++ b/crates/aluminium-capi/src/driver.rs
 @@ -31,6 +31,7 @@
  //! | `clickId` | `id` | clicks the widget | `null` |
  //! | `type` | `id`, `text` | replaces an input's text, as typed | `null` |
  //! | `submit` | `id` | presses Enter in an input | `null` |
-+//! | `key` | `window`, `key`, `modifiers` (as on the wire) | presses a key in a window | `null` |
++//! | `key` | `window`, `key`, `modifiers` (as on the wire) | presses a key in a window, or in the alert that blocks it | `null` |
  //! | `toggle` | `label` | flips the checkbox with this text | `null` |
  //! | `flip` | `id` | flips a checkbox or switch | `null` |
  //! | `slide` | `id`, `value` | moves a slider | `null` |
-@@ -169,6 +170,14 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
+@@ -169,6 +170,24 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
              let id = widget(ui, command)?;
              ui.submit(id);
          }
@@ -20,16 +20,64 @@ index c4910a6..a640ab2 100644
 +                .map_err(|e| format!("`key` is not a key: {e}"))?;
 +            let modifiers = serde_json::from_value(field(command, "modifiers")?.clone())
 +                .map_err(|e| format!("`modifiers` are not modifiers: {e}"))?;
-+            ui.press_key(window, key, modifiers);
++            match ui.front_alert(window) {
++                // An alert that blocks the window has the keyboard.
++                Some(alert) if ui.alert_blocks_window(window) => {
++                    if ui.platform_modifiers(modifiers).is_empty() {
++                        ui.press_alert_key(alert, key);
++                    }
++                }
++                _ => {
++                    ui.press_key(window, key, modifiers);
++                }
++            }
 +        }
          "toggle" => ui.toggle(text(command, "label")?),
          "flip" => {
              let id = widget(ui, command)?;
+@@ -260,7 +279,9 @@ fn widget_json(id: WidgetId, w: &FakeWidget) -> Value {
+ /// widgets in creation order, each with its id, kind, native parent,
+ /// frame, text, placeholder, state (enabled, hidden, checked, value, min,
+ /// max, step, items, selected), font size, weight, text and background
+-/// colour (`[r, g, b, a]` or `null`) and accessibility label.
++/// colour (`[r, g, b, a]` or `null`) and accessibility label. `alerts` are
++/// those on screen, by id: `{ id, window, title, message, buttons: [{ title,
++/// role }] }`.
+ pub fn dump(ui: &HeadlessUi) -> Value {
+     let mut windows: Vec<(&WindowId, _)> = ui.windows.iter().filter(|(_, w)| w.open).collect();
+     windows.sort_by_key(|(id, _)| **id);
+@@ -276,5 +297,25 @@ pub fn dump(ui: &HeadlessUi) -> Value {
+         .into_iter()
+         .map(|(id, w)| widget_json(*id, w))
+         .collect();
+-    json!({ "windows": windows, "widgets": widgets })
++    let mut alerts: Vec<_> = ui
++        .alerts
++        .iter()
++        .filter(|(id, _)| ui.alert_is_on_screen(**id))
++        .collect();
++    alerts.sort_by_key(|(id, _)| **id);
++    let alerts: Vec<Value> = alerts
++        .into_iter()
++        .map(|(id, a)| {
++            json!({
++                "id": id,
++                "window": a.window.map(|w| w.0),
++                "title": a.title,
++                "message": a.message,
++                "buttons": a.buttons.iter()
++                    .map(|b| json!({ "title": b.title, "role": format!("{:?}", b.role) }))
++                    .collect::<Vec<_>>(),
++            })
++        })
++        .collect();
++    json!({ "windows": windows, "widgets": widgets, "alerts": alerts })
+ }
 diff --git a/crates/aluminium-core/src/headless.rs b/crates/aluminium-core/src/headless.rs
-index 4f671ec..ba17672 100644
+index 83b4cb38..3ae0c3a5 100644
 --- a/crates/aluminium-core/src/headless.rs
 +++ b/crates/aluminium-core/src/headless.rs
-@@ -2187,7 +2187,13 @@ impl HeadlessUi {
+@@ -2193,7 +2193,13 @@ impl HeadlessUi {
                  return None;
              }
              match kind {
@@ -45,7 +93,7 @@ index 4f671ec..ba17672 100644
                      self.event(Event::Submitted { id });
                      // One key, one owner: a submit handler that showed or
 diff --git a/crates/aluminium-core/src/runtime/client.rs b/crates/aluminium-core/src/runtime/client.rs
-index 4cf0438..76a1279 100644
+index 4cf0438c..76a12794 100644
 --- a/crates/aluminium-core/src/runtime/client.rs
 +++ b/crates/aluminium-core/src/runtime/client.rs
 @@ -3,9 +3,9 @@
@@ -87,10 +135,10 @@ index 4cf0438..76a1279 100644
 +    }
 +}
 diff --git a/crates/aluminium-core/src/runtime/events.rs b/crates/aluminium-core/src/runtime/events.rs
-index f762aef..7a5d030 100644
+index 16a47a0d..113257f1 100644
 --- a/crates/aluminium-core/src/runtime/events.rs
 +++ b/crates/aluminium-core/src/runtime/events.rs
-@@ -659,6 +659,8 @@ impl UiCore {
+@@ -680,6 +680,8 @@ impl UiCore {
          if let Some(source) = source {
              let handle = super::context::host_handle(&self.inner);
              batch(|| presentation::context_menu_requested(&handle, id, source, x, y));
@@ -100,10 +148,10 @@ index f762aef..7a5d030 100644
          Flow::Finish
      }
 diff --git a/crates/aluminium-core/src/tree/composite/host.rs b/crates/aluminium-core/src/tree/composite/host.rs
-index 19606ad..6d38702 100644
+index 5b354830..0065d259 100644
 --- a/crates/aluminium-core/src/tree/composite/host.rs
 +++ b/crates/aluminium-core/src/tree/composite/host.rs
-@@ -1618,6 +1618,8 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
+@@ -1631,6 +1631,8 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
          NodeEventKind::SortRequested { .. } | NodeEventKind::ColumnsChanged(_) => EventMask::ROWS,
          // Always reported: every wanted cell is released exactly once.
          NodeEventKind::CellsWanted(_) | NodeEventKind::CellsReleased(_) => EventMask::NONE,
@@ -113,7 +161,7 @@ index 19606ad..6d38702 100644
      }
  }
 diff --git a/crates/aluminium-core/src/tree/mod.rs b/crates/aluminium-core/src/tree/mod.rs
-index f649c81..66f2327 100644
+index fa74fded..efc2b35e 100644
 --- a/crates/aluminium-core/src/tree/mod.rs
 +++ b/crates/aluminium-core/src/tree/mod.rs
 @@ -903,6 +903,14 @@ pub enum NodeEventKind {
@@ -132,7 +180,7 @@ index f649c81..66f2327 100644
  
  /// What happened to a window. See the matching [`Event`] variants.
 diff --git a/crates/aluminium-core/src/tree/wire/tags.rs b/crates/aluminium-core/src/tree/wire/tags.rs
-index 3c12485..0e89042 100644
+index 424ecd58..1adda9d7 100644
 --- a/crates/aluminium-core/src/tree/wire/tags.rs
 +++ b/crates/aluminium-core/src/tree/wire/tags.rs
 @@ -96,6 +96,7 @@ pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
@@ -155,7 +203,7 @@ index 3c12485..0e89042 100644
          assert_eq!(
              index_node_event_kind(value) as usize,
 diff --git a/crates/aluminium-core/src/tree/wire/wave6_payloads.rs b/crates/aluminium-core/src/tree/wire/wave6_payloads.rs
-index d831222..ba96975 100644
+index d831222c..ba969750 100644
 --- a/crates/aluminium-core/src/tree/wire/wave6_payloads.rs
 +++ b/crates/aluminium-core/src/tree/wire/wave6_payloads.rs
 @@ -803,6 +803,10 @@ fn node_events() -> Vec<(&'static str, NodeEventKind)> {
@@ -193,13 +241,13 @@ index d831222..ba96975 100644
  }
  
 diff --git a/crates/aluminium-gtk/src/linux/keys.rs b/crates/aluminium-gtk/src/linux/keys.rs
-index da9d5d2..f210de7 100644
+index 7a58610a..0857e726 100644
 --- a/crates/aluminium-gtk/src/linux/keys.rs
 +++ b/crates/aluminium-gtk/src/linux/keys.rs
-@@ -326,7 +326,13 @@ pub(super) fn on_key(
-             return false;
-         }
-         match kind {
+@@ -353,7 +353,13 @@ pub(super) fn on_key(
+                     return true;
+                 }
+             }
 -            WidgetKind::TextArea if key == Key::Enter => return false,
 +            // Return with Command or Control is a shortcut, not typing.
 +            WidgetKind::TextArea
@@ -212,10 +260,10 @@ index da9d5d2..f210de7 100644
                  // `activate` reports `Submitted`; then dispatch continues.
                  if let Some(activate) = entry_widget {
 diff --git a/crates/aluminium-macos/src/appkit/keyboard.rs b/crates/aluminium-macos/src/appkit/keyboard.rs
-index 4848520..1562cdf 100644
+index 205f250f..59d1f7ad 100644
 --- a/crates/aluminium-macos/src/appkit/keyboard.rs
 +++ b/crates/aluminium-macos/src/appkit/keyboard.rs
-@@ -500,7 +500,13 @@ impl Shared {
+@@ -505,7 +505,13 @@ impl Shared {
              };
          }
          match kind {
@@ -231,10 +279,10 @@ index 4848520..1562cdf 100644
                  Focused::NativeThen
              }
 diff --git a/crates/aluminium-testkit/src/recorder.rs b/crates/aluminium-testkit/src/recorder.rs
-index 78ed1c7..037bba5 100644
+index e4ac9638..282d4eb3 100644
 --- a/crates/aluminium-testkit/src/recorder.rs
 +++ b/crates/aluminium-testkit/src/recorder.rs
-@@ -2099,7 +2099,13 @@ impl RecordingTarget {
+@@ -2181,7 +2181,13 @@ impl RecordingTarget {
                  return;
              }
              match kind {
@@ -250,7 +298,7 @@ index 78ed1c7..037bba5 100644
                      self.event(Event::Submitted { id });
                      // One key, one owner: a submit handler that showed or
 diff --git a/crates/aluminium-windows/src/logic.rs b/crates/aluminium-windows/src/logic.rs
-index a9116ce..1943403 100644
+index a9116ce3..19434035 100644
 --- a/crates/aluminium-windows/src/logic.rs
 +++ b/crates/aluminium-windows/src/logic.rs
 @@ -222,7 +222,13 @@ pub(crate) fn focused_key(kind: WidgetKind, key: Key, modifiers: Modifiers) -> F
@@ -269,7 +317,7 @@ index a9116ce..1943403 100644
              ThenContinue
          }
 diff --git a/packages/aluminium-ts/index.d.ts b/packages/aluminium-ts/index.d.ts
-index fd6e39f..d1953d7 100644
+index fd6e39f1..d1953d7d 100644
 --- a/packages/aluminium-ts/index.d.ts
 +++ b/packages/aluminium-ts/index.d.ts
 @@ -336,6 +336,8 @@ export interface ViewMethods extends View {
@@ -342,7 +390,7 @@ index fd6e39f..d1953d7 100644
 + */
 +export function onContextClick(f: ((path: string[], at: { x: number; y: number }) => void) | null): void;
 diff --git a/packages/aluminium-ts/index.js b/packages/aluminium-ts/index.js
-index 28c5f16..481c13b 100644
+index 28c5f16a..481c13b8 100644
 --- a/packages/aluminium-ts/index.js
 +++ b/packages/aluminium-ts/index.js
 @@ -274,6 +274,30 @@ function flushOps() {
@@ -776,10 +824,10 @@ index 28c5f16..481c13b 100644
          const { family, reason } = event.Rejected.error.Font;
          report('registerFont()', `font family ${JSON.stringify(family)}: ${reason}`);
 diff --git a/packages/aluminium-ts/schema.js b/packages/aluminium-ts/schema.js
-index a11c5f6..fe821f3 100644
+index b9946e97..7cc37fd8 100644
 --- a/packages/aluminium-ts/schema.js
 +++ b/packages/aluminium-ts/schema.js
-@@ -3019,7 +3019,8 @@ export const schema = {
+@@ -3895,7 +3895,8 @@ export const schema = {
      "CellsWanted",
      "CellsReleased",
      "CellInput",
@@ -789,7 +837,7 @@ index a11c5f6..fe821f3 100644
    ],
    "nodeIdReserved": "9223372036854775808",
    "nodeKinds": [
-@@ -5383,6 +5384,18 @@ export const schema = {
+@@ -6259,6 +6260,18 @@ export const schema = {
              ]
            }
          },
@@ -809,7 +857,7 @@ index a11c5f6..fe821f3 100644
            "Toggled": {
              "NEWTYPE": "BOOL"
 diff --git a/packages/aluminium-ts/wire.d.ts b/packages/aluminium-ts/wire.d.ts
-index 9babca9..0ae3412 100644
+index 9babca9e..0ae3412f 100644
 --- a/packages/aluminium-ts/wire.d.ts
 +++ b/packages/aluminium-ts/wire.d.ts
 @@ -730,6 +730,10 @@ export type NodeEventKind =

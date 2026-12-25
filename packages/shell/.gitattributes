@@ -1,0 +1,3 @@
+src/** text eol=lf
+test/** text eol=lf
+aluminium/aluminium.patch -text

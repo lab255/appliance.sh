@@ -78,7 +78,7 @@ test('a board can be passed on, without its comments', () => {
 
 test('an agent gets its task as one word, whatever is in it', () => {
   const task = `it's $HOME; $& "x"`;
-  assert.equal(execFileSync('/bin/sh', ['-c', commandFor('printf %s {task}', task)]).toString(), task);
+  assert.equal(execFileSync('sh', ['-c', commandFor('printf %s {task}', task)]).toString(), task);
   assert.equal(agentsOf(plugin)[0].id, 'pg/helper');
   assert.equal(parseSettings('{"use":"pg/helper"}').use, 'pg/helper');
   assert.equal(parseSettings('{"use":"pg/../x"}').use, 'claude-code');
@@ -129,7 +129,7 @@ test('code runs only as it was read, and what ends Appliance is off the next tim
     assert.equal(((await plugins.load(coded)) as unknown as (n: number) => number)(41), 42);
     // While this process lives, its mark says nothing.
     assert.deepEqual(await plugins.suspects(), []);
-    const gone = execFileSync('/bin/sh', ['-c', 'echo $$']).toString().trim();
+    const gone = execFileSync(process.execPath, ['-p', 'process.pid']).toString().trim();
     await writeFile(join(folder, `starting.coded.${gone}`), '');
     assert.deepEqual(await plugins.suspects(), ['coded']);
     assert.deepEqual(await plugins.suspects(), []);

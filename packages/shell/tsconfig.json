@@ -17,5 +17,5 @@
       "aluminium/wire.js": ["./.aluminium/packages/aluminium-ts/wire.d.ts"]
     }
   },
-  "include": ["src", "web", "test", "vite.config.ts"]
+  "include": ["src", "web", "test", "screens", "vite.config.ts"]
 }

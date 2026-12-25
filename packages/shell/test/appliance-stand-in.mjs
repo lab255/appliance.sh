@@ -4,7 +4,7 @@
 // bash, so the shell's own protocol is tested against the real thing.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -15,7 +15,23 @@ const file = join(root, name, 'vm.json');
 /** Where the key store and what agents were told are kept. */
 const keys = join(process.env.HOME, 'keys');
 const option = (name) => args[args.indexOf(name) + 1];
-const read = () => JSON.parse(readFileSync(file, 'utf8'));
+/** Windows refuses to replace a file while another has it open, or to open one being replaced: soon it won't. */
+const insist = (act) => {
+  for (const end = Date.now() + 5000; ; ) {
+    try {
+      return act();
+    } catch (error) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || Date.now() > end) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+};
+const read = () => JSON.parse(insist(() => readFileSync(file, 'utf8')));
+/** All at once, as others may be reading it. */
+const write = (machine) => {
+  writeFileSync(`${file}.new`, JSON.stringify(machine));
+  insist(() => renameSync(`${file}.new`, file));
+};
 
 // Installed appliances, as `appliance runtime` keeps them.
 const apps = join(process.env.HOME, 'apps.json');
@@ -104,14 +120,14 @@ switch (args.slice(0, upTo < 0 ? undefined : upTo).join(' ')) {
       process.exit(1);
     }
     mkdirSync(join(root, name, 'workspace'), { recursive: true });
-    writeFileSync(file, JSON.stringify({ dev: true, running: true }));
+    write({ dev: true, running: true });
     break;
   case 'vm stop':
     // It only asks: the machine goes down a little later.
     spawn(process.execPath, [process.argv[1], 'go-down', '--name', name], { detached: true, stdio: 'ignore' }).unref();
     break;
   case 'go-down':
-    setTimeout(() => writeFileSync(file, JSON.stringify({ ...read(), running: false })), 300);
+    setTimeout(() => write({ ...read(), running: false }), 300);
     break;
   case 'agent status --json':
     console.log(
@@ -161,9 +177,19 @@ switch (args.slice(0, upTo < 0 ? undefined : upTo).join(' ')) {
       process.exit(1);
     }
     const shell = 'bash --noprofile --norc -i';
+    if (process.platform === 'win32') {
+      // Git's bash, over pipes: it brings no `script` to make a terminal with.
+      const { status } = spawnSync('bash', ['-c', `exec ${shell} 2>&1`], {
+        stdio: 'inherit',
+        cwd: join(root, name, 'workspace'),
+      });
+      process.exit(status ?? 1);
+    }
+    // Like the machine's shell agent, it hangs up on whatever its shell leaves behind.
+    const session = `${shell}; code=$?; trap "" HUP; kill -HUP $(ps -o pid= -t "$(tty)") 2>/dev/null; exit $code`;
     // Through `cat`, as Node's pipes are sockets, which macOS's script refuses.
     const terminal =
-      process.platform === 'darwin' ? `script -q /dev/null ${shell}` : `script -qfc '${shell}' /dev/null`;
+      process.platform === 'darwin' ? `script -q /dev/null sh -c '${session}'` : `script -qfc '${session}' /dev/null`;
     const { status } = spawnSync('sh', ['-c', `cat | ${terminal}`], {
       stdio: 'inherit',
       // Like a real machine, it does not end just because its client was killed.

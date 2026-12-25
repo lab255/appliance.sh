@@ -140,8 +140,17 @@ export function hearShellEvents(): () => void {
   });
 }
 
-/** Ask before doing something. `action` is the button's own verb. */
-export function ask(question: string, message: string, action: string, then: () => void): void {
+/**
+ * Ask before doing something. `action.title` is the button's own verb. It is
+ * `destructive` if it ends what is running, deletes or undoes something, or may:
+ * Cancel is then the default. Otherwise the action is. Escape always cancels.
+ */
+export function ask(
+  question: string,
+  message: string,
+  action: { title: string; destructive: boolean },
+  then: () => void
+): void {
   const id = nextId++;
   answers.set(id, (yes) => yes && then());
   sendOp({
@@ -152,10 +161,17 @@ export function ask(question: string, message: string, action: string, then: () 
         style: 'Informational',
         title: question,
         message,
-        buttons: [
-          { title: action, role: 'Default' },
-          { title: 'Cancel', role: 'Cancel' },
-        ],
+        // A button has one role. Escape closes an alert that has no Cancel
+        // role without choosing anything, which is not a yes either.
+        buttons: action.destructive
+          ? [
+              { title: action.title, role: 'Destructive' },
+              { title: 'Cancel', role: 'Default' },
+            ]
+          : [
+              { title: action.title, role: 'Default' },
+              { title: 'Cancel', role: 'Cancel' },
+            ],
         behavior: 'Block',
         presentation: 'Auto',
         suppression: null,
