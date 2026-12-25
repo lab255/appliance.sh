@@ -42,20 +42,6 @@ const ROLES = {
   Row: 'row',
   Cell: 'cell',
 };
-const SYSTEM = {
-  Label: 'rgba(255,255,255,.92)',
-  SecondaryLabel: 'rgba(255,255,255,.62)',
-  TertiaryLabel: 'rgba(255,255,255,.4)',
-  PlaceholderText: 'rgba(255,255,255,.4)',
-  Link: '#6cb4ff',
-  Accent: '#4c9dff',
-  WindowBackground: '#111',
-  ControlBackground: '#404040',
-  Separator: 'rgba(255,255,255,.12)',
-  SelectedContentBackground: '#2b6fc4',
-  TextOnAccent: '#fff',
-  SelectedContentText: '#fff',
-};
 const CURSORS = {
   PointingHand: 'pointer',
   Text: 'text',
@@ -78,7 +64,8 @@ const lineHeight = (size, multiple) => Math.round(size * LINE * (multiple || 1))
 
 function color(value) {
   if (!value) return '';
-  if (value.System) return SYSTEM[value.System] ?? 'currentColor';
+  // The app sets these: see dom.css.
+  if (value.System) return `var(--alu${value.System.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}, currentColor)`;
   const { r, g, b, a } = value.Rgba;
   return `rgba(${r},${g},${b},${a / 255})`;
 }

@@ -12,19 +12,18 @@ import {
   Surface,
   Text,
   type Child,
-  type Color,
   type Signal,
 } from 'aluminium';
 import type { Transcript } from './output.ts';
+import { colors, text } from './tokens.ts';
 
-export const SECONDARY: Color = { system: 'secondaryLabel' };
-export const GOOD: Color = '#5fd08a';
-export const BAD: Color = '#ff7b72';
-export const BUSY: Color = '#6cb4ff';
-
-export const caption = (text: string | (() => string)) => Text(text).fontSize(12).color(SECONDARY);
-export const heading = (text: string) => Text(text).fontWeight(600);
-export const title = (text: string) => Text(text).fontSize(18).fontWeight(600);
+type Words = string | (() => string);
+// The text roles of tokens.ts. Body is plain `Text`, whose size is the system's
+// own and follows the person's setting, so a heading takes only its weight.
+export const title = (words: Words) => Text(words).fontSize(text.title.size).fontWeight(text.title.weight!);
+export const heading = (words: Words) => Text(words).fontWeight(text.heading.weight!);
+export const caption = (words: Words) => Text(words).fontSize(text.caption.size).color(colors.secondaryLabel);
+export const mono = (words: Words) => Text(words).fontFamily('mono').fontSize(text.mono.size);
 
 export const icon = (name: string) =>
   Composite('Icon', { icon: name, size: 14, color: { token: 'SecondaryLabel' } }).shrink(0);
@@ -45,9 +44,13 @@ export function iconButton(
 ) {
   const { size = 26, on = () => false, enabled = () => true, hint, round, quiet } = options;
   const over = signal(false);
-  const blue = () => on() && !quiet;
+  const marked = () => on() && !quiet && enabled();
   return Surface(
-    Composite('Icon', { icon: name, size: Math.round(size / 2), color: () => (blue() ? '#0b1a2b' : '#ffffffd9') })
+    Composite('Icon', {
+      icon: name,
+      size: Math.round(size / 2),
+      color: () => (marked() ? colors.onMark : enabled() ? colors.label : colors.tertiaryLabel),
+    })
   )
     .width(size)
     .height(size)
@@ -55,8 +58,11 @@ export function iconButton(
     .align('center')
     .justify('center')
     .cornerRadius(round || size > 30 ? size / 2 : 7)
-    .background(() => (blue() ? BUSY : on() || (over.get() && enabled()) ? '#ffffff1f' : '#ffffff00'))
-    .opacity(() => (enabled() ? 1 : 0.4))
+    .background(() => {
+      if (marked()) return colors.mark;
+      if (!enabled()) return colors.clear;
+      return on() ? colors.selectedBackground : over.get() ? colors.fillHover : colors.clear;
+    })
     .accessibilityRole('button')
     .accessibilityLabel(label)
     .tooltip(hint ?? label)
@@ -81,12 +87,12 @@ export const scroll = (...children: Child[]) =>
 export const own = (name: string, child: Child) =>
   Surface(child).align('stretch').grow().minHeight(0).testId(`page.${name}`);
 
-export const message = (text: { get(): string }, id: string) =>
+export const message = (words: { get(): string }, id: string) =>
   Show(
-    () => text.get() !== '',
+    () => words.get() !== '',
     () =>
-      Text(() => text.get())
-        .color(BAD)
+      Text(() => words.get())
+        .color(colors.danger)
         .wrap()
         .testId(id)
   );

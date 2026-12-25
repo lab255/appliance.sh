@@ -4,6 +4,7 @@
  */
 
 import type { Note, Spot } from './model.ts';
+import { cssRoles, PALETTES, systemOf, type System } from './tokens.ts';
 
 /** How the page and the shell talk. The page can add a comment and see them; no more. */
 export interface Bridge {
@@ -45,8 +46,8 @@ export function frameBridge(): Bridge {
   };
 }
 
-/** Right-click anything on the page to comment on it. */
-export function commentLayer(bridge: Bridge): void {
+/** Right-click anything on the page to comment on it. `roles` is what `cssRoles` gives. */
+export function commentLayer(bridge: Bridge, roles: string): void {
   const MAX = 4000;
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, name = '', text = '') => {
     const made = document.createElement(tag);
@@ -58,52 +59,55 @@ export function commentLayer(bridge: Bridge): void {
   host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none';
   const root = host.attachShadow({ mode: 'closed' });
   const sheet = new CSSStyleSheet();
-  sheet.replaceSync(`
-    * { box-sizing: border-box; font: 13px/1.4 system-ui, sans-serif; }
+  sheet.replaceSync(`${roles}
+    * { box-sizing: border-box; font: var(--alu-body-size)/1.4 system-ui, sans-serif; }
     [hidden] { display: none !important; }
-    .pill, .panel { position: absolute; pointer-events: auto; color: #ececec; background: #1c1c1e;
-      border: 1px solid #ffffff24; box-shadow: 0 12px 32px #000000b3; }
+    .pill, .panel { position: absolute; pointer-events: auto; color: var(--alu-label);
+      background: var(--alu-elevated-background); border: 1px solid var(--alu-border);
+      box-shadow: 0 12px 32px var(--alu-shadow); }
     .pill { left: 50%; bottom: 12px; transform: translateX(-50%); border-radius: 21px; padding: 4px;
       display: flex; align-items: center; gap: 2px; white-space: nowrap; }
-    .pill .hint { margin: 0 10px 0 6px; color: #ffffff9e; }
+    .pill .hint { margin: 0 10px 0 6px; color: var(--alu-secondary-label); }
     .panel { width: min(340px, calc(100vw - 24px)); padding: 12px; border-radius: 14px; display: grid; gap: 12px; }
     .head { display: flex; align-items: center; gap: 8px; }
     .head b { flex: 1; margin-left: 4px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .panel ul { margin: 0; padding: 0; max-height: 168px; overflow: auto; list-style: none; }
     .panel li { padding: 8px 4px; overflow-wrap: anywhere; }
-    .panel li + li { border-top: 1px solid #ffffff24; }
+    .panel li + li { border-top: 1px solid var(--alu-separator); }
     .panel li > button { all: unset; display: block; width: 100%; cursor: pointer; }
-    .panel li > button:hover { color: #fff; }
-    .note { color: #ffffff9e; font-size: 12px; }
-    .write { display: grid; gap: 4px; padding: 6px; background: #0d0d0e; border: 1px solid #ffffff24; border-radius: 10px; }
-    .write:focus-within { border-color: #6cb4ff; }
-    textarea { width: 100%; height: 66px; resize: none; padding: 3px 5px; color: #ececec; background: none;
+    .panel li > button:hover { background: var(--alu-fill-hover); }
+    .note { color: var(--alu-secondary-label); font-size: var(--alu-caption-size); }
+    .write { display: grid; gap: 4px; padding: 6px; background: var(--alu-control-background);
+      border: 1px solid var(--alu-border); border-radius: 10px; }
+    .write:focus-within { border-color: var(--alu-mark); }
+    textarea { width: 100%; height: 66px; resize: none; padding: 3px 5px; color: var(--alu-label); background: none;
       border: 0; outline: 0 !important; }
-    textarea::placeholder { color: #ffffff9e; }
+    textarea::placeholder { color: var(--alu-secondary-label); }
     .foot { display: flex; align-items: center; gap: 8px; }
     .foot .note { flex: 1; margin-left: 4px; }
-    .icon { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; color: #ffffffd9;
+    .icon { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; color: var(--alu-label);
       background: none; border: 0; border-radius: 7px; cursor: pointer; }
-    .icon:hover:enabled { background: #ffffff1f; }
-    .icon:disabled { opacity: .4; cursor: default; }
-    .icon.on, .icon.on:hover:enabled { color: #0b1a2b; background: #6cb4ff; }
+    .icon:hover:enabled { background: var(--alu-fill-hover); }
+    .icon.on, .icon.on:hover:enabled { color: var(--alu-on-mark); background: var(--alu-mark); }
+    .icon:disabled { color: var(--alu-tertiary-label); background: none; cursor: default; }
     .icon svg { width: 50%; height: 50%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
       stroke-linejoin: round; }
     .pill .icon { width: 32px; height: 32px; border-radius: 16px; }
     .icon.round { border-radius: 13px; }
     .pill .count { margin: 0 8px 0 -2px; }
-    .stop { margin-right: 6px; padding: 2px 8px; color: #ececec; background: #ffffff1f; border: 0; border-radius: 6px;
-      font-size: 12px; cursor: pointer; }
-    :focus-visible { outline: 2px solid #6cb4ff; outline-offset: 1px; }
-    .bad { color: #ff7b72 !important; }
+    .stop { margin-right: 6px; padding: 2px 8px; color: var(--alu-label); background: var(--alu-fill-hover);
+      border: 0; border-radius: 6px;
+      font-size: var(--alu-caption-size); cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--alu-focus-ring); outline-offset: 1px; }
+    .bad { color: var(--alu-danger) !important; }
     .count, .pin { min-width: 18px; padding: 1px 6px; border: 0; border-radius: 9px; text-align: center;
-      font-size: 11px; font-weight: 600; color: #0b1a2b; background: #6cb4ff; }
+      font-size: var(--alu-caption-size); font-weight: 600; color: var(--alu-on-mark); background: var(--alu-mark); }
     .pin { position: absolute; pointer-events: auto; border-radius: 9px 9px 9px 2px; cursor: pointer;
-      box-shadow: 0 2px 8px #0006; }
-    .box { position: absolute; border: 2px solid #6cb4ff; border-radius: 4px; background: #6cb4ff1f; }
+      box-shadow: 0 2px 8px var(--alu-shadow); }
+    .box { position: absolute; border: 2px solid var(--alu-mark); border-radius: 4px; background: var(--alu-info-background); }
     .box span { position: absolute; left: -2px; bottom: 100%; margin-bottom: 4px; max-width: 260px; padding: 2px 7px;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px; font-size: 11px;
-      font-weight: 600; color: #0b1a2b; background: #6cb4ff; }
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px;
+      font-size: var(--alu-caption-size); font-weight: 600; color: var(--alu-on-mark); background: var(--alu-mark); }
     .box.low span { bottom: auto; top: 100%; margin: 4px 0 0; }`);
   root.adoptedStyleSheets = [sheet];
   // Built node by node: a page's policy may refuse markup in text.
@@ -398,7 +402,11 @@ export function commentLayer(bridge: Bridge): void {
   else addEventListener('load', start, { once: true });
 }
 
-export const sampleScript = () => `(${commentLayer})((${frameBridge})());`;
+// The page may be on another system than the one that made the script, so it chooses.
+const ROLES = Object.fromEntries((Object.keys(PALETTES) as System[]).map((on) => [on, cssRoles(':host', on)]));
+const roles = `(${JSON.stringify(ROLES)})[(${systemOf})(navigator.platform)]`;
+
+export const sampleScript = () => `(${commentLayer})((${frameBridge})(), ${roles});`;
 /** The script for a page that came through the proxy. It leaves no tag behind. */
 export const proxyScript = () =>
-  `document.currentScript.remove();\n(${commentLayer})((${proxyBridge})(${JSON.stringify(HERE)}));`;
+  `document.currentScript.remove();\n(${commentLayer})((${proxyBridge})(${JSON.stringify(HERE)}), ${roles});`;

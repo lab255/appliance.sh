@@ -18,8 +18,9 @@ import {
 } from 'aluminium';
 import { BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS, TITLES } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { BAD, caption, fill, GOOD, heading, own, scroll, SECONDARY, title } from './parts.ts';
+import { caption, fill, heading, own, scroll, title } from './parts.ts';
 import type { Listing, Owned, Question, Tier } from './shelf.ts';
+import { colors } from './tokens.ts';
 
 /** What a publisher's name is worth. */
 const VOUCHED: Record<Tier, string> = {
@@ -30,8 +31,8 @@ const VOUCHED: Record<Tier, string> = {
 
 const card = (id: string, ...children: Child[]) =>
   Surface(...children)
-    .background('#ffffff0a')
-    .borderColor('#ffffff1f')
+    .background(colors.groupBackground)
+    .borderColor(colors.groupBorder)
     .borderWidth(1)
     .cornerRadius(8)
     .padding(14)
@@ -152,7 +153,7 @@ function listing(desk: Desk, item: Listing) {
       .align('center'),
     Text(item.about).wrap().lineLimit(3).truncation('end'),
     caption(`${item.publisher} · ${VOUCHED[item.tier]} · ${item.version} · ${item.license}`)
-      .color(item.tier === 'unknown' ? BAD : SECONDARY)
+      .color(item.tier === 'unknown' ? colors.danger : colors.secondaryLabel)
       .wrap()
   );
 }
@@ -165,12 +166,12 @@ function installed(desk: Desk) {
     title('Installed'),
     Dyn(() => {
       const trouble = shelf.ownTrouble.get();
-      if (trouble) return Text(`What is installed can’t be listed: ${trouble}`).color(BAD).wrap();
+      if (trouble) return Text(`What is installed can’t be listed: ${trouble}`).color(colors.danger).wrap();
       const all = shelf.owned.get();
       if (!all) return caption('Looking for what is installed…');
       if (!all.length) {
         return Column(
-          Text('Nothing yet. What you get from the catalogue is here.').color(SECONDARY).wrap(),
+          Text('Nothing yet. What you get from the catalogue is here.').color(colors.secondaryLabel).wrap(),
           Row(
             Button('Browse the Catalogue')
               .testId('installed.browse')
@@ -219,7 +220,7 @@ function ownedCard(desk: Desk, item: Owned) {
     Row(
       heading(item.name).truncation('end').grow().minWidth(0),
       caption(item.trouble ?? (item.running ? 'Running' : 'Not running')).color(
-        item.trouble ? BAD : item.running ? GOOD : SECONDARY
+        item.trouble ? colors.danger : item.running ? colors.success : colors.secondaryLabel
       )
     )
       .gap(8)
@@ -293,7 +294,7 @@ function player(desk: Desk, id: string) {
   const name = () => shelf.owned.get()?.find((o) => o.id === id)?.name ?? id;
   return Column(
     Row(
-      Text(name).fontWeight(600).truncation('end').grow().minWidth(0),
+      heading(name).truncation('end').grow().minWidth(0),
       Button('Done')
         .controlSize('small')
         .testId('player.done')
@@ -307,7 +308,7 @@ function player(desk: Desk, id: string) {
         const trouble = shelf.pageTrouble.get();
         if (trouble) {
           return Column(
-            Text(`It did not open: ${trouble}`).color(BAD).wrap().testId('player.trouble'),
+            Text(`It did not open: ${trouble}`).color(colors.danger).wrap().testId('player.trouble'),
             Row(Button('Try Again').onClick(() => void shelf.open(id)))
           )
             .gap(12)

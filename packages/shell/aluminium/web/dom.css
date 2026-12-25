@@ -1,9 +1,12 @@
 /* The look of the DOM controls. Composed components carry their own paint
-   from the theme; this covers what the theme leaves to the platform. */
+   from the theme; this covers what the theme leaves to the platform. The
+   colours are the app's to set, on .alu-root: `--alu-` and the name of a
+   system colour or of a role. */
 .alu-root {
   position: relative;
   overflow: hidden;
-  color: rgba(255, 255, 255, 0.92);
+  color: var(--alu-label);
+  background: var(--alu-window-background);
   color-scheme: dark;
   user-select: none;
   -webkit-user-select: none;
@@ -36,28 +39,30 @@
 }
 .alu:focus-visible,
 .alu input:focus-visible {
-  outline: 2px solid #6cb4ff;
+  outline: 2px solid var(--alu-focus-ring);
   outline-offset: -1px;
 }
 .alu-button {
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--alu-border);
   border-radius: 6px;
   padding: 0 10px;
-  background: #242424;
+  /* Raised from the page. What it does when pointed at or pressed goes over that. */
+  background: var(--alu-fill-hover);
   color: inherit;
   white-space: nowrap;
   overflow: hidden;
 }
 @media (hover: hover) {
   .alu-button:hover:enabled {
-    background: #2e2e2e;
+    background-image: linear-gradient(var(--alu-fill-hover) 0 0);
   }
 }
 .alu-button:active:enabled {
-  background: #383838;
+  background-image: linear-gradient(var(--alu-fill-pressed) 0 0);
 }
 .alu-button:disabled {
-  opacity: 0.45;
+  background: var(--alu-fill-disabled);
+  color: var(--alu-tertiary-label);
 }
 .alu-button[data-style='Plain'],
 .alu-button[data-style='Link'] {
@@ -66,28 +71,23 @@
 }
 .alu-button[data-style='Prominent'],
 .alu-button.alu-default {
-  background: #f2f2f2;
-  color: #111;
+  background-color: var(--alu-mark);
+  color: var(--alu-on-mark);
 }
-@media (hover: hover) {
-  .alu-button[data-style='Prominent']:hover:enabled,
-  .alu-button.alu-default:hover:enabled {
-    background: #fff;
-  }
-}
-.alu-button[data-style='Prominent']:active:enabled,
-.alu-button.alu-default:active:enabled {
-  background: #d4d4d4;
+.alu-button[data-style='Prominent']:disabled,
+.alu-button.alu-default:disabled {
+  background-color: var(--alu-fill-disabled);
+  color: var(--alu-tertiary-label);
 }
 .alu-textinput,
 .alu-secureinput,
 .alu-numberinput,
 .alu-textarea,
 .alu-select {
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--alu-border);
   border-radius: 6px;
   padding: 0 6px;
-  background: #0c0c0c;
+  background: var(--alu-control-background);
   color: inherit;
 }
 .alu-field .alu-textinput,
@@ -123,15 +123,16 @@
   height: 100%;
 }
 .alu-divider {
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-top: 1px solid var(--alu-separator);
 }
 .alu-divider.alu-vertical {
   border-top: 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 1px solid var(--alu-separator);
 }
 .alu-webview {
   border: 0;
-  background: #fff;
+  /* What a page that says nothing is on. */
+  background: white;
 }
 .alu-shape {
   overflow: visible;
@@ -141,20 +142,20 @@
   width: min(340px, calc(100vw - 32px));
   box-sizing: border-box;
   padding: 20px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--alu-border);
   border-radius: 12px;
-  background: #1b1b1b;
+  background: var(--alu-elevated-background);
   color: inherit;
   font:
     13px/1.4 system-ui,
     sans-serif;
 }
 .alu-alert::backdrop {
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--alu-scrim);
 }
 .alu-alert h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: inherit;
 }
 .alu-alert p {
   margin: 8px 0 0;
@@ -162,7 +163,7 @@
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--alu-secondary-label);
 }
 .alu-alert div {
   display: flex;
@@ -174,8 +175,10 @@
   height: 30px;
   font: inherit;
 }
-.alu-button.alu-destructive {
-  color: #ff7b72;
+.alu-button.alu-destructive:enabled {
+  /* Its red can't be read on the fill. */
+  background-color: var(--alu-control-background);
+  color: var(--alu-danger);
 }
 .alu-ruler {
   position: absolute;

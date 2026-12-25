@@ -18,7 +18,7 @@ import {
 } from 'aluminium';
 import type { Desk } from './desk.ts';
 import { plainly } from './diff.ts';
-import { BAD, caption, heading, message, scroll, SECONDARY, title } from './parts.ts';
+import { caption, heading, message, mono, scroll, title } from './parts.ts';
 import {
   contents,
   parsePlugin,
@@ -32,11 +32,12 @@ import {
 } from './plugins.ts';
 import { starter } from './sample-plugin.ts';
 import { slug } from './model.ts';
+import { colors } from './tokens.ts';
 
 const card = (...children: Child[]) =>
   Surface(...children)
-    .background('#ffffff0a')
-    .borderColor('#ffffff1f')
+    .background(colors.groupBackground)
+    .borderColor(colors.groupBorder)
     .borderWidth(1)
     .cornerRadius(8)
     .padding(14)
@@ -46,13 +47,10 @@ const card = (...children: Child[]) =>
 /** All of it as it is, with nothing hidden in it. */
 const whole = (plugin: Plugin) =>
   Column(
-    ...contents(plugin).map((line) => Text(plainly(line)).fontSize(12).wrap().selectable()),
+    ...contents(plugin).map((line) => caption(plainly(line)).color(colors.label).wrap().selectable()),
     ...(plugin.code === undefined
       ? []
-      : [
-          caption('main.ts'),
-          Text(plugin.code.split('\n').map(plainly).join('\n')).fontFamily('mono').fontSize(12).wrap().selectable(),
-        ])
+      : [caption('main.ts'), mono(plugin.code.split('\n').map(plainly).join('\n')).wrap().selectable()])
   )
     .gap(6)
     .align('stretch');
@@ -90,7 +88,7 @@ export function pluginsPage(desk: Desk): Child {
           .onClick(() => desk.goBack())
       ).align('center'),
       Text('Change Appliance itself: add pages, commands and a status line, or replace the sidebar and boards.')
-        .color(SECONDARY)
+        .color(colors.secondaryLabel)
         .wrap(),
       ...(desk.host.plugins.plain
         ? [caption('Appliance was opened without plugins, so none of their code is running.').wrap()]
@@ -167,10 +165,10 @@ function pluginCard(desk: Desk, { id, on, plugin, problem }: Installed, edit: (p
       .align('center'),
     ...(plugin
       ? [...(plugin.about ? [Text(plainly(plugin.about)).wrap()] : []), caption(summary(plugin))]
-      : [caption(`It can’t be used: ${problem}`).color(BAD).wrap()]),
+      : [caption(`It can’t be used: ${problem}`).color(colors.danger).wrap()]),
     Dyn(() => {
       const why = desk.extensions.problems.get()[id];
-      return why ? caption(plainly(why)).color(BAD).wrap() : Column();
+      return why ? caption(plainly(why)).color(colors.danger).wrap() : Column();
     }),
     Dyn(() =>
       plugin && open.get()

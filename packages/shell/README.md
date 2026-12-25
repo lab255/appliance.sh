@@ -59,6 +59,7 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | `src/desktop-store.ts`      | Installed appliances, over `appliance runtime`; `demo-store.ts`  |
 | `src/windows.ts`            | What a window asks of `bin/appliance-shell.mjs`                  |
 | `src/parts.ts`              | Icons, logs, alerts, toasts and commands, over Aluminium         |
+| `src/tokens.ts`             | The colours and text sizes of each system, by role. Only here    |
 | `src/model.ts`              | The board file                                                   |
 | `src/feedback.ts`           | Comments, what an agent is told, and what its board would change |
 | `src/agents.ts`             | The agents there are; `desktop-agents.ts` runs them              |
