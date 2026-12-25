@@ -75,6 +75,13 @@ in-VM api-server:
 Run with `cargo test` in `packages/vm` (no VM boot required — these are pure
 script-generation assertions).
 
+### Windows VMs (CI)
+
+Pull requests that change `packages/vm` also start real VMs on a hosted Windows
+machine ([workflow](.github/workflows/windows-vm.yml),
+[test](packages/vm/scripts/windows-lifecycle.mjs)). The machine freezes now and
+then. The "Windows VM result" check then says so: run the failed jobs again.
+
 ### Live no-docker smoke (manual)
 
 The end-to-end proof that the pipeline is docker-free. With **no docker on

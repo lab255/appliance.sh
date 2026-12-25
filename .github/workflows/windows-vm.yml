@@ -1,0 +1,93 @@
+name: Windows VM
+# Real VMs on a hosted Windows machine. GitHub does not officially support
+# virtualization there, and about 3 in 100 machines froze in testing (PR 208),
+# so the last job tells a frozen machine from a failed test.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read # to list the changed files
+
+concurrency:
+  group: windows-vm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Not `paths:` above: a required check that never starts blocks a pull
+  # request for ever, while one that skips its work does not.
+  changes:
+    name: Windows VM changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      vm: ${{ steps.files.outputs.vm }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          files=$(gh api --paginate "$FILES" --jq '.[] | .filename, (.previous_filename // empty)')
+          if grep -E '^(packages/vm/|\.github/workflows/windows-vm\.yml$)' <<< "$files"; then
+            echo vm=true >> "$GITHUB_OUTPUT"
+          else
+            echo vm=false >> "$GITHUB_OUTPUT"
+          fi
+
+  lifecycle:
+    name: Windows VM lifecycle
+    needs: changes
+    if: needs.changes.outputs.vm == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    outputs:
+      answered: ${{ steps.answer.outputs.answered }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: packages/vm
+      - name: Build the engine
+        run: cargo build --locked --manifest-path packages/vm/Cargo.toml
+      - name: WSL version
+        run: wsl.exe --version
+        env:
+          WSL_UTF8: '1'
+      - name: Start, use, restart and delete five VMs
+        timeout-minutes: 6
+        run: node packages/vm/scripts/windows-lifecycle.mjs packages/vm/target/debug/appliance-vm.exe
+      # A frozen machine never gets here, whatever step it froze in.
+      - name: Show that the machine still answers
+        id: answer
+        if: always()
+        run: echo "answered=yes" >> $env:GITHUB_OUTPUT
+
+  result:
+    name: Windows VM result
+    needs: [changes, lifecycle]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          LIFECYCLE: ${{ needs.lifecycle.result }}
+          ANSWERED: ${{ needs.lifecycle.outputs.answered }}
+        run: |
+          case "$CHANGES/$LIFECYCLE/$ANSWERED" in
+            success/success/yes) echo "Passed." ;;
+            success/skipped/) echo "Nothing to test: the VM engine did not change." ;;
+            success/*/yes)
+              echo "::error title=Windows VM test failed::The machine kept working, so this is a real failure. See the lifecycle job."
+              exit 1 ;;
+            success/*)
+              echo "::error title=Windows machine froze::It stopped answering, so nothing was proven either way. Run the failed jobs again."
+              exit 1 ;;
+            *)
+              echo "::error title=Windows VM check did not start::The changed files could not be listed."
+              exit 1 ;;
+          esac
