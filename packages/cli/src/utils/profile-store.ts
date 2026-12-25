@@ -2,7 +2,7 @@ import { microVmGone } from './cluster-gc.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { ensurePrivateDirectory, restrictWindowsAcl } from './fs-acl.js';
+import { ensurePrivateDirectory, writeSecretFile } from './fs-acl.js';
 import {
   CREDENTIAL_STORE_SCHEMA,
   deleteProfileCredential,
@@ -160,16 +160,8 @@ export function readProfiles(options: { migrateCredentials?: boolean; home?: str
   return { version: 1, activeProfile: null, profiles: {} };
 }
 
-function atomicWriteJson(p: string, value: unknown, mode: number): void {
-  const tmp = `${p}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode });
-  try {
-    restrictWindowsAcl(tmp);
-  } catch (cause) {
-    fs.rmSync(tmp, { force: true });
-    throw cause;
-  }
-  fs.renameSync(tmp, p);
+function atomicWriteJson(p: string, value: unknown): void {
+  writeSecretFile(p, JSON.stringify(value, null, 2));
 }
 
 /**
@@ -183,7 +175,7 @@ export function writeProfiles(file: ProfilesFile): void {
 
 function writeProfilesLocked(file: ProfilesFile): void {
   ensureDir();
-  atomicWriteJson(DEFAULT_PROFILE_PATHS.profilesFile, file, 0o600);
+  atomicWriteJson(DEFAULT_PROFILE_PATHS.profilesFile, file);
 
   const active = file.activeProfile ? file.profiles[file.activeProfile] : undefined;
   if (active) {
@@ -193,13 +185,13 @@ function writeProfilesLocked(file: ProfilesFile): void {
       secret: active.secret,
     };
     const existing = readJson<Record<string, unknown>>(DEFAULT_PROFILE_PATHS.legacyCredentialsFile) ?? {};
-    atomicWriteJson(DEFAULT_PROFILE_PATHS.legacyCredentialsFile, { ...existing, ...legacy }, 0o600);
+    atomicWriteJson(DEFAULT_PROFILE_PATHS.legacyCredentialsFile, { ...existing, ...legacy });
   } else if (fs.existsSync(DEFAULT_PROFILE_PATHS.legacyCredentialsFile)) {
     const existing = readJson<Record<string, unknown>>(DEFAULT_PROFILE_PATHS.legacyCredentialsFile) ?? {};
     delete existing.apiUrl;
     delete existing.keyId;
     delete existing.secret;
-    if (Object.keys(existing).length) atomicWriteJson(DEFAULT_PROFILE_PATHS.legacyCredentialsFile, existing, 0o600);
+    if (Object.keys(existing).length) atomicWriteJson(DEFAULT_PROFILE_PATHS.legacyCredentialsFile, existing);
     else fs.unlinkSync(DEFAULT_PROFILE_PATHS.legacyCredentialsFile);
   }
 }

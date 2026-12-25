@@ -3,12 +3,22 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { daclAccounts, isOwnerOnlyDacl, restrictWindowsAcl } from './fs-acl.js';
+import { daclAccounts, isOwnerOnlyDacl, restrictWindowsAcl, writeSecretFile } from './fs-acl.js';
 
 /** Lets a test see, or replace, the calls that the code under test makes. */
 const calls = vi.hoisted(() => ({
   around: undefined as ((args: string[], run: () => unknown) => unknown) | undefined,
+  /** Folders with this start of their name cannot be removed. */
+  keep: undefined as string | undefined,
 }));
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs')>();
+  const rmSync: typeof original.rmSync = (target, options) => {
+    if (calls.keep && path.basename(String(target)).startsWith(calls.keep)) throw new Error('clean-up failed');
+    original.rmSync(target, options);
+  };
+  return { ...original, rmSync };
+});
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
   const spawnSync = (command: string, args: string[], options: object) => {
@@ -40,6 +50,8 @@ function icacls(...args: string[]): void {
 
 afterEach(() => {
   calls.around = undefined;
+  calls.keep = undefined;
+  vi.restoreAllMocks();
   for (const directory of directories.splice(0))
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
@@ -87,6 +99,51 @@ describe('owner-only DACL', () => {
   it('names every account once', () => {
     expect(daclAccounts(`D:PAI(D;;FR;;;${user})${file}(XA;;FA;;;WD;(@USER.x==1))`)).toEqual([user, 'SY', 'BA', 'WD']);
   });
+});
+
+describe('writeSecretFile', () => {
+  it('replaces the content and leaves nothing else behind', () => {
+    const file = secretFile();
+    fs.chmodSync(file, 0o644);
+    writeSecretFile(file, Buffer.from('new'));
+    expect(fs.readFileSync(file, 'utf8')).toBe('new');
+    expect(fs.readdirSync(path.dirname(file))).toEqual(['secret']);
+    if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  }, 30_000);
+
+  it('only warns when the folder stays after the file is in place', () => {
+    const file = secretFile();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    calls.keep = 'secret.';
+    writeSecretFile(file, 'new');
+    expect(fs.readFileSync(file, 'utf8')).toBe('new');
+    const left = fs.readdirSync(path.dirname(file)).filter((name) => name !== 'secret');
+    expect(left).toHaveLength(1);
+    expect(warn.mock.calls).toEqual([
+      [`Warning: could not remove ${path.join(path.dirname(file), left[0]!)}: clean-up failed`],
+    ]);
+  }, 30_000);
+
+  it('throws the first error when the clean-up fails as well', () => {
+    // A file cannot replace a folder on any system.
+    const folder = path.join(temporaryDirectory(), 'secret');
+    fs.mkdirSync(path.join(folder, 'old'), { recursive: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    calls.keep = 'secret.';
+    expect(() => writeSecretFile(folder, 'new')).toThrow(expect.objectContaining({ syscall: 'rename' }));
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(fs.readdirSync(folder)).toEqual(['old']);
+  }, 30_000);
+
+  it('does not replace a file when told not to', () => {
+    const file = secretFile();
+    expect(() => writeSecretFile(file, 'new', { replace: false })).toThrow(expect.objectContaining({ code: 'EEXIST' }));
+    expect(fs.readFileSync(file, 'utf8')).toBe('secret');
+    fs.rmSync(file);
+    writeSecretFile(file, 'new', { replace: false });
+    expect(fs.readFileSync(file, 'utf8')).toBe('new');
+    expect(fs.readdirSync(path.dirname(file))).toEqual(['secret']);
+  }, 30_000);
 });
 
 describe.skipIf(process.platform !== 'win32')('restrictWindowsAcl', () => {
@@ -280,4 +337,55 @@ for (let i = 0; i < 10; i++) {
     expect(reads).toBeGreaterThan(100);
     expect([...refused]).toEqual([]);
   }, 60_000);
+
+  /** A folder that everyone can read, with every new file in it. */
+  function sharedFolder(): string {
+    const folder = path.join(temporaryDirectory(), 'shared');
+    fs.mkdirSync(folder);
+    icacls(folder, '/grant', `${EVERYONE}:(OI)(CI)(R)`);
+    return folder;
+  }
+  const filesIn = (folder: string) =>
+    fs
+      .readdirSync(folder, { recursive: true, encoding: 'utf8' })
+      .map((name) => path.join(folder, name))
+      .filter((name) => fs.statSync(name).isFile());
+
+  it('writes a secret only once nobody else can open its file', () => {
+    const folder = sharedFolder();
+    const seen: Array<{ size: number; rights: string }> = [];
+    calls.around = (args, run) => {
+      for (const file of filesIn(folder)) seen.push({ size: fs.statSync(file).size, rights: entries(file).join('\n') });
+      return run();
+    };
+    const file = path.join(folder, 'secret');
+    writeSecretFile(file, 'new');
+    calls.around = undefined;
+    // The file is there, still empty, and was never open to everyone.
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.filter(({ size }) => size > 0)).toEqual([]);
+    expect(seen.filter(({ rights }) => rights.includes('S-1-1-0'))).toEqual([]);
+    expect(entries(file)).toEqual(exact('None'));
+    expect(fs.readFileSync(file, 'utf8')).toBe('new');
+  }, 60_000);
+
+  it.each(['the folder', 'the file'])(
+    'writes nothing when the rights of %s cannot be set',
+    (target) => {
+      const folder = sharedFolder();
+      const file = path.join(folder, 'secret');
+      fs.writeFileSync(file, 'old');
+      let refused = 0;
+      calls.around = (args, run) => {
+        if ((path.basename(args[0]!) === 'new') !== (target === 'the file')) return run();
+        refused++;
+        return { status: 5, stdout: '', stderr: 'forced failure' };
+      };
+      expect(() => writeSecretFile(file, 'new')).toThrow(/^cannot restrict .*forced failure/s);
+      expect(refused).toBe(1);
+      expect(fs.readdirSync(folder)).toEqual(['secret']);
+      expect(fs.readFileSync(file, 'utf8')).toBe('old');
+    },
+    30_000
+  );
 });
