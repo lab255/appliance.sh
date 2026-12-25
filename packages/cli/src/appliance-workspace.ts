@@ -7,6 +7,7 @@ import { ensureHelperBinOnPath } from '@appliance.sh/helper';
 import { applianceV2Input } from '@appliance.sh/sdk';
 import { adapterForType, connectAgent, installCommandFor, readAgentKey, supportedAgentTypes } from './utils/agent.js';
 import { packageRunnableAppliance } from './utils/build-package.js';
+import { type EngineCapability, engineCapabilities } from './utils/engine-capabilities.js';
 import { guestContext, vmImages } from './utils/image-build.js';
 import {
   DEFAULT_SANDBOX_VM,
@@ -21,6 +22,7 @@ import {
 import {
   type Recipe,
   type Project,
+  answersScript,
   cloneScript,
   enter,
   needsDocker,
@@ -184,8 +186,16 @@ async function open(text: string, opts: OpenOpts): Promise<void> {
   const adapter = opts.agent ? agentOf(opts.agent) : undefined;
   const given = opts.recipe ? parseRecipe(fs.readFileSync(path.resolve(opts.recipe), 'utf8')) : undefined;
   const { vm } = opts;
+  // Only a clear no leaves something out: an older engine cannot say, and a
+  // newer one may not know.
+  const capability = engineCapabilities();
+  const opensPorts = capability('dev-ports')?.status !== 'unavailable';
 
-  await ensureVm(vm, opts);
+  await ensureVm(vm, opts, capability('vm-size'));
+  // An older engine has no `ports`; everything but localhost still works.
+  if (opensPorts && runVmCapture(['ports', vm, '--on']).status !== 0) {
+    console.log(chalk.yellow('This engine cannot open the project at localhost. Update Appliance to get that.'));
+  }
 
   step('Getting the project');
   guest(vm, clone, 'get the project');
@@ -205,7 +215,7 @@ async function open(text: string, opts: OpenOpts): Promise<void> {
   // What the VM's address opens without a port number. Older engines have
   // no such setting, and still open the project on its own port.
   const web = project.recipe.open && openPort(project.recipe.open);
-  if (web) runVmCapture(['ports', vm, '--web', String(web)]);
+  if (web && opensPorts) runVmCapture(['ports', vm, '--web', String(web)]);
 
   step('Getting its tools');
   guest(vm, toolsScript(source.name, project), 'install its tools');
@@ -218,16 +228,21 @@ async function open(text: string, opts: OpenOpts): Promise<void> {
   }
 
   const run = project.recipe.run ?? {};
+  let state: AppState = 'set up';
   if (opts.run && Object.keys(run).length) {
     step('Starting it');
     guest(vm, runScript(source.name, run), 'start it');
     const ready = project.recipe.ready ?? project.recipe.open;
-    if (ready) await waitForApp(vm, source.name, ready);
+    state = 'started';
+    if (ready && opensPorts) state = await waitForApp(vm, source.name, ready);
+    else if (ready) state = await waitInVm(vm, source.name, ready, project.recipe.open);
   }
   summary(
     vm,
     source.name,
     project,
+    state,
+    opensPorts,
     adapter && { type: adapter.type, connected: readAgentKey(adapter.provider) !== null }
   );
 }
@@ -235,7 +250,7 @@ async function open(text: string, opts: OpenOpts): Promise<void> {
 const restartHint = (vm: string): string =>
   `Turn it on (this restarts the VM):  appliance vm stop --name ${vm} && appliance vm dev up --docker --name ${vm}`;
 
-async function ensureVm(vm: string, opts: OpenOpts): Promise<void> {
+async function ensureVm(vm: string, opts: OpenOpts, vmSize?: EngineCapability): Promise<void> {
   const spec = readVmSpec(vm);
   if (spec?.devMount) {
     throw new Error(
@@ -250,7 +265,11 @@ async function ensureVm(vm: string, opts: OpenOpts): Promise<void> {
     // Docker applies when a VM starts, so a new one gets it up front
     // rather than restarting once the project has been read.
     step(`Creating VM '${vm}'`);
-    const size = ['--cpus', opts.cpus ?? 4, '--memory', opts.memory ?? 6144, '--disk', opts.disk ?? 20];
+    let size = ['--cpus', opts.cpus ?? 4, '--memory', opts.memory ?? 6144, '--disk', opts.disk ?? 20];
+    if (vmSize?.status === 'unavailable') {
+      size = [];
+      console.log(chalk.yellow(`The VM's size was not set. ${vmSize.reason}`));
+    }
     must(runVm(['create', vm, '--dev', '--docker', ...size.map(String)]), `create VM '${vm}'`);
   }
   if (!vmStatus(vm)?.running) {
@@ -259,10 +278,6 @@ async function ensureVm(vm: string, opts: OpenOpts): Promise<void> {
     throw new Error(`VM '${vm}' is running without its development tools.\n${restartHint(vm)}`);
   }
   await waitForAgentRuntime(vm, 300_000);
-  // An older engine has no `ports`; everything but localhost still works.
-  if (runVmCapture(['ports', vm, '--on']).status !== 0) {
-    console.log(chalk.yellow('This engine cannot open the project at localhost. Update Appliance to get that.'));
-  }
 }
 
 const saveRecipeScript = (name: string, recipe: Recipe): string =>
@@ -277,20 +292,39 @@ function inspect(vm: string, name: string): Project {
   return readProject(parseFiles(files), saved ? parseRecipe(saved) : undefined);
 }
 
-async function waitForApp(vm: string, name: string, address: string): Promise<void> {
+/** How far the app was seen to get. Only `ready` was seen from this computer,
+ *  and `in the VM` was tried from here without an answer. */
+type AppState = 'set up' | 'started' | 'in the VM' | 'ready';
+
+async function waitForApp(vm: string, name: string, address: string): Promise<AppState> {
   const state = ports(vm);
-  if (!state || state.needsRestart) return; // The summary says why.
+  if (!state || state.needsRestart) return 'started'; // The summary says why.
   const deadline = Date.now() + 300_000;
   while (Date.now() < deadline) {
     const url = localAddress(vm, address);
-    if (url && (await answers(url))) return;
+    if (url && (await answers(url))) return 'ready';
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  throw new Error(
+  throw nothingAnswered(vm, name, address);
+}
+
+/** For an engine that opens no ports. WSL passes on a port in the VM by
+ *  itself, a moment after the app opens it, unless it is set not to. */
+async function waitInVm(vm: string, name: string, address: string, open = address): Promise<AppState> {
+  const said = guest(vm, answersScript(address, 300), 'ask whether the app answers', true);
+  if (!said.trim().endsWith('answers')) throw nothingAnswered(vm, name, address);
+  for (let tries = 0; tries < 10; tries++) {
+    if (await answers(open)) return 'ready';
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return 'in the VM';
+}
+
+const nothingAnswered = (vm: string, name: string, address: string): Error =>
+  new Error(
     `${name} started, but nothing answered at ${address} within 5 minutes.\n` +
       `See what it is doing:  appliance workspace shell ${name}${onVm(vm)} --session <command>`
   );
-}
 
 async function answers(url: string): Promise<boolean> {
   try {
@@ -340,22 +374,53 @@ function namedAddress(vm: string, address: string): string | null {
   return url.href;
 }
 
-function summary(vm: string, name: string, project: Project, agent?: { type: string; connected: boolean }): void {
+function summary(
+  vm: string,
+  name: string,
+  project: Project,
+  app: AppState,
+  opensPorts: boolean,
+  agent?: { type: string; connected: boolean }
+): void {
   const on = onVm(vm);
-  const state = ports(vm);
+  const state = opensPorts ? ports(vm) : null;
   const { open: wanted, run = {} } = project.recipe;
-  const local = wanted && localAddress(vm, wanted);
-  const named = wanted && namedAddress(vm, wanted);
-  const usual = local && local === new URL(wanted).href;
+  const local = opensPorts ? wanted && localAddress(vm, wanted) : app === 'ready' && wanted && new URL(wanted).href;
+  const named = opensPorts && wanted && namedAddress(vm, wanted);
+  const usual = local && wanted && local === new URL(wanted).href;
   const address = named || local;
   console.log();
-  console.log(chalk.green(`${name} is ready`));
+  console.log(
+    {
+      'set up': chalk.green(`${name} is set up`),
+      started: chalk.green(`${name} was started`),
+      'in the VM': chalk.yellow(`${name} answers in the VM, but not on this computer`),
+      ready: chalk.green(`${name} is ready`),
+    }[app]
+  );
   if (address) {
     console.log(`  Open      ${chalk.bold(address)}`);
     if (usual && named) console.log(`            ${local}`);
     if (!usual && !named) {
       console.log(chalk.yellow('            (its usual port is in use on this computer; sign-in links may expect it)'));
     }
+  }
+  // WSL shares its ports between VMs and with this computer, so an answer
+  // does not show who gave it.
+  if (!opensPorts && address) {
+    console.log(chalk.dim('            If this shows something else, another program or VM uses the same port.'));
+  }
+  if (app === 'in the VM') {
+    console.log(`  Tried     ${wanted ?? project.recipe.ready}`);
+    console.log('            Usually one of two things is the cause:');
+    console.log('            - Another program or VM on this computer uses the same port.');
+    console.log(
+      '            - WSL forwarding is turned off: `localhostForwarding=false` in `%USERPROFILE%\\.wslconfig`.'
+    );
+    console.log('              A change there applies the next time WSL starts.');
+  }
+  if (!opensPorts && app === 'started') {
+    console.log('  Open      the localhost address the app shows in its terminal (not checked)');
   }
   const others = (state?.ports ?? []).filter((port) => port.guest !== openPort(wanted ?? ''));
   if (others.length) console.log(`  Also on   ${others.map((port) => `localhost:${port.local}`).join('  ')}`);

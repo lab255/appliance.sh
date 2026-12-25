@@ -16,7 +16,7 @@ vi.mock('./sandbox.js', async () => {
   const actual = await vi.importActual<typeof import('./sandbox.js')>('./sandbox.js');
   return { ...actual, runVm: runVmMock, runVmCapture: runVmCaptureMock };
 });
-vi.mock('./engine-capabilities.js', () => ({ engineCapability: engineCapabilityMock }));
+vi.mock('./engine-capabilities.js', () => ({ engineCapabilities: () => engineCapabilityMock }));
 
 import type { EngineCapability } from './engine-capabilities.js';
 import {

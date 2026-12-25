@@ -7,7 +7,7 @@ pub const fn support(capability: Capability) -> Support {
     match capability {
         Start | Stop | RunCommand | Terminal | Sessions | SharedFolders => Available,
         VmSize => Unavailable(
-            "WSL has one size for all its VMs. Set it under `[wsl2]` in `%USERPROFILE%\\.wslconfig`, then run `wsl --shutdown`.",
+            "WSL has one size for all its VMs. Set it under `[wsl2]` in `%USERPROFILE%\\.wslconfig`; it applies the next time WSL starts.",
         ),
         CopyFiles => Unavailable("Not built for Windows yet. A shared folder works."),
         DevPorts => {

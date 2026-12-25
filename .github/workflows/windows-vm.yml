@@ -3,11 +3,14 @@ name: Windows VM
 # virtualization there, and about 3 in 100 machines stopped reporting in testing
 # (PR 208), so the last job tells that from a failed test.
 on:
+  workflow_dispatch:
   pull_request:
     # Remove this filter before making the result a required check: GitHub waits
     # for ever for a required check that a filter keeps from starting.
     paths:
       - 'packages/vm/**'
+      - 'packages/cli/src/appliance-workspace.ts'
+      - 'packages/cli/src/utils/workspace.ts'
       - '.github/workflows/windows-vm.yml'
 
 permissions:
@@ -21,7 +24,7 @@ jobs:
   lifecycle:
     name: Windows VM lifecycle
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 14
     outputs:
       answered: ${{ steps.answer.outputs.answered }}
     steps:
@@ -34,13 +37,29 @@ jobs:
           workspaces: packages/vm
       - name: Build the engine and the console test
         run: cargo build --locked --manifest-path packages/vm/Cargo.toml --bins --example windows-console
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Build the CLI
+        run: |
+          pnpm install --frozen-lockfile --filter '@appliance.sh/cli...'
+          pnpm --filter '@appliance.sh/cli^...' run build
+          pnpm --filter '@appliance.sh/cli' run build
       - name: WSL version
         run: wsl.exe --version
         env:
           WSL_UTF8: '1'
-      - name: Start, use, restart and delete five VMs
-        timeout-minutes: 6
-        run: node packages/vm/scripts/windows-lifecycle.mjs packages/vm/target/debug/appliance-vm.exe
+      - name: Start, use, restart and delete five VMs, and open a project in a sixth
+        timeout-minutes: 7
+        run: >-
+          node packages/vm/scripts/windows-lifecycle.mjs
+          packages/vm/target/debug/appliance-vm.exe
+          packages/cli/dist/appliance.exe
       # A machine that stopped reporting never gets here, whatever the step.
       - name: Show that the machine still reports
         id: answer
