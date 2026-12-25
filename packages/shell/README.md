@@ -16,12 +16,14 @@ One UI definition runs in two places:
 ## Run it
 
 Aluminium has no published packages yet, so the first step builds a pinned
-commit of it. It needs Node 24, git and Rust, and takes about 15 minutes and 1.2 GB the first time:
+commit of it. It needs Node 24, git and Rust, and takes some minutes and 1.2 GB the first time.
+Run it again when the pin or the patch has changed:
 
 ```sh
+pnpm install
 cd packages/shell
 rustup target add wasm32-unknown-unknown   # once, for the web
-node scripts/setup.mjs                     # or --native, or --web
+pnpm run setup                             # or with --native, or --web
 ```
 
 Then:
@@ -32,7 +34,7 @@ node bin/appliance-shell.mjs catalogue    # only get and use appliances
 node bin/appliance-shell.mjs workspace    # only build them
 node bin/appliance-shell.mjs --demo       # sample data, runs nothing
 node bin/appliance-shell.mjs --original   # undo every change made to the shell itself
-../app/node_modules/.bin/vite --configLoader native   # the web shell
+pnpm run web                              # the web shell
 ```
 
 If `appliance` is not on your `PATH`, say how to run it:
@@ -41,8 +43,10 @@ If `appliance` is not on your `PATH`, say how to run it:
 APPLIANCE_CLI='["node", "../cli/bin/appliance.js"]' node bin/appliance-shell.mjs
 ```
 
-The package is not in the pnpm workspace or CI yet, because of the Aluminium
-build. That is also why it borrows Vite from `packages/app`.
+Nobody who works on something else has to build Aluminium. Without it, or with
+one of another version, this package's typecheck, tests and web build are
+skipped, and `pnpm build` and `pnpm verify` say so at the end.
+`SHELL_REQUIRED=1` makes that an error.
 
 ## How it fits together
 
@@ -213,12 +217,19 @@ window it was made.
 ## Test it
 
 ```sh
-node --test test/*.test.ts
-../app/node_modules/.bin/tsc -p . --typeRoots ../api-server/node_modules/@types
+pnpm test
+pnpm run typecheck
 ```
 
 The tests drive the whole shell on Aluminium's headless backend, over a stand-in
-for `appliance` whose shell is a real terminal. They start no virtual machine.
+for `appliance` whose shell is a real terminal, except on Windows. They start no
+virtual machine.
+
+`.github/workflows/shell.yml` runs them on Linux, macOS and Windows. A test that
+fails on one of these because of a fault that is not fixed yet is marked with
+`failsOn` from `test/known.ts`, with the reason. The run fails when it starts to
+pass: take the mark off then. The same workflow keeps pictures of the main
+screens at three widths, made by `screens/run.mjs`, for looking at.
 
 ## Known limits
 

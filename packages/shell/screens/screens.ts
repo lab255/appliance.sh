@@ -1,0 +1,90 @@
+// The window that run.mjs opens: the real UI over the sample data of `--demo`,
+// taken from screen to screen. It runs in the app's own worker.
+
+import { execFile } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { DemoHost } from '../src/demo-host.ts';
+import { app } from '../src/ui.ts';
+
+const { SCREENS: folder = '.', HOME: home = '.' } = process.env;
+const width = Number(process.env.WIDTH);
+const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const run = async (command: string, ...args: string[]) =>
+  (await promisify(execFile)(command, args, { timeout: 60_000 })).stdout.trim();
+
+/** Takes a picture of this window, with the tools each system or its CI image has. */
+async function camera(): Promise<(file: string) => Promise<string>> {
+  const pid = String(process.pid);
+  if (process.platform === 'win32') {
+    const script = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', here('./window.ps1'), pid];
+    return (file) => run('powershell.exe', ...script, file);
+  }
+  if (process.platform === 'darwin') {
+    const id = await run('swift', here('./window.swift'), pid);
+    return (file) => run('screencapture', '-x', '-o', '-l', id, file);
+  }
+  const id = (await run('xdotool', 'search', '--onlyvisible', '--pid', pid)).split('\n').at(-1)!;
+  return (file) => run('import', '-window', id, file);
+}
+
+const desk = app(new DemoHost(), { mac: process.platform === 'darwin', size: { width, height: 760 } });
+
+async function tour(): Promise<void> {
+  for (let n = 0; n < 200 && !desk.loaded.peek(); n++) await wait(50);
+  await wait(3000);
+  const take = await camera();
+  const shot = async (name: string) => {
+    await wait(1000);
+    const file = join(folder, `${name}.png`);
+    await take(file);
+    const wide = readFileSync(file).readUInt32BE(16);
+    if (wide < width) throw new Error(`${name} is only ${wide} wide`);
+  };
+
+  desk.go('browse');
+  await shot('01-catalogue');
+  desk.go('open:journal');
+  await shot('02-app');
+  desk.go('browse');
+  const recipes = desk.shelf.listings.peek()!.find((l) => l.name === 'Recipe Box')!;
+  void desk.shelf.install(recipes.source);
+  await shot('03-install-questions');
+  desk.shelf.asking.set(null);
+  desk.go('installed');
+  await shot('04-installed');
+
+  desk.go('new');
+  await shot('05-new-project');
+  desk.go('appliance:corner-shop');
+  const shop = desk.current()!;
+  await shot('06-project');
+  await desk.runInShell(shop, 'pnpm run test');
+  for (const id of ['tests', 'lint', 'server'])
+    desk.startBlock(shop, shop.board.peek().blocks.find((b) => b.id === id)!);
+  await shot('07-project-running');
+  desk.comment(['block.tests', 'board', 'window'], { x: Math.round(width * 0.4), y: 175 });
+  desk.words.set('Say how long it took');
+  await shot('08-comment');
+  desk.closeComments();
+  desk.toggleCustomize();
+  await shot('09-customize');
+  desk.toggleCustomize();
+
+  desk.go('agents');
+  await shot('10-agents');
+  desk.go('plugins');
+  await shot('11-plugins');
+  desk.go('settings');
+  await shot('12-settings');
+}
+tour()
+  .then(
+    () => 'done',
+    (error: Error) => error.message
+  )
+  .then((said) => writeFileSync(join(home, 'said'), said))
+  .finally(() => process.kill(process.pid, 'SIGKILL'));

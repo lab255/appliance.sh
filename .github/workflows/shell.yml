@@ -1,0 +1,128 @@
+# The new desktop, packages/shell. It needs Aluminium, which has no published
+# packages: built here once for each version, and then kept in the cache.
+name: Shell
+on:
+  pull_request:
+    paths: &paths
+      - 'packages/shell/**'
+      - '.github/workflows/shell.yml'
+      - '.nvmrc'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+  # Pull requests can only restore what was cached on main, or by themselves.
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read # for checkout
+
+concurrency:
+  group: shell-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  shell:
+    name: Shell (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # What Aluminium's own CI runs on. Its GTK part needs one this new.
+        os: [ubuntu-26.04, macos-26, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/shell
+    env:
+      # Nothing may be skipped here.
+      SHELL_REQUIRED: 1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - name: Setup Rust
+        id: rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      # The first three lines are what Aluminium's own CI installs, the last is for the pictures.
+      - name: Install GTK 4, Xvfb and fonts (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            xvfb at-spi2-core dbus fonts-cantarell fonts-adwaita \
+            xdotool imagemagick xauth
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter @appliance.sh/shell
+
+      - name: Restore Aluminium
+        id: aluminium
+        uses: actions/cache/restore@v4
+        with:
+          path: &built |
+            packages/shell/.aluminium/packages
+            packages/shell/.aluminium/public
+            packages/shell/.aluminium/ready
+            packages/shell/.aluminium/target/release/libaluminium_node.so
+            packages/shell/.aluminium/target/release/libaluminium_node.dylib
+            packages/shell/.aluminium/target/release/aluminium_node.dll
+          key: aluminium-${{ matrix.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('packages/shell/aluminium/**', 'packages/shell/scripts/aluminium.mjs', 'packages/shell/scripts/setup.mjs') }}
+      - name: Build Aluminium
+        if: steps.aluminium.outputs.cache-hit != 'true'
+        run: pnpm run setup
+      # What our patch adds to its core is the same on every system.
+      - name: Test Aluminium's core with our patch
+        if: steps.aluminium.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        working-directory: packages/shell/.aluminium
+        run: cargo test --locked -p aluminium-core --features wire --lib
+      - name: Keep Aluminium
+        if: steps.aluminium.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *built
+          key: ${{ steps.aluminium.outputs.cache-primary-key }}
+
+      - name: Typecheck
+        run: pnpm run typecheck
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: pnpm test
+      - name: Build the web version
+        if: ${{ !cancelled() }}
+        run: pnpm run build
+
+      - name: Make the screen large enough (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: powershell
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Take pictures of the main screens
+        if: ${{ !cancelled() }}
+        env:
+          OUT: ${{ runner.temp }}/screens
+          # There is no graphics card.
+          GSK_RENDERER: cairo
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s '-screen 0 1920x1080x24' node screens/run.mjs "$OUT"
+          else
+            node screens/run.mjs "$OUT"
+          fi
+      - name: Upload the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: shell-screens-${{ matrix.os }}
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: error
+          retention-days: 30
