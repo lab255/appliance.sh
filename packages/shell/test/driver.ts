@@ -19,9 +19,13 @@ interface Widget {
   /** x, y, width and height, in what it is in. */
   frame: number[];
 }
+interface Alert {
+  title: string;
+  buttons: { title: string; role: 'Normal' | 'Default' | 'Cancel' | 'Destructive' }[];
+}
 interface Session {
   errors: number;
-  command(command: object): { widgets: Widget[]; windows: { title: string }[] };
+  command(command: object): { widgets: Widget[]; windows: { title: string }[]; alerts: Alert[] };
   act(command: object): Promise<unknown>;
   settle(): Promise<void>;
   close(): Promise<void>;
@@ -32,6 +36,8 @@ export let home: string;
 export let ui: Session;
 
 export const widgets = () => ui.command({ cmd: 'dump' }).widgets;
+/** The question on screen. */
+export const alert = (): Alert | undefined => ui.command({ cmd: 'dump' }).alerts[0];
 export const has = (text: string) => widgets().some((w) => w.text === text || w.a11yLabel === text);
 export const log = () =>
   widgets()
@@ -62,7 +68,7 @@ export function fits(room: number): void {
   const tallest = Math.max(...pages.map((w) => w.frame[3]));
   assert.ok(tallest > 0 && tallest <= room, `scrolls in ${tallest}, with room for ${room}`);
 }
-/** Press a key as a person would, wherever the focus is. */
+/** Press a key as a person would, wherever the focus is, or in the question that is up. */
 export const press = (key: string | { Character: string }, modifiers = 0) =>
   ui.act({ cmd: 'key', window: 1, key, modifiers });
 export const COMMAND = 8;
@@ -79,7 +85,8 @@ export const BUILDS = { workspace: true, together: true };
 /** Open it on a computer of its own, after `prepare` has put there what it should find. */
 export async function start(
   prepare: (home: string) => Promise<void> = async () => undefined,
-  prefs: object | null = BUILDS
+  prefs: object | null = BUILDS,
+  app = './app.ts'
 ): Promise<void> {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-ui-')));
   process.env.HOME = home;
@@ -95,7 +102,7 @@ export async function start(
   }
   await prepare(home);
   const node = new URL('../.aluminium/packages/aluminium-node/index.js', import.meta.url).href;
-  ui = await (await import(node)).open(new URL('./app.ts', import.meta.url));
+  ui = await (await import(node)).open(new URL(app, import.meta.url));
 }
 export async function finish(): Promise<void> {
   await ui?.close();

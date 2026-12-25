@@ -384,7 +384,10 @@ export class Desk {
       `The machine “${live.machine.name}” is there already, for things like deploys. This adds developer tools and a workspace to it for good. What is on it is kept.${
         from === 'running' ? ' It is running now, so it restarts, and anything on it stops for a moment.' : ''
       }`,
-      from === 'running' ? 'Add Tools and Restart' : 'Add Tools and Start',
+      // Nothing is lost by adding tools, but a restart ends what is running.
+      from === 'running'
+        ? { title: 'Add Tools and Restart', destructive: true }
+        : { title: 'Add Tools and Start', destructive: false },
       () => this.boot(live)
     );
   }
@@ -407,7 +410,7 @@ export class Desk {
       shared
         ? `${[live.board.peek().name, ...names].join(', ')} and any deploys or agents on this computer stop. Files are kept.`
         : 'Whatever is running in it stops. Its files are kept.',
-      'Shut Down',
+      { title: 'Shut Down', destructive: true },
       () => {
         for (const each of [live, ...this.sharing(live)]) for (const run of each.runs.values()) run.page.set(null);
         this.setPower(live, 'stopping', 'stopped', (sink) => this.host.shutDown(live.name, sink));
@@ -533,7 +536,13 @@ export class Desk {
   /** A toolbar button was pressed. */
   press(live: Live, action: Action): void {
     if (!action.confirm) return void this.runInShell(live, action.run);
-    ask(`Run “${action.title}”?`, action.run, 'Run', () => void this.runInShell(live, action.run));
+    // What it does is not known here, only that its board says to ask first.
+    ask(
+      `Run “${action.title}”?`,
+      action.run,
+      { title: 'Run', destructive: true },
+      () => void this.runInShell(live, action.run)
+    );
   }
 
   /** Interrupt the shell in view. */
@@ -749,7 +758,7 @@ export class Desk {
     ask(
       `Remove “${name}”?`,
       'What it changed in Appliance goes back, and what it kept is deleted. Buttons and cards it put on your boards stay there and keep working.',
-      'Remove',
+      { title: 'Remove', destructive: true },
       () => void this.changePlugins(this.host.plugins.remove(id))
     );
   }
@@ -818,11 +827,15 @@ export class Desk {
 
   disconnect(id: AgentId): void {
     const { name } = AGENTS.find((a) => a.id === id)!;
-    ask(`Remove the key for ${name}?`, `Appliances can’t use ${name} until you connect it again.`, 'Remove', () =>
-      this.host
-        .disconnect(id)
-        .then(() => this.findAgents())
-        .catch((error: Error) => toast(`Not removed: ${error.message}`))
+    ask(
+      `Remove the key for ${name}?`,
+      `Appliances can’t use ${name} until you connect it again.`,
+      { title: 'Remove', destructive: true },
+      () =>
+        this.host
+          .disconnect(id)
+          .then(() => this.findAgents())
+          .catch((error: Error) => toast(`Not removed: ${error.message}`))
     );
   }
 
@@ -930,7 +943,7 @@ export class Desk {
     ask(
       'Go back to the original Appliance?',
       'Every change you made to Appliance itself is undone. Your appliances and boards stay. Appliance opens again, and what is running in shells and cards stops.',
-      'Use Original',
+      { title: 'Use Original', destructive: true },
       () =>
         void this.host
           .self!.restore()

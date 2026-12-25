@@ -304,6 +304,8 @@ shipping app, which should not be retired until each row here has a home.
   address on it never means a server on your computer.
 - **A button can ask first.** Its title then ends in an ellipsis and the alert
   shows the command.
+- **Return never loses anything.** Where a yes ends, deletes or undoes something,
+  or may, Return and Escape both cancel.
 - **The file is the truth.** Changes made outside the app are never
   overwritten, and a file that cannot be read is left alone.
 - **One definition, two places.** The same TypeScript and Aluminium UI runs on

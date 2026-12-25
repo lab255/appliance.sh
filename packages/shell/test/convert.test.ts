@@ -1,5 +1,5 @@
 // The question before an existing machine is changed, answered as a person
-// would. The test driver can't press an alert, so this plays the window's part.
+// would. The test driver can't click an alert's buttons, so this plays the window's part.
 
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
