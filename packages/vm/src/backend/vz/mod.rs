@@ -25,7 +25,7 @@ use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::AnyThread;
-use objc2_foundation::{NSArray, NSError, NSFileHandle, NSInteger, NSString, NSURL};
+use objc2_foundation::{NSArray, NSError, NSFileHandle, NSInteger, NSNumber, NSObject, NSString, NSURL};
 use objc2_virtualization::{
     VZDirectorySharingDeviceConfiguration, VZDiskImageStorageDeviceAttachment,
     VZFileHandleNetworkDeviceAttachment, VZFileSerialPortAttachment, VZLinuxBootLoader, VZMACAddress,
@@ -37,6 +37,7 @@ use objc2_virtualization::{
     VZVirtioSocketDeviceConfiguration, VZVirtualMachine, VZVirtualMachineConfiguration,
     VZVirtualMachineState,
 };
+use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -45,6 +46,38 @@ use std::time::{Duration, Instant};
 pub struct VzBackend;
 
 const ENTITLEMENT: &str = "com.apple.security.virtualization";
+
+#[link(name = "Security", kind = "framework")]
+extern "C" {
+    fn SecTaskCreateFromSelf(allocator: *const c_void) -> *mut NSObject;
+    fn SecTaskCopyValueForEntitlement(
+        task: *const NSObject,
+        entitlement: *const NSString,
+        error: *mut *mut c_void,
+    ) -> *mut NSObject;
+}
+
+/// Whether this program was signed with the right to start VMs, by anyone.
+/// Only a clear no is false.
+fn entitled() -> bool {
+    // SAFETY: both functions return an object we own, or null. A CFString is
+    // an NSString and a CFBoolean an NSNumber.
+    unsafe {
+        let Some(task) = Retained::from_raw(SecTaskCreateFromSelf(std::ptr::null())) else {
+            return true;
+        };
+        let mut error = std::ptr::null_mut();
+        let name = NSString::from_str(ENTITLEMENT);
+        let value = SecTaskCopyValueForEntitlement(&*task, &*name, &mut error);
+        match Retained::from_raw(value) {
+            Some(value) => value.downcast_ref::<NSNumber>().is_none_or(|value| value.as_bool()),
+            None => match Retained::from_raw(error.cast::<NSObject>()) {
+                Some(_could_not_tell) => true,
+                None => false,
+            },
+        }
+    }
+}
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -65,18 +98,12 @@ impl VmBackend for VzBackend {
     }
 
     fn availability(&self) -> Result<()> {
+        if !entitled() {
+            bail!("this build of the engine may not start VMs: it lacks the {ENTITLEMENT} entitlement. Sign it with packages/vm/scripts/sign-dev.sh");
+        }
         let supported = unsafe { VZVirtualMachine::isSupported() };
         if !supported {
             bail!("Virtualization.framework reports virtualization unsupported on this machine");
-        }
-        // An unsigned build could not start a VM. The framework says so of any
-        // configuration, even an empty one, before anything else about it.
-        let empty = unsafe { VZVirtualMachineConfiguration::new() };
-        if let Err(error) = unsafe { empty.validateWithError() } {
-            let text = error_text(&error);
-            if text.contains(ENTITLEMENT) {
-                bail!("{text} Sign the engine with packages/vm/scripts/sign-dev.sh.");
-            }
         }
         Ok(())
     }
@@ -645,4 +672,50 @@ fn file_url(path: &Path) -> Retained<NSURL> {
 
 fn error_text(error: &NSError) -> String {
     error.localizedDescription().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::vz_support::support;
+    use super::*;
+    use crate::capabilities::{Capability, Capability::*, Support};
+    use objc2::msg_send;
+
+    /// What this backend says it can do against the VM it would start.
+    #[test]
+    fn the_list_matches_the_vm_that_is_built() {
+        let spec = VmSpec {
+            cpus: 3,
+            memory_mib: 1536,
+            dev_mount: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+            ..VmSpec::defaults("capabilities-test")
+        };
+        let paths = VmPaths { dir: std::env::temp_dir().join(format!("vm-config-{}", std::process::id())) };
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        let media = paths.dir.join("media.img");
+        for disk in [&paths.disk(), &paths.control_plane_disk(), &media] {
+            std::fs::File::create(disk).unwrap().set_len(1 << 20).unwrap();
+        }
+        let built = build_configuration(&spec, &media, &media, &media, None, None, &paths);
+        std::fs::remove_dir_all(&paths.dir).unwrap();
+        let built = built.unwrap();
+        let config = &built.config;
+        let balloons: Retained<NSArray> = unsafe { msg_send![config, memoryBalloonDevices] };
+        let (sized, folders, channels) = unsafe {
+            (
+                config.CPUCount() == 3 && config.memorySize() == 1536 << 20,
+                config.directorySharingDevices().count(),
+                config.socketDevices().count(),
+            )
+        };
+
+        let available = |capability: Capability| support(capability) == Support::Available;
+        assert_eq!(available(VmSize), sized);
+        assert_eq!(available(SharedFolders), folders == 1);
+        assert_eq!(available(MemoryReturn), balloons.count() > 0);
+        // These all go over the VM's socket device.
+        for capability in [RunCommand, Terminal, Sessions, CopyFiles, DevPorts, ShortAddresses] {
+            assert_eq!(available(capability), channels == 1, "{}", capability.name());
+        }
+    }
 }

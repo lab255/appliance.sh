@@ -14,7 +14,7 @@
 ```
 
 - `status` is `available`, `unavailable` or `unknown`. The last two come with a `reason`.
-- `unknown` means the engine cannot tell. When a computer cannot start VMs, for example because WSL is not installed, `start` is `unavailable` and what depends on it is `unknown`.
+- `unknown` means the engine cannot tell. When a computer cannot start VMs, for example because WSL is not installed, `start` is `unavailable` and what depends on it is `unknown`. When Windows does not show whether WSL 2 can run, `start` is `unknown` too; starting a VM is still worth a try.
 - Names keep their meaning. New ones can be added without a new `formatVersion`, so treat a missing name as `unknown`.
 
 It speaks for the engine, not for one VM. A VM made without development tools has no `dev-ports`, and `short-addresses` also need port 80 to be free; `appliance-vm ports <vm>` shows what a running VM has. How far a VM is kept from the network and from other VMs also differs per VM, and is not listed here.

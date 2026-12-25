@@ -40,3 +40,31 @@ fn capabilities_need_no_vm_and_leave_nothing_behind() {
     }
     assert_eq!(text.lines().count(), names.len());
 }
+
+/// Virtualization.framework asks for the entitlement, not for who signed.
+#[cfg(target_os = "macos")]
+#[test]
+fn any_signature_with_the_entitlement_will_do() {
+    let dir = std::env::temp_dir().join(format!("appliance-vm-signed-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let engine = dir.join("appliance-vm");
+    std::fs::copy(env!("CARGO_BIN_EXE_appliance-vm"), &engine).unwrap();
+    let reasons_when_signed = |options: &[&str]| {
+        let signed = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .args(options)
+            .arg(&engine)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{}", String::from_utf8_lossy(&signed.stderr));
+        let out = Command::new(&engine).arg("capabilities").env("HOME", &dir).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let without = reasons_when_signed(&[]);
+    let with = reasons_when_signed(&["--entitlements", concat!(env!("CARGO_MANIFEST_DIR"), "/vz.entitlements")]);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert!(without.contains("com.apple.security.virtualization"), "{without}");
+    assert!(!with.contains("com.apple.security.virtualization"), "{with}");
+}

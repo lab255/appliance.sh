@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 if (process.platform !== 'win32' || !process.env.GITHUB_ACTIONS) {
   console.error('This stops every WSL distro on the machine, so it runs only in Windows CI.');
@@ -41,8 +41,7 @@ const vm = (args, options) => run(engine, args, options);
 const shell = (name, script, options) => vm(['shell', name, '--', script], options).out;
 const rootShell = (name, script) => vm(['shell', name, '--root', '--', script]).out;
 const up = (name, ...flags) => vm(['up', name, '--timeout', '150', ...flags], { seconds: 170 });
-// All that `appliance-vm capabilities` may call available. `terminal` is a shell fed
-// from a file: a console window and its resizing are not covered.
+// All that `appliance-vm capabilities` may call available: this script tries each.
 const SHOWN = ['start', 'stop', 'run-command', 'terminal', 'sessions', 'shared-folders'];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -77,6 +76,13 @@ function sessions(name) {
   assert.deepEqual(list(), ['ci-session']);
   vm(['sessions', 'kill', 'ci-session', '--name', name]);
   assert.deepEqual(list(), []);
+}
+
+// `terminal` and `sessions` in a real console: a prompt, a new size, and a
+// session that is left and opened again (examples/windows-console.rs).
+function consoleWindow(name) {
+  const program = join(dirname(engine), 'examples', 'windows-console.exe');
+  process.stdout.write(run(program, [engine, name], { seconds: 100 }).out);
 }
 
 // The user and home of the last boot still exist, so only the wait for this
@@ -135,6 +141,7 @@ try {
     lifecycle(name);
     if (round === ROUNDS) {
       sessions(name);
+      consoleWindow(name);
       transfer(name);
       sharedFolder(name);
     }

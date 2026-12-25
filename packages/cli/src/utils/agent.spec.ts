@@ -339,8 +339,8 @@ describe('resolveAuthMode (per stored kind)', () => {
     const keyStaysOut = 'The API key is not placed in the VM; no in-guest key fallback is supported.';
     const refused: [() => void, string][] = [
       [refusal({ status: 'unavailable', reason: 'One address for all.' }, 'vz'), 'One address for all.'],
-      // Not told: only the backend that can do it is let through.
-      [refusal({ status: 'unknown', reason: 'VMs cannot start here.' }, 'wsl'), 'VMs cannot start here.'],
+      // The backend counts only for an engine too old to be asked.
+      [refusal({ status: 'unknown', reason: 'VMs cannot start here.' }, 'vz'), 'VMs cannot start here.'],
       [refusal(undefined, 'wsl'), 'update Appliance.'],
       [refusal(undefined, 'kvm'), 'update Appliance.'],
       [refusal(undefined, undefined), 'update Appliance.'],
@@ -351,7 +351,6 @@ describe('resolveAuthMode (per stored kind)', () => {
       expect(runVmMock).not.toHaveBeenCalled();
     }
     expect(refusal(undefined, 'vz')).not.toThrow();
-    expect(refusal({ status: 'unknown', reason: 'VMs cannot start here.' }, 'vz')).not.toThrow();
     expect(refusal({ status: 'available' })).not.toThrow();
     expect(engineCapabilityMock).toHaveBeenCalledWith('agent-sign-in');
     expect(runVmMock).toHaveBeenCalledTimes(2);

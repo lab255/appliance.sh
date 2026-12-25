@@ -1,4 +1,5 @@
 use super::VmBackend;
+use crate::capabilities::{Capability, Support};
 use crate::spec::VmSpec;
 use anyhow::{bail, Result};
 
@@ -8,6 +9,10 @@ use anyhow::{bail, Result};
 /// Until that lands the backend reports itself unavailable, so the
 /// CLI surface is already stable on Linux.
 pub struct KvmBackend;
+
+pub const fn support(_: Capability) -> Support {
+    Support::Unavailable("The engine cannot run VMs on Linux yet.")
+}
 
 impl VmBackend for KvmBackend {
     fn name(&self) -> &'static str {

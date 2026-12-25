@@ -72,6 +72,22 @@ pub(crate) const KERNEL_REMEDIATION: &str =
 pub(crate) const NOT_INSTALLED_REMEDIATION: &str =
     "Open PowerShell as Administrator, run `wsl --install`, reboot, then re-run `appliance init`.";
 
+/// Whether WSL 2 can run VMs, once `wsl --status` succeeded: it succeeds
+/// without these, with a warning in the user's language. `service` is whether
+/// Windows has the service that runs VMs, when it would say; `hypervisor`
+/// whether a hypervisor is seen running. An error is certain, and the text of
+/// `Ok` is a doubt.
+pub(crate) fn wsl2_state(service: Option<bool>, hypervisor: bool) -> Result<Option<&'static str>, String> {
+    match (service, hypervisor) {
+        (Some(false), _) => {
+            Err(format!("WSL 2 cannot run VMs: part of Windows is turned off. {VIRTUALIZATION_REMEDIATION}"))
+        }
+        (Some(true), true) => Ok(None),
+        (None, _) => Ok(Some("Windows does not say whether it can run VMs.")),
+        (Some(true), false) => Ok(Some("Windows does not show that virtualization is on.")),
+    }
+}
+
 const WSL_FAILURE_SIGNATURES: &[(&[&str], &str, &str)] = &[
     (
         &[
@@ -164,6 +180,16 @@ mod tests {
         assert!(uses_mirrored_networking(
             "\u{feff}[WSL2]\nNetworkingMode = MIRRORED # unsupported\n"
         ));
+    }
+
+    #[test]
+    fn wsl_2_is_ready_only_when_both_signs_are_there() {
+        assert_eq!(wsl2_state(Some(true), true), Ok(None));
+        for hypervisor in [true, false] {
+            assert!(wsl2_state(Some(false), hypervisor).unwrap_err().contains("VirtualMachinePlatform"));
+            assert!(wsl2_state(None, hypervisor).unwrap().is_some());
+        }
+        assert!(wsl2_state(Some(true), false).unwrap().is_some());
     }
 
     #[test]

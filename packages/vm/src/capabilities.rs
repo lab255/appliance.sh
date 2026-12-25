@@ -1,14 +1,15 @@
 //! What the engine can do on each system, for `appliance-vm capabilities`.
 //!
-//! The one place that says so. The engine asks `Platform::support` where its
-//! own behaviour depends on the answer, the CLI asks for it as JSON, and
-//! docs/capabilities.md is written from it. A new way of doing something is
-//! declared here in the same change that builds it.
+//! Each backend declares its own answers, in the change that builds the thing
+//! (`support` in `backend/`). The engine asks for them where its behaviour
+//! depends on one, the CLI reads them as JSON, and docs/capabilities.md is
+//! written from them. Tests hold them to what is really there.
 //!
-//! A system's answers hold when it can run VMs at all, which only the backend
-//! can tell (`VmBackend::availability`); `report` puts the two together.
-//! Nothing here says how well VMs are kept apart: that differs per running VM.
+//! A system's answers hold when it can run VMs at all, which the backend finds
+//! out (`VmBackend::availability`); `report` puts the two together. Nothing
+//! here says how well VMs are kept apart: that differs per running VM.
 
+use crate::backend;
 use anyhow::Result;
 use serde::Serialize;
 
@@ -106,26 +107,10 @@ impl Platform {
 
     /// What this engine can do there, once that computer can run VMs.
     pub const fn support(self, capability: Capability) -> Support {
-        match (self, capability) {
-            (Kvm, _) => Unavailable("The engine cannot run VMs on Linux yet."),
-
-            (_, Start | Stop | RunCommand | Terminal | Sessions | SharedFolders) => Available,
-
-            (Vz, VmSize | CopyFiles | DevPorts | ShortAddresses | AgentSignIn) => Available,
-            (Vz, MemoryReturn) => Unavailable("A VM keeps the memory it has used until it stops."),
-
-            (Wsl, VmSize) => Unavailable(
-                "WSL has one size for all its VMs. Set it under `[wsl2]` in `%USERPROFILE%\\.wslconfig`, then run `wsl --shutdown`.",
-            ),
-            (Wsl, CopyFiles) => Unavailable("Not built for Windows yet. A shared folder works."),
-            (Wsl, DevPorts) => {
-                Unavailable("Not built for Windows yet. WSL may forward some ports itself; the engine does not check.")
-            }
-            (Wsl, ShortAddresses) => Unavailable("Not built for Windows yet."),
-            (Wsl, AgentSignIn) => Unavailable(
-                "VMs share one network address on Windows, so the engine cannot tell which one is asking for the credential.",
-            ),
-            (Wsl, MemoryReturn) => Unknown("WSL decides this for all its VMs together; the engine does not check."),
+        match self {
+            Vz => backend::vz_support::support(capability),
+            Wsl => backend::wsl_support::support(capability),
+            Kvm => backend::kvm::support(capability),
         }
     }
 }
@@ -146,19 +131,20 @@ struct Entry {
     reason: Option<String>,
 }
 
-/// `can_start` is the backend's own answer for this computer and build. When
-/// it is no, nothing past starting can be told.
-pub fn report(platform: Platform, can_start: Result<()>) -> Report {
-    let blocked = can_start.err().map(|error| format!("{error:#}"));
+/// `availability` and `doubt` are the backend's own answers for this computer
+/// and build. Unless VMs can start, nothing past starting can be told.
+pub fn report(platform: Platform, availability: Result<()>, doubt: Option<&str>) -> Report {
+    let blocked = availability.err().map(|error| format!("{error:#}"));
     let capabilities = Capability::ALL
         .into_iter()
         .map(|capability| {
-            let (status, reason) = match (platform.support(capability), &blocked) {
-                (Available, None) => ("available", None),
-                (Available, Some(why)) if capability == Start => ("unavailable", Some(why.clone())),
-                (Available, Some(why)) => ("unknown", Some(format!("VMs cannot start here: {why}"))),
-                (Unavailable(why), _) => ("unavailable", Some(why.to_string())),
-                (Unknown(why), _) => ("unknown", Some(why.to_string())),
+            let (status, reason) = match (platform.support(capability), &blocked, doubt) {
+                (Unavailable(why), ..) => ("unavailable", Some(why.to_string())),
+                (Unknown(why), ..) => ("unknown", Some(why.to_string())),
+                (Available, Some(why), _) if capability == Start => ("unavailable", Some(why.clone())),
+                (Available, Some(why), _) => ("unknown", Some(format!("VMs cannot start here: {why}"))),
+                (Available, None, Some(doubt)) => ("unknown", Some(doubt.to_string())),
+                (Available, None, None) => ("available", None),
             };
             Entry { name: capability.name(), status, reason }
         })
@@ -272,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_computer_that_cannot_start_vms_leaves_the_rest_unknown() {
-        let report = report(Wsl, Err(anyhow::anyhow!("WSL is not installed")));
+        let report = report(Wsl, Err(anyhow::anyhow!("WSL is not installed")), None);
         for entry in &report.capabilities {
             let capability = Capability::ALL.into_iter().find(|c| c.name() == entry.name).unwrap();
             let expected = match (capability, Wsl.support(capability)) {
@@ -286,8 +272,20 @@ mod tests {
     }
 
     #[test]
+    fn a_doubt_leaves_starting_unknown_too() {
+        let report = report(Wsl, Ok(()), Some("Windows does not say."));
+        for entry in &report.capabilities {
+            let capability = Capability::ALL.into_iter().find(|c| c.name() == entry.name).unwrap();
+            if Wsl.support(capability) == Available {
+                assert_eq!((entry.status, entry.reason.as_deref()), ("unknown", Some("Windows does not say.")));
+            }
+        }
+        assert_eq!(report.capabilities[0].status, "unknown");
+    }
+
+    #[test]
     fn a_no_known_beforehand_is_not_replaced_by_the_state_of_the_computer() {
-        let report = report(Kvm, Err(anyhow::anyhow!("/dev/kvm not present")));
+        let report = report(Kvm, Err(anyhow::anyhow!("/dev/kvm not present")), None);
         for entry in &report.capabilities {
             assert_eq!(entry.status, "unavailable");
             assert_eq!(entry.reason.as_deref(), Some("The engine cannot run VMs on Linux yet."));

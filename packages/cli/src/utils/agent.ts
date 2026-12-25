@@ -934,10 +934,9 @@ function resolveProxyUrl(vm: string): string {
 
 function assertAgentSignInSupported(vm: string): void {
   const signIn = engineCapability('agent-sign-in');
-  if (signIn?.status === 'available') return;
-  // Not told: an engine from before `capabilities`, or one that cannot start
-  // VMs just now. It still names its backend, and this is the one that can.
-  if (signIn?.status !== 'unavailable' && vmBackend(vm) === 'vz') return;
+  // An engine from before `capabilities` still names its backend, and this is
+  // the one that can. Any other answer but a clear yes is a no.
+  if (signIn?.status === 'available' || (!signIn && vmBackend(vm) === 'vz')) return;
   throw new Error(
     `Brokered sign-in is unavailable. ${signIn?.reason ?? 'This engine cannot say whether it supports it: update Appliance.'} ` +
       'The API key is not placed in the VM; no in-guest key fallback is supported.'

@@ -819,7 +819,7 @@ fn run() -> Result<()> {
         }
 
         Cmd::Capabilities { json } => {
-            let report = capabilities::report(Platform::HERE, backend.availability());
+            let report = capabilities::report(Platform::HERE, backend.availability(), backend.doubt());
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -2808,7 +2808,7 @@ fn reject_unsupported_sizing(
     memory_mib: Option<u64>,
     disk_gib: Option<u64>,
 ) -> Result<()> {
-    let Support::Unavailable(why) = platform.support(Capability::VmSize) else {
+    let (Platform::Wsl, Support::Unavailable(why)) = (platform, platform.support(Capability::VmSize)) else {
         return Ok(());
     };
     let mut flags = Vec::new();
@@ -2920,7 +2920,9 @@ mod tests {
             assert!(message.contains(&format!("{flag} cannot be set per VM here")));
             assert!(message.contains(r"%USERPROFILE%\.wslconfig"));
         }
-        assert!(reject_unsupported_sizing(Platform::Vz, Some(4), Some(8192), Some(64)).is_ok());
+        for other in [Platform::Vz, Platform::Kvm] {
+            assert!(reject_unsupported_sizing(other, Some(4), Some(8192), Some(64)).is_ok());
+        }
     }
 
     #[test]

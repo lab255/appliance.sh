@@ -104,6 +104,58 @@ fn root_script(distro: &str, script: &str) -> Command {
     cmd
 }
 
+fn wsl2_state() -> std::result::Result<Option<&'static str>, String> {
+    // The service `wsl --status` looks for itself.
+    crate::wsl_config::wsl2_state(service_exists("vmcompute"), hypervisor_runs())
+}
+
+/// Whether Windows has a service of this name, or None when it does not say.
+/// Any user may ask.
+fn service_exists(name: &str) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_SERVICE_DOES_NOT_EXIST};
+    use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, SC_MANAGER_CONNECT, SERVICE_QUERY_CONFIG,
+    };
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: `name` ends in a NUL and outlives the calls; each handle is
+    // closed once, and only when it was opened.
+    unsafe {
+        let manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if manager.is_null() {
+            return None;
+        }
+        let service = OpenServiceW(manager, name.as_ptr(), SERVICE_QUERY_CONFIG);
+        let error = GetLastError();
+        CloseServiceHandle(manager);
+        if !service.is_null() {
+            CloseServiceHandle(service);
+            return Some(true);
+        }
+        (error == ERROR_SERVICE_DOES_NOT_EXIST).then_some(false)
+    }
+}
+
+/// Whether the processor shows Windows running on its own hypervisor, which
+/// needs virtualization in the firmware. In a VM without nested
+/// virtualization Windows sees a hypervisor too, but may not create VMs on it.
+/// False also when this processor has no such answer.
+fn hypervisor_runs() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::__cpuid;
+        // Newer Rust versions call this safe.
+        #[allow(unused_unsafe)]
+        let ask = |leaf| unsafe { __cpuid(leaf) };
+        let present = ask(1).ecx & (1 << 31) != 0;
+        let vendor = ask(0x4000_0000);
+        let microsoft = [vendor.ebx, vendor.ecx, vendor.edx].map(u32::to_le_bytes).concat() == b"Microsoft Hv";
+        const CREATE_PARTITIONS: u32 = 1;
+        present && microsoft && ask(0x4000_0003).ebx & CREATE_PARTITIONS != 0
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 pub struct WslBackend;
 
 impl VmBackend for WslBackend {
@@ -135,8 +187,15 @@ impl VmBackend for WslBackend {
                     ),
                 }
             }
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                wsl2_state().map_err(anyhow::Error::msg)?;
+                Ok(())
+            }
         }
+    }
+
+    fn doubt(&self) -> Option<&'static str> {
+        wsl2_state().ok().flatten()
     }
 
     fn run_foreground(&self, spec: &VmSpec) -> Result<()> {
@@ -1613,6 +1672,12 @@ mod tests {
                 state_dir: Path::new(r"C:\Users\appliance-test\.appliance\vm"),
             },
         )
+    }
+
+    #[test]
+    fn windows_says_which_services_it_has() {
+        assert_eq!(service_exists("EventLog"), Some(true));
+        assert_eq!(service_exists("appliance-no-such-service"), Some(false));
     }
 
     #[test]

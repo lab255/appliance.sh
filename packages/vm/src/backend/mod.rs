@@ -5,7 +5,7 @@ pub mod runtime_guest;
 #[cfg(any(windows, test))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod kvm;
 #[cfg(target_os = "macos")]
 pub mod vz;
@@ -13,6 +13,13 @@ pub mod vz;
 pub mod wsl;
 #[cfg(target_os = "windows")]
 pub(crate) use wsl::WSL_CONF;
+
+// Each backend's own account of what it can do. Apart from the backend's
+// other files only so that every system can build all of them.
+#[path = "vz/support.rs"]
+pub mod vz_support;
+#[path = "wsl/support.rs"]
+pub mod wsl_support;
 
 /// Platform-neutral gate for the WSL clock-sync worker, kept here so the
 /// no-revival invariant is tested on every host.
@@ -55,6 +62,12 @@ pub trait VmBackend {
     /// Err with an actionable message when the backend can't work on
     /// this machine (missing hypervisor, no entitlement, no /dev/kvm).
     fn availability(&self) -> Result<()>;
+
+    /// What `availability` could not find out, when it found nothing wrong.
+    /// Reported, but never a reason to refuse to start.
+    fn doubt(&self) -> Option<&'static str> {
+        None
+    }
 
     /// Host the VM in this process; return once the guest has stopped.
     /// Implementations install their own SIGTERM handling so `stop`
