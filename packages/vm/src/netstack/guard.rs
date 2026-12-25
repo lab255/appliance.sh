@@ -186,10 +186,10 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     }
 }
 
-/// Is `ip` this computer, link-local, or one of the VM's own addresses in
-/// `vm`? No request from a VM is ever passed on to these, whatever the policy
+/// Is `ip` this computer, link-local, or one of the addresses of its VMs in
+/// `vms`? No request from a VM is ever passed on to these, whatever the policy
 /// says.
-pub fn is_local_target(ip: IpAddr, vm: &[IpAddr]) -> bool {
+pub fn is_local_target(ip: IpAddr, vms: &[IpAddr]) -> bool {
     let ip = match ip {
         IpAddr::V6(v6) => embedded_v4(v6).map_or(ip, IpAddr::V4),
         IpAddr::V4(_) => ip,
@@ -198,7 +198,7 @@ pub fn is_local_target(ip: IpAddr, vm: &[IpAddr]) -> bool {
         IpAddr::V4(v4) => v4.is_loopback() || v4.octets()[0] == 0 || v4.is_link_local(),
         IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80,
     };
-    fixed || vm.contains(&ip) || is_own_address(ip)
+    fixed || vms.contains(&ip) || is_own_address(ip)
 }
 
 /// Does one of this computer's interfaces have `ip` right now? The system only

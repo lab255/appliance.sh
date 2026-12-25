@@ -30,7 +30,7 @@ operator rules. Host rules match the named host and its subdomains; a deny rule
 wins over an allow rule. `remove` deletes one exact operator rule, while `reset`
 clears all operator rules.
 
-The HTTP proxy that VMs use does not connect to this computer, to the VM itself
+The HTTP proxy that VMs use does not connect to this computer, to any of its VMs
 or to link-local addresses, also when a rule allows them. It answers such a
 request with `403 Forbidden`. Other hosts in the local network follow the
 policy.

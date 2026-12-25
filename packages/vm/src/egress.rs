@@ -30,8 +30,9 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use crate::mitm;
 use crate::netstack::guard::is_local_target;
@@ -1176,6 +1177,7 @@ fn build(name: &str, addr: SocketAddr, log: bool) -> Result<(TcpListener, Arc<Pr
         name: name.to_string(),
         log,
         network: Network::system(),
+        patience: Patience { answer: Duration::from_secs(300), rest: Duration::from_secs(10) },
         server_cfg: mitm::server_config(ca)?,
         client_cfg: mitm::client_config()?,
     });
@@ -1200,6 +1202,7 @@ struct ProxyCtx {
     name: String,
     log: bool,
     network: Network,
+    patience: Patience,
     server_cfg: Arc<rustls::ServerConfig>,
     client_cfg: Arc<rustls::ClientConfig>,
 }
@@ -1223,18 +1226,35 @@ impl Network {
     }
 }
 
+/// How long nothing may move once one side of a plain HTTP request has ended.
+#[derive(Clone, Copy)]
+struct Patience {
+    /// The client has ended, and the server still owes the answer.
+    answer: Duration,
+    /// The answer is complete, and the client has not ended.
+    rest: Duration,
+}
+
 /// Where an allowed request may go: the addresses of `host`, looked up once,
-/// without this computer's, the VM's and link-local ones. Nothing left means
+/// without this computer's, its VMs' and link-local ones. Nothing left means
 /// that the host has only such addresses.
 fn upstreams(ctx: &ProxyCtx, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
     let target = format!("{host}:{port}");
     let found = (ctx.network.resolve)(&target).with_context(|| format!("resolve {target}"))?;
-    let vm: Vec<IpAddr> = [Some(guest_gateway(&ctx.name)), guest_ip_v4(&ctx.name)]
-        .into_iter()
+    let vms = vm_addresses();
+    Ok(found.into_iter().filter(|addr| !is_local_target(addr.ip(), &vms)).collect())
+}
+
+/// The address and the gateway that each VM on this computer has recorded.
+/// From the folders, so that a VM counts whatever state its `vm.json` is in.
+fn vm_addresses() -> Vec<IpAddr> {
+    let folders = std::fs::read_dir(crate::store::vm_root()).into_iter().flatten().flatten();
+    folders
+        .filter_map(|folder| folder.file_name().into_string().ok())
+        .flat_map(|name| [guest_ip_v4(&name), recorded_gateway(&name)])
         .flatten()
         .map(IpAddr::V4)
-        .collect();
-    Ok(found.into_iter().filter(|addr| !is_local_target(addr.ip(), &vm)).collect())
+        .collect()
 }
 
 /// Read an HTTP request head (up to and including the blank line).
@@ -1572,12 +1592,7 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
         // One request for each connection: the next one may name another
         // host, so it has to come back here for its own decision.
         upstream.write_all(mitm::force_connection_close(&forwarded_head).as_bytes())?;
-        let (mut body_from, mut body_to) = (client.try_clone()?, upstream.try_clone()?);
-        let body = std::thread::spawn(move || mitm::copy_request_body(&mut body_from, &mut body_to, &head));
-        let _ = std::io::copy(&mut upstream, &mut client);
-        let _ = client.shutdown(std::net::Shutdown::Write);
-        let _ = body.join();
-        Ok(())
+        exchange(client, upstream, head, ctx.patience)
     }
 }
 
@@ -1647,7 +1662,7 @@ fn refuse(client: &mut TcpStream, host: &str) -> Result<()> {
     forbidden(client, &format!("egress blocked by policy: {host}\n"))
 }
 
-/// The policy allows the host, but it is this computer, the VM or link-local.
+/// The policy allows the host, but it is this computer, a VM or link-local.
 fn refuse_local(
     client: &mut TcpStream,
     ctx: &ProxyCtx,
@@ -1662,7 +1677,7 @@ fn refuse_local(
     record_proxy_decision(&ctx.name, selection, host, port, method, None, "deny", Some("local-address"));
     forbidden(
         client,
-        &format!("The proxy does not connect to {host}, because it is this computer, the VM itself or a link-local address.\n"),
+        &format!("The proxy does not connect to {host}, because it is this computer, one of its VMs or a link-local address.\n"),
     )
 }
 
@@ -1686,6 +1701,70 @@ fn proxy_authentication_response() -> String {
         "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"appliance-runtime\"\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+/// Pass on the body of one request and its answer. Ends when both sides have,
+/// or when one has and nothing moves any more.
+fn exchange(mut client: TcpStream, upstream: TcpStream, head: String, patience: Patience) -> Result<()> {
+    use std::net::Shutdown;
+    let mut from_client = Counted::new(client.try_clone()?);
+    let mut from_server = Counted::new(upstream.try_clone()?);
+    let (sent, answered) = (from_client.bytes.clone(), from_server.bytes.clone());
+    let (client_ended, client_end) = mpsc::channel::<()>();
+    let (answer_ended, answer_end) = mpsc::channel::<()>();
+    let client_side = std::thread::spawn(move || {
+        let _client_ended = client_ended;
+        let mut to_server = &upstream;
+        let _ = mitm::copy_request_body(&mut from_client, &mut to_server, &head);
+        // Nothing after the body is passed on; this only sees the client end.
+        if std::io::copy(&mut from_client, &mut std::io::sink()).is_ok() {
+            // It may have closed only its own direction and still be reading,
+            // so the server hears the same and may finish.
+            let _ = upstream.shutdown(Shutdown::Write);
+            wait_while_moving(&answer_end, &answered, patience.answer);
+        }
+        let _ = upstream.shutdown(Shutdown::Both);
+    });
+    let _ = std::io::copy(&mut from_server, &mut client);
+    drop(answer_ended);
+    let _ = client.shutdown(Shutdown::Write);
+    // Closing under a client that is still sending could cost it the answer.
+    wait_while_moving(&client_end, &sent, patience.rest);
+    let _ = client.shutdown(Shutdown::Both);
+    let _ = client_side.join();
+    Ok(())
+}
+
+/// Wait until `end` closes, or until `bytes` has not changed for `limit`.
+fn wait_while_moving(end: &mpsc::Receiver<()>, bytes: &AtomicU64, limit: Duration) {
+    let mut before = bytes.load(Ordering::Relaxed);
+    while end.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+        let now = bytes.load(Ordering::Relaxed);
+        if now == before {
+            return;
+        }
+        before = now;
+    }
+}
+
+/// Counts what is read from a connection.
+struct Counted {
+    stream: TcpStream,
+    bytes: Arc<AtomicU64>,
+}
+
+impl Counted {
+    fn new(stream: TcpStream) -> Self {
+        Counted { stream, bytes: Arc::default() }
+    }
+}
+
+impl Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.stream.read(buf)?;
+        self.bytes.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
 }
 
 /// Pump bytes both directions until either side closes.
@@ -1896,21 +1975,22 @@ pub fn guest_proxy_url(name: &str, port: u16) -> String {
 
 /// The computer's address as this VM sees it.
 fn guest_gateway(name: &str) -> Ipv4Addr {
+    recorded_gateway(name).unwrap_or(Ipv4Addr::new(192, 168, 64, 1))
+}
+
+/// The same, or `None` before the VM's first start has recorded an address.
+fn recorded_gateway(name: &str) -> Option<Ipv4Addr> {
     let paths = VmPaths::for_name(name);
     if let Some(gw) = std::fs::read_to_string(paths.gateway_ip())
         .ok()
         .and_then(|raw| raw.trim().parse::<std::net::Ipv4Addr>().ok())
     {
-        return gw;
+        return Some(gw);
     }
-    std::fs::read_to_string(paths.guest_ip())
-        .ok()
-        .and_then(|raw| raw.trim().parse::<std::net::Ipv4Addr>().ok())
-        .map(|ip| {
-            let o = ip.octets();
-            std::net::Ipv4Addr::new(o[0], o[1], o[2], 1)
-        })
-        .unwrap_or(std::net::Ipv4Addr::new(192, 168, 64, 1))
+    guest_ip_v4(name).map(|ip| {
+        let o = ip.octets();
+        Ipv4Addr::new(o[0], o[1], o[2], 1)
+    })
 }
 
 /// Mint a fresh app credential and return the standards-compatible proxy URL
@@ -3151,7 +3231,7 @@ mod tests {
         ]
     }
 
-    const REFUSED: &str = "because it is this computer, the VM itself or a link-local address.\n";
+    const REFUSED: &str = "because it is this computer, one of its VMs or a link-local address.\n";
 
     #[test]
     fn the_proxy_does_not_connect_to_this_computer_even_when_a_rule_allows_it() {
@@ -3187,6 +3267,15 @@ mod tests {
         let paths = VmPaths::for_name(name);
         std::fs::create_dir_all(&paths.dir).unwrap();
         std::fs::write(paths.guest_ip(), "10.213.77.7\n").unwrap();
+        // Two other VMs. The second one's records are damaged.
+        let other = VmPaths::for_name("egress-checked-other-unused");
+        std::fs::create_dir_all(&other.dir).unwrap();
+        std::fs::write(other.spec(), "{ not json").unwrap();
+        std::fs::write(other.guest_ip(), "10.213.78.7\n").unwrap();
+        std::fs::write(other.gateway_ip(), "10.213.79.1\n").unwrap();
+        let damaged = VmPaths::for_name("egress-checked-damaged-unused");
+        std::fs::create_dir_all(damaged.guest_ip()).unwrap();
+        std::fs::write(damaged.gateway_ip(), b"\xff\xfe").unwrap();
         let (server, _seen) = web_server();
         let log = Arc::new(Mutex::new((Vec::<String>::new(), Vec::<String>::new())));
         let (looked_up, dialed) = (log.clone(), log.clone());
@@ -3204,6 +3293,9 @@ mod tests {
                     "changing.test" | "loopback.test" => &["127.0.0.1"],
                     "gateway.test" => &["10.213.77.1"],
                     "vm.test" => &["10.213.77.7"],
+                    "other-vm.test" => &["10.213.78.7"],
+                    "other-gateway.test" => &["10.213.79.1"],
+                    "beside-other-vm.test" => &["10.213.78.8"],
                     "metadata.test" => &["169.254.169.254"],
                     "translated.test" => &["64:ff9b::7f00:1"],
                     "api.anthropic.com" => &["127.0.0.1"],
@@ -3233,6 +3325,9 @@ mod tests {
             ("loopback.test", &[]),
             ("gateway.test", &[]),
             ("vm.test", &[]),
+            ("other-vm.test", &[]),
+            ("other-gateway.test", &[]),
+            ("beside-other-vm.test", &["10.213.78.8"]),
             ("metadata.test", &[]),
             ("translated.test", &[]),
             // Its requests are decrypted, and refused just as clearly.
@@ -3248,7 +3343,9 @@ mod tests {
                 assert!(answer.ends_with(end), "{host}: {answer}");
             }
         }
-        std::fs::remove_dir_all(paths.dir).unwrap();
+        for vm in [paths, other, damaged] {
+            std::fs::remove_dir_all(vm.dir).unwrap();
+        }
     }
 
     #[test]
@@ -3277,5 +3374,82 @@ mod tests {
         client.read_to_string(&mut String::new()).unwrap();
         assert_eq!(seen.recv().unwrap(), format!("{upgrade}frames"));
         std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    /// Two connected sockets.
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        (near, listener.accept().unwrap().0)
+    }
+
+    /// Start one exchange for a request with `head`, whose client and server
+    /// the test plays. The receiver hears when the exchange has let go.
+    fn exchanging(head: &str, patience: Patience) -> (TcpStream, TcpStream, mpsc::Receiver<()>) {
+        let (client, from_client) = pair();
+        let (server, to_server) = pair();
+        let head = head.to_string();
+        let (done, ended) = mpsc::channel();
+        std::thread::spawn(move || {
+            exchange(from_client, to_server, head, patience).unwrap();
+            done.send(()).unwrap();
+        });
+        (client, server, ended)
+    }
+
+    const GET: &str = "GET / HTTP/1.1\r\n\r\n";
+    const SHORT: Duration = Duration::from_millis(200);
+    const LONG: Duration = Duration::from_secs(60);
+    const SOON: Duration = Duration::from_secs(15);
+
+    #[test]
+    fn a_request_ends_when_its_client_is_gone_and_the_server_stays_silent() {
+        // The server hears of it at once...
+        let (client, mut server, _ended) = exchanging(GET, Patience { answer: LONG, rest: LONG });
+        drop(client);
+        assert_eq!(server.read(&mut [0; 1]).unwrap(), 0);
+        // ...and is dropped when it goes on saying nothing.
+        let (client, _server, ended) = exchanging(GET, Patience { answer: SHORT, rest: LONG });
+        drop(client);
+        ended.recv_timeout(SOON).expect("the exchange ends");
+    }
+
+    #[test]
+    fn a_request_ends_when_it_is_answered_before_its_body_is_complete() {
+        let head = "POST / HTTP/1.1\r\nContent-Length: 100\r\n\r\n";
+        let (mut client, mut server, ended) = exchanging(head, Patience { answer: LONG, rest: SHORT });
+        client.write_all(b"part").unwrap();
+        server.read_exact(&mut [0; 4]).unwrap();
+        server.write_all(b"too large").unwrap();
+        drop(server);
+        ended.recv_timeout(SOON).expect("the exchange ends");
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert_eq!(answer, "too large");
+    }
+
+    #[test]
+    fn a_slow_answer_is_not_cut() {
+        for half_closed in [false, true] {
+            let (mut client, mut server, ended) = exchanging(GET, Patience { answer: SHORT * 2, rest: SHORT });
+            if half_closed {
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+            } else {
+                // As long as the client is there, silence is fine too.
+                std::thread::sleep(SHORT * 6);
+            }
+            // Together longer than any patience.
+            for _ in 0..20 {
+                server.write_all(b"x").unwrap();
+                std::thread::sleep(SHORT / 2);
+            }
+            drop(server);
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).unwrap();
+            assert_eq!(answer.len(), 20, "half closed: {half_closed}");
+            drop(client);
+            ended.recv_timeout(SOON).expect("the exchange ends");
+        }
     }
 }
