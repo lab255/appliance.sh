@@ -65,7 +65,8 @@ export function fits(room: number): void {
 /** Press a key as a person would, wherever the focus is. */
 export const press = (key: string | { Character: string }, modifiers = 0) =>
   ui.act({ cmd: 'key', window: 1, key, modifiers });
-export const COMMAND = 8;
+/** Command, or Control where that is what shortcuts use. */
+export const COMMAND = process.platform === 'darwin' ? 8 : 2;
 export const input = (n = 0) => widgets().filter((w) => w.kind === 'TextInput')[n];
 export async function run(command: string): Promise<void> {
   await until('the shell is free', () => input()?.enabled && !has('Running'));
@@ -82,7 +83,7 @@ export async function start(
   prefs: object | null = BUILDS
 ): Promise<void> {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-ui-')));
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;
   // Never this computer's own.
   process.env.BB_CLI = join(home, 'no-bb');
   process.env.APPLIANCE_CLI = JSON.stringify([
@@ -99,5 +100,6 @@ export async function start(
 }
 export async function finish(): Promise<void> {
   await ui?.close();
-  await rm(home, { recursive: true, force: true });
+  // Windows keeps a folder while a program that just ended was in it.
+  await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 }

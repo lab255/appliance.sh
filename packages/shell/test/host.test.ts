@@ -7,11 +7,18 @@ import { fileURLToPath } from 'node:url';
 import { DesktopHost } from '../src/desktop-host.ts';
 import type { Status } from '../src/host.ts';
 import { addAction, newBoard, type Board } from '../src/model.ts';
+import { failsOn, NO_TERMINAL } from './known.ts';
 
 const cli = [process.execPath, fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url))];
 const isolated = (name: string): Board => ({ ...newBoard(name), isolation: 'vm' });
 let home: string;
 let host: DesktopHost;
+
+/** A folder's name in the shell, which on Windows is Git's: `/c/…` for `C:\…`. */
+const inShell = (path: string) =>
+  process.platform === 'win32'
+    ? path.replace(/^(\w):/, (_, drive: string) => `/${drive.toLowerCase()}`).replaceAll('\\', '/')
+    : path;
 
 /** The folder last reported. */
 let folder = '';
@@ -36,12 +43,21 @@ const until = async (ready: () => boolean) => {
   for (let n = 0; n < 500 && !ready(); n++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(ready(), 'in time');
 };
+/** Its own number, in the shell. Git's shell on Windows numbers processes its own way. */
+const PID = '$(cat /proc/$$/winpid 2>/dev/null || echo $$)';
+const running = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
 /** Past the instant between two commands, when a terminal loses Control-C. */
 const settled = () => new Promise((r) => setTimeout(r, 150));
 
 before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-')));
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;
   host = new DesktopHost({ cli, home });
   await host.save('shop', isolated('Corner Shop'));
   const out = sink();
@@ -51,7 +67,7 @@ before(async () => {
 });
 after(async () => {
   host.close();
-  await rm(home, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 test('the shell keeps its folder and variables, and shows only what commands print', async () => {
@@ -59,7 +75,7 @@ test('the shell keeps its folder and variables, and shows only what commands pri
     status: { is: 'done', code: 0 },
     text: '',
   });
-  assert.equal(folder, join(home, '.appliance/vm/shop/workspace/src'));
+  assert.equal(folder, inShell(join(home, '.appliance/vm/shop/workspace/src')));
   assert.deepEqual(await shell('echo "$WHO: it\'s $(basename "$PWD")"'), {
     status: { is: 'done', code: 0 },
     text: "me: it's src\n",
@@ -75,25 +91,29 @@ test('odd commands do not break it', async () => {
   assert.equal((await shell('echo still here')).text, 'still here\n');
 });
 
-test('stop interrupts a command and keeps the shell; again ends it', async () => {
-  await shell('KEPT=yes');
-  const slow = sink();
-  host.shell('shop', 'echo begun; sleep 30', slow);
-  await until(() => slow.text.includes('begun'));
-  await settled();
-  host.interrupt('shop');
-  assert.deepEqual(await slow.ended, { is: 'done', code: -1 });
-  assert.equal((await shell('echo $KEPT')).text, 'yes\n');
+test(
+  'stop interrupts a command and keeps the shell; again ends it',
+  failsOn({ win32: { why: NO_TERMINAL, match: /./ } }),
+  async () => {
+    await shell('KEPT=yes');
+    const slow = sink();
+    host.shell('shop', 'echo begun; sleep 30', slow);
+    await until(() => slow.text.includes('begun'));
+    await settled();
+    host.interrupt('shop');
+    assert.deepEqual(await slow.ended, { is: 'done', code: -1 });
+    assert.equal((await shell('echo $KEPT')).text, 'yes\n');
 
-  const stubborn = sink();
-  host.shell('shop', 'bash -c \'trap "" INT; echo begun; sleep 30\'', stubborn);
-  await until(() => stubborn.text.includes('begun'));
-  await settled();
-  host.interrupt('shop');
-  host.interrupt('shop');
-  assert.deepEqual(await stubborn.ended, { is: 'done', code: -1 });
-  assert.equal((await shell('echo "[$KEPT]"')).text, '[]\n', 'a new shell');
-});
+    const stubborn = sink();
+    host.shell('shop', 'bash -c \'trap "" INT; echo begun; sleep 30\'', stubborn);
+    await until(() => stubborn.text.includes('begun'));
+    await settled();
+    host.interrupt('shop');
+    host.interrupt('shop');
+    assert.deepEqual(await stubborn.ended, { is: 'done', code: -1 });
+    assert.equal((await shell('echo "[$KEPT]"')).text, '[]\n', 'a new shell');
+  }
+);
 
 test('blocks run beside the shell and stop on their own', async () => {
   const [server, check] = [sink(), sink()];
@@ -106,21 +126,17 @@ test('blocks run beside the shell and stop on their own', async () => {
   assert.deepEqual(await server.ended, { is: 'done', code: -1 });
 });
 
-test('a stopped block leaves nothing running in the machine', async () => {
+const STOPPED = failsOn({ win32: { why: NO_TERMINAL, match: /./ } });
+test('a stopped block leaves nothing running in the machine', { timeout: 20_000, ...STOPPED }, async (t) => {
   const stubborn = sink();
-  host.run('shop', 'stubborn', `bash -c 'trap "" INT; echo pid $$; while :; do sleep 0.2; done'`, stubborn);
+  host.run('shop', 'stubborn', `bash -c 'trap "" INT; echo pid ${PID}; while :; do sleep 0.2; done'`, stubborn);
   await until(() => /pid \d+\n/.test(stubborn.text));
   const pid = Number(/pid (\d+)/.exec(stubborn.text)![1]);
+  t.after(() => running(pid) && process.kill(pid, 'SIGKILL'));
   await settled();
   host.stop('shop', 'stubborn');
   assert.deepEqual(await stubborn.ended, { is: 'done', code: -1 });
-  await until(() => {
-    try {
-      return !process.kill(pid, 0);
-    } catch {
-      return true;
-    }
-  });
+  await until(() => !running(pid));
 });
 
 test('a board is kept, and never written over an edit made elsewhere', async () => {
@@ -154,8 +170,8 @@ test('appliances share a machine unless their policy says otherwise', async () =
     await out.ended;
     return out.text.trim();
   };
-  assert.equal(await where('notes'), join(home, '.appliance/vm/appliance/workspace/appliances/notes'));
-  assert.equal(await where('clock'), join(home, '.appliance/vm/appliance/workspace/appliances/clock'));
+  assert.equal(await where('notes'), inShell(join(home, '.appliance/vm/appliance/workspace/appliances/notes')));
+  assert.equal(await where('clock'), inShell(join(home, '.appliance/vm/appliance/workspace/appliances/clock')));
   await assert.rejects(host.save('clock', isolated('Clock')), /cannot move/);
 
   const [server, down] = [sink(), sink()];

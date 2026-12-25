@@ -15,6 +15,7 @@ import { selfBrief } from '../src/feedback.ts';
 import { SELF } from '../src/host.ts';
 import { addNote, newBoard } from '../src/model.ts';
 import { digest, edited, readSource } from '../src/self-files.ts';
+import { failsOn, NO_SIGNAL } from './known.ts';
 
 const package_ = fileURLToPath(new URL('..', import.meta.url));
 const cli = [process.execPath, join(package_, 'test/appliance-stand-in.mjs')];
@@ -25,7 +26,7 @@ const there = (file: string) => join(folder, 'src', file);
 
 before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-self-')));
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;
   folder = join(home, '.appliance/vm/appliance/workspace/appliances', SELF);
   host = new DesktopHost({ cli, home });
   await host.save(SELF, newBoard('Appliance Desktop'));
@@ -171,7 +172,7 @@ if (process.env.REOPEN && !existsSync(once)) {
     process.execPath,
     [join(root, 'bin/appliance-shell.mjs'), ...args.filter((a) => a !== 'reopen')],
     {
-      env: { ...process.env, HOME: own, ...(args.includes('reopen') ? { REOPEN: '1' } : {}) },
+      env: { ...process.env, HOME: own, USERPROFILE: own, ...(args.includes('reopen') ? { REOPEN: '1' } : {}) },
     }
   );
   let out = '';
@@ -181,13 +182,12 @@ if (process.env.REOPEN && !existsSync(once)) {
 }
 
 test('the launcher uses the edited copy, and the original when that fails or is told to', async () => {
-  const [plain, used, broken, old, told, again] = await Promise.all([
+  const [plain, used, broken, old, told] = await Promise.all([
     launch([]),
     launch([], { code: 0 }),
     launch([], { code: 1 }),
     launch([], { code: 0, base: 'another version' }),
     launch(['--original'], { code: 0 }),
-    launch(['reopen'], { code: 0 }),
   ]);
   assert.deepEqual(plain, ['original:']);
   assert.deepEqual(used, ['copy:']);
@@ -195,5 +195,9 @@ test('the launcher uses the edited copy, and the original when that fails or is 
   assert.match(broken[1], /^original:Your edited Appliance did not start/);
   assert.match(old[0], /^original:Appliance was updated/);
   assert.deepEqual(told, ['original:']);
-  assert.deepEqual(again, ['copy:', 'copy:']);
+});
+
+const ASKED = failsOn({ win32: { why: NO_SIGNAL, match: /./ } });
+test('the launcher opens a window again when it asks', ASKED, async () => {
+  assert.deepEqual(await launch(['reopen'], { code: 0 }), ['copy:', 'copy:']);
 });

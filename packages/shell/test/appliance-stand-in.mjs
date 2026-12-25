@@ -4,7 +4,7 @@
 // bash, so the shell's own protocol is tested against the real thing.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -16,6 +16,11 @@ const file = join(root, name, 'vm.json');
 const keys = join(process.env.HOME, 'keys');
 const option = (name) => args[args.indexOf(name) + 1];
 const read = () => JSON.parse(readFileSync(file, 'utf8'));
+/** All at once, as others may be reading it. */
+const write = (machine) => {
+  writeFileSync(`${file}.new`, JSON.stringify(machine));
+  renameSync(`${file}.new`, file);
+};
 
 // Installed appliances, as `appliance runtime` keeps them.
 const apps = join(process.env.HOME, 'apps.json');
@@ -104,14 +109,14 @@ switch (args.slice(0, upTo < 0 ? undefined : upTo).join(' ')) {
       process.exit(1);
     }
     mkdirSync(join(root, name, 'workspace'), { recursive: true });
-    writeFileSync(file, JSON.stringify({ dev: true, running: true }));
+    write({ dev: true, running: true });
     break;
   case 'vm stop':
     // It only asks: the machine goes down a little later.
     spawn(process.execPath, [process.argv[1], 'go-down', '--name', name], { detached: true, stdio: 'ignore' }).unref();
     break;
   case 'go-down':
-    setTimeout(() => writeFileSync(file, JSON.stringify({ ...read(), running: false })), 300);
+    setTimeout(() => write({ ...read(), running: false }), 300);
     break;
   case 'agent status --json':
     console.log(
@@ -161,6 +166,14 @@ switch (args.slice(0, upTo < 0 ? undefined : upTo).join(' ')) {
       process.exit(1);
     }
     const shell = 'bash --noprofile --norc -i';
+    if (process.platform === 'win32') {
+      // Git's bash, over pipes: it brings no `script` to make a terminal with.
+      const { status } = spawnSync('bash', ['-c', `exec ${shell} 2>&1`], {
+        stdio: 'inherit',
+        cwd: join(root, name, 'workspace'),
+      });
+      process.exit(status ?? 1);
+    }
     // Through `cat`, as Node's pipes are sockets, which macOS's script refuses.
     const terminal =
       process.platform === 'darwin' ? `script -q /dev/null ${shell}` : `script -qfc '${shell}' /dev/null`;

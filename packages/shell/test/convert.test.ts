@@ -16,7 +16,7 @@ interface Op {
 const ops: Op[] = [];
 let runtime: { loaded(): number; start(): void; dispatch(events: object[]): void };
 const home = await mkdtemp(join(tmpdir(), 'appliance-shell-convert-'));
-process.env.HOME = home;
+process.env.HOME = process.env.USERPROFILE = home;
 process.env.APPLIANCE_CLI = JSON.stringify([
   process.execPath,
   fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url)),

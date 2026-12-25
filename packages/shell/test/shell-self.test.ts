@@ -44,6 +44,8 @@ test('point at the window, have it changed, read the change, use it', async () =
   const [note] = (await board()).notes!;
   assert.deepEqual([note.on, note.spot.element], ['desktop', 'shell.stop']);
 
+  // Its count is shown first, and closing the comment would close the list too.
+  await until('it was kept', () => !has('Add Comment'));
   await click('All Comments (1)');
   await click('Send');
   await until('the changes', () => has('Changes to Appliance'));
