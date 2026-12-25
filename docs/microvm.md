@@ -88,6 +88,8 @@ devices and keep it running".
 
 ### Backend choices
 
+What works on each system is listed in [capabilities.md](capabilities.md), written from the engine's own answers.
+
 - **macOS — Virtualization.framework, in-process.** The desktop shell
   is already Rust (Tauri); `objc2-virtualization` gives us VZ bindings
   without a Swift helper. This is the same foundation Docker Desktop

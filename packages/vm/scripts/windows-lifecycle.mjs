@@ -41,6 +41,9 @@ const vm = (args, options) => run(engine, args, options);
 const shell = (name, script, options) => vm(['shell', name, '--', script], options).out;
 const rootShell = (name, script) => vm(['shell', name, '--root', '--', script]).out;
 const up = (name, ...flags) => vm(['up', name, '--timeout', '150', ...flags], { seconds: 170 });
+// All that `appliance-vm capabilities` may call available. `terminal` is a shell fed
+// from a file: a console window and its resizing are not covered.
+const SHOWN = ['start', 'stop', 'run-command', 'terminal', 'sessions', 'shared-folders'];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 function lifecycle(name) {
@@ -65,6 +68,15 @@ function lifecycle(name) {
   shell(name, 'touch /tmp/same-boot');
   up(name);
   shell(name, 'test -e /tmp/same-boot');
+}
+
+// A session goes on by itself, and can be found and ended from outside.
+function sessions(name) {
+  shell(name, 'tmux -L appliance -f /etc/appliance/tmux.conf new-session -d -s appliance-ci-session');
+  const list = () => JSON.parse(vm(['sessions', 'list', name]).out).map(({ id }) => id);
+  assert.deepEqual(list(), ['ci-session']);
+  vm(['sessions', 'kill', 'ci-session', '--name', name]);
+  assert.deepEqual(list(), []);
 }
 
 // The user and home of the last boot still exist, so only the wait for this
@@ -114,11 +126,15 @@ function transfer(name) {
 
 let name;
 try {
+  const { capabilities } = JSON.parse(vm(['capabilities', '--json']).out);
+  const available = capabilities.filter(({ status }) => status === 'available').map((entry) => entry.name);
+  assert.deepEqual(available, SHOWN, 'the engine says other things work than this script tries');
   for (let round = 1; round <= ROUNDS; round++) {
     const started = Date.now();
     name = `ci-${round}`;
     lifecycle(name);
     if (round === ROUNDS) {
+      sessions(name);
       transfer(name);
       sharedFolder(name);
     }
@@ -129,7 +145,7 @@ try {
     assert.ok(!left.stdout.includes(`appliance-vm-${name}`), 'the distro is still registered');
     console.log(`round ${round} of ${ROUNDS} passed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
   }
-  console.log('all rounds, the file transfer and the shared folder passed');
+  console.log('all rounds, the sessions, the file transfer and the shared folder passed');
 } catch (error) {
   console.error(error.message);
   for (const file of ['host.log', 'console.log']) {

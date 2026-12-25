@@ -74,13 +74,7 @@ pub trait VmBackend {
 
 /// Stable backend name for platform-neutral policy resolution.
 pub const fn platform_backend_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "vz"
-    } else if cfg!(target_os = "windows") {
-        "wsl"
-    } else {
-        "kvm"
-    }
+    crate::capabilities::Platform::HERE.name()
 }
 
 /// The platform's backend.

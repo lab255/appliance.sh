@@ -1,5 +1,6 @@
 mod backend;
 mod bringup;
+mod capabilities;
 mod console_follow;
 mod control_plane;
 mod creds;
@@ -41,6 +42,7 @@ mod wsl_config;
 mod wsl_script;
 
 use anyhow::{bail, Context, Result};
+use capabilities::{Capability, Platform, Support};
 use clap::{Parser, Subcommand};
 use spec::{runtime_mount_tag, NetLink, PublishedPort, RuntimeMount, VmPaths, VmSpec, VmStatus, WslMode};
 use std::io::Read;
@@ -78,6 +80,12 @@ enum Cmd {
         tail_bytes: usize,
         /// Emit JSON (the default for --vm-checks; opts the plain
         /// backend probe into a machine-readable verdict too).
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Show what this engine can do on this system. Starts nothing and
+    /// changes nothing. docs/capabilities.md says what each name means.
+    Capabilities {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
@@ -810,6 +818,16 @@ fn run() -> Result<()> {
             Ok(())
         }
 
+        Cmd::Capabilities { json } => {
+            let report = capabilities::report(Platform::HERE, backend.availability());
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{report}");
+            }
+            Ok(())
+        }
+
         Cmd::Create {
             name,
             cpus,
@@ -821,7 +839,7 @@ fn run() -> Result<()> {
             agent_only,
             runtime,
         } => {
-            reject_unsupported_windows_sizing(cfg!(windows), cpus, memory, disk)?;
+            reject_unsupported_sizing(Platform::HERE, cpus, memory, disk)?;
             let cpus = cpus.unwrap_or(spec::DEFAULT_CPUS);
             let memory = memory.unwrap_or(spec::DEFAULT_MEMORY_MIB);
             let disk = disk.unwrap_or(spec::DEFAULT_DISK_GIB);
@@ -929,7 +947,7 @@ fn run() -> Result<()> {
             let release_key_id =
                 release_pin::resolve(&VmPaths::for_name(&name).dir, &release_key_id)?;
             let up_started = std::time::Instant::now();
-            reject_unsupported_windows_sizing(cfg!(windows), cpus, memory, None)?;
+            reject_unsupported_sizing(Platform::HERE, cpus, memory, None)?;
             backend.availability()?;
             let mut spec = ensure_spec_for_up(&name, runtime)?;
             // Persist resource overrides into the spec *before* spawning
@@ -2406,7 +2424,7 @@ fn run_ports(name: &str, on: bool, off: bool, web: Option<u16>) -> Result<()> {
         serde_json::json!({
             "on": spec.forward_ports,
             // A VM booted by an older engine has no port agent until it restarts.
-            "needsRestart": running && spec.dev && cfg!(target_os = "macos") && !paths.ports_sock().exists(),
+            "needsRestart": running && spec.dev && Platform::HERE.support(Capability::DevPorts) == Support::Available && !paths.ports_sock().exists(),
             // Where its `named` ports also answer, on their own numbers.
             "host": ports::hostname(name),
             // Where its web port answers with no number at all.
@@ -2784,15 +2802,15 @@ fn prefetch_boot_artifacts(spec: &VmSpec) -> Result<()> {
 /// WSL exposes CPU, memory, and VHD sizing at the utility-VM/user level,
 /// not per imported distro. Preserve defaults for compatibility, but never
 /// claim an explicit per-VM override succeeded when Windows ignores it.
-fn reject_unsupported_windows_sizing(
-    windows: bool,
+fn reject_unsupported_sizing(
+    platform: Platform,
     cpus: Option<usize>,
     memory_mib: Option<u64>,
     disk_gib: Option<u64>,
 ) -> Result<()> {
-    if !windows || (cpus.is_none() && memory_mib.is_none() && disk_gib.is_none()) {
+    let Support::Unavailable(why) = platform.support(Capability::VmSize) else {
         return Ok(());
-    }
+    };
     let mut flags = Vec::new();
     if cpus.is_some() {
         flags.push("--cpus");
@@ -2803,10 +2821,10 @@ fn reject_unsupported_windows_sizing(
     if disk_gib.is_some() {
         flags.push("--disk");
     }
-    bail!(
-        "{} cannot be set per VM on Windows. Configure WSL-wide sizing under `[wsl2]` in `%USERPROFILE%\\.wslconfig`, run `wsl --shutdown`, then retry without these flags.",
-        flags.join(", ")
-    )
+    if flags.is_empty() {
+        return Ok(());
+    }
+    bail!("{} cannot be set per VM here. {why}", flags.join(", "))
 }
 
 /// Spawn the resident VM host process (this same binary, `run`),
@@ -2892,17 +2910,17 @@ mod tests {
 
     #[test]
     fn windows_refuses_explicit_per_vm_sizing_flags() {
-        assert!(reject_unsupported_windows_sizing(true, None, None, None).is_ok());
-        for result in [
-            reject_unsupported_windows_sizing(true, Some(4), None, None),
-            reject_unsupported_windows_sizing(true, None, Some(8192), None),
-            reject_unsupported_windows_sizing(true, None, None, Some(64)),
+        assert!(reject_unsupported_sizing(Platform::Wsl, None, None, None).is_ok());
+        for (flag, result) in [
+            ("--cpus", reject_unsupported_sizing(Platform::Wsl, Some(4), None, None)),
+            ("--memory", reject_unsupported_sizing(Platform::Wsl, None, Some(8192), None)),
+            ("--disk", reject_unsupported_sizing(Platform::Wsl, None, None, Some(64))),
         ] {
             let message = result.unwrap_err().to_string();
-            assert!(message.contains("cannot be set per VM on Windows"));
+            assert!(message.contains(&format!("{flag} cannot be set per VM here")));
             assert!(message.contains(r"%USERPROFILE%\.wslconfig"));
         }
-        assert!(reject_unsupported_windows_sizing(false, Some(4), Some(8192), Some(64)).is_ok());
+        assert!(reject_unsupported_sizing(Platform::Vz, Some(4), Some(8192), Some(64)).is_ok());
     }
 
     #[test]

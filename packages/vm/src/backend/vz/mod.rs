@@ -44,6 +44,8 @@ use std::time::{Duration, Instant};
 
 pub struct VzBackend;
 
+const ENTITLEMENT: &str = "com.apple.security.virtualization";
+
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_terminate(_sig: libc::c_int) {
@@ -66,6 +68,15 @@ impl VmBackend for VzBackend {
         let supported = unsafe { VZVirtualMachine::isSupported() };
         if !supported {
             bail!("Virtualization.framework reports virtualization unsupported on this machine");
+        }
+        // An unsigned build could not start a VM. The framework says so of any
+        // configuration, even an empty one, before anything else about it.
+        let empty = unsafe { VZVirtualMachineConfiguration::new() };
+        if let Err(error) = unsafe { empty.validateWithError() } {
+            let text = error_text(&error);
+            if text.contains(ENTITLEMENT) {
+                bail!("{text} Sign the engine with packages/vm/scripts/sign-dev.sh.");
+            }
         }
         Ok(())
     }
