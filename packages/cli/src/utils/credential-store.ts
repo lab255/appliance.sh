@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { encodeCredentialIdentifier, resolveCredHelperPath } from '@appliance.sh/helper';
 import { keyIdForPublicKey, type DevSigningKey } from './bundle-sign.js';
-import { ensurePrivateDirectory, restrictWindowsAcl } from './fs-acl.js';
+import { ensurePrivateDirectory, restrictWindowsAcl, writeSecretFile } from './fs-acl.js';
 import type { Profile } from './profile-store.js';
 import { withProfilesLock } from './profiles-lock.js';
 
@@ -312,26 +312,8 @@ function encodedTarget(kind: 'cluster' | 'agent', value: string): StoreTarget {
 }
 
 function writeOwnerOnlyFile(file: string, value: Buffer): void {
-  const directory = path.dirname(file);
-  ensurePrivateDirectory(directory);
-  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
-  const descriptor = fs.openSync(temporary, 'wx', 0o600);
-  try {
-    fs.writeFileSync(descriptor, value);
-    fs.fsyncSync(descriptor);
-  } finally {
-    fs.closeSync(descriptor);
-  }
-  try {
-    fs.chmodSync(temporary, 0o600);
-    restrictWindowsAcl(temporary);
-    fs.renameSync(temporary, file);
-    fs.chmodSync(file, 0o600);
-    restrictWindowsAcl(file);
-  } catch (cause) {
-    fs.rmSync(temporary, { force: true });
-    throw cause;
-  }
+  ensurePrivateDirectory(path.dirname(file));
+  writeSecretFile(file, value);
 }
 
 export interface KeychainApiKey {
@@ -788,17 +770,11 @@ function getOrCreateFileDeviceKey(home: string): DevSigningKey {
   const created = createDeviceSigningKey();
   const file = path.join(home, 'device-entitlement-key.json');
   ensurePrivateDirectory(home);
-  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(temporary, `${JSON.stringify({ privateKey: privateKeyWire(created.privateKey) })}\n`, {
-    mode: 0o600,
-    flag: 'wx',
-  });
   try {
-    restrictWindowsAcl(temporary);
-    fs.linkSync(temporary, file);
-    fs.unlinkSync(temporary);
+    writeSecretFile(file, `${JSON.stringify({ privateKey: privateKeyWire(created.privateKey) })}\n`, {
+      replace: false,
+    });
   } catch (cause) {
-    fs.rmSync(temporary, { force: true });
     if ((cause as NodeJS.ErrnoException).code === 'EEXIST' || fs.existsSync(file))
       return getOrCreateFileDeviceKey(home);
     throw cause;

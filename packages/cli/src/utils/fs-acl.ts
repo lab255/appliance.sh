@@ -146,3 +146,31 @@ export function ensurePrivateDirectory(p: string): void {
     console.warn(`Warning: ${detail}`);
   }
 }
+
+/**
+ * Put `value` in `file`, through a new file that is empty until only the
+ * accepted accounts can open it. On Windows a program that opened the file
+ * earlier could still read it, so the file is made in a folder that is already
+ * restricted. On any error the new file is removed and `file` stays as it was.
+ */
+export function writeSecretFile(file: string, value: string | Buffer, options: { replace?: boolean } = {}): void {
+  const directory = fs.mkdtempSync(`${file}.`);
+  try {
+    restrictWindowsAcl(directory, { directory: true });
+    const temporary = path.join(directory, 'new');
+    const descriptor = fs.openSync(temporary, 'wx', 0o600);
+    try {
+      fs.chmodSync(temporary, 0o600);
+      restrictWindowsAcl(temporary);
+      fs.writeFileSync(descriptor, value);
+      fs.fsyncSync(descriptor);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    // Both keep the rights of the new file. A link fails if `file` exists.
+    if (options.replace === false) fs.linkSync(temporary, file);
+    else fs.renameSync(temporary, file);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+}
