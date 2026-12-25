@@ -81,8 +81,8 @@ export function commentLayer(bridge: Bridge, roles: string): void {
     .panel li > button:hover .note { color: var(--alu-label); }
     .note { color: var(--alu-secondary-label); font-size: var(--alu-caption-size); }
     .write { display: grid; gap: 4px; padding: 6px; background: var(--alu-control-background);
-      border: 1px solid var(--alu-border); border-radius: 10px; }
-    .write:focus-within { border-color: var(--alu-mark); }
+      border: 1px solid var(--alu-field-border); border-radius: 10px; }
+    .write:focus-within { border-color: var(--alu-mark); box-shadow: 0 0 0 1px var(--alu-mark); }
     textarea { width: 100%; height: 66px; resize: none; padding: 3px 5px; color: var(--alu-label); background: none;
       border: 0; outline: 0 !important; }
     textarea::placeholder { color: var(--alu-secondary-label); }

@@ -164,6 +164,20 @@ const IN_COMMENTS: Drawn[] = [
   [['focusRing'], [[inComments('.pin', 'color')]], 3],
 ];
 
+/** Text fields: where each is, the role of its edge, and of its ring when it has the focus. */
+const FIELDS = ['textinput', 'secureinput', 'numberinput', 'textarea', 'select'].map((kind) => {
+  const of = (selector: string, property: string) =>
+    /^(\d)px solid (var\(.*\))$/.exec(declared(WEB_CSS, `.alu-${kind}${selector}`, property) ?? '')!;
+  return {
+    edge: of('', 'border'),
+    ring: of(':focus-visible', 'outline'),
+    fill: declared(WEB_CSS, `.alu-${kind}`, 'background'),
+  };
+});
+/** The buttons' ring, and whether some of it is on the button. */
+const RING = /^2px solid (var\(.*\))$/.exec(declared(WEB_CSS, '.alu-button:focus-visible', 'outline')!)![1];
+const RING_OFF = parseInt(declared(WEB_CSS, '.alu-button:focus-visible', 'outline-offset')!) >= 1;
+
 for (const system of Object.keys(PALETTES) as System[]) {
   for (const more of [false, true]) {
     const natives = { ...REFERENCE[system], ...(more ? MORE_CONTRAST[system] : {}) };
@@ -200,6 +214,32 @@ for (const system of Object.keys(PALETTES) as System[]) {
       // A question is set off from the page, which the scrim makes darker.
       for (const place of PLACES)
         assert.ok(ratio(on(['questionBackground']), on([...place, 'scrim'])) > 1.1, place.join());
+    });
+
+    test(`the edge of a text field and the ring of a button can be seen on ${when}`, () => {
+      const { hex, on, low } = look(WEB[system]);
+      const everywhere = PLACES.concat([['questionBackground']]);
+      // An edge is over the field's own fill, and next to what the field is on.
+      const edge = (border: string, fill: string, place: string[]) => {
+        const is = ratio(over(hex(border), on([...place, fill])), on(place));
+        assert.ok(is >= 3, `${border} on ${place.join(' on ') || 'the window'} is ${is.toFixed(2)}:1`);
+      };
+      for (const { edge: border, ring, fill } of FIELDS) {
+        for (const place of everywhere) edge(role(border[2]), role(fill), place);
+        // With the focus it is another colour and wider. A rule for every input would come before the fields' own.
+        assert.doesNotMatch(WEB_CSS, /\.alu input:focus/);
+        assert.notEqual(role(ring[2]), role(border[2]));
+        assert.ok(+ring[1] > +border[1]);
+        assert.deepEqual(low([[[role(ring[2])], everywhere, 3]]), []);
+      }
+      const box = /1px solid (var\([^)]*\))/.exec(declared(COMMENTS_CSS, '.write', 'border')!)![1];
+      edge(role(box), inComments('.write', 'background'), [PANEL]);
+      assert.match(declared(COMMENTS_CSS, '.write:focus-within', 'box-shadow')!, /^0 0 0 1px var\(--alu-mark\)$/);
+      assert.match(read('src/comments-ui.ts'), /focused\.get\(\) \? colors\.mark : colors\.fieldBorder/);
+      edge('fieldBorder', 'controlBackground', ['elevatedBackground']);
+
+      const buttons = BUTTONS.flatMap(([, fills]) => fills);
+      assert.deepEqual(low([[[role(RING)], RING_OFF ? everywhere : [...everywhere, ...buttons], 3]]), []);
     });
 
     test(`a comment mark can be seen on a page of any colour on ${when}`, () => {

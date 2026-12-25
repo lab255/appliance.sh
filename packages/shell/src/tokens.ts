@@ -34,6 +34,8 @@ const NATIVE = {
   // The presets' own borders are fixed, and on Windows and Linux a card's all but disappears.
   border: { system: 'separator' },
   groupBorder: { system: 'separator' },
+  /** The edge of a text field, which is all that shows where one is: 3:1 or more on every background. */
+  fieldBorder: { system: 'tertiaryLabel' },
   /**
    * The accent in what we draw: comment marks, what is chosen, an icon button
    * that is on. It is the accent as text, which the link colour is, because
@@ -51,6 +53,8 @@ const mac = {
   ...NATIVE,
   elevatedBackground: { system: 'controlBackground' },
   sidebarBackground: '#2a2a2a',
+  // Ours: the system's tertiary label is 25%, which is 1.5:1.
+  fieldBorder: '#8c8c8c',
   groupBackground: '#ffffff0d',
   fillHover: '#ffffff1f',
   fillPressed: '#ffffff26',
@@ -71,6 +75,14 @@ const mac = {
   shadow: '#00000066',
 } satisfies Record<string, Color>;
 
+/**
+ * Not every pair can be read. These are under 4.5:1 somewhere, and nothing here
+ * draws them, so the test does not look at them:
+ * - `secondaryLabel`, `mark` or `danger` on `fillHover`, `fillPressed` or
+ *   `selectedBackground`, on a Mac or Linux. Text on a fill is `label`.
+ * - A state's colour as text on its own `…Background` on a card: any on a Mac,
+ *   `info` on Linux. That text is `label` too.
+ */
 export type Role = keyof typeof mac;
 export type Palette = Readonly<Record<Role, Color>>;
 
