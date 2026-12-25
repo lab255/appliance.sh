@@ -1,3 +1,17 @@
+## 1.67.0 (2026-12-25)
+
+### Features
+
+- **vm:** list what the engine can do on each system ([#215](https://github.com/lab255/appliance.sh/pull/215))
+
+### Bug Fixes
+
+- **cli:** keep the device key readable while its rights are set again ([#214](https://github.com/lab255/appliance.sh/pull/214))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.66.0 (2026-12-25)
 
 ### Features

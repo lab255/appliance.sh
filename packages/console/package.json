@@ -1,6 +1,6 @@
 {
   "name": "@appliance.sh/console",
-  "version": "1.66.0",
+  "version": "1.67.0",
   "private": true,
   "description": "Web shell for the Appliance control panel",
   "license": "MIT",

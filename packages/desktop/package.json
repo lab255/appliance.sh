@@ -1,6 +1,6 @@
 {
   "name": "@appliance.sh/desktop",
-  "version": "1.66.0",
+  "version": "1.67.0",
   "private": true,
   "description": "Tauri shell for the Appliance desktop app",
   "license": "MIT",
