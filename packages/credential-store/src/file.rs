@@ -196,8 +196,20 @@ impl CredentialStore for AclFileStore {
 
 /// Put `value` in `path`, through a new file that is empty until only the
 /// current user (and on Windows SYSTEM and Administrators) can open it. On any
-/// error the new file is removed and `path` stays as it was.
+/// error `path` stays as it was.
+///
+/// On Windows the rights are set and checked. On macOS and Linux the file has
+/// mode 0600 from the start; an access list that it inherits from a folder is
+/// not looked at.
 pub fn write_secret_file(path: &Path, value: &[u8]) -> Result<(), StoreError> {
+    write_secret_file_with(path, value, |folder| fs::remove_dir_all(folder))
+}
+
+fn write_secret_file_with(
+    path: &Path,
+    value: &[u8],
+    remove: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<(), StoreError> {
     let mut name = path
         .file_name()
         .ok_or_else(|| StoreError::Internal("secret path has no file name".to_owned()))?
@@ -215,7 +227,11 @@ pub fn write_secret_file(path: &Path, value: &[u8]) -> Result<(), StoreError> {
         // The file keeps its rights when it moves.
         atomic_replace(&temp, path)
     })();
-    let _ = fs::remove_dir_all(&folder);
+    // Never an error: `path` may be in place already, and if not, the first
+    // error is the one that counts.
+    if let Err(error) = remove(&folder) {
+        eprintln!("warn: could not remove {}: {error}", folder.display());
+    }
     result
 }
 
@@ -532,6 +548,20 @@ mod tests {
         assert!(write_secret_file(&target, b"secret").is_err());
         assert!(target.join("old").is_dir());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_clean_up_is_not_reported_as_a_failed_write() {
+        let root = test_root("clean-up");
+        fs::create_dir_all(root.join("folder/old")).unwrap();
+        let remove = |_: &Path| Err(std::io::Error::other("clean-up failed"));
+
+        write_secret_file_with(&root.join("file"), b"secret", remove).unwrap();
+        assert_eq!(fs::read(root.join("file")).unwrap(), b"secret");
+
+        let error = write_secret_file_with(&root.join("folder"), b"secret", remove).unwrap_err();
+        assert!(!error.to_string().contains("clean-up"), "{error}");
         fs::remove_dir_all(root).unwrap();
     }
 
