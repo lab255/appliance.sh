@@ -4,30 +4,32 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Color } from 'aluminium';
-import { cssRoles, MORE_CONTRAST, PALETTES, REFERENCE, systemOf, TEXT, type Role, type System } from '../src/tokens.ts';
+import { proxyScript, sampleScript } from '../src/page-comments.ts';
+import { cssRoles, MORE_CONTRAST, PALETTES, REFERENCE, systemOf, TEXT, WEB, type System } from '../src/tokens.ts';
+
+const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+const WEB_CSS = read('aluminium/web/dom.css');
+const COMMENTS_CSS = read('src/page-comments.ts').split(/replaceSync\(`|`\);/)[1];
 
 /** What belongs in tokens.ts, wherever else it is. */
 function strays(source: string): string[] {
   return [
     /(?<![\w&])#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b/gi,
-    /\b(?:rgb|hsl)a?\(|\bcolor-mix\(/gi,
+    /\b(?:rgb|hsl)a?\(\s*[\d.]|\bcolor-mix\(/gi,
     // Of a view, or in CSS; `opacity: 0` and 1 only hide and show.
     /\.opacity\(|\bopacity:\s*(?![01]\b(?!\.))[\d.]+/gi,
-    /\bfontSize\(\s*[\d.]+|\bfont(?:-size)?:[^;}\n]*?\b[\d.]+(?:px|pt|r?em)\b/gi,
+    /\bfontSize\((?:[^()]|\([^()]*\))*?(?<![\w.])\d|\bfontSize\s*(?:\?\?|[=:])\s*\d/g,
+    /\bfont(?:-size)?:[^;}]*?\b[\d.]+(?:px|pt|r?em)\b/gi,
   ].flatMap((kind) => source.match(kind) ?? []);
 }
 
 test('no file of src has a colour, an opacity or a text size of its own', () => {
-  const src = new URL('../src/', import.meta.url);
-  const files = readdirSync(src).filter((name) => name.endsWith('.ts') && name !== 'tokens.ts');
-  assert.ok(files.includes('ui.ts') && files.includes('page-comments.ts'));
-  for (const file of files) assert.deepEqual(strays(readFileSync(new URL(file, src), 'utf8')), [], file);
-  const css = readFileSync(new URL('../aluminium/web/dom.css', import.meta.url), 'utf8');
-  assert.deepEqual(
-    strays(css).filter((found) => !found.startsWith('font')),
-    [],
-    'dom.css'
-  );
+  const files = readdirSync(new URL('../src/', import.meta.url), { recursive: true, encoding: 'utf8' })
+    .filter((name) => name.endsWith('.ts') && name !== 'tokens.ts')
+    .map((name) => `src/${name}`);
+  assert.ok(files.includes('src/ui.ts') && files.includes('src/page-comments.ts'));
+  for (const file of [...files, 'web/main.ts', 'aluminium/web/dom.css', 'aluminium/web/dom.js'])
+    assert.deepEqual(strays(read(file)), [], file);
 });
 
 test('what looks for them finds them', () => {
@@ -42,13 +44,17 @@ test('what looks for them finds them', () => {
     `.fontSize(12)`,
     `font-size: 12px;`,
     `font: 13px/1.4 system-ui;`,
+    `font:\n    13px/1.4 system-ui,\n    sans-serif;`,
+    `.fontSize(\n  big() ? 18 : text.body.size\n)`,
+    `const size = w.fontSize ?? 13;`,
   ];
   for (const source of each) assert.equal(strays(source).length, 1, source);
   const fine = [
     '`#${CSS.escape(id)}`',
     '`&#${code};`',
-    '.fontSize(text.title.size)',
+    '.fontSize(text.title.size).width(20)',
     'font: var(--alu-body-size)/1.4 x;',
+    '`rgba(${r},${g},${b},${a / 255})`',
   ];
   for (const source of fine) assert.deepEqual(strays(source), [], source);
 });
@@ -70,48 +76,156 @@ function ratio(a: Rgb, b: Rgb): number {
   return (light + 0.05) / (dark + 0.05);
 }
 
-const PAGES: Role[] = [
-  'windowBackground',
-  'sidebarBackground',
-  'groupBackground',
-  'elevatedBackground',
-  'controlBackground',
+/** What a stylesheet says of `selector`, which is written there like this. The last one counts. */
+function declared(css: string, selector: string, property: string): string | undefined {
+  let found: string | undefined;
+  for (const [, selectors, body] of css.replace(/\/\*[^]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g))
+    if (selectors.split(',').some((one) => one.trim() === selector))
+      found = new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+)`).exec(body)?.[1] ?? found;
+  return found;
+}
+/** The role a declaration has. */
+function role(value: string | undefined): string {
+  if (value === 'transparent') return 'clear';
+  if (value === 'inherit') return 'label';
+  const name = /^var\(--alu-([a-z-]+)\)$/.exec(value ?? '')?.[1];
+  assert.ok(name, `one role, not ${value}`);
+  return name.replace(/-./g, (dash) => dash[1].toUpperCase());
+}
+
+/** What is over the window, from the lowest up, where we put text, marks and controls. */
+const PLACES = [
+  [],
+  ['sidebarBackground'],
+  ['groupBackground'],
+  ['elevatedBackground'],
+  ['controlBackground'],
+  ['groupBackground', 'controlBackground'],
 ];
-const TINTS: Role[] = ['successBackground', 'warningBackground', 'infoBackground', 'dangerBackground'];
-const FILLS: Role[] = ['fillHover', 'fillPressed', 'selectedBackground'];
-/** What is on what, itself on a page, and the least contrast it may have. */
-const PAIRS: [Role[], Role[], Role[], number][] = [
-  [['label', 'secondaryLabel', 'success', 'warning', 'info', 'danger'], PAGES, ['windowBackground'], 4.5],
-  [['label'], TINTS, ['windowBackground'], 4.5],
-  [['label'], FILLS, PAGES, 4.5],
-  // A button in a question that deletes something, on the web.
-  [['danger'], ['fillHover'], ['controlBackground'], 4.5],
-  [['onMark'], ['mark'], PAGES, 4.5],
-  [['mark', 'focusRing'], PAGES, ['windowBackground'], 3],
+/** What is on what, and the least contrast it may have. */
+type Drawn = [fronts: string[], over: string[][], least: number];
+const DRAWN: Drawn[] = [
+  [['label', 'secondaryLabel', 'success', 'warning', 'info', 'danger'], PLACES, 4.5],
+  [['label'], [['successBackground'], ['warningBackground'], ['infoBackground'], ['dangerBackground']], 4.5],
+  [['mark', 'focusRing'], PLACES, 3],
+  // `iconButton`: pointed at, on, on and marked.
+  [
+    ['label'],
+    PLACES.flatMap((place) => [
+      [...place, 'fillHover'],
+      [...place, 'selectedBackground'],
+    ]),
+    4.5,
+  ],
+  [['onMark'], [['mark']], 4.5],
+];
+
+/** The buttons of dom.css in each state, by their own rules. */
+const BUTTONS = ['.alu-button', "[data-style='Plain']", "[data-style='Prominent']", '.alu-destructive'].flatMap(
+  (kind) => {
+    const selector = kind === '.alu-button' ? kind : `.alu-button${kind}`;
+    const of = (property: string) =>
+      role(declared(WEB_CSS, selector, property) ?? declared(WEB_CSS, '.alu-button', property));
+    return PLACES.concat([['questionBackground']]).flatMap((place): Drawn[] => [
+      [[of('color')], ['--rest', '--hover', '--pressed'].map((state) => [...place, of(state)]), 4.5],
+      // Nothing asks this of what is turned off, but it should be readable.
+      [[role(declared(WEB_CSS, '.alu-button:disabled', 'color'))], [[...place, of('--off')]], 3],
+    ]);
+  }
+);
+const ON_THE_WEB: Drawn[] = [
+  ...BUTTONS,
+  [
+    ['label', role(declared(WEB_CSS, '.alu-alert p', 'color'))],
+    [[role(declared(WEB_CSS, '.alu-alert', 'background'))]],
+    4.5,
+  ],
+  [
+    [role(declared(WEB_CSS, '.alu::placeholder', 'color'))],
+    [[role(declared(WEB_CSS, '.alu-textinput', 'background'))]],
+    4.5,
+  ],
+  [['focusRing'], [['questionBackground']], 3],
+];
+
+const inComments = (selector: string, property: string) => role(declared(COMMENTS_CSS, selector, property));
+const PANEL = inComments('.panel', 'background');
+const IN_COMMENTS: Drawn[] = [
+  [[inComments('.panel', 'color'), inComments('.note', 'color'), inComments('.pill .hint', 'color')], [[PANEL]], 4.5],
+  [
+    [inComments('.panel', 'color'), inComments('.panel li > button:hover .note', 'color')],
+    [[PANEL, inComments('.panel li > button:hover', 'background')]],
+    4.5,
+  ],
+  [[inComments('.stop', 'color')], [[PANEL, inComments('.stop', 'background')]], 4.5],
+  [[inComments('.note', 'color'), 'danger'], [[inComments('.write', 'background')]], 4.5],
+  [[inComments('.icon:disabled', 'color')], [[PANEL], [inComments('.write', 'background')]], 3],
+  [[inComments('.pin', 'color')], [[inComments('.pin', 'background')]], 4.5],
+  [['focusRing'], [[inComments('.pin', 'color')]], 3],
 ];
 
 for (const system of Object.keys(PALETTES) as System[]) {
   for (const more of [false, true]) {
-    test(`text, marks and focus can be seen on ${system}${more ? ' with more contrast' : ''}`, () => {
-      const natives = { ...REFERENCE[system], ...(more ? MORE_CONTRAST[system] : {}) };
-      const hex = (role: Role) => {
-        const color: Color = PALETTES[system][role];
+    const natives = { ...REFERENCE[system], ...(more ? MORE_CONTRAST[system] : {}) };
+    /** The colours, with `own` over them, and what `drawn` has too little contrast in. */
+    const look = (own: Partial<Record<string, string>>) => {
+      const all: Partial<Record<string, Color>> = { ...PALETTES[system], ...(own as Partial<Record<string, Color>>) };
+      const hex = (name: string) => {
+        const color = all[name];
+        assert.ok(color, name);
         return typeof color === 'string' ? color : natives[color.system];
       };
-      const window = over(hex('windowBackground'), [0, 0, 0]);
-      const low: string[] = [];
-      for (const [fronts, backs, pages, least] of PAIRS)
-        for (const page of pages)
-          for (const back of backs)
-            for (const front of fronts) {
-              const behind = over(hex(back), over(hex(page), window));
-              const is = ratio(over(hex(front), behind), behind);
-              if (is < least) low.push(`${front} on ${back} on ${page} is ${is.toFixed(2)}:1, not ${least}:1`);
-            }
-      assert.deepEqual(low, []);
+      const on = (layers: string[]) =>
+        layers.reduce((below, name) => over(hex(name), below), over(hex('windowBackground'), [0, 0, 0]));
+      const low = (drawn: Drawn[]) =>
+        drawn.flatMap(([fronts, places, least]) =>
+          places.flatMap((layers) =>
+            fronts.flatMap((front) => {
+              const is = ratio(over(hex(front), on(layers)), on(layers));
+              return is < least ? [`${front} on ${layers.join(' on ') || 'the window'} is ${is.toFixed(2)}:1`] : [];
+            })
+          )
+        );
+      return { hex, on, low };
+    };
+    const when = `${system}${more ? ' with more contrast' : ''}`;
+
+    test(`text, marks and focus can be seen on ${when}`, () => {
+      assert.deepEqual(look({}).low([...DRAWN, ...IN_COMMENTS]), []);
+    });
+
+    test(`the web version's buttons and questions can be read on ${when}`, () => {
+      const { low, on } = look(WEB[system]);
+      assert.deepEqual(low([...DRAWN, ...ON_THE_WEB]), []);
+      // A question is set off from the page, which the scrim makes darker.
+      for (const place of PLACES)
+        assert.ok(ratio(on(['questionBackground']), on([...place, 'scrim'])) > 1.1, place.join());
+    });
+
+    test(`a comment mark can be seen on a page of any colour on ${when}`, () => {
+      const { hex } = look({});
+      for (const mark of ['.pin', '.box', '.box span'])
+        assert.match(declared(COMMENTS_CSS, mark, 'box-shadow')!, /var\(--alu-on-mark\).*var\(--alu-label\)/);
+      const dark = over(hex('onMark'), [0, 0, 0]);
+      const pages: Rgb[] = [over(hex('mark'), dark), [200, 30, 30], [30, 160, 60], [250, 220, 40]];
+      for (let grey = 0; grey < 256; grey++) pages.push([grey, grey, grey]);
+      for (const page of pages)
+        assert.ok(Math.max(ratio(dark, page), ratio(over(hex('label'), page), page)) >= 3, page.join());
     });
   }
 }
+
+test('a state of a button is one background', () => {
+  assert.doesNotMatch(WEB_CSS, /background-image|gradient/);
+  for (const [state, value] of [
+    ['', '--rest'],
+    [':hover', '--hover'],
+    [':active', '--pressed'],
+    [':disabled', '--off'],
+  ])
+    assert.equal(declared(WEB_CSS.replace(/@media[^{]*\{/g, ''), `.alu-button${state}`, 'background'), `var(${value})`);
+  for (const system of Object.values(WEB)) for (const hex of Object.values(system)) assert.match(hex, /^#[\da-f]{6}$/);
+});
 
 test('nothing is smaller than a caption', () => {
   for (const roles of Object.values(TEXT))
@@ -120,12 +234,24 @@ test('nothing is smaller than a caption', () => {
 
 test('a page gets every role as CSS, and more contrast when that is asked for', () => {
   assert.deepEqual(['MacIntel', 'Win32', 'Linux x86_64'].map(systemOf), ['mac', 'windows', 'linux']);
-  const [usual, more] = cssRoles(':host', 'mac').split('@media (prefers-contrast:more)');
-  assert.match(usual, /^:host\{.*--alu-secondary-label:#ffffff8c;.*--alu-elevated-background:#1e1e1e;/);
+  const [usual, more] = cssRoles('.ours', 'mac').split('@media (prefers-contrast:more)');
+  assert.match(usual, /^\.ours\{.*--alu-secondary-label:#ffffff8c;.*--alu-elevated-background:#1e1e1e;/);
   assert.match(usual, /--alu-caption-size:11px;/);
-  assert.match(more, /^\{:host\{.*--alu-secondary-label:#ffffffcc;/);
+  assert.match(more, /^\{\.ours\{.*--alu-secondary-label:#ffffffcc;/);
   // Each one that is used is there.
-  const page = readFileSync(new URL('../src/page-comments.ts', import.meta.url), 'utf8');
-  const css = readFileSync(new URL('../aluminium/web/dom.css', import.meta.url), 'utf8');
-  for (const [, name] of (page + css).matchAll(/var\((--alu-[a-z-]+)\)/g)) assert.ok(usual.includes(`${name}:`), name);
+  const used = (css: string) => [...css.matchAll(/var\((--alu-[a-z-]+)\)/g)].map(([, name]) => name);
+  const web = cssRoles('.alu-root', 'mac', WEB.mac);
+  for (const name of used(COMMENTS_CSS)) assert.ok(usual.includes(`${name}:`), name);
+  for (const name of used(WEB_CSS)) assert.ok(web.includes(`${name}:`), name);
+  // What dom.js reads as numbers.
+  for (const system of Object.keys(WEB) as System[])
+    assert.match(
+      cssRoles('.alu-root', system, WEB[system]),
+      /--alu-sidebar-background:#[\da-f]{6};.*--alu-body-size:\d+px;/
+    );
+});
+
+test('a page that is commented on has no say in the colours', () => {
+  // Its own styles for our host come before the ones on `:host`.
+  for (const script of [proxyScript(), sampleScript()]) assert.doesNotMatch(script, /:host/);
 });

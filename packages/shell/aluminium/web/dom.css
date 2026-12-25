@@ -1,7 +1,8 @@
 /* The look of the DOM controls. Composed components carry their own paint
    from the theme; this covers what the theme leaves to the platform. The
    colours are the app's to set, on .alu-root: `--alu-` and the name of a
-   system colour or of a role. */
+   system colour or of a role. So is `--alu-body-size`, in px, which text has
+   that has no size of its own. */
 .alu-root {
   position: relative;
   overflow: hidden;
@@ -43,40 +44,51 @@
   outline-offset: -1px;
 }
 .alu-button {
+  /* One background for each state, never one over another: they add up. */
+  --rest: var(--alu-button);
+  --hover: var(--alu-button-hover);
+  --pressed: var(--alu-button-pressed);
+  --off: var(--alu-button-disabled);
   border: 1px solid var(--alu-border);
   border-radius: 6px;
   padding: 0 10px;
-  /* Raised from the page. What it does when pointed at or pressed goes over that. */
-  background: var(--alu-fill-hover);
+  background: var(--rest);
   color: inherit;
   white-space: nowrap;
   overflow: hidden;
 }
-@media (hover: hover) {
-  .alu-button:hover:enabled {
-    background-image: linear-gradient(var(--alu-fill-hover) 0 0);
-  }
-}
-.alu-button:active:enabled {
-  background-image: linear-gradient(var(--alu-fill-pressed) 0 0);
-}
-.alu-button:disabled {
-  background: var(--alu-fill-disabled);
-  color: var(--alu-tertiary-label);
-}
 .alu-button[data-style='Plain'],
 .alu-button[data-style='Link'] {
+  --rest: transparent;
+  --hover: var(--alu-fill-hover);
+  --pressed: var(--alu-fill-pressed);
+  --off: transparent;
   border-color: transparent;
-  background: transparent;
 }
 .alu-button[data-style='Prominent'],
 .alu-button.alu-default {
-  background-color: var(--alu-mark);
+  --rest: var(--alu-mark);
+  --hover: var(--alu-mark-hover);
+  --pressed: var(--alu-mark-pressed);
   color: var(--alu-on-mark);
 }
-.alu-button[data-style='Prominent']:disabled,
-.alu-button.alu-default:disabled {
-  background-color: var(--alu-fill-disabled);
+.alu-button.alu-destructive {
+  /* Its red can't be read on the others' fills. */
+  --rest: var(--alu-danger-button);
+  --hover: var(--alu-danger-button-hover);
+  --pressed: var(--alu-danger-button-pressed);
+  color: var(--alu-danger);
+}
+@media (hover: hover) {
+  .alu-button:hover {
+    background: var(--hover);
+  }
+}
+.alu-button:active {
+  background: var(--pressed);
+}
+.alu-button:disabled {
+  background: var(--off);
   color: var(--alu-tertiary-label);
 }
 .alu-textinput,
@@ -89,6 +101,10 @@
   padding: 0 6px;
   background: var(--alu-control-background);
   color: inherit;
+}
+.alu::placeholder {
+  color: var(--alu-secondary-label);
+  opacity: 1;
 }
 .alu-field .alu-textinput,
 .alu-field .alu-secureinput,
@@ -112,7 +128,7 @@
 .alu-checkbox,
 .alu-switch {
   font:
-    13px/1.4 system-ui,
+    var(--alu-body-size) / 1.4 system-ui,
     sans-serif;
 }
 .alu-checkbox label,
@@ -144,10 +160,11 @@
   padding: 20px;
   border: 1px solid var(--alu-border);
   border-radius: 12px;
-  background: var(--alu-elevated-background);
+  background: var(--alu-question-background);
+  box-shadow: 0 12px 32px var(--alu-shadow);
   color: inherit;
   font:
-    13px/1.4 system-ui,
+    var(--alu-body-size) / 1.4 system-ui,
     sans-serif;
 }
 .alu-alert::backdrop {
@@ -174,11 +191,6 @@
 .alu-alert button {
   height: 30px;
   font: inherit;
-}
-.alu-button.alu-destructive:enabled {
-  /* Its red can't be read on the fill. */
-  background-color: var(--alu-control-background);
-  color: var(--alu-danger);
 }
 .alu-ruler {
   position: absolute;

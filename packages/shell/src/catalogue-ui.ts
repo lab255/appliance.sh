@@ -153,7 +153,7 @@ function listing(desk: Desk, item: Listing) {
       .align('center'),
     Text(item.about).wrap().lineLimit(3).truncation('end'),
     caption(`${item.publisher} · ${VOUCHED[item.tier]} · ${item.version} · ${item.license}`)
-      .color(item.tier === 'unknown' ? colors.danger : colors.secondaryLabel)
+      .color(item.tier === 'unknown' ? colors.warning : colors.secondaryLabel)
       .wrap()
   );
 }

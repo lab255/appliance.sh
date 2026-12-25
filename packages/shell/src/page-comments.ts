@@ -57,7 +57,9 @@ export function commentLayer(bridge: Bridge, roles: string): void {
   };
   const host = make('div');
   host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none';
-  const root = host.attachShadow({ mode: 'closed' });
+  const root = make('div', 'ours');
+  const shadow = host.attachShadow({ mode: 'closed' });
+  shadow.append(root);
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`${roles}
     * { box-sizing: border-box; font: var(--alu-body-size)/1.4 system-ui, sans-serif; }
@@ -76,6 +78,7 @@ export function commentLayer(bridge: Bridge, roles: string): void {
     .panel li + li { border-top: 1px solid var(--alu-separator); }
     .panel li > button { all: unset; display: block; width: 100%; cursor: pointer; }
     .panel li > button:hover { background: var(--alu-fill-hover); }
+    .panel li > button:hover .note { color: var(--alu-label); }
     .note { color: var(--alu-secondary-label); font-size: var(--alu-caption-size); }
     .write { display: grid; gap: 4px; padding: 6px; background: var(--alu-control-background);
       border: 1px solid var(--alu-border); border-radius: 10px; }
@@ -102,14 +105,17 @@ export function commentLayer(bridge: Bridge, roles: string): void {
     .bad { color: var(--alu-danger) !important; }
     .count, .pin { min-width: 18px; padding: 1px 6px; border: 0; border-radius: 9px; text-align: center;
       font-size: var(--alu-caption-size); font-weight: 600; color: var(--alu-on-mark); background: var(--alu-mark); }
-    .pin { position: absolute; pointer-events: auto; border-radius: 9px 9px 9px 2px; cursor: pointer;
-      box-shadow: 0 2px 8px var(--alu-shadow); }
+    /* The page may be any colour: on whatever it is, the dark line or the light one shows. */
+    .pin, .box, .box span { box-shadow: 0 0 0 1px var(--alu-on-mark), 0 0 0 2px var(--alu-label); }
+    .pin { position: absolute; pointer-events: auto; border-radius: 9px 9px 9px 2px; cursor: pointer; }
+    .pin:focus-visible { outline-offset: 2px;
+      box-shadow: 0 0 0 1px var(--alu-on-mark), 0 0 0 2px var(--alu-label), 0 0 0 5px var(--alu-on-mark); }
     .box { position: absolute; border: 2px solid var(--alu-mark); border-radius: 4px; background: var(--alu-info-background); }
     .box span { position: absolute; left: -2px; bottom: 100%; margin-bottom: 4px; max-width: 260px; padding: 2px 7px;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px;
       font-size: var(--alu-caption-size); font-weight: 600; color: var(--alu-on-mark); background: var(--alu-mark); }
     .box.low span { bottom: auto; top: 100%; margin: 4px 0 0; }`);
-  root.adoptedStyleSheets = [sheet];
+  shadow.adoptedStyleSheets = [sheet];
   // Built node by node: a page's policy may refuse markup in text.
   const icon = (label: string, path: string, name = '') => {
     const made = make('button', `icon ${name}`);
@@ -403,7 +409,8 @@ export function commentLayer(bridge: Bridge, roles: string): void {
 }
 
 // The page may be on another system than the one that made the script, so it chooses.
-const ROLES = Object.fromEntries((Object.keys(PALETTES) as System[]).map((on) => [on, cssRoles(':host', on)]));
+// They are on an element of ours, not on `:host`, which a page's own style comes before.
+const ROLES = Object.fromEntries((Object.keys(PALETTES) as System[]).map((on) => [on, cssRoles('.ours', on)]));
 const roles = `(${JSON.stringify(ROLES)})[(${systemOf})(navigator.platform)]`;
 
 export const sampleScript = () => `(${commentLayer})((${frameBridge})(), ${roles});`;

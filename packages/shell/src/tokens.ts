@@ -134,7 +134,8 @@ export const REFERENCE: Readonly<Record<System, Natives>> = {
   mac: {
     label: '#ffffffd9',
     secondaryLabel: '#ffffff8c',
-    tertiaryLabel: '#ffffff40',
+    // The Mac's own is 25%, which is 2:1 on a card. What a page draws can be better.
+    tertiaryLabel: '#ffffff6b',
     placeholderText: '#ffffff3f',
     link: '#419cff',
     accent: '#0a84ff',
@@ -175,7 +176,7 @@ export const REFERENCE: Readonly<Record<System, Natives>> = {
   },
 };
 
-/** What changes in them when more contrast is asked for. A browser on Windows puts in the theme's colours itself. */
+/** What changes in them when more contrast is asked for. On Windows that is a contrast theme, here its default. */
 export const MORE_CONTRAST: Readonly<Record<System, Partial<Natives>>> = {
   mac: {
     label: '#ffffff',
@@ -185,8 +186,75 @@ export const MORE_CONTRAST: Readonly<Record<System, Partial<Natives>>> = {
     separator: '#ffffff4d',
     link: '#66b2ff',
   },
-  windows: {},
+  windows: {
+    secondaryLabel: '#a6a6a6',
+    tertiaryLabel: '#a6a6a6',
+    placeholderText: '#a6a6a6',
+    separator: '#a6a6a6',
+    link: '#75e9fc',
+    accent: '#8ee3f0',
+    controlBackground: '#202020',
+    selectedContentBackground: '#8ee3f0',
+  },
   linux: { secondaryLabel: '#ffffffcc', separator: '#ffffff80' },
+};
+
+/** What the web version draws because a browser has no such control of the system's. Each state is one opaque colour. */
+type WebRole =
+  | 'button'
+  | 'buttonHover'
+  | 'buttonPressed'
+  | 'buttonDisabled'
+  | 'markHover'
+  | 'markPressed'
+  | 'dangerButton'
+  | 'dangerButtonHover'
+  | 'dangerButtonPressed'
+  | 'questionBackground';
+
+/**
+ * The web version's own colours, over the palette. This is the one place that
+ * makes it lighter or darker: a grey of the palette, `windowBackground` say,
+ * can be given here too, and the test checks the text on it.
+ */
+export const WEB: Readonly<Record<System, Readonly<Record<WebRole, HexColor> & Partial<Record<Role, HexColor>>>>> = {
+  mac: {
+    button: '#4c4c4c',
+    buttonHover: '#585858',
+    buttonPressed: '#626262',
+    buttonDisabled: '#3a3a3a',
+    markHover: '#74b8ff',
+    markPressed: '#8cc4ff',
+    dangerButton: '#1e1e1e',
+    dangerButtonHover: '#2b2b2b',
+    dangerButtonPressed: '#333333',
+    // `elevatedBackground` is as dark as the page is under the scrim.
+    questionBackground: '#383838',
+  },
+  windows: {
+    button: '#343434',
+    buttonHover: '#3d3d3d',
+    buttonPressed: '#2e2e2e',
+    buttonDisabled: '#2a2a2a',
+    markHover: '#b3f0ff',
+    markPressed: '#c8f4ff',
+    dangerButton: '#202020',
+    dangerButtonHover: '#333333',
+    dangerButtonPressed: '#262626',
+    questionBackground: '#2b2b2b',
+  },
+  linux: {
+    button: '#454545',
+    buttonHover: '#525252',
+    buttonPressed: '#5e5e5e',
+    buttonDisabled: '#333333',
+    markHover: '#8dbaf0',
+    markPressed: '#9fc6f3',
+    dangerButton: '#1e1e1e',
+    dangerButtonHover: '#2b2b2b',
+    dangerButtonPressed: '#333333',
+    questionBackground: '#383838',
+  },
 };
 
 /** A size in points, and a weight if it is not the regular one. */
@@ -227,11 +295,15 @@ export const TEXT: Readonly<Record<System, TextRoles>> = {
 };
 
 const system = systemOf(navigator.platform);
-export const colors = PALETTES[system];
+export const colors: Palette =
+  typeof document === 'undefined' ? PALETTES[system] : { ...PALETTES[system], ...WEB[system] };
 export const text = TEXT[system];
 
-/** Every role as `--alu-<role>` on `where`, for what a browser draws: the web version, and marks in an app's page. */
-export function cssRoles(where: string, on: System): string {
+/**
+ * Every role as `--alu-<role>` on `where`, for what a browser draws: the web
+ * version, which gives its `WEB` colours too, and marks in an app's page.
+ */
+export function cssRoles(where: string, on: System, own: Partial<Record<string, HexColor>> = {}): string {
   const named = (all: Partial<Record<string, string>>) =>
     Object.entries(all)
       .map(([name, value]) => `--alu-${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:${value};`)
@@ -245,6 +317,7 @@ export function cssRoles(where: string, on: System): string {
           typeof color === 'string' ? color : natives[color.system],
         ])
       ),
+      ...own,
     });
   const sizes = named(
     Object.fromEntries(Object.entries(TEXT[on]).map(([role, { size }]) => [`${role}Size`, `${size}px`]))

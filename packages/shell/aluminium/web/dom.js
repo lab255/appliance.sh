@@ -104,6 +104,9 @@ export async function mount(root, source, onEvents) {
   const live = document.createElement('div');
   live.className = 'alu-live';
   live.setAttribute('aria-live', 'polite');
+  const set = getComputedStyle(root);
+  const bodySize = parseFloat(set.getPropertyValue('--alu-body-size'));
+  const sidebar = parseInt(set.getPropertyValue('--alu-sidebar-background').trim().slice(1), 16);
   const ruler = document.createElement('div');
   ruler.className = 'alu-ruler';
   document.body.append(live, ruler);
@@ -328,7 +331,7 @@ export async function mount(root, source, onEvents) {
   }
 
   function font(w) {
-    const size = w.fontSize ?? 13;
+    const size = w.fontSize ?? bodySize;
     const s = w.el.style;
     s.fontSize = px(size);
     s.fontFamily = w.mono || w.kind === 'LogView' ? MONO : SANS;
@@ -909,7 +912,7 @@ export async function mount(root, source, onEvents) {
   };
   const { instance } = await WebAssembly.instantiateStreaming(source, imports);
   wasm = instance.exports;
-  wasm.alu_create(platformCode());
+  wasm.alu_create(platformCode(), bodySize, sidebar);
 
   let running = false;
   const settle = () => {
