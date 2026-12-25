@@ -1,5 +1,5 @@
 use crate::{CredentialStore, Presence, StoreError, StoreKey};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
 #[cfg(windows)]
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SDDL_REVISION_1,
-    SE_FILE_OBJECT,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
+    SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 #[cfg(windows)]
 use windows_sys::Win32::Security::{
@@ -168,29 +169,7 @@ impl CredentialStore for AclFileStore {
     fn put(&self, key: &StoreKey, value: &[u8]) -> Result<(), StoreError> {
         let path = self.path(key)?;
         self.prepare_parent(&path)?;
-        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temp = path.with_extension(format!("tmp.{}.{}", std::process::id(), sequence));
-
-        let result = (|| {
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut output = options.open(&temp).map_err(map_io_error)?;
-            output.write_all(value).map_err(map_io_error)?;
-            output.sync_all().map_err(map_io_error)?;
-            restrict_to_current_user(&temp)?;
-            atomic_replace(&temp, &path)?;
-            restrict_to_current_user(&path)
-        })();
-
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        result
+        write_secret_file(&path, value)
     }
 
     fn delete(&self, key: &StoreKey) -> Result<(), StoreError> {
@@ -213,6 +192,53 @@ impl CredentialStore for AclFileStore {
             Err(error) => Err(map_io_error(error)),
         }
     }
+}
+
+/// Put `value` in `path`, through a new file that is empty until only the
+/// current user (and on Windows SYSTEM and Administrators) can open it. On any
+/// error the new file is removed and `path` stays as it was.
+pub fn write_secret_file(path: &Path, value: &[u8]) -> Result<(), StoreError> {
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| StoreError::Internal("secret path has no file name".to_owned()))?
+        .to_os_string();
+    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    name.push(format!(".tmp.{}.{sequence}", std::process::id()));
+    let folder = path.with_file_name(name);
+    fs::create_dir(&folder).map_err(map_io_error)?;
+
+    let result = (|| {
+        let (mut output, temp) = new_private_file(&folder)?;
+        output.write_all(value).map_err(map_io_error)?;
+        output.sync_all().map_err(map_io_error)?;
+        drop(output);
+        // The file keeps its rights when it moves.
+        atomic_replace(&temp, path)
+    })();
+    let _ = fs::remove_dir_all(&folder);
+    result
+}
+
+/// An empty file that nobody else could open at any time. Windows checks the
+/// rights when a file is opened, so a program that opened it before it was
+/// restricted could read it later: the folder is restricted first.
+fn new_private_file(folder: &Path) -> Result<(File, PathBuf), StoreError> {
+    restrict_to_current_user(folder)?;
+    #[cfg(windows)]
+    verify_restricted(folder)?;
+    let path = folder.join("new");
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&path).map_err(map_io_error)?;
+    restrict_to_current_user(&path)?;
+    #[cfg(windows)]
+    verify_restricted(&path)?;
+    Ok((file, path))
 }
 
 #[cfg(not(windows))]
@@ -270,35 +296,8 @@ pub fn restrict_to_current_user(path: &Path) -> Result<(), StoreError> {
     use std::os::windows::ffi::OsStrExt;
 
     let current_user = current_user_sid()?;
-    let inheritance = if path.is_dir() { "OICI" } else { "" };
-    // These are the same three principals accepted by the VM credential
-    // integrity verifier. SYSTEM and Administrators retain access because
-    // either can take ownership regardless of an object's DACL.
-    let sddl = format!(
-        "D:P(A;{inheritance};FA;;;{})(A;{inheritance};FA;;;SY)(A;{inheritance};FA;;;BA)",
-        sid_to_string(current_user.sid)?
-    );
-    let wide_sddl: Vec<u16> = std::ffi::OsStr::new(&sddl)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    if unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide_sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            std::ptr::null_mut(),
-        )
-    } == 0
-    {
-        return Err(path_error(
-            "build protected DACL for",
-            path,
-            std::io::Error::last_os_error(),
-        ));
-    }
-    let _descriptor = LocalSecurityDescriptor(descriptor);
+    let owned_descriptor = protected_descriptor(path, &current_user)?;
+    let descriptor = owned_descriptor.0;
     let mut dacl_present = 0;
     let mut dacl_defaulted = 0;
     let mut dacl = std::ptr::null_mut();
@@ -348,6 +347,106 @@ pub fn restrict_to_current_user(path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The protected DACL that `restrict_to_current_user` applies.
+#[cfg(windows)]
+fn protected_descriptor(
+    path: &Path,
+    current_user: &CurrentUserSid,
+) -> Result<LocalSecurityDescriptor, StoreError> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let inheritance = if path.is_dir() { "OICI" } else { "" };
+    // These are the same three principals accepted by the VM credential
+    // integrity verifier. SYSTEM and Administrators retain access because
+    // either can take ownership regardless of an object's DACL.
+    let sddl = format!(
+        "D:P(A;{inheritance};FA;;;{})(A;{inheritance};FA;;;SY)(A;{inheritance};FA;;;BA)",
+        sid_to_string(current_user.sid)?
+    );
+    let wide_sddl: Vec<u16> = std::ffi::OsStr::new(&sddl)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide_sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(path_error(
+            "build protected DACL for",
+            path,
+            std::io::Error::last_os_error(),
+        ));
+    }
+    Ok(LocalSecurityDescriptor(descriptor))
+}
+
+/// Read the DACL back: a file system can accept rights that it does not keep.
+#[cfg(windows)]
+fn verify_restricted(path: &Path) -> Result<(), StoreError> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            wide_path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(path_error(
+            "read the rights of",
+            path,
+            std::io::Error::from_raw_os_error(status as i32),
+        ));
+    }
+    let actual = dacl_to_string(&LocalSecurityDescriptor(descriptor))?;
+    let expected = dacl_to_string(&protected_descriptor(path, &current_user_sid()?)?)?;
+    // Windows adds the flag AI to the P of a protected DACL.
+    let entries = |dacl: &str| dacl.find('(').map(|start| dacl[start..].to_owned());
+    if actual.starts_with("D:P") && entries(&actual) == entries(&expected) {
+        return Ok(());
+    }
+    Err(StoreError::Denied(format!(
+        "cannot restrict {}: its rights are {actual}",
+        path.display()
+    )))
+}
+
+#[cfg(windows)]
+fn dacl_to_string(descriptor: &LocalSecurityDescriptor) -> Result<String, StoreError> {
+    let mut raw = std::ptr::null_mut();
+    if unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor.0,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut raw,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(map_io_error(std::io::Error::last_os_error()));
+    }
+    take_wide_string(raw)
+}
+
 #[cfg(windows)]
 fn sid_to_string(sid: PSID) -> Result<String, StoreError> {
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
@@ -356,13 +455,19 @@ fn sid_to_string(sid: PSID) -> Result<String, StoreError> {
     if unsafe { ConvertSidToStringSidW(sid, &mut raw) } == 0 {
         return Err(map_io_error(std::io::Error::last_os_error()));
     }
+    take_wide_string(raw)
+}
+
+/// Copy a string that Windows allocated, and free it.
+#[cfg(windows)]
+fn take_wide_string(raw: *mut u16) -> Result<String, StoreError> {
     let result = {
         let mut len = 0;
         while unsafe { *raw.add(len) } != 0 {
             len += 1;
         }
         String::from_utf16(unsafe { std::slice::from_raw_parts(raw, len) }).map_err(|error| {
-            StoreError::Internal(format!("current user SID is not valid UTF-16: {error}"))
+            StoreError::Internal(format!("Windows returned invalid UTF-16: {error}"))
         })
     };
     unsafe {
@@ -416,6 +521,72 @@ mod tests {
         store.delete(&key).unwrap();
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_write_keeps_the_old_content_and_leaves_no_secret() {
+        let root = test_root("failed-write");
+        // A file cannot replace a folder on any system.
+        let target = root.join("target");
+        fs::create_dir_all(target.join("old")).unwrap();
+        assert!(write_secret_file(&target, b"secret").is_err());
+        assert!(target.join("old").is_dir());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn new_file_is_empty_and_private_before_it_gets_the_secret() {
+        let root = test_root("private-file");
+        fs::create_dir_all(&root).unwrap();
+        #[cfg(windows)]
+        icacls(&root, &["/grant", "*S-1-1-0:(OI)(CI)(R)"]);
+        let folder = root.join("folder");
+        fs::create_dir(&folder).unwrap();
+        let (file, path) = new_private_file(&folder).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(&folder), mode(&path)), (0o700, 0o600));
+        }
+        #[cfg(windows)]
+        {
+            drop(file);
+            verify_restricted(&folder).unwrap();
+            assert_windows_acl(&path);
+            // The check notices one more reader, and a file that inherits.
+            icacls(&path, &["/grant", "*S-1-1-0:(R)"]);
+            assert!(matches!(
+                verify_restricted(&path),
+                Err(StoreError::Denied(_))
+            ));
+            let inherits = root.join("inherits");
+            fs::write(&inherits, b"").unwrap();
+            assert!(matches!(
+                verify_restricted(&inherits),
+                Err(StoreError::Denied(_))
+            ));
+
+            let target = root.join("target");
+            write_secret_file(&target, b"secret").unwrap();
+            assert_windows_acl(&target);
+            verify_restricted(&target).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn icacls(path: &Path, args: &[&str]) {
+        use std::os::windows::process::CommandExt;
+        let output = std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .creation_flags(0x0800_0000)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
     }
 
     #[cfg(unix)]
@@ -568,7 +739,6 @@ mod tests {
 pub fn secure_owned_account_path(path: &Path) -> Result<(), StoreError> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Security::Authorization::GetNamedSecurityInfoW;
     use windows_sys::Win32::Security::EqualSid;
     let metadata = fs::symlink_metadata(path).map_err(map_io_error)?;
     if metadata.file_attributes() & 0x400 != 0 {

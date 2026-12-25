@@ -67,7 +67,9 @@ mod terminal;
 use appliance_credential_store::AclFileStore;
 #[cfg(any(windows, target_os = "macos"))]
 use appliance_credential_store::KeyringStore;
-use appliance_credential_store::{encode_identifier, CredentialStore, StoreError, StoreKey};
+use appliance_credential_store::{
+    encode_identifier, write_secret_file, CredentialStore, StoreError, StoreKey,
+};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead as _, Write as _};
@@ -1143,25 +1145,14 @@ fn start_desktop_ipc(app: AppHandle) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let temporary = path.with_extension("json.tmp");
-    fs::write(
-        &temporary,
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "version": 1,
-            "pid": std::process::id(),
-            "port": port,
-            "token": token,
-        }))
-        .map_err(|error| error.to_string())?,
-    )
+    let registration = serde_json::to_vec_pretty(&serde_json::json!({
+        "version": 1,
+        "pid": std::process::id(),
+        "port": port,
+        "token": token,
+    }))
     .map_err(|error| error.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
-            .map_err(|error| error.to_string())?;
-    }
-    fs::rename(temporary, path).map_err(|error| error.to_string())?;
+    write_secret_file(&path, &registration).map_err(|error| error.to_string())?;
 
     std::thread::Builder::new()
         .name("appliance-desktop-ipc".into())
@@ -1219,31 +1210,23 @@ fn write_shared_profiles(file: &SharedProfilesFile) -> Result<(), HostError> {
     let Some(path) = shared_profiles_path() else {
         return Ok(());
     };
+    write_shared_profiles_to(&path, file)
+}
+
+fn write_shared_profiles_to(
+    path: &std::path::Path,
+    file: &SharedProfilesFile,
+) -> Result<(), HostError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     // Atomic write so a crash during serialization doesn't leave a
     // half-truncated file (which would brick both the desktop and the
-    // CLI on next read).
-    let tmp = path.with_extension("json.tmp");
+    // CLI on next read). The file has secrets: nobody else can open it at any
+    // time, and nothing is written if that cannot be made sure. Mirrors
+    // writeSecretFile in the CLI, which manages the same file.
     let raw = serde_json::to_string_pretty(file)?;
-    fs::write(&tmp, raw)?;
-    fs::rename(&tmp, &path)?;
-    // 0600 on unix so the secrets aren't world-readable. On Windows the
-    // equivalent is a protected ACL containing the current user, SYSTEM, and
-    // Administrators (the latter two can take ownership regardless) — mirrors
-    // restrictWindowsAcl in the CLI's profile-store.ts, which manages
-    // the same file. Both best-effort: a failed tightening never breaks
-    // the write.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(windows)]
-    {
-        let _ = restrict_to_current_user(&path);
-    }
+    write_secret_file(path, raw.as_bytes())?;
     Ok(())
 }
 
@@ -4244,7 +4227,9 @@ fn unregister_microvm_cluster(app: &AppHandle, name: &str) -> Result<(), HostErr
             if shared.active_profile.as_deref() == Some(cluster_id.as_str()) {
                 shared.active_profile = None;
             }
-            let _ = write_shared_profiles(&shared);
+            if let Err(error) = write_shared_profiles(&shared) {
+                eprintln!("warn: could not remove the shared profile: {error}");
+            }
         }
     }
     if persisted.clusters.len() == before {
@@ -7711,6 +7696,40 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "credential" in the name: the Windows CI job runs only those tests.
+    #[test]
+    fn shared_profile_credentials_never_reach_a_file_others_have_open() {
+        use std::io::Read as _;
+
+        let root = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("profiles.json");
+        let file: SharedProfilesFile = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "activeProfile": "a",
+            "profiles": { "a": { "apiUrl": "https://example.com", "keyId": "id", "secret": "top-secret" } },
+        }))
+        .unwrap();
+
+        // The temporary name that this file used to have is easy to guess.
+        let guessed = root.join("profiles.json.tmp");
+        fs::write(&guessed, "").unwrap();
+        let mut watcher = fs::File::open(&guessed).unwrap();
+        write_shared_profiles_to(&path, &file).unwrap();
+        let mut seen = String::new();
+        watcher.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "");
+        assert!(fs::read_to_string(&path).unwrap().contains("top-secret"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        drop(watcher);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn microvm_update_events_expose_phases_only() {
