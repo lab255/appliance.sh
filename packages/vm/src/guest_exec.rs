@@ -12,7 +12,7 @@
 //! the expanded marker in the real output, so extraction is unambiguous
 //! without any echo-suppression games.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::shell;
 
@@ -49,8 +49,16 @@ fn extract_payload(raw: &str) -> Option<String> {
 /// return its output. Errors cover: no channel yet, the command failing
 /// (non-zero exit), or the payload markers not surviving the PTY.
 pub fn run_wrapped(name: &str, cmd: &str) -> Result<String, String> {
-    let (code, raw) = shell::run_captured(name, &wrap_command(cmd), true)
-        .map_err(|e| format!("shell channel: {e:#}"))?;
+    payload_of(shell::run_captured(name, &wrap_command(cmd), true))
+}
+
+/// `run_wrapped`, but a command still running after `limit` is given up.
+pub fn run_wrapped_within(name: &str, cmd: &str, limit: Duration) -> Result<String, String> {
+    payload_of(shell::run_captured_within(name, &wrap_command(cmd), true, limit))
+}
+
+fn payload_of(captured: anyhow::Result<(i32, String)>) -> Result<String, String> {
+    let (code, raw) = captured.map_err(|e| format!("shell channel: {e:#}"))?;
     let payload = extract_payload(&raw);
     if code != 0 {
         return Err(format!(

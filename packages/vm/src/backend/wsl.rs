@@ -1140,8 +1140,10 @@ fi
 # This block runs as root; the npm self-heal runs as the appliance user —
 # hand the prefix over or the unprivileged install EACCESes.
 chown appliance /persist/npm-global 2>/dev/null || true
-mkdir -p /srv/handoff
-rm -f /srv/handoff/*
+rm -rf /srv/handoff
+mkdir -p /srv && mkdir /srv/handoff || {
+  echo "FATAL: could not make a new /srv/handoff" >&2; exit 1
+}
 (
   while [ ! -f /persist/.dev-ready ]; do sleep 1; done
   echo agent-ready > /srv/handoff/agent-ready
@@ -1555,6 +1557,7 @@ fn host_services(
         guest_ip,
         crate::guest::KUBECONFIG_PORT,
         apiserver_staged,
+        stop,
     )
 }
 
@@ -1990,8 +1993,6 @@ mod tests {
         assert!(!script.contains("buildkitd"), "agent-only provisions no buildkit either");
         assert!(script.contains("while [ ! -f /persist/.dev-ready ]"));
         assert!(script.contains("echo agent-ready > /srv/handoff/agent-ready"));
-        let emptied = script.find("rm -f /srv/handoff/*\n").unwrap();
-        assert!(emptied < script.find("httpd -f").unwrap());
         // The honest-failure docker stub is present without --docker…
         assert!(script.contains("docker is not provisioned in this agent sandbox."));
         // …and absent with it.

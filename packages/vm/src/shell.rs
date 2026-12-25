@@ -25,6 +25,9 @@
 
 use anyhow::{bail, Result};
 use std::io::{Read, Write};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 #[cfg(unix)]
 use crate::spec::VmPaths;
@@ -181,7 +184,41 @@ pub fn run_client(name: &str, command: Option<&str>, root: bool, session: Option
 #[cfg(unix)]
 pub fn run_captured(name: &str, command: &str, root: bool) -> Result<(i32, String)> {
     check_command_length(command)?;
-    let mut stream = connect(name)?;
+    capture(connect(name)?, command, root, None)
+}
+
+/// `run_captured`, but a command still running after `limit` is given up.
+#[cfg(unix)]
+pub fn run_captured_within(name: &str, command: &str, root: bool, limit: Duration) -> Result<(i32, String)> {
+    check_command_length(command)?;
+    capture(connect(name)?, command, root, Some(Instant::now() + limit))
+}
+
+/// A socket that stops reading at a deadline, however often bytes arrive.
+#[cfg(unix)]
+struct Until {
+    stream: UnixStream,
+    deadline: Option<Instant>,
+}
+
+#[cfg(unix)]
+impl Read for Until {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            // macOS refuses this once the other side has closed. Then a read
+            // does not wait, and what is left in the socket still counts.
+            let _ = self.stream.set_read_timeout(Some(left));
+        }
+        self.stream.read(buf)
+    }
+}
+
+#[cfg(unix)]
+fn capture(mut stream: UnixStream, command: &str, root: bool, deadline: Option<Instant>) -> Result<(i32, String)> {
     writeln!(stream, "rows 24 cols 80{}", if root { " root" } else { "" })?;
     writeln!(stream, "{}; printf '\\n{}%d__END__\\n' \"$?\"\nexit", command, RC_MARK)?;
     // Do NOT half-close here: the relay forwards it to the guest, and
@@ -190,7 +227,10 @@ pub fn run_captured(name: &str, command: &str, root: bool) -> Result<(i32, Strin
     // above ends the shell once the command completes; drain to the
     // sentinel and let dropping the stream close the socket.
     let mut out: Vec<u8> = Vec::new();
-    let code = pump_until_sentinel(&mut stream, &mut out, false);
+    let code = pump_until_sentinel(&mut Until { stream, deadline }, &mut out, false);
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        bail!("the guest command did not finish in time");
+    }
     Ok((code, String::from_utf8_lossy(&out).to_string()))
 }
 
@@ -217,13 +257,28 @@ pub(crate) fn try_login(name: &str, probe: &str, limit: std::time::Duration) -> 
 /// natively, so capture is a plain piped `sh -lc`.
 #[cfg(windows)]
 pub fn run_captured(name: &str, command: &str, root: bool) -> Result<(i32, String)> {
-    let out = captured_command(name, command, root)?.output().context("run wsl.exe")?;
+    Ok(captured_output(captured_command(name, command, root)?.output().context("run wsl.exe")?))
+}
+
+/// `run_captured`, but a command still running after `limit` is ended.
+#[cfg(windows)]
+pub fn run_captured_within(name: &str, command: &str, root: bool, limit: Duration) -> Result<(i32, String)> {
+    let mut cmd = captured_command(name, command, root)?;
+    match login_gate::output_within(&mut cmd, limit) {
+        Ok(out) => Ok(captured_output(out)),
+        Err(login_gate::Miss::Said(reason)) => bail!("run wsl.exe: {reason}"),
+        Err(login_gate::Miss::NoAnswer) => bail!("the guest command did not finish in time"),
+    }
+}
+
+#[cfg(windows)]
+fn captured_output(out: std::process::Output) -> (i32, String) {
     // Guest output is UTF-8, but when wsl.exe itself fails (distro
     // missing, WSL broken) its diagnostics are UTF-16LE — decode_wsl
     // sniffs per stream so those messages don't come back NUL-riddled.
     let mut text = crate::backend::wsl::decode_wsl(&out.stdout);
     text.push_str(&crate::backend::wsl::decode_wsl(&out.stderr));
-    Ok((out.status.code().unwrap_or(255), text))
+    (out.status.code().unwrap_or(255), text)
 }
 
 /// A reattachable tmux session, as reported by `sessions list`.
@@ -799,6 +854,49 @@ mod tests {
         let (code, said) = run(b"su: unknown user appliance\r\n");
         assert_eq!(code, 255);
         assert!(said.contains("unknown user"));
+    }
+
+    /// A guest that takes the command and answers with `parts`, then closes or
+    /// keeps talking without ever finishing.
+    #[cfg(unix)]
+    fn guest(parts: &'static [&'static str], finishes: bool) -> UnixStream {
+        let (host, mut guest) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            let mut taken = [0u8; 1024];
+            let _ = guest.read(&mut taken);
+            for part in parts {
+                let _ = guest.write_all(part.as_bytes());
+            }
+            while !finishes && guest.write_all(b"still busy\n").is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        host
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_never_finishes_is_given_up_at_the_deadline() {
+        for parts in [&["first\n"][..], &[]] {
+            let started = Instant::now();
+            let deadline = started + Duration::from_millis(300);
+            let error = capture(guest(parts, false), "cat", true, Some(deadline)).unwrap_err();
+            assert!(error.to_string().contains("did not finish in time"), "{error}");
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
+        // One that says nothing at all.
+        let (host, _guest) = UnixStream::pair().unwrap();
+        let deadline = Instant::now() + Duration::from_millis(100);
+        assert!(capture(host, "cat", true, Some(deadline)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_counts_although_the_guest_has_closed_since() {
+        let host = guest(&["file\n", "__APPLIANCE_VM_RC__0__END__\n"], true);
+        std::thread::sleep(Duration::from_millis(100));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert_eq!(capture(host, "cat", true, Some(deadline)).unwrap(), (0, "file\n".to_string()));
     }
 
     #[test]

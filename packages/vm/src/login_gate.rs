@@ -2,7 +2,9 @@
 //! normal user can log in and write to its home. Nothing here depends on
 //! Windows, so the rules are tested on every system.
 
+use std::io::Read;
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 /// Where the bootstrap says which boot it has finished setting up. A distro
@@ -139,6 +141,9 @@ pub(crate) fn output_within(cmd: &mut Command, limit: Duration) -> Result<Output
         .stderr(Stdio::piped())
         .spawn()
         .map_err(failed)?;
+    // Read while it runs: a full pipe would stop it from ever ending.
+    let stdout = read_all(child.stdout.take().expect("piped"));
+    let stderr = read_all(child.stderr.take().expect("piped"));
     while child.try_wait().map_err(failed)?.is_none() {
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -147,7 +152,23 @@ pub(crate) fn output_within(cmd: &mut Command, limit: Duration) -> Result<Output
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    child.wait_with_output().map_err(failed)
+    // Something it started may still hold the pipes.
+    let rest = |pipe: Receiver<Vec<u8>>| pipe.recv_timeout(Duration::from_secs(1)).map_err(|_| Miss::NoAnswer);
+    Ok(Output {
+        status: child.wait().map_err(failed)?,
+        stdout: rest(stdout)?,
+        stderr: rest(stderr)?,
+    })
+}
+
+fn read_all(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (send, receive) = channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let _ = pipe.read_to_end(&mut all);
+        let _ = send.send(all);
+    });
+    receive
 }
 
 #[cfg(test)]
@@ -348,6 +369,16 @@ mod tests {
     }
 
     #[test]
+    fn more_output_than_a_pipe_holds_does_not_stop_the_program() {
+        let home = std::env::temp_dir().join(format!("appliance-output-{}", new_boot()));
+        std::fs::create_dir(&home).unwrap();
+        let output = sh("i=0; while [ $i -lt 4000 ]; do echo 0123456789012345678901234567890123456789; i=$((i+1)); done; echo end >&2", &home);
+        assert!(output.status.success());
+        assert_eq!((output.stdout.len(), output.stderr.as_slice()), (4000 * 41, b"end\n".as_slice()));
+        std::fs::remove_dir(home).unwrap();
+    }
+
+    #[test]
     fn a_hanging_program_is_ended() {
         let mut cmd = if cfg!(windows) {
             Command::new("ping")
@@ -365,5 +396,19 @@ mod tests {
             Miss::NoAnswer
         );
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_left_of_an_ended_program() {
+        let id = std::env::temp_dir().join(format!("appliance-ended-{}", new_boot()));
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "echo $$ > \"$ID\"; exec sleep 30"]).env("ID", &id);
+        assert_eq!(output_within(&mut cmd, Duration::from_secs(2)).unwrap_err(), Miss::NoAnswer);
+        // A process that was ended but not waited for would still be listed.
+        let pid = std::fs::read_to_string(&id).unwrap();
+        let listed = Command::new("/bin/ps").args(["-o", "pid=", "-p", pid.trim()]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), "");
+        std::fs::remove_file(id).unwrap();
     }
 }
