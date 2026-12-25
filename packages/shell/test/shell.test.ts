@@ -4,7 +4,22 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { click, COMMAND, finish, has, home, input, log, press, run, start, ui, until, widgets } from './driver.ts';
+import {
+  around,
+  click,
+  COMMAND,
+  finish,
+  has,
+  home,
+  input,
+  log,
+  press,
+  run,
+  start,
+  ui,
+  until,
+  widgets,
+} from './driver.ts';
 
 before(() => start());
 after(finish);
@@ -98,6 +113,34 @@ test('comment on a part, have an agent answer, and choose whether to use what it
   assert.equal((await board()).notes, undefined);
   await click('Answer');
   await until('buttons work', () => log().includes('\n42\n'));
+});
+
+test('a long list of comments scrolls inside the window, however small', async () => {
+  for (let n = 1; n <= 6; n++) {
+    await click('Comment');
+    await click('Answer');
+    await until('a comment on the button', () => has('Button “Answer”'));
+    await ui.act({ cmd: 'type', id: widgets().find((w) => w.kind === 'TextArea')!.id, text: `Thought ${n}` });
+    await press('Enter', COMMAND);
+    await until('its count', () => has(`All Comments (${n})`));
+  }
+  await click('All Comments (6)');
+  for (const [width, height] of [
+    [1120, 760],
+    [1120, 520],
+    [380, 760],
+    [380, 560],
+    [380, 300],
+  ]) {
+    await ui.act({ cmd: 'resize', window: 1, width, height });
+    const [top, bottom] = around('Close');
+    assert.ok(top >= 0 && bottom <= height, `from ${top} to ${bottom} in a window ${width} by ${height}`);
+    assert.deepEqual(around('Send All 6'), [top, bottom], 'what sends them is in it too');
+    const [from, to] = around('Resolve: Thought 1');
+    assert.ok(from > top && to < bottom && to - from > 56, `the comments are from ${from} to ${to} of it`);
+  }
+  await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
+  await click('Close');
 });
 
 test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));

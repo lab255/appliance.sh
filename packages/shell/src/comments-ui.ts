@@ -24,7 +24,9 @@ import { caption, heading, iconButton } from './parts.ts';
 import { colors } from './tokens.ts';
 
 const PANEL = 340;
-/** Under this many comments there is no need to scroll them. */
+/** What is left between a panel and the edge of the window. */
+const EDGE = 12;
+/** How many short comments are shown before the rest has to be scrolled to. */
 const ROOM = { thread: 2, list: 4 };
 /** How far the ring of a button with the focus is outside it. What is round it leaves that, besides its own border. */
 const RING = 4;
@@ -61,6 +63,7 @@ const raised = (...children: Child[]) =>
     .borderWidth(1)
     .shadow({ color: colors.shadow, blur: 32, x: 0, y: 12 });
 
+/** It may be shorter than what is in it: what scrolls gives way. */
 const panel = (width: number, ...children: Child[]) =>
   raised(...children)
     .cornerRadius(14)
@@ -68,7 +71,7 @@ const panel = (width: number, ...children: Child[]) =>
     .gap(12)
     .align('stretch')
     .width(width)
-    .shrink(0)
+    .minHeight(0)
     .testId('comments.panel');
 
 const line = () => Surface().background(colors.separator).height(1).shrink(0);
@@ -84,17 +87,28 @@ const panelHead = (text: string, close: () => void, ...actions: Child[]) =>
 
 /**
  * What floats over the end of the board: a small toolbar, and above it the
- * list, or the comments of a part that was picked without a pointer. The
- * layer itself has no height, so the board is laid out as if it were not there.
+ * list, or the comments of a part that was picked without a pointer, unless the
+ * window is too small to have them there. The layer itself has no height, so the
+ * board is laid out as if it were not there.
  */
-export function floating(desk: Desk, live: Live, width: () => number, mac: boolean, keys: boolean) {
+export function floating(
+  desk: Desk,
+  live: Live,
+  width: () => number,
+  small: () => boolean,
+  mac: boolean,
+  keys: boolean
+) {
   const shown = computed(() => live.machine.power.get() === 'running' && !desk.customizing.get());
   const wide = computed(() => Math.min(PANEL, width() - 24));
   return Dyn(() => {
     const thread = desk.thread.get();
     const parts: Child[] = [];
-    if (thread && !thread.at) parts.push(comments(desk, live, thread, wide.get(), mac));
-    else if (desk.listing.get()) parts.push(list(desk, live, wide.get()));
+    // In a small window the popover has them.
+    if (!small()) {
+      if (thread && !thread.at) parts.push(comments(desk, live, thread, wide.get(), mac));
+      else if (desk.listing.get()) parts.push(list(desk, live, wide.get()));
+    }
     if (shown.get()) parts.push(pill(desk, live, mac, keys));
     return Column(
       Column(...parts)
@@ -187,18 +201,39 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
     .testId('comments.pill');
 }
 
-/** The comments of a part that was right-clicked, where it was. */
-export function popover(desk: Desk, size: { get(): { width: number; height: number } }, mac: boolean) {
+/**
+ * The comments of a part that was right-clicked, where it was. In a small window
+ * also what would float over the board, in the middle. It is never outside the
+ * window: it moves to be in it, and what is too tall for it scrolls.
+ */
+export function popover(
+  desk: Desk,
+  size: { get(): { width: number; height: number } },
+  small: () => boolean,
+  mac: boolean
+) {
   return Dyn(() => {
     const thread = desk.thread.get();
     const live = desk.current();
-    if (!thread || (!thread.at && live && !live.problem.get())) return Column();
+    const board = live && !live.problem.get();
+    if (thread ? !thread.at && board && !small() : !(live && desk.listing.get() && small())) return Column();
     const { width, height } = size.get();
-    // Picked on a page that has no board: there is no pointer to put it by.
-    const { x, y } = thread.at ?? { x: width / 2, y: 60 };
     const wide = Math.min(PANEL, width - 24);
-    const left = Math.max(12, Math.min(x, width - wide - 12));
-    const below = y < height / 2;
+    const room = height - 2 * EDGE;
+    // Without a pointer to put it by it is in the middle.
+    const at = thread?.at;
+    const below = !!at && at.y < height / 2;
+    const left = at ? Math.max(EDGE, Math.min(at.x, width - wide - EDGE)) : (width - wide) / 2;
+    const parts: Child[] = [
+      Column(thread ? comments(desk, live, thread, wide, mac) : list(desk, live!, wide))
+        .maxHeight(room)
+        .shrink(0),
+    ];
+    // As far from the edge as the pointer is, or as there is room for.
+    if (at) {
+      const space = Column().height(Math.max(0, (below ? at.y : height - at.y) + 6 - EDGE));
+      parts.splice(below ? 0 : 1, 0, space);
+    }
     // From here, the end of the window, everything is placed backwards.
     return Column(
       Surface()
@@ -211,12 +246,12 @@ export function popover(desk: Desk, size: { get(): { width: number; height: numb
         .onClick(() => desk.closeComments())
         // Close and Escape do the same, so the keyboard has no need to stop here.
         .focusable(false),
-      Column(comments(desk, live, thread, wide, mac))
-        .height(0)
+      Column(...parts)
+        .height(room)
         .width(wide)
         .shrink(0)
-        .justify(below ? 'start' : 'end')
-        .margin({ left, top: y - height + (below ? 6 : -6) })
+        .justify(!at ? 'center' : below ? 'start' : 'end')
+        .margin({ left, top: EDGE - height })
     ).height(0);
   }).shrink(0);
 }
@@ -340,13 +375,11 @@ function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
     )
       .gap(8)
       .align('stretch');
-    const room = only ? ROOM.thread : ROOM.list;
-    if (all.length <= room) return rows;
     // It cuts what is outside it, so it is larger than the rows, which stay where they are.
     return Scroll(rows.padding(RING).alignSelf('stretch'))
-      .height(room * 56 + 2 * RING)
+      .maxHeight((only ? ROOM.thread : ROOM.list) * 56 + 2 * RING)
       .margin(-RING);
-  });
+  }).minHeight(0);
 }
 
 function list(desk: Desk, live: Live, width: number) {
@@ -377,7 +410,7 @@ function list(desk: Desk, live: Live, width: number) {
               .wrap()
               .margin([4, 0])
           : commentRows(desk, live)
-      ),
+      ).minHeight(0),
       line(),
       Row(
         Select([...gone, ...kinds.map((a) => a.name)])
@@ -412,7 +445,7 @@ function list(desk: Desk, live: Live, width: number) {
         .margin([4, 0])
         .testId('comments.says')
     );
-  });
+  }).minHeight(0);
 }
 
 /** An agent’s board, change by change. Nothing is used until asked. */

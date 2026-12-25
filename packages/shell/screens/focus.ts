@@ -84,15 +84,16 @@ const call = <T = unknown>(method: string, params: object = {}, sessionId?: stri
     socket.send(JSON.stringify({ id: calls, method, params, sessionId }));
   });
 
-/** A narrow window is a phone's. */
-const heightOf = (width: number) => (width < 700 ? 844 : 760);
-
+/** Of a window: its width and height. */
+type Size = [number, number];
 type Rgb = [number, number, number];
 interface Look {
   /** The same for one control each time. */
   id: number;
   name: string;
   ours: boolean;
+  /** It is in a panel with comments. */
+  panel: boolean;
   field: boolean;
   /** It has a ring of its own inside its edge too, which is on its own colours. */
   inside: boolean;
@@ -137,6 +138,7 @@ function look(rest: boolean): Look | null {
     id: kept.ids.get(at)!,
     name: (at.getAttribute('aria-label') ?? label.textContent ?? '').trim().slice(0, 48) || at.outerHTML.slice(0, 120),
     ours: !location.pathname.endsWith('/shop.html') || at.getRootNode() !== document,
+    panel: !!at.closest('[data-testid="comments.panel"]'),
     field,
     inside: at.getAttribute('role') === 'radiogroup',
     box: [left, top, right, bottom],
@@ -170,7 +172,7 @@ const ROUND = 12;
 const FINE = 4;
 const same = (a: Rgb, b: Rgb) => a.every((v, n) => Math.abs(v - b[n]) <= 10);
 
-async function open(url: string, system: keyof typeof SYSTEMS, width: number, more: boolean) {
+async function open(url: string, system: keyof typeof SYSTEMS, [width, height]: Size, more: boolean) {
   const { browserContextId } = await call<{ browserContextId: string }>('Target.createBrowserContext');
   const { targetId } = await call<{ targetId: string }>('Target.createTarget', {
     url: 'about:blank',
@@ -191,7 +193,6 @@ async function open(url: string, system: keyof typeof SYSTEMS, width: number, mo
     return result.value;
   };
   await send('Page.enable');
-  const height = heightOf(width);
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   // They come and go over what they scroll.
   await send('Emulation.setScrollbarsHidden', { hidden: true });
@@ -215,10 +216,14 @@ const seen = new Set<string>();
 const faults: string[] = [];
 let least = Infinity;
 
-async function tour(system: keyof typeof SYSTEMS, width: number, more: boolean) {
-  const when = `${system} ${width}${more ? ' with more contrast' : ''}`;
-  const reader = await open('', system, width, false);
-  let page = await open('index.html', system, width, more);
+async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
+  const [width, height] = size;
+  // The shell leaves so little of the board there that what floats over it covers its cards. Only the panels with
+  // comments have to be all in sight.
+  const low = height < 700;
+  const when = `${system} ${width}x${height}${more ? ' with more contrast' : ''}`;
+  const reader = await open('', system, size, false);
+  let page = await open('index.html', system, size, more);
   const settle = () =>
     page.run('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))');
   const tab = async () => {
@@ -240,8 +245,8 @@ async function tour(system: keyof typeof SYSTEMS, width: number, more: boolean) 
           const at = [box.x + box.width / 2, box.y + box.height / 2];
           if (e.contains(root.elementFromPoint(...at))) return at;
         }
-        // It may be scrolled out of sight.
-        all[0]?.scrollIntoView({ block: 'center' });
+        // It may be scrolled out of sight, or be under what floats over the middle.
+        all[0]?.scrollIntoView({ block: ${n % 2 ? "'start'" : "'center'"} });
         return null; })()`);
       if (at && last === String(at)) return at;
       last = String(at);
@@ -278,7 +283,7 @@ async function tour(system: keyof typeof SYSTEMS, width: number, more: boolean) 
       x,
       y,
       width: Math.min(width, right + ROUND) - x,
-      height: Math.min(heightOf(width), bottom + ROUND) - y,
+      height: Math.min(height, bottom + ROUND) - y,
       scale: FINE,
     };
     const { data: png } = await page.send<{ data: string }>('Page.captureScreenshot', { format: 'png', clip });
@@ -336,7 +341,7 @@ async function tour(system: keyof typeof SYSTEMS, width: number, more: boolean) 
       }
       if (round.has(now.id)) break;
       round.add(now.id);
-      if (!now.ours) continue;
+      if (!now.ours || (low && !now.panel)) continue;
       looked++;
       // The same control in the same place, from the screen before.
       const place = JSON.stringify([now.name, now.box, now.line]);
@@ -360,7 +365,7 @@ async function tour(system: keyof typeof SYSTEMS, width: number, more: boolean) 
 
   await go('Workspace');
   await go('Corner Shop');
-  await check('a board');
+  if (!low) await check('a board');
   for (const [on, words] of ['Tests', 'Tests', 'Tests', 'Server', 'Server'].map((on, n) => [on, `Comment ${n}`])) {
     await press(on, 'right');
     await page.send('Input.insertText', { text: words });
@@ -370,13 +375,14 @@ async function tour(system: keyof typeof SYSTEMS, width: number, more: boolean) 
     for (let n = 0; n < 200 && (await page.run(`!!document.querySelector('[data-testid="comments.text"]')`)); n++)
       await settle();
   }
-  await check('a board with comments');
+  if (!low) await check('a board with comments');
   await press('Tests', 'right');
   await check('the comments of a card');
   await press('Close');
   await press('All Comments (5)');
   await check('all comments');
   await press('Close');
+  if (low) return Promise.all([page.close(), reader.close()]);
   await press('Customize');
   await check('changing a board');
   await press('Done');
@@ -392,7 +398,7 @@ async function tour(system: keyof typeof SYSTEMS, width: number, more: boolean) 
   await check('getting an appliance');
   await page.close();
 
-  page = await open('shop.html', system, width, more);
+  page = await open('shop.html', system, size, more);
   await find('Comment');
   const spot = { page: '/shop.html', element: 'h1', shows: '' };
   const notes = [0, 1, 2, 3, 4].map((n) => ({ id: `n${n}`, on: 'x', text: `Comment ${n}`, spot }));
@@ -410,12 +416,14 @@ async function tour(system: keyof typeof SYSTEMS, width: number, more: boolean) 
 }
 
 try {
-  for (const [width, more] of [
-    [1120, false],
-    [380, false],
-    [1120, true],
-  ] as const)
-    await Promise.all((Object.keys(SYSTEMS) as (keyof typeof SYSTEMS)[]).map((system) => tour(system, width, more)));
+  // A narrow window is a phone's, and a low one a phone's with the keyboard or the browser's own bars.
+  for (const [size, more] of [
+    [[1120, 760], false],
+    [[380, 760], false],
+    [[380, 560], false],
+    [[1120, 760], true],
+  ] as [Size, boolean][])
+    await Promise.all((Object.keys(SYSTEMS) as (keyof typeof SYSTEMS)[]).map((system) => tour(system, size, more)));
   for (const name of EXPECTED) if (![...seen].some((one) => name.test(one))) faults.push(`${name} never got the focus`);
 } finally {
   socket.close();

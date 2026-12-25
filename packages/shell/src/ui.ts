@@ -72,6 +72,8 @@ const NARROW = 700;
 const SIDEBAR = 240;
 /** Below this width the customize panel takes the board's place. */
 const BESIDE = 860;
+/** Below this height there is no room for the comments between the shell and the top of the window. */
+const LOW = 750;
 const GAP = 12;
 const KIND_ICON: Record<BlockKind, string> = {
   command: 'terminal',
@@ -121,6 +123,8 @@ export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
       const size = useWindowSize();
       const width = computed(() => size.get().width - (size.get().width < NARROW ? 0 : SIDEBAR));
       const narrow = computed(() => size.get().width < NARROW);
+      const cramped = computed(() => narrow.get() || size.get().height < LOW);
+      const small = () => cramped.get();
       // Shown over the page, the sidebar closes after a choice only in
       // Aluminium apps written in Rust. A new split starts with it closed.
       const made = signal(0);
@@ -131,7 +135,7 @@ export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
           { collapseBelow: NARROW, autosave: 'main.split' },
           {
             sidebar: sidebar(desk, () => !narrow.get(), chosen),
-            content: page(desk, () => width.get(), mac, drawToolbar),
+            content: page(desk, () => width.get(), small, mac, drawToolbar),
           }
         ).grow();
       // By key, as anything else would be updated in place and stay open.
@@ -168,7 +172,7 @@ export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
             ).align('stretch')
           : Column();
       });
-      return Surface(Dyn(above).shrink(0), both, strips.shrink(0), below, popover(desk, size, mac))
+      return Surface(Dyn(above).shrink(0), both, strips.shrink(0), below, popover(desk, size, small, mac))
         .align('stretch')
         .grow()
         .testId('window');
@@ -369,7 +373,7 @@ function workspaceRows(desk: Desk) {
   };
 }
 
-function page(desk: Desk, width: () => number, mac: boolean, keys: boolean) {
+function page(desk: Desk, width: () => number, small: () => boolean, mac: boolean, keys: boolean) {
   return Dyn(() => {
     if (!desk.prefs.get()) return Column();
     const place = desk.place.get();
@@ -399,7 +403,7 @@ function page(desk: Desk, width: () => number, mac: boolean, keys: boolean) {
     if (!live) return own('new', newAppliance(desk).grow());
     return Column(
       fill(Dyn(() => main(desk, live, width)).grow()),
-      floating(desk, live, width, mac, keys),
+      floating(desk, live, width, small, mac, keys),
       Divider(),
       toolbar(desk, live, width, mac),
       Show(
