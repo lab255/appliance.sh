@@ -67,7 +67,9 @@ mod terminal;
 use appliance_credential_store::AclFileStore;
 #[cfg(any(windows, target_os = "macos"))]
 use appliance_credential_store::KeyringStore;
-use appliance_credential_store::{encode_identifier, CredentialStore, StoreError, StoreKey};
+use appliance_credential_store::{
+    encode_identifier, write_secret_file, CredentialStore, StoreError, StoreKey,
+};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead as _, Write as _};
@@ -1143,25 +1145,14 @@ fn start_desktop_ipc(app: AppHandle) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let temporary = path.with_extension("json.tmp");
-    fs::write(
-        &temporary,
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "version": 1,
-            "pid": std::process::id(),
-            "port": port,
-            "token": token,
-        }))
-        .map_err(|error| error.to_string())?,
-    )
+    let registration = serde_json::to_vec_pretty(&serde_json::json!({
+        "version": 1,
+        "pid": std::process::id(),
+        "port": port,
+        "token": token,
+    }))
     .map_err(|error| error.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
-            .map_err(|error| error.to_string())?;
-    }
-    fs::rename(temporary, path).map_err(|error| error.to_string())?;
+    write_secret_file(&path, &registration).map_err(|error| error.to_string())?;
 
     std::thread::Builder::new()
         .name("appliance-desktop-ipc".into())
@@ -1219,31 +1210,23 @@ fn write_shared_profiles(file: &SharedProfilesFile) -> Result<(), HostError> {
     let Some(path) = shared_profiles_path() else {
         return Ok(());
     };
+    write_shared_profiles_to(&path, file)
+}
+
+fn write_shared_profiles_to(
+    path: &std::path::Path,
+    file: &SharedProfilesFile,
+) -> Result<(), HostError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     // Atomic write so a crash during serialization doesn't leave a
     // half-truncated file (which would brick both the desktop and the
-    // CLI on next read).
-    let tmp = path.with_extension("json.tmp");
+    // CLI on next read). The file has secrets: nobody else can open it at any
+    // time, and nothing is written if that cannot be made sure. Mirrors
+    // writeSecretFile in the CLI, which manages the same file.
     let raw = serde_json::to_string_pretty(file)?;
-    fs::write(&tmp, raw)?;
-    fs::rename(&tmp, &path)?;
-    // 0600 on unix so the secrets aren't world-readable. On Windows the
-    // equivalent is a protected ACL containing the current user, SYSTEM, and
-    // Administrators (the latter two can take ownership regardless) — mirrors
-    // restrictWindowsAcl in the CLI's profile-store.ts, which manages
-    // the same file. Both best-effort: a failed tightening never breaks
-    // the write.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(windows)]
-    {
-        let _ = restrict_to_current_user(&path);
-    }
+    write_secret_file(path, raw.as_bytes())?;
     Ok(())
 }
 
@@ -1285,9 +1268,9 @@ impl CredentialMigrationLock {
                 Err(error) => return Err(error.into()),
             }
         }
-        if let Err(error) = restrict_to_current_user(&path) {
+        if let Err(error) = appliance_credential_store::restrict_to_current_user(&path) {
             let _ = fs::remove_dir(&path);
-            return Err(StoreError::Denied(error).into());
+            return Err(error.into());
         }
         Ok(Self { path })
     }
@@ -4244,7 +4227,9 @@ fn unregister_microvm_cluster(app: &AppHandle, name: &str) -> Result<(), HostErr
             if shared.active_profile.as_deref() == Some(cluster_id.as_str()) {
                 shared.active_profile = None;
             }
-            let _ = write_shared_profiles(&shared);
+            if let Err(error) = write_shared_profiles(&shared) {
+                eprintln!("warn: could not remove the shared profile: {error}");
+            }
         }
     }
     if persisted.clusters.len() == before {
@@ -6411,204 +6396,6 @@ fn agent_store_key(provider: &str) -> Result<StoreKey, String> {
     StoreKey::agent(encode_identifier(provider)).map_err(|error| error.to_string())
 }
 
-// Copy of the appliance-vm ACL helper: the desktop drives appliance-vm as a
-// sidecar binary rather than linking its crate, so this small security boundary
-// stays duplicated here (like decode_wsl_text above).
-#[cfg(windows)]
-fn current_user_sid_string() -> Result<String, String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
-    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows_sys::Win32::Security::{
-        GetTokenInformation, IsValidSid, TokenUser, TOKEN_QUERY, TOKEN_USER,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    struct OwnedHandle(HANDLE);
-    impl Drop for OwnedHandle {
-        fn drop(&mut self) {
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-
-    let mut token = std::ptr::null_mut();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return Err(format!(
-            "could not open the current process token: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    let token = OwnedHandle(token);
-    let mut needed = 0;
-    unsafe {
-        GetTokenInformation(token.0, TokenUser, std::ptr::null_mut(), 0, &mut needed);
-    }
-    if needed == 0 {
-        return Err(format!(
-            "could not size the current process token user: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    let words = (needed as usize + std::mem::size_of::<usize>() - 1) / std::mem::size_of::<usize>();
-    let mut buffer = vec![0usize; words];
-    if unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            needed,
-            &mut needed,
-        )
-    } == 0
-    {
-        return Err(format!(
-            "could not read the current process token user: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    let sid = unsafe { (*(buffer.as_ptr().cast::<TOKEN_USER>())).User.Sid };
-    if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
-        return Err("the current process token has an invalid user SID".to_string());
-    }
-
-    let mut raw = std::ptr::null_mut();
-    if unsafe { ConvertSidToStringSidW(sid, &mut raw) } == 0 {
-        return Err(format!(
-            "could not convert the current user SID to text: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    let result = (|| {
-        let mut len = 0;
-        while unsafe { *raw.add(len) } != 0 {
-            len += 1;
-        }
-        String::from_utf16(unsafe { std::slice::from_raw_parts(raw, len) })
-            .map_err(|error| format!("the current user SID is not valid UTF-16: {error}"))
-    })();
-    unsafe {
-        let _ = LocalFree(raw.cast());
-    }
-    result
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn restrict_to_current_user(path: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("could not chmod {}: {error}", path.display()))
-}
-
-#[cfg(windows)]
-fn restrict_to_current_user(path: &std::path::Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
-        SDDL_REVISION_1, SE_FILE_OBJECT,
-    };
-    use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, DACL_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    };
-
-    struct LocalSecurityDescriptor(PSECURITY_DESCRIPTOR);
-    impl Drop for LocalSecurityDescriptor {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = LocalFree(self.0);
-            }
-        }
-    }
-
-    let current_user = current_user_sid_string()?;
-    let inheritance = if path.is_dir() { "OICI" } else { "" };
-    let sddl = format!(
-        "O:{current_user}D:P(A;{inheritance};FA;;;{current_user})(A;{inheritance};FA;;;SY)(A;{inheritance};FA;;;BA)"
-    );
-    let wide_sddl: Vec<u16> = std::ffi::OsStr::new(&sddl)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    if unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide_sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            std::ptr::null_mut(),
-        )
-    } == 0
-    {
-        return Err(format!(
-            "could not build protected DACL for {}: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
-    let _descriptor = LocalSecurityDescriptor(descriptor);
-    let mut owner = std::ptr::null_mut();
-    let mut owner_defaulted = 0;
-    if unsafe { GetSecurityDescriptorOwner(descriptor, &mut owner, &mut owner_defaulted) } == 0
-        || owner.is_null()
-    {
-        return Err(format!(
-            "could not read protected ACL owner for {}: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
-    let mut dacl_present = 0;
-    let mut dacl_defaulted = 0;
-    let mut dacl = std::ptr::null_mut();
-    if unsafe {
-        GetSecurityDescriptorDacl(
-            descriptor,
-            &mut dacl_present,
-            &mut dacl,
-            &mut dacl_defaulted,
-        )
-    } == 0
-        || dacl_present == 0
-        || dacl.is_null()
-    {
-        return Err(format!(
-            "could not read protected DACL for {}: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
-
-    let wide_path: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let status = unsafe {
-        SetNamedSecurityInfoW(
-            wide_path.as_ptr(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION
-                | DACL_SECURITY_INFORMATION
-                | PROTECTED_DACL_SECURITY_INFORMATION,
-            owner,
-            std::ptr::null_mut(),
-            dacl,
-            std::ptr::null_mut(),
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return Err(format!(
-            "could not restrict {} to trusted Windows principals: {}",
-            path.display(),
-            std::io::Error::from_raw_os_error(status as i32)
-        ));
-    }
-    Ok(())
-}
-
 /// Whether a host credential is stored, and (best-effort) its kind. Never
 /// carries the secret value. Serialized to the frontend's `AgentAuthStatus`.
 #[derive(Serialize)]
@@ -7711,6 +7498,40 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "credential" in the name: the Windows CI job runs only those tests.
+    #[test]
+    fn shared_profile_credentials_never_reach_a_file_others_have_open() {
+        use std::io::Read as _;
+
+        let root = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("profiles.json");
+        let file: SharedProfilesFile = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "activeProfile": "a",
+            "profiles": { "a": { "apiUrl": "https://example.com", "keyId": "id", "secret": "top-secret" } },
+        }))
+        .unwrap();
+
+        // The temporary name that this file used to have is easy to guess.
+        let guessed = root.join("profiles.json.tmp");
+        fs::write(&guessed, "").unwrap();
+        let mut watcher = fs::File::open(&guessed).unwrap();
+        write_shared_profiles_to(&path, &file).unwrap();
+        let mut seen = String::new();
+        watcher.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "");
+        assert!(fs::read_to_string(&path).unwrap().contains("top-secret"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        drop(watcher);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn microvm_update_events_expose_phases_only() {

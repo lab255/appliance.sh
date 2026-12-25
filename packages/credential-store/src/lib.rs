@@ -28,7 +28,7 @@ mod keyring_store;
 #[cfg(all(feature = "file", windows))]
 pub use file::secure_owned_account_path;
 #[cfg(feature = "file")]
-pub use file::{restrict_to_current_user, AclFileStore};
+pub use file::{restrict_to_current_user, write_secret_file, AclFileStore};
 #[cfg(feature = "keyring")]
 pub use keyring_store::KeyringStore;
 
