@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { alert, click, finish, has, press, start, ui, until, widgets } from './driver.ts';
+import { alert, click, finish, focused, has, press, start, ui, until } from './driver.ts';
 
 const go = new BroadcastChannel('shell-go');
 const told = new BroadcastChannel('shell-did');
@@ -80,18 +80,27 @@ test('after a question the keyboard is where it was', async () => {
   go.postMessage('agents');
   await until('the agents', () => has('Add API Key'));
   await click('Add API Key');
-  const key = () => widgets().find((w) => w.kind === 'SecureInput');
+  await until('a place for the key, which has the keyboard', () => focused() === 'agents.codex.key');
   for (const answer of ['Enter', 'Escape']) {
-    await until('a place for the key, which has the keyboard', () => !!key());
     await click('Remove Key…');
     await until('the question', () => !!alert());
     await press(answer);
     await settled();
-    assert.ok(key(), `${answer} went to the question, not to what is under it`);
+    assert.equal(alert(), undefined);
+    assert.equal(focused(), 'agents.codex.key', `after ${answer}`);
   }
-  await ui.act({ cmd: 'type', id: key()!.id, text: 'sk-sample' });
+});
+
+test('using changes to Appliance ends what is running too: Return puts it off', async () => {
+  did = [];
+  go.postMessage('appliance:appliance-desktop');
+  await until('its board', () => has('Use Original…'));
+  go.postMessage('edits');
+  await until('the changes', () => has('Use and Reopen'));
   await press('Enter');
-  await until('Return saved the key', () => !key());
+  await until('its board again', () => !has('Use and Reopen'));
+  await settled();
+  assert.deepEqual(did, []);
 });
 
 test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));

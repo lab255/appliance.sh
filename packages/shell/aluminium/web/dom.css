@@ -174,7 +174,7 @@
   height: 30px;
   font: inherit;
 }
-.alu-alert .alu-destructive {
+.alu-button.alu-destructive {
   color: #ff7b72;
 }
 .alu-ruler {

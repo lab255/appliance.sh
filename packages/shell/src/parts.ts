@@ -143,7 +143,7 @@ export function hearShellEvents(): () => void {
 /**
  * Ask before doing something. `action.title` is the button's own verb. It is
  * `destructive` if it ends what is running, deletes or undoes something, or may:
- * Return then answers Cancel, as Escape always does. Otherwise Return does it.
+ * Cancel is then the default. Otherwise the action is. Escape always cancels.
  */
 export function ask(
   question: string,

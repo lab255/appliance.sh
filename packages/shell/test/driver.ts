@@ -38,6 +38,11 @@ export let ui: Session;
 export const widgets = () => ui.command({ cmd: 'dump' }).widgets;
 /** The question on screen. */
 export const alert = (): Alert | undefined => ui.command({ cmd: 'dump' }).alerts[0];
+/** The test id of what has the keyboard. */
+export const focused = () => {
+  const tree = ui.command({ cmd: 'a11y' }) as unknown as string;
+  return / id="([^"]*)".* focused$/m.exec(tree)?.[1];
+};
 export const has = (text: string) => widgets().some((w) => w.text === text || w.a11yLabel === text);
 export const log = () =>
   widgets()

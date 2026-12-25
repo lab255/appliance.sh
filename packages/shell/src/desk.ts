@@ -23,6 +23,7 @@ import {
   SELF,
   SHARED,
   type Appliance,
+  type Converts,
   type Host,
   type Power,
   type Sink,
@@ -372,13 +373,13 @@ export class Desk {
   }
 
   async start(live: Live): Promise<void> {
-    let from: null | 'stopped' | 'running';
+    let from: Converts;
     try {
       from = await this.host.converts(live.name);
     } catch (error) {
       return live.machine.error.set((error as Error).message);
     }
-    if (!from) return this.boot(live);
+    if (!from) return this.boot(live, from);
     ask(
       'Use your existing machine for building too?',
       `The machine “${live.machine.name}” is there already, for things like deploys. This adds developer tools and a workspace to it for good. What is on it is kept.${
@@ -388,11 +389,18 @@ export class Desk {
       from === 'running'
         ? { title: 'Add Tools and Restart', destructive: true }
         : { title: 'Add Tools and Start', destructive: false },
-      () => this.boot(live)
+      () => this.boot(live, from)
     );
   }
-  private boot(live: Live): void {
-    this.setPower(live, 'starting', 'running', (sink) => this.host.start(live.name, sink));
+  private boot(live: Live, agreed: Converts): void {
+    const { power } = live.machine;
+    const before = power.peek();
+    this.setPower(live, 'starting', 'running', async (sink) => {
+      if (await this.host.start(live.name, sink, agreed)) return;
+      // It changed while the question was open, so ask about how it is now.
+      power.set(before);
+      void this.start(live);
+    });
   }
 
   /** The other appliances on the same machine. */

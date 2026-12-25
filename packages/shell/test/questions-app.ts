@@ -16,16 +16,21 @@ for (const name of ['made-running', 'made-stopped']) {
 }
 /** Make `on[name]` say so, instead of doing it. */
 const say = <T extends object>(on: T, ...names: (keyof T & string)[]) => {
-  for (const name of names) Object.assign(on, { [name]: async () => did.postMessage(name) });
+  for (const name of names) Object.assign(on, { [name]: async () => (did.postMessage(name), true) });
 };
 say(host as DemoHost, 'start', 'shutDown', 'shell', 'disconnect');
 say(host.plugins, 'remove');
 say(host.store, 'uninstall');
-say(host.self, 'restore');
+say(host.self, 'restore', 'use');
 Object.assign(host.self, { edited: true });
 Object.assign(host, { converts: async (name: string) => (name === 'made-running' ? 'running' : 'stopped') });
 
 const desk = app(host, { mac: true, drawToolbar: true });
 const go = new BroadcastChannel('shell-go');
 go.unref();
-go.onmessage = (event) => desk.go((event as unknown as { data: string }).data);
+go.onmessage = (event) => {
+  const { data } = event as unknown as { data: string };
+  // As when an agent is done changing Appliance itself.
+  if (data === 'edits') void desk.checkProposal(desk.all.peek().find((live) => live.name === SELF)!);
+  else desk.go(data);
+};
