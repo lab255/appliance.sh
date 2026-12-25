@@ -27,13 +27,14 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use crate::mitm;
+use crate::netstack::guard::is_local_target;
 use crate::spec::{NetLink, VmPaths, WslMode};
 
 /// What the proxy does with a connection no explicit rule covers.
@@ -1174,6 +1175,7 @@ fn build(name: &str, addr: SocketAddr, log: bool) -> Result<(TcpListener, Arc<Pr
     let ctx = Arc::new(ProxyCtx {
         name: name.to_string(),
         log,
+        network: Network::system(),
         server_cfg: mitm::server_config(ca)?,
         client_cfg: mitm::client_config()?,
     });
@@ -1197,8 +1199,42 @@ fn accept_loop(listener: TcpListener, ctx: Arc<ProxyCtx>) {
 struct ProxyCtx {
     name: String,
     log: bool,
+    network: Network,
     server_cfg: Arc<rustls::ServerConfig>,
     client_cfg: Arc<rustls::ClientConfig>,
+}
+
+/// How the proxy looks up a `host:port` and connects to an address. Tests
+/// bring their own.
+struct Network {
+    resolve: Box<Resolve>,
+    connect: Box<Connect>,
+}
+
+type Resolve = dyn Fn(&str) -> std::io::Result<Vec<SocketAddr>> + Send + Sync;
+type Connect = dyn Fn(SocketAddr) -> std::io::Result<TcpStream> + Send + Sync;
+
+impl Network {
+    fn system() -> Self {
+        Network {
+            resolve: Box::new(|target| Ok(target.to_socket_addrs()?.collect())),
+            connect: Box::new(TcpStream::connect),
+        }
+    }
+}
+
+/// Where an allowed request may go: the addresses of `host`, looked up once,
+/// without this computer's, the VM's and link-local ones. Nothing left means
+/// that the host has only such addresses.
+fn upstreams(ctx: &ProxyCtx, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+    let target = format!("{host}:{port}");
+    let found = (ctx.network.resolve)(&target).with_context(|| format!("resolve {target}"))?;
+    let vm: Vec<IpAddr> = [Some(guest_gateway(&ctx.name)), guest_ip_v4(&ctx.name)]
+        .into_iter()
+        .flatten()
+        .map(IpAddr::V4)
+        .collect();
+    Ok(found.into_iter().filter(|addr| !is_local_target(addr.ip(), &vm)).collect())
 }
 
 /// Read an HTTP request head (up to and including the blank line).
@@ -1445,6 +1481,10 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
             );
             return refuse(&mut client, &target);
         }
+        let upstreams = upstreams(ctx, &host, port);
+        if matches!(&upstreams, Ok(left) if left.is_empty()) {
+            return refuse_local(&mut client, ctx, &selection, &host, port, "CONNECT");
+        }
         if intercept {
             // The client expects the tunnel up before its TLS hello.
             // intercept() records the decrypted request line itself.
@@ -1489,7 +1529,7 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
             "allow",
             None,
         );
-        let upstream = TcpStream::connect(&target).with_context(|| format!("connect {target}"))?;
+        let upstream = mitm::dial_first(&upstreams?, &ctx.network.connect)?;
         client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
         splice(client, upstream)
     } else {
@@ -1503,6 +1543,10 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
                 selection_principal(&selection),
                 if allowed { "allow" } else { "deny" }
             );
+        }
+        let upstreams = if allowed { upstreams(ctx, &host, port) } else { Ok(Vec::new()) };
+        if allowed && matches!(&upstreams, Ok(left) if left.is_empty()) {
+            return refuse_local(&mut client, ctx, &selection, &host, port, &method);
         }
         let req_path = target_path(&target);
         record_proxy_decision(
@@ -1518,12 +1562,22 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
         if !allowed {
             return refuse(&mut client, &host);
         }
-        let dest = format!("{host}:{port}");
-        let mut upstream = TcpStream::connect(&dest).with_context(|| format!("connect {dest}"))?;
+        let mut upstream = mitm::dial_first(&upstreams?, &ctx.network.connect)?;
         // Never forward the proxy bearer to the destination origin.
         let forwarded_head = remove_header(&head, "proxy-authorization");
-        upstream.write_all(forwarded_head.as_bytes())?;
-        splice(client, upstream)
+        if header_value(&head, "upgrade").is_some() {
+            upstream.write_all(forwarded_head.as_bytes())?;
+            return splice(client, upstream);
+        }
+        // One request for each connection: the next one may name another
+        // host, so it has to come back here for its own decision.
+        upstream.write_all(mitm::force_connection_close(&forwarded_head).as_bytes())?;
+        let (mut body_from, mut body_to) = (client.try_clone()?, upstream.try_clone()?);
+        let body = std::thread::spawn(move || mitm::copy_request_body(&mut body_from, &mut body_to, &head));
+        let _ = std::io::copy(&mut upstream, &mut client);
+        let _ = client.shutdown(std::net::Shutdown::Write);
+        let _ = body.join();
+        Ok(())
     }
 }
 
@@ -1590,7 +1644,29 @@ fn record_proxy_decision(
 }
 
 fn refuse(client: &mut TcpStream, host: &str) -> Result<()> {
-    let body = format!("egress blocked by policy: {host}\n");
+    forbidden(client, &format!("egress blocked by policy: {host}\n"))
+}
+
+/// The policy allows the host, but it is this computer, the VM or link-local.
+fn refuse_local(
+    client: &mut TcpStream,
+    ctx: &ProxyCtx,
+    selection: &ProxyPolicySelection,
+    host: &str,
+    port: u16,
+    method: &str,
+) -> Result<()> {
+    if ctx.log {
+        eprintln!("egress [{}]: {method} {host}:{port} -> deny (local address)", selection_principal(selection));
+    }
+    record_proxy_decision(&ctx.name, selection, host, port, method, None, "deny", Some("local-address"));
+    forbidden(
+        client,
+        &format!("The proxy does not connect to {host}, because it is this computer, the VM itself or a link-local address.\n"),
+    )
+}
+
+fn forbidden(client: &mut TcpStream, body: &str) -> Result<()> {
     let resp = format!(
         "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -1815,22 +1891,26 @@ fn parse_guest_prefix_len(raw: &str) -> Option<u8> {
 /// /24 — where the host sits on the vz NAT — and to the vz default
 /// subnet when the guest IP isn't known yet.
 pub fn guest_proxy_url(name: &str, port: u16) -> String {
+    format!("http://{}:{port}", guest_gateway(name))
+}
+
+/// The computer's address as this VM sees it.
+fn guest_gateway(name: &str) -> Ipv4Addr {
     let paths = VmPaths::for_name(name);
     if let Some(gw) = std::fs::read_to_string(paths.gateway_ip())
         .ok()
         .and_then(|raw| raw.trim().parse::<std::net::Ipv4Addr>().ok())
     {
-        return format!("http://{gw}:{port}");
+        return gw;
     }
-    let gw = std::fs::read_to_string(paths.guest_ip())
+    std::fs::read_to_string(paths.guest_ip())
         .ok()
         .and_then(|raw| raw.trim().parse::<std::net::Ipv4Addr>().ok())
         .map(|ip| {
             let o = ip.octets();
             std::net::Ipv4Addr::new(o[0], o[1], o[2], 1)
         })
-        .unwrap_or(std::net::Ipv4Addr::new(192, 168, 64, 1));
-    format!("http://{gw}:{port}")
+        .unwrap_or(std::net::Ipv4Addr::new(192, 168, 64, 1))
 }
 
 /// Mint a fresh app credential and return the standards-compatible proxy URL
@@ -3017,5 +3097,185 @@ mod tests {
             };
             assert_eq!(should_inspect_runtime(&policy, allowed), expected);
         }
+    }
+
+    /// A web server on this computer that answers "reached" and passes on
+    /// everything that each connection sent.
+    fn web_server() -> (SocketAddr, std::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (requests, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = read_head(&mut stream).unwrap_or_default();
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nreached");
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.read_to_string(&mut request);
+                let _ = requests.send(request);
+            }
+        });
+        (addr, seen)
+    }
+
+    fn proxy(name: &str, policy: &EgressPolicy, network: Network) -> SocketAddr {
+        save_policy(name, policy).unwrap();
+        let (listener, mut ctx) = build(name, "127.0.0.1:0".parse().unwrap(), false).unwrap();
+        Arc::get_mut(&mut ctx).unwrap().network = network;
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || accept_loop(listener, ctx));
+        addr
+    }
+
+    fn ask(proxy: SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(proxy).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while let Ok(n @ 1..) = stream.read(&mut chunk) {
+            answer.extend_from_slice(&chunk[..n]);
+            // A tunnel is up: the test talks to the server through it.
+            if answer == b"HTTP/1.1 200 Connection established\r\n\r\n" {
+                stream.write_all(b"GET /tunnel HTTP/1.1\r\n\r\n").unwrap();
+                stream.shutdown(std::net::Shutdown::Write).unwrap();
+            }
+        }
+        String::from_utf8(answer).unwrap()
+    }
+
+    /// Both ways to ask for one destination.
+    fn both(proxy: SocketAddr, authority: &str) -> [String; 2] {
+        [
+            ask(proxy, &format!("CONNECT {authority} HTTP/1.1\r\n\r\n")),
+            ask(proxy, &format!("GET http://{authority}/secret?token=1 HTTP/1.1\r\nHost: {authority}\r\n\r\n")),
+        ]
+    }
+
+    const REFUSED: &str = "because it is this computer, the VM itself or a link-local address.\n";
+
+    #[test]
+    fn the_proxy_does_not_connect_to_this_computer_even_when_a_rule_allows_it() {
+        let name = "egress-local-unused";
+        let (server, seen) = web_server();
+        let port = server.port();
+        let allow = ["127.0.0.1", "localhost", "[::1]", "0.0.0.0"];
+        let proxy = proxy(name, &policy(Action::Allow, &allow, &[]), Network::system());
+        for host in ["127.0.0.1", "localhost", "0.0.0.0", "[::1]", "[::ffff:127.0.0.1]"] {
+            for answer in both(proxy, &format!("{host}:{port}")) {
+                assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{host}: {answer}");
+                assert!(answer.ends_with(&format!("The proxy does not connect to {host}, {REFUSED}")), "{answer}");
+            }
+        }
+        // The log has the host, not the whole address.
+        let log = std::fs::read_to_string(VmPaths::for_name(name).dir.join("egress-events.jsonl")).unwrap();
+        assert!(log.contains("\"host\":\"127.0.0.1\"") && log.contains("\"decision\":\"deny\""), "{log}");
+        assert!(!log.contains("secret") && !log.contains("\"decision\":\"allow\""), "{log}");
+        // Other spellings. Where the system does not know one, the lookup
+        // fails and the connection just ends.
+        for host in ["localhost.", "127.1", "2130706433", "0x7f000001", "127.0.0.1."] {
+            for answer in both(proxy, &format!("{host}:{port}")) {
+                assert!(answer.is_empty() || answer.ends_with(REFUSED), "{host}: {answer}");
+            }
+        }
+        assert!(seen.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "nothing arrived");
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn the_proxy_connects_only_to_the_addresses_it_has_checked() {
+        let name = "egress-checked-unused";
+        let paths = VmPaths::for_name(name);
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        std::fs::write(paths.guest_ip(), "10.213.77.7\n").unwrap();
+        let (server, _seen) = web_server();
+        let log = Arc::new(Mutex::new((Vec::<String>::new(), Vec::<String>::new())));
+        let (looked_up, dialed) = (log.clone(), log.clone());
+        let network = Network {
+            resolve: Box::new(move |target| {
+                let mut log = looked_up.lock().unwrap();
+                let again = log.0.iter().any(|seen| seen == target);
+                log.0.push(target.to_string());
+                let found: &[&str] = match target.rsplit_once(':').unwrap().0 {
+                    "public.test" => &["198.51.100.7"],
+                    "lan.test" => &["10.213.77.9"],
+                    "mixed.test" => &["127.0.0.1", "198.51.100.66", "::1", "198.51.100.7"],
+                    // Another address at the second lookup.
+                    "changing.test" if !again => &["198.51.100.7"],
+                    "changing.test" | "loopback.test" => &["127.0.0.1"],
+                    "gateway.test" => &["10.213.77.1"],
+                    "vm.test" => &["10.213.77.7"],
+                    "metadata.test" => &["169.254.169.254"],
+                    "translated.test" => &["64:ff9b::7f00:1"],
+                    "api.anthropic.com" => &["127.0.0.1"],
+                    other => panic!("{other}"),
+                };
+                Ok(found.iter().map(|ip| SocketAddr::new(ip.parse().unwrap(), 80)).collect())
+            }),
+            connect: Box::new(move |addr| {
+                dialed.lock().unwrap().1.push(addr.ip().to_string());
+                match addr.ip().to_string().as_str() {
+                    "198.51.100.66" => Err(std::io::ErrorKind::ConnectionRefused.into()),
+                    _ => TcpStream::connect(server),
+                }
+            }),
+        };
+        let mut policy = policy(Action::Allow, &[], &[]);
+        policy.mitm = true;
+        let rule = serde_json::from_str(r#"{"host":"api.anthropic.com"}"#).unwrap();
+        crate::creds::save_config(name, &crate::creds::CredentialConfig { rules: vec![rule] }).unwrap();
+        let proxy = proxy(name, &policy, network);
+
+        for (host, expected) in [
+            ("public.test", &["198.51.100.7"][..]),
+            ("lan.test", &["10.213.77.9"]),
+            ("mixed.test", &["198.51.100.66", "198.51.100.7"]),
+            ("changing.test", &["198.51.100.7"]),
+            ("loopback.test", &[]),
+            ("gateway.test", &[]),
+            ("vm.test", &[]),
+            ("metadata.test", &[]),
+            ("translated.test", &[]),
+            // Its requests are decrypted, and refused just as clearly.
+            ("api.anthropic.com", &[]),
+        ] {
+            for request in ["CONNECT {}:80 HTTP/1.1\r\n\r\n", "GET http://{}/ HTTP/1.1\r\nHost: {}\r\n\r\n"] {
+                *log.lock().unwrap() = Default::default();
+                let answer = ask(proxy, &request.replace("{}", host));
+                let (lookups, dials) = std::mem::take(&mut *log.lock().unwrap());
+                assert_eq!(lookups, [format!("{host}:80")], "one lookup");
+                assert_eq!(dials, expected, "{host}");
+                let end = if expected.is_empty() { REFUSED } else { "reached" };
+                assert!(answer.ends_with(end), "{host}: {answer}");
+            }
+        }
+        std::fs::remove_dir_all(paths.dir).unwrap();
+    }
+
+    #[test]
+    fn each_plain_request_gets_its_own_decision() {
+        let name = "egress-one-request-unused";
+        let (server, seen) = web_server();
+        let network = Network {
+            resolve: Box::new(|_| Ok(vec!["198.51.100.7:80".parse().unwrap()])),
+            connect: Box::new(move |_| TcpStream::connect(server)),
+        };
+        let proxy = proxy(name, &policy(Action::Allow, &[], &[]), network);
+        let first = "POST http://one.test/ HTTP/1.1\r\nHost: one.test\r\nProxy-Connection: keep-alive\r\n\
+                     Content-Length: 4\r\n\r\nbody";
+        let answer = ask(proxy, &format!("{first}GET http://two.test/ HTTP/1.1\r\nHost: two.test\r\n\r\n"));
+        assert_eq!(answer.matches("reached").count(), 1, "{answer}");
+        // The server gets the whole first request, is told that no other
+        // follows, and nothing of the second.
+        let request = seen.recv().unwrap();
+        assert!(request.ends_with("Connection: close\r\n\r\nbody"), "{request}");
+
+        // A request to change the protocol keeps its connection.
+        let upgrade = "GET http://one.test/ HTTP/1.1\r\nHost: one.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+        let mut client = TcpStream::connect(proxy).unwrap();
+        client.write_all(format!("{upgrade}frames").as_bytes()).unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        client.read_to_string(&mut String::new()).unwrap();
+        assert_eq!(seen.recv().unwrap(), format!("{upgrade}frames"));
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
     }
 }

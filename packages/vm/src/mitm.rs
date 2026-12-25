@@ -565,7 +565,7 @@ fn public_upstreams(validated: Option<SocketAddr>, resolved: &[SocketAddr]) -> V
 /// all-failures returns the last error (tagged with the addr that produced
 /// it) so the caller surfaces a real cause. Generic over the connect fn so
 /// the iterate-until-connect behavior is unit-testable without a network.
-fn dial_first<S>(
+pub(crate) fn dial_first<S>(
     candidates: &[SocketAddr],
     mut connect: impl FnMut(SocketAddr) -> std::io::Result<S>,
 ) -> Result<S> {
@@ -633,7 +633,7 @@ fn read_http_head_bytes<R: Read>(r: &mut R) -> Result<Vec<u8>> {
 
 /// Replace any Connection/Proxy-Connection headers with a single
 /// `Connection: close`, preserving the rest of the head verbatim.
-fn force_connection_close(head: &str) -> String {
+pub(crate) fn force_connection_close(head: &str) -> String {
     let mut out = String::with_capacity(head.len() + 20);
     let mut lines = head.split("\r\n");
     if let Some(request_line) = lines.next() {
@@ -683,7 +683,7 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 
 /// Forward a request body (if any) by Content-Length or chunked
 /// encoding. Requests without either carry no body.
-fn copy_request_body<R: Read, W: Write>(reader: &mut R, writer: &mut W, head: &str) -> Result<()> {
+pub(crate) fn copy_request_body<R: Read, W: Write>(reader: &mut R, writer: &mut W, head: &str) -> Result<()> {
     if header_value(head, "transfer-encoding")
         .map(|v| v.to_ascii_lowercase().contains("chunked"))
         .unwrap_or(false)
