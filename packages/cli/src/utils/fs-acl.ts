@@ -105,8 +105,8 @@ function removeAces(p: string, kind: 'g' | 'd', dacl: string, grant: string[]): 
  * Windows analogue of chmod 0600/0700: protect the DACL and retain exactly the
  * current user, SYSTEM, and Administrators. The two privileged principals can
  * take ownership regardless of the DACL. Secret-file callers let errors
- * propagate; directory callers may catch and warn because the file itself is
- * tightened after every write.
+ * propagate; directory callers may catch and warn because a secret's file is
+ * restricted itself before anything is written to it.
  *
  * Other processes use these files meanwhile, so every icacls call must leave
  * the current user its access: one call writes the DACL once.
@@ -151,7 +151,11 @@ export function ensurePrivateDirectory(p: string): void {
  * Put `value` in `file`, through a new file that is empty until only the
  * accepted accounts can open it. On Windows a program that opened the file
  * earlier could still read it, so the file is made in a folder that is already
- * restricted. On any error the new file is removed and `file` stays as it was.
+ * restricted. On any error `file` stays as it was.
+ *
+ * On Windows the rights are set and checked. On macOS and Linux the file has
+ * mode 0600 from the start; an access list that it inherits from a folder is
+ * not looked at.
  */
 export function writeSecretFile(file: string, value: string | Buffer, options: { replace?: boolean } = {}): void {
   const directory = fs.mkdtempSync(`${file}.`);
@@ -171,6 +175,12 @@ export function writeSecretFile(file: string, value: string | Buffer, options: {
     if (options.replace === false) fs.linkSync(temporary, file);
     else fs.renameSync(temporary, file);
   } finally {
-    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    // Never an error: `file` may be in place already, and if not, the first
+    // error is the one that counts.
+    try {
+      fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch (cause) {
+      console.warn(`Warning: could not remove ${directory}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
   }
 }

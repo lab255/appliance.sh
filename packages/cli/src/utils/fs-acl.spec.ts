@@ -8,7 +8,17 @@ import { daclAccounts, isOwnerOnlyDacl, restrictWindowsAcl, writeSecretFile } fr
 /** Lets a test see, or replace, the calls that the code under test makes. */
 const calls = vi.hoisted(() => ({
   around: undefined as ((args: string[], run: () => unknown) => unknown) | undefined,
+  /** Folders with this start of their name cannot be removed. */
+  keep: undefined as string | undefined,
 }));
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs')>();
+  const rmSync: typeof original.rmSync = (target, options) => {
+    if (calls.keep && path.basename(String(target)).startsWith(calls.keep)) throw new Error('clean-up failed');
+    original.rmSync(target, options);
+  };
+  return { ...original, rmSync };
+});
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
   const spawnSync = (command: string, args: string[], options: object) => {
@@ -40,6 +50,8 @@ function icacls(...args: string[]): void {
 
 afterEach(() => {
   calls.around = undefined;
+  calls.keep = undefined;
+  vi.restoreAllMocks();
   for (const directory of directories.splice(0))
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
@@ -97,6 +109,30 @@ describe('writeSecretFile', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe('new');
     expect(fs.readdirSync(path.dirname(file))).toEqual(['secret']);
     if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  }, 30_000);
+
+  it('only warns when the folder stays after the file is in place', () => {
+    const file = secretFile();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    calls.keep = 'secret.';
+    writeSecretFile(file, 'new');
+    expect(fs.readFileSync(file, 'utf8')).toBe('new');
+    const left = fs.readdirSync(path.dirname(file)).filter((name) => name !== 'secret');
+    expect(left).toHaveLength(1);
+    expect(warn.mock.calls).toEqual([
+      [`Warning: could not remove ${path.join(path.dirname(file), left[0]!)}: clean-up failed`],
+    ]);
+  }, 30_000);
+
+  it('throws the first error when the clean-up fails as well', () => {
+    // A file cannot replace a folder on any system.
+    const folder = path.join(temporaryDirectory(), 'secret');
+    fs.mkdirSync(path.join(folder, 'old'), { recursive: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    calls.keep = 'secret.';
+    expect(() => writeSecretFile(folder, 'new')).toThrow(expect.objectContaining({ syscall: 'rename' }));
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(fs.readdirSync(folder)).toEqual(['old']);
   }, 30_000);
 
   it('does not replace a file when told not to', () => {

@@ -286,6 +286,17 @@ describe('device key file', () => {
     expect(fs.statSync(file).isDirectory()).toBe(true);
   });
 
+  // Windows makes links only for administrators.
+  it.skipIf(process.platform === 'win32')('gives up on a broken link, and leaves it alone', () => {
+    const home = temporaryDirectory('device-key-broken-link');
+    const file = path.join(home, 'device-entitlement-key.json');
+    fs.symlinkSync(path.join(home, 'missing'), file);
+    const attempt = () => getOrCreateDeviceSigningKey({ home, forceFile: true });
+    expect(attempt).toThrow(/^The device entitlement key file .* If it is a broken link, remove it\.$/);
+    expect(attempt).toThrow(expect.objectContaining({ state: 'denied' }));
+    expect(fs.readdirSync(home)).toEqual(['device-entitlement-key.json']);
+  });
+
   it.each([
     ['cut off', `{"privateKey":"${wire}`],
     ['without a key', '{}'],

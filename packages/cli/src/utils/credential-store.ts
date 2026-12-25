@@ -760,7 +760,7 @@ export function getOrCreateDeviceSigningKey(options: DeviceKeyOptions = {}): Dev
   return getOrCreateFileDeviceKey(home);
 }
 
-function getOrCreateFileDeviceKey(home: string): DevSigningKey {
+function getOrCreateFileDeviceKey(home: string, retry = true): DevSigningKey {
   const legacy = legacyDeviceKey(home);
   if (legacy) {
     fs.chmodSync(legacy.file, 0o600);
@@ -775,9 +775,15 @@ function getOrCreateFileDeviceKey(home: string): DevSigningKey {
       replace: false,
     });
   } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code === 'EEXIST' || fs.existsSync(file))
-      return getOrCreateFileDeviceKey(home);
-    throw cause;
+    const exists = (cause as NodeJS.ErrnoException).code === 'EEXIST';
+    // Another process can have made the key meanwhile: read that one.
+    if (retry && (exists || fs.existsSync(file))) return getOrCreateFileDeviceKey(home, false);
+    if (!exists) throw cause;
+    throw new CredentialStoreError(
+      'denied',
+      `The device entitlement key file ${file} exists but cannot be found when it is read. If it is a broken link, remove it.`,
+      { cause }
+    );
   }
   return created;
 }
