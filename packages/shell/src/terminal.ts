@@ -48,7 +48,7 @@ const CELL = 3;
 const CODE = 0x1fffff;
 const WIDE = 1 << 24; // takes this cell and the next
 const TRAIL = 1 << 25; // the second half of a wide character
-const MARKED = 1 << 26; // has combining marks, in the row's `marks`
+const MARKED = 1 << 26; // has combining marks: the character is a place in the row's `marked`
 
 const INDEXED = 1 << 24;
 const RGB = 2 << 24;
@@ -66,8 +66,8 @@ const UNDERLINES: Underline[] = ['None', 'Single', 'Double', 'Curly', 'Single', 
 
 /** The largest screen, whatever the grid says. */
 const MAX_SIDE = 2000;
-/** The most code units of combining marks one character keeps. */
-const MAX_MARKS = 8;
+/** A character of this many code units, with its combining marks, takes no more. */
+const MAX_MARKED = 9;
 /** The most parameters of one control sequence. */
 const MAX_PARAMS = 32;
 /** The most runs of one style the history keeps, however few its lines. */
@@ -165,8 +165,8 @@ type EachRun = (first: number, end: number, text: string, a: number, b: number) 
 
 class Row {
   cells: Uint32Array;
-  /** Combining marks by column, for cells with `MARKED`. */
-  marks: Map<number, string> | null = null;
+  /** Characters with their marks. Cells say which, so they move and go with their cells. */
+  private marked: string[] = [];
   /** The text goes on in the next row. */
   wrapped = false;
   /** `wrapped` as the grid has it. */
@@ -192,7 +192,7 @@ class Row {
   reset(bg: number): void {
     this.cells.fill(0);
     if (bg) for (let i = 2; i < this.cells.length; i += CELL) this.cells[i] = bg;
-    this.marks = null;
+    if (this.marked.length) this.marked = [];
     this.wrapped = false;
     this.low = 0;
     this.high = this.columns;
@@ -239,18 +239,37 @@ class Row {
       this.split(x - by);
       cells.copyWithin(x * CELL, (x - by) * CELL, end * CELL);
     }
-    if (this.marks) {
-      const moved = new Map<number, string>();
-      for (const [at, marks] of this.marks) {
-        if (at < x) moved.set(at, marks);
-        else if (at + by >= x && at + by < end) moved.set(at + by, marks);
-      }
-      this.marks = moved;
-    }
     this.touch(x, end);
     // What is still there was copied: nothing beside it is cut in half.
     if (by > 0) this.blank(x, x + by, bg);
     else this.blank(end + by, end, bg);
+  }
+
+  /** The character in a cell, with its marks. */
+  private text(cell: number): string {
+    return cell & MARKED ? this.marked[cell & CODE] : String.fromCodePoint(cell & CODE);
+  }
+
+  /** Put a combining mark on the character at `x`, if there is one. */
+  mark(x: number, mark: string): void {
+    const { cells } = this;
+    const cell = cells[x * CELL];
+    if (cell === 0) return;
+    const text = this.text(cell);
+    if (text.length >= MAX_MARKED) return;
+    if (cell & MARKED) this.marked[cell & CODE] = text + mark;
+    else {
+      // Many may be of characters that are gone: keep those that are not.
+      if (this.marked.length >= 2 * this.columns) {
+        const { marked } = this;
+        this.marked = [];
+        for (let i = 0; i < cells.length; i += CELL) {
+          if (cells[i] & MARKED) cells[i] = (cells[i] & ~CODE) | (this.marked.push(marked[cells[i] & CODE]) - 1);
+        }
+      }
+      cells[x * CELL] = (cell & ~CODE) | MARKED | (this.marked.push(text + mark) - 1);
+    }
+    this.touch(x, x + (cell & WIDE ? 2 : 1));
   }
 
   /**
@@ -287,8 +306,7 @@ class Row {
         end = code & WIDE ? x + 2 : x + 1;
       }
       if (alone) {
-        const marks = cells[x * CELL] & MARKED ? this.marks!.get(x)! : '';
-        each(x, x + alone, String.fromCodePoint(cells[x * CELL] & CODE) + marks, a, b);
+        each(x, x + alone, this.text(cells[x * CELL]), a, b);
         x += alone;
       } else if (a === 0 && b === 0) {
         if (used > 0) each(start, end, string(used), a, b);
@@ -416,6 +434,8 @@ export class Emulator {
   /** Rows that left the screen and are not in the history yet, from `leftFrom` on. */
   private left: (Row | null)[] = [];
   private leftFrom = 0;
+  /** The cells they keep: a row stays as wide as it ever was. */
+  private waiting = 0;
   /** Some were dropped before they were painted. */
   private skipped = false;
   /** Rows to use again. */
@@ -463,7 +483,7 @@ export class Emulator {
   /** The character printed just before, or 0. */
   private last = 0;
 
-  /** A screen of `columns` by `rows` (2,000 at most) and `history` lines. */
+  /** A screen of `columns` by `rows` (2,000 at most) and `history` lines, as many as the grid keeps. */
   constructor(columns: number, rows: number, history = 10000) {
     this.columns = clamp(columns, 1, MAX_SIDE);
     this.height = clamp(rows, 1, MAX_SIDE);
@@ -485,8 +505,8 @@ export class Emulator {
   }
 
   /**
-   * The grid's history lacks lines: more scrolled past than one frame
-   * shows, or the size changed. Call `catchUp` when output has been quiet
+   * The grid's history is not this one: more scrolled past than one frame
+   * shows, the size changed, or old lines were dropped to save memory. Call `catchUp` when output has been quiet
    * for a moment.
    */
   get behind(): boolean {
@@ -644,13 +664,7 @@ export class Emulator {
     const row = this.rows[this.y];
     let x = this.x - 1;
     if (x > 0 && row.cells[x * CELL] & TRAIL) x--;
-    if (x < 0 || (row.cells[x * CELL] & CODE) === 0) return;
-    row.marks ??= new Map();
-    const have = row.cells[x * CELL] & MARKED ? row.marks.get(x)! : '';
-    if (have.length >= MAX_MARKS) return;
-    row.marks.set(x, have + String.fromCodePoint(code));
-    row.cells[x * CELL] |= MARKED;
-    row.touch(x, x + (row.cells[x * CELL] & WIDE ? 2 : 1));
+    if (x >= 0) row.mark(x, String.fromCodePoint(code));
   }
 
   private control(c: number): void {
@@ -699,13 +713,13 @@ export class Emulator {
 
   private row(): Row {
     const row = this.spare.pop() ?? new Row(this.columns);
-    row.widen(this.columns);
     row.reset(this.bg);
     return row;
   }
 
   private free(row: Row): void {
-    if (this.spare.length < 2 * this.height) this.spare.push(row);
+    // One from before the screen narrowed would have more columns than a new one.
+    if (row.columns === this.columns && this.spare.length < 2 * this.height) this.spare.push(row);
   }
 
   /** Scroll the rows from `top` to the region's bottom up by `n`. */
@@ -734,12 +748,13 @@ export class Emulator {
   /** A row goes to the history, once it is painted. */
   private leave(row: Row): void {
     this.left.push(row);
-    const waiting = this.left.length - this.leftFrom;
-    if (waiting <= this.limit && waiting * this.columns <= MAX_WAITING) return;
-    // The oldest goes, and what is before it: the history has no gaps.
-    this.free(this.next());
-    this.dropLines();
-    this.skipped = true;
+    this.waiting += row.columns;
+    while (this.left.length - this.leftFrom > this.limit || this.waiting > MAX_WAITING) {
+      // The oldest goes, and what is before it: the history has no gaps.
+      this.free(this.next());
+      this.dropLines();
+      this.skipped = true;
+    }
   }
 
   // ---- sequences ----------------------------------------------------------
@@ -1076,6 +1091,7 @@ export class Emulator {
     this.dropLines();
     this.left = [];
     this.leftFrom = 0;
+    this.waiting = 0;
     this.stale = true;
   }
 
@@ -1390,9 +1406,17 @@ export class Emulator {
     });
     this.history.push({ runs, wrapped: row.wrapped });
     this.runs += runs.length;
-    while (this.history.length - this.from > this.limit || this.runs > MAX_RUNS) {
+    const drop = () => {
       this.runs -= this.history[this.from]!.runs.length;
       this.history[this.from++] = null;
+    };
+    // The grid drops this one too: it keeps as many lines.
+    if (this.history.length - this.from > this.limit) drop();
+    if (this.runs > MAX_RUNS) {
+      // But it does not count runs. It has to be given the history again, so
+      // drop many at once: not every line that follows should ask for that.
+      while (this.runs > MAX_RUNS * 0.75) drop();
+      this.late = true;
     }
     if (this.from > 1024 && this.from > this.history.length / 2) {
       this.history.splice(0, this.from);
@@ -1448,6 +1472,7 @@ export class Emulator {
   private next(): Row {
     const row = this.left[this.leftFrom]!;
     this.left[this.leftFrom++] = null;
+    this.waiting -= row.columns;
     if (this.leftFrom === this.left.length || (this.leftFrom > 1024 && this.leftFrom > this.left.length / 2)) {
       this.left.splice(0, this.leftFrom);
       this.leftFrom = 0;

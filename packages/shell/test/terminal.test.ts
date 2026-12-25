@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { CellCursor, CellEdit, CellPointerAction, CellStyle, Key } from 'aluminium/wire.js';
+import type { CellCursor, CellEdit, CellLine, CellPointerAction, CellStyle, Key } from 'aluminium/wire.js';
 import { charWidth, Emulator } from '../src/terminal.ts';
 
 /** A cell's text, '' for the second half of a wide character, and its style. */
@@ -49,15 +49,18 @@ function cellsOf(text: string, style: CellStyle): Cell[] {
 class Grid {
   readonly columns: number;
   readonly rows: number;
+  /** The most lines of history it keeps. */
+  readonly limit: number;
   lines: Line[];
   history: Line[] = [];
   cursor: CellCursor | null = null;
   title = '';
   echo = false;
 
-  constructor(columns: number, rows: number) {
+  constructor(columns: number, rows: number, limit = 10_000) {
     this.columns = columns;
     this.rows = rows;
+    this.limit = limit;
     this.lines = Array.from({ length: rows }, () => this.blank());
   }
   blank(): Line {
@@ -77,6 +80,7 @@ class Grid {
   }
   apply(edits: CellEdit[]): void {
     this.echo = false;
+    assert.ok(!JSON.stringify(edits).includes('undefined'), 'text that no program wrote');
     for (const edit of edits) {
       if (edit === 'Echo') {
         this.echo = true;
@@ -106,6 +110,7 @@ class Grid {
           this.history.push(this.lines.shift()!);
           this.lines.push(this.blank());
         }
+        this.history.splice(0, this.history.length - this.limit);
       } else if ('Wrapped' in edit) this.lines[edit.Wrapped.row].wrapped = edit.Wrapped.wrapped;
       else if ('Cursor' in edit) {
         this.cursor = edit.Cursor;
@@ -131,7 +136,7 @@ class Grid {
 /** An emulator with the grid that shows it. */
 function terminal(columns = 20, rows = 5, history = 100) {
   const emulator = new Emulator(columns, rows, history);
-  const grid = new Grid(columns, rows);
+  const grid = new Grid(columns, rows, history);
   const show = (lines?: number) => {
     const edits = emulator.paint(lines);
     grid.apply(edits);
@@ -307,46 +312,83 @@ test('random output, split and painted at random, leaves the grid as the emulato
     seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
     return (seed >> 8) % n;
   };
-  const words = ['hello world ', 'abcdefghijklmnopqrstuvwxyz', '\r\n', '\n', '\r', '\t', '\b', '漢字', '漢', 'e\u0301'];
+  const words = [
+    'hello world ',
+    'abcdefghijklmnopqrstuvwxyz',
+    '\r\n',
+    '\n',
+    '\r',
+    '\t',
+    '\b',
+    '漢字',
+    '漢',
+    'e\u0301',
+    '漢\u0301',
+    '\u0302',
+  ];
   words.push('😀', '\u2028', '\x1bM', '\x1b7', '\x1b8', '\x1bc', '\x1b[r', '\x1b[?1049h', '\x1b[?1049l', '\x1b[?47h');
   words.push('\x1b[?47l', '\x1b[4h', '\x1b[4l', '\x1b[m', '\x1b[7;31m', '\x1b[4:3;48;5;200m', '\x1b]0;title\x1b\\');
   const finals = [...'ABCDGHJKLMPPSTXZ@@bder'];
-  const all = ({ lines, history }: Grid) => ({
-    lines,
-    history: history.map(({ cells, wrapped }) => {
-      const end = cells.findLastIndex(({ text, style }) => text !== ' ' || style !== plain) + 1;
-      return { cells: cells.slice(0, end), wrapped };
-    }),
-  });
+  /** Lines as a grid of `columns` has them: cut, and without the blanks at their end. */
+  const cut = (lines: Line[], columns: number) =>
+    lines.map(({ cells, wrapped }) => {
+      const within = cells.slice(0, columns);
+      const end = within.findLastIndex(({ text, style }) => text !== ' ' || style !== plain) + 1;
+      return { cells: within.slice(0, end), wrapped };
+    });
+  /** The emulator's history, as the grid would have it. */
+  const kept = (emulator: Emulator, columns: number) => {
+    const grid = new Grid(columns, 1);
+    grid.apply([{ ReplaceHistory: emulator['history'].slice(emulator['from']) as CellLine[] }]);
+    return cut(grid.history, columns);
+  };
+  let compared = 0;
   for (let round = 0; round < 500; round++) {
-    const [columns, rows] = [2 + random(20), 1 + random(6)];
+    let [columns, rows] = [2 + random(20), 1 + random(6)];
     // A grid painted now and then, from output in pieces, and one that is given everything at the end.
-    const often = terminal(columns, rows, 30);
-    const once = terminal(columns, rows, 30);
+    const often = new Emulator(columns, rows, 30);
+    const once = new Emulator(columns, rows, 30);
+    let grid = new Grid(columns, rows, 30);
+    const show = (lines?: number) => {
+      grid.apply(often.paint(lines));
+      if (often.behind) return;
+      compared++;
+      assert.deepEqual(cut(grid.history, columns), kept(often, columns), `the history in round ${round}`);
+    };
     for (let i = 0; i < 80; i++) {
       const word = random(2)
         ? words[random(words.length)]
         : `\x1b[${random(8)};${random(22)}${finals[random(finals.length)]}`;
-      once.emulator.write(word);
+      once.write(word);
       const at = random(word.length + 1);
       for (const piece of [word.slice(0, at), word.slice(at)]) {
-        often.emulator.write(piece);
-        if (random(8) === 0) often.show(random(2) ? undefined : random(8));
+        often.write(piece);
+        if (random(8) === 0) show(random(2) ? undefined : random(8));
       }
-      if (random(20) === 0) often.emulator.catchUp();
+      if (random(20) === 0) often.catchUp();
+      if (random(16) === 0) {
+        // Every other time only the width: what it hides comes back when it widens.
+        columns = 2 + random(20);
+        if (random(2)) rows = 1 + random(6);
+        for (const emulator of [often, once]) emulator.resize(columns, rows);
+        const { history } = grid;
+        grid = new Grid(columns, rows, 30);
+        grid.history = history;
+      }
     }
-    often.show();
-    once.emulator.repaint();
-    once.show();
-    if (often.emulator.behind) {
-      often.emulator.catchUp();
-      often.show();
+    show();
+    if (often.behind) {
+      often.catchUp();
+      show();
     }
-    // The grid keeps more lines than the emulator until it is given the history again.
-    often.grid.history.splice(0, often.grid.history.length - once.grid.history.length);
-    assert.deepEqual(all(often.grid), all(once.grid), `round ${round}`);
-    assert.deepEqual([often.grid.cursor, often.grid.title], [once.grid.cursor, once.grid.title]);
+    once.repaint();
+    const last = new Grid(columns, rows, 30);
+    last.apply(once.paint());
+    assert.deepEqual(grid.lines, last.lines, `round ${round}`);
+    assert.deepEqual(cut(grid.history, columns), cut(last.history, columns), `round ${round}`);
+    assert.deepEqual([grid.cursor, grid.title], [last.cursor, last.title]);
   }
+  assert.ok(compared > 1000, `${compared} histories compared`);
 });
 
 test('a flood shows its end at once, and its lines when it is over', () => {
@@ -420,6 +462,17 @@ test('a narrower grid cuts lines, and the cursor stays in them', () => {
   // Half a wide character is none.
   assert.deepEqual(resized([4, 2], 'ab漢', [3, 2], ''), ['ab', '']);
   assert.deepEqual(resized([4, 2], 'ab漢', [3, 2], '\r\x1b[P'), ['b', '']);
+  /** A row of five columns, after a delete while it had three. */
+  const hidden = (before: string, after: string) => {
+    const { emulator, grid } = terminal(5, 1);
+    emulator.write(before);
+    emulator.resize(3, 1);
+    emulator.write('\r\x1b[P');
+    emulator.resize(5, 1);
+    emulator.write(after);
+    grid.apply(emulator.paint());
+    return grid.screen[0];
+  };
   // What was cut comes back.
   const { emulator } = terminal(5, 1);
   emulator.write('abcde');
@@ -429,6 +482,11 @@ test('a narrower grid cuts lines, and the cursor stays in them', () => {
     puts(emulator.paint()).map(({ text }) => text),
     ['abcde']
   );
+  // With its marks, though the row moved meanwhile, and another mark goes on them.
+  assert.deepEqual(hidden('abc漢\u0301', ''), 'bc 漢\u0301');
+  assert.deepEqual(hidden('abce\u0301', '\x1b[5G\u0302'), 'bc e\u0301\u0302');
+  // A cursor that waited has room in a wider grid.
+  assert.deepEqual(resized([3, 2], 'abc', [5, 2], 'X'), ['abcX', '']);
   // The alternate screen's cursor moves with its row, and only once.
   const four = '\x1b[Ha\r\nb\r\nc\r\nd';
   for (const mode of [47, 1047, 1049]) {
@@ -497,6 +555,11 @@ test('hostile output keeps memory and time within limits', () => {
   assert.ok(emulator['params'].length <= 32);
   emulator.write(`e${'\u0301'.repeat(1e6)}`);
   assert.ok(puts(show()).every((p) => p.text.length <= 100));
+  // Marks on characters that are gone are too, and not those of one that stays.
+  const marks = terminal(10, 1);
+  marks.write(`a\u0302${'\x1b[5Ge\u0301'.repeat(1000)}`);
+  assert.equal(marks.grid.screen[0], 'a\u0302   e\u0301');
+  assert.ok(marks.emulator['rows'][0]['marked'].length <= 20);
   for (const c of 'ABCDEFGIJKLMPSTXZ@bdr') emulator.write(`y\x1b[99999999999999${c}`);
   let colours = '';
   for (let i = 0; i < 3e5; i++) colours += `\x1b[38;2;${i & 255};${(i >> 8) & 255};${i >> 16}mz`;
@@ -535,7 +598,23 @@ test('the history has a limit however its lines are made', () => {
   colours.emulator.catchUp();
   colours.show();
   assert.match(colours.grid.past.at(-1)!, /^148 z/);
-  assert.ok(colours.grid.past.length >= 98 && colours.grid.past.length <= 101, `${colours.grid.past.length} lines`);
+  assert.ok(colours.grid.past.length >= 75 && colours.grid.past.length <= 101, `${colours.grid.past.length} lines`);
+
+  // The grid does not know of that limit: when lines go that it still has, it is said.
+  const letters = terminal(2000, 2, 10_000);
+  let dropped = 0;
+  for (let line = 0; line < 130; line++) {
+    letters.write(`${'\u05d0'.repeat(2000)}\r\n`);
+    const lines = letters.emulator['history'].length - letters.emulator['from'];
+    if (letters.emulator.behind) {
+      dropped++;
+      letters.emulator.catchUp();
+      letters.show();
+    }
+    assert.equal(letters.grid.past.length, lines, `line ${line}`);
+  }
+  // Not for each line that follows: that would send the whole history each time.
+  assert.ok(dropped > 0 && dropped < 3, `${dropped} times`);
 
   // Lines that wait to be painted take the room of whole rows: the oldest go, and all before them.
   const waiting = terminal(2000, 2, 10_000);
@@ -552,6 +631,15 @@ test('the history has a limit however its lines are made', () => {
     waiting.grid.past,
     Array.from({ length: rows }, (_, i) => `${2999 - rows + i}`)
   );
+  // Rows stay as wide as they were: a narrower screen does not make room for more.
+  const { emulator } = terminal(2000, 2000, 10_000);
+  emulator.resize(80, 2000);
+  emulator.write('\r\n'.repeat(3700));
+  const cells = emulator['left'].reduce((sum, row) => sum + (row?.columns ?? 0), 0);
+  assert.ok(cells > 3e6 && cells <= 3 << 20, `${cells} cells`);
+  assert.equal(cells, emulator['waiting']);
+  emulator.clear();
+  assert.equal(emulator['waiting'], 0);
 });
 
 test('keys are what xterm sends', () => {
