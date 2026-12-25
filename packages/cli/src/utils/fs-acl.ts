@@ -87,6 +87,20 @@ export function isOwnerOnlyDacl(dacl: string, sid: string, directory = false): b
   return aces?.sort().join() === expected.sort().join();
 }
 
+/** Remove every account's grants (g) or denials (d), and grant the accepted ones again. */
+function removeAces(p: string, kind: 'g' | 'd', dacl: string, grant: string[]): void {
+  const accounts = daclAccounts(dacl).map((account) => `*${account}`);
+  // In groups, because Windows limits the length of a command line.
+  for (let start = 0; start < accounts.length; start += ACCOUNTS_PER_CALL) {
+    const group = accounts.slice(start, start + ACCOUNTS_PER_CALL);
+    try {
+      runIcacls(p, [`/remove:${kind}`, ...group, ...grant], 'replace the other ACEs with the accepted ones');
+    } catch {
+      // icacls gives no reason, for a deleted account say. The caller checks what is left.
+    }
+  }
+}
+
 /**
  * Windows analogue of chmod 0600/0700: protect the DACL and retain exactly the
  * current user, SYSTEM, and Administrators. The two privileged principals can
@@ -106,23 +120,19 @@ export function restrictWindowsAcl(p: string, options: WindowsAclOptions = {}): 
   runIcacls(p, ['/setowner', `*${sid}`], `set owner to *${sid}`);
   runIcacls(p, ['/inheritance:r', ...grant], 'remove inherited ACEs and grant the accepted accounts access');
 
-  // /grant:r leaves other accounts' entries, and denials. Remove every entry,
-  // in groups because Windows limits the length of a command line.
   let dacl = windowsDacl(p);
   if (isOwnerOnlyDacl(dacl, sid, options.directory)) return;
-  const accounts = daclAccounts(dacl).map((account) => `*${account}`);
-  for (let start = 0; start < accounts.length; start += ACCOUNTS_PER_CALL) {
-    const group = accounts.slice(start, start + ACCOUNTS_PER_CALL);
-    try {
-      runIcacls(p, ['/remove', ...group, ...grant], 'replace the other ACEs with the accepted ones');
-    } catch {
-      // icacls gives no reason, for a deleted account say. The check below does.
-    }
-  }
+  // /grant:r leaves other accounts' entries, and denials. A denial can be all
+  // that keeps an account out of a wider grant, so every grant goes first.
+  removeAces(p, 'g', dacl, grant);
   dacl = windowsDacl(p);
-  if (!isOwnerOnlyDacl(dacl, sid, options.directory)) {
-    throw new Error(`cannot restrict ${p}: other access entries are still there: ${dacl}`);
+  if (isOwnerOnlyDacl(dacl.replace(/\(D;[^()]*\)/g, ''), sid, options.directory)) {
+    if (isOwnerOnlyDacl(dacl, sid, options.directory)) return;
+    removeAces(p, 'd', dacl, grant);
+    dacl = windowsDacl(p);
+    if (isOwnerOnlyDacl(dacl, sid, options.directory)) return;
   }
+  throw new Error(`cannot restrict ${p}: other access entries are still there: ${dacl}`);
 }
 
 /** Create an owner-only directory, warning if Windows cannot tighten its ACL. */

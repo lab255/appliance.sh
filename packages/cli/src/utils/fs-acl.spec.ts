@@ -1,9 +1,22 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { daclAccounts, isOwnerOnlyDacl, restrictWindowsAcl } from './fs-acl.js';
+
+/** Lets a test see, or replace, the calls that the code under test makes. */
+const calls = vi.hoisted(() => ({
+  around: undefined as ((args: string[], run: () => unknown) => unknown) | undefined,
+}));
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:child_process')>();
+  const spawnSync = (command: string, args: string[], options: object) => {
+    const run = () => original.spawnSync(command, args, options);
+    return calls.around && command === 'icacls' ? calls.around(args, run) : run();
+  };
+  return { ...original, spawnSync };
+});
 
 const EVERYONE = '*S-1-1-0';
 const GUESTS = '*S-1-5-32-546';
@@ -26,6 +39,7 @@ function icacls(...args: string[]): void {
 }
 
 afterEach(() => {
+  calls.around = undefined;
   for (const directory of directories.splice(0))
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
@@ -121,25 +135,67 @@ $a.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEa
     30_000
   );
 
-  it('removes more accounts than one call can', () => {
+  /** Everyone and 60 services can read, but guests are denied: more accounts than one call can remove. */
+  function sharedFile(): string {
     const file = secretFile();
-    const services = execFileSync('sc', ['query', 'type=', 'service', 'state=', 'all', 'bufsize=', '200000'], {
+    // The registry, because the service manager can refuse to list services without administrator rights.
+    const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Services';
+    const services = spawnSync('reg', ['query', key, '/s', '/v', 'ObjectName'], {
       encoding: 'utf8',
       windowsHide: true,
-    });
-    const names = [...services.matchAll(/^SERVICE_NAME: (\S+)\s*$/gm)].slice(0, 60).map((service) => service[1]);
+      maxBuffer: 16 * 1024 * 1024,
+    }).stdout;
+    const names = [
+      ...services.matchAll(/\\Services\\([^\\\s]+)\r?\n +ObjectName +REG_SZ +(?:LocalSystem|NT AUTHORITY)/gi),
+    ]
+      .slice(0, 60)
+      .map((service) => service[1]);
     expect(names).toHaveLength(60);
+    // icacls puts new grants first, so the one for everyone comes last.
+    icacls(file, '/grant', `${EVERYONE}:(R)`);
     icacls(file, '/grant', ...names.map((name) => `NT SERVICE\\${name}:(R)`));
+    icacls(file, '/deny', `${GUESTS}:(R)`);
+    return file;
+  }
+  const denial = /^S-1-5-32-546 Deny /m;
+  const foreignGrant = /^S-1-(?:1-0|5-80-\S+) Allow /m;
+
+  it('removes more accounts than one call can, and a denial only after every grant', () => {
+    const file = sharedFile();
+    const states: string[] = [];
+    calls.around = (args, run) => {
+      const result = run();
+      if (!args.includes('/save')) states.push(entries(file).join('\n'));
+      return result;
+    };
     restrictWindowsAcl(file);
     expect(entries(file)).toEqual(exact('None'));
-  }, 30_000);
+    expect(states.filter((state) => foreignGrant.test(state) && denial.test(state)).length).toBeGreaterThan(1);
+    expect(states.filter((state) => foreignGrant.test(state) && !denial.test(state))).toEqual([]);
+  }, 60_000);
 
-  it('fails, and gives nobody more, when an entry cannot be removed', () => {
+  it('keeps the denials when a grant could not be removed', () => {
+    const file = sharedFile();
+    let removals = 0;
+    calls.around = (args, run) =>
+      args.some((arg) => arg.startsWith('/remove')) && ++removals === 2
+        ? { status: 5, stdout: '', stderr: 'forced failure' }
+        : run();
+    expect(() => restrictWindowsAcl(file)).toThrow(/^cannot restrict .*other access entries are still there/s);
+    const left = entries(file).join('\n');
+    expect(left).toMatch(foreignGrant);
+    expect(left).toMatch(denial);
+  }, 60_000);
+
+  it('fails, and gives nobody more, when an entry cannot be removed', ({ skip }) => {
     // icacls does not remove the entry of a deleted account.
     const file = secretFile();
     const list = `${file}.acl`;
     fs.writeFileSync(list, Buffer.from(`secret\r\nD:P(A;;FA;;;${user})(A;;FR;;;S-1-5-21-9-9-9-1234)\r\n`, 'utf16le'));
-    icacls(path.dirname(file), '/restore', list);
+    const restored = spawnSync('icacls', [path.dirname(file), '/restore', list], { windowsHide: true });
+    // ERROR_NOT_ALL_ASSIGNED
+    skip(restored.status === 1300, 'icacls /restore needs administrator rights, which this account does not have');
+    expect(restored.status).toBe(0);
     expect(() => restrictWindowsAcl(file)).toThrow(/^cannot restrict .*S-1-5-21-9-9-9-1234/s);
     expect(entries(file)).toEqual(
       [...exact('None'), 'S-1-5-21-9-9-9-1234 Allow Read, Synchronize [None] None inherited=False'].sort()
