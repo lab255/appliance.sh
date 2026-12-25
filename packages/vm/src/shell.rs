@@ -31,6 +31,11 @@ use crate::spec::VmPaths;
 #[cfg(unix)]
 use anyhow::anyhow;
 #[cfg(windows)]
+use crate::{
+    login_gate,
+    wsl_script::{guest_script, Shell},
+};
+#[cfg(windows)]
 use anyhow::Context;
 #[cfg(unix)]
 use std::fs::File;
@@ -189,14 +194,30 @@ pub fn run_captured(name: &str, command: &str, root: bool) -> Result<(i32, Strin
     Ok((code, String::from_utf8_lossy(&out).to_string()))
 }
 
+/// The `wsl.exe` call behind `run_captured`, for a caller that waits itself.
+#[cfg(windows)]
+pub(crate) fn captured_command(name: &str, command: &str, root: bool) -> Result<std::process::Command> {
+    let mut cmd = wsl_command(name, root)?;
+    hide_console(&mut cmd);
+    guest_script(cmd.args(["--cd", "~"]), Shell::Login, command);
+    Ok(cmd)
+}
+
+/// One login as the normal user, the way `run_client` does it.
+#[cfg(windows)]
+pub(crate) fn try_login(name: &str, probe: &str, limit: std::time::Duration) -> Result<(), login_gate::Miss> {
+    let mut cmd = captured_command(name, probe, false)
+        .map_err(|error| login_gate::Miss::Said(format!("{error:#}")))?;
+    let out = login_gate::output_within(&mut cmd, limit)?;
+    let decode = crate::backend::wsl::decode_wsl;
+    login_gate::judge(out.status.success(), &decode(&out.stdout), &decode(&out.stderr))
+}
+
 /// Windows: `wsl.exe` is the channel and propagates the exit code
 /// natively, so capture is a plain piped `sh -lc`.
 #[cfg(windows)]
 pub fn run_captured(name: &str, command: &str, root: bool) -> Result<(i32, String)> {
-    let mut cmd = wsl_command(name, root)?;
-    hide_console(&mut cmd);
-    cmd.args(["--cd", "~", "--", "sh", "-lc", command]);
-    let out = cmd.output().context("run wsl.exe")?;
+    let out = captured_command(name, command, root)?.output().context("run wsl.exe")?;
     // Guest output is UTF-8, but when wsl.exe itself fails (distro
     // missing, WSL broken) its diagnostics are UTF-16LE — decode_wsl
     // sniffs per stream so those messages don't come back NUL-riddled.
@@ -638,7 +659,7 @@ pub fn run_client(name: &str, command: Option<&str>, root: bool, session: Option
         (Some(one_shot), _) => {
             // One-shot: session is interactive-only (dropped, like the
             // Unix client); wsl.exe returns the guest command's code.
-            cmd.args(["--cd", "~", "--", "sh", "-lc", one_shot]);
+            guest_script(cmd.args(["--cd", "~"]), Shell::Login, one_shot);
         }
         (None, Some(id)) => {
             validate_session_id(id)?;
@@ -651,10 +672,8 @@ pub fn run_client(name: &str, command: Option<&str>, root: bool, session: Option
         }
         (None, None) => {
             // Login shell: bash if the dev toolchain installed it, else sh.
-            cmd.args([
-                "--cd", "~", "--",
-                "sh", "-lc", "command -v bash >/dev/null 2>&1 && exec bash -l; exec sh -l",
-            ]);
+            let login = "command -v bash >/dev/null 2>&1 && exec bash -l; exec sh -l";
+            guest_script(cmd.args(["--cd", "~"]), Shell::Login, login);
         }
     }
     let status = cmd.status().context("run wsl.exe")?;

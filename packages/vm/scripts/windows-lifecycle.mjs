@@ -1,0 +1,140 @@
+// Starts real VMs on a throwaway Windows CI machine. The unit tests cannot
+// show what wsl.exe does with a command line; this does.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+if (process.platform !== 'win32' || !process.env.GITHUB_ACTIONS) {
+  console.error('This stops every WSL distro on the machine, so it runs only in Windows CI.');
+  process.exit(2);
+}
+
+const ROUNDS = 5;
+const engine = resolve(process.argv[2]);
+const work = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), 'windows-lifecycle-'));
+const home = join(work, 'home');
+mkdirSync(home);
+let calls = 0;
+
+// Output goes to files: `up` leaves the VM's host process behind, and that
+// would keep a pipe open.
+function run(program, args, { input = '', code = 0, seconds = 60, env = {} } = {}) {
+  const base = join(work, String(++calls));
+  writeFileSync(`${base}.in`, input);
+  const stdio = [openSync(`${base}.in`, 'r'), openSync(`${base}.out`, 'w'), openSync(`${base}.err`, 'w')];
+  const result = spawnSync(program, args, {
+    stdio,
+    timeout: seconds * 1000,
+    env: { ...process.env, HOME: home, ...env },
+  });
+  stdio.forEach(closeSync);
+  const [out, err] = ['out', 'err'].map((end) => readFileSync(`${base}.${end}`, 'utf8').replaceAll('\0', ''));
+  const what = `${args.join(' ')}\nstdout: ${out}\nstderr: ${err}`;
+  assert.equal(result.error, undefined, `${result.error?.message}: ${what}`);
+  assert.equal(result.status, code, `exit code of ${what}`);
+  return { out, err };
+}
+const vm = (args, options) => run(engine, args, options);
+const shell = (name, script, options) => vm(['shell', name, '--', script], options).out;
+const rootShell = (name, script) => vm(['shell', name, '--root', '--', script]).out;
+const up = (name, ...flags) => vm(['up', name, '--timeout', '150', ...flags], { seconds: 170 });
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+function lifecycle(name) {
+  run('wsl.exe', ['--shutdown']);
+  up(name);
+  // The first command after "ready" is tried once: a failure here means `up`
+  // said ready too early.
+  assert.equal(shell(name, 'id -un; echo "from $HOME" > ~/kept; cat ~/kept'), 'appliance\nfrom /persist/workspace\n');
+
+  const script = String.raw`X=kept; P=a/b; printf '%s\n' "$X" "${'$'}{P%/*}" 'cost $5' "it's \"quoted\"" 'back\slash' "$(echo sub)"`;
+  const expected = String.raw`kept|a|cost $5|it's "quoted"|back\slash|sub|`.replaceAll('|', '\n');
+  assert.equal(shell(name, script), expected);
+  assert.equal(rootShell(name, script), expected);
+  shell(name, 'exit 7', { code: 7 });
+  const session = vm(['shell', name], { input: 'X=typed; echo "$X"\nexit 3\n', code: 3 });
+  assert.equal(session.out, 'typed\n');
+
+  vm(['stop', name]);
+  up(name);
+  assert.equal(shell(name, 'cat ~/kept'), 'from /persist/workspace\n');
+  // Again while it runs: `up` looks at the login and leaves the VM alone.
+  shell(name, 'touch /tmp/same-boot');
+  up(name);
+  shell(name, 'test -e /tmp/same-boot');
+}
+
+// The user and home of the last boot still exist, so only the wait for this
+// boot's own setup keeps the first command out of the home under the mount.
+function sharedFolder(name) {
+  const folder = join(work, 'shared');
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'from-windows'), 'hello\n');
+  vm(['stop', name]);
+  up(name, '--mount', folder);
+  assert.equal(shell(name, 'cat ~/from-windows; echo hi > ~/from-linux'), 'hello\n');
+  assert.equal(readFileSync(join(folder, 'from-linux'), 'utf8'), 'hi\n');
+}
+
+// The control-plane update sends six files the way a cluster gets its own.
+// This VM has no cluster, so the guest's updater refuses before it touches
+// them, and what arrived can be compared.
+function transfer(name) {
+  const stage = join(work, 'stage');
+  mkdirSync(stage);
+  const everyByte = Buffer.from(Array.from({ length: 256 }, (_, byte) => byte));
+  const files = [
+    ['appliance-api-server', 'binary', Buffer.concat([everyByte, randomBytes(16 << 20)])],
+    ['appliance-console.tar.gz', 'console.tar.gz', randomBytes(100_000)],
+    ['appliance-api-server.sha256', 'appliance-api-server.sha256', randomBytes(100)],
+    ['control-plane-release.properties', 'control-plane-release.properties', randomBytes(100)],
+    ['control-plane-release.json', 'control-plane-release.json', randomBytes(100)],
+    ['control-plane-release.sig.json', 'control-plane-release.sig.json', randomBytes(100)],
+  ];
+  for (const [file, , bytes] of files) writeFileSync(join(stage, file), bytes);
+  const [binary, web] = files.map(([, , bytes]) => bytes);
+  const update = vm(
+    [
+      ...['control-plane-update', name, '--stage', stage],
+      ...['--binary-sha256', sha256(binary), '--binary-size', String(binary.length)],
+      ...['--console-sha256', sha256(web), '--console-size', String(web.length)],
+    ],
+    { code: 1 }
+  );
+  assert.match(update.err, /launcher capability missing/);
+  const arrived = rootShell(name, 'cd /var/lib/appliance-control-plane/incoming && sha256sum *');
+  assert.deepEqual(
+    arrived.trim().split('\n').sort(),
+    files.map(([, slot, bytes]) => `${sha256(bytes)}  ${slot}`).sort()
+  );
+}
+
+let name;
+try {
+  for (let round = 1; round <= ROUNDS; round++) {
+    const started = Date.now();
+    name = `ci-${round}`;
+    lifecycle(name);
+    if (round === ROUNDS) {
+      transfer(name);
+      sharedFolder(name);
+    }
+    vm(['stop', name]);
+    vm(['delete', name]);
+    // Exits non-zero when no distro is left, which is also right.
+    const left = spawnSync('wsl.exe', ['--list', '--quiet'], { encoding: 'utf16le', timeout: 60_000 });
+    assert.ok(!left.stdout.includes(`appliance-vm-${name}`), 'the distro is still registered');
+    console.log(`round ${round} of ${ROUNDS} passed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  }
+  console.log('all rounds, the file transfer and the shared folder passed');
+} catch (error) {
+  console.error(error.message);
+  for (const file of ['host.log', 'console.log']) {
+    const path = join(home, '.appliance', 'vm', name, file);
+    if (existsSync(path)) console.error(`--- end of ${file}\n${readFileSync(path, 'utf8').slice(-6000)}`);
+  }
+  process.exit(1);
+}
