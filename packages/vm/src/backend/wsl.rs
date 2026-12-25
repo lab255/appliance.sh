@@ -30,6 +30,7 @@ mod runtime;
 use super::runtime_guest::{shell_squote, strip_verbatim};
 use super::VmBackend;
 use crate::spec::{VmPaths, VmSpec};
+use crate::wsl_script::{guest_script, Shell};
 use anyhow::{bail, Context, Result};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr};
@@ -91,6 +92,14 @@ fn wsl_cmd() -> Command {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = Command::new("wsl.exe");
     cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+/// Run a shell script in the guest as root.
+fn root_script(distro: &str, script: &str) -> Command {
+    let mut cmd = wsl_cmd();
+    cmd.args(["-d", distro, "-u", "root"]);
+    guest_script(&mut cmd, Shell::Plain, script);
     cmd
 }
 
@@ -278,8 +287,9 @@ impl VmBackend for WslBackend {
             // readiness time (the shared guest-assets cache can change
             // under a running VM).
             let apiserver_staged = apiserver.is_some();
+            let stop = clock_sync_stop.clone();
             std::thread::spawn(move || {
-                if let Err(err) = host_services(&spec, &paths_dir, &distro, apiserver_staged) {
+                if let Err(err) = host_services(&spec, &paths_dir, &distro, apiserver_staged, &stop) {
                     eprintln!("host services: {err:#}");
                     crate::bringup::set(
                         &paths_dir,
@@ -430,10 +440,7 @@ fn spawn_clock_sync(distro: String, stop: Arc<AtomicBool>) {
             if !super::clock_sync_should_tick(&stop) {
                 return;
             }
-            match wsl_cmd()
-                .args(["-d", &distro, "-u", "root", "--", "sh", "-c", &command])
-                .output()
-            {
+            match root_script(&distro, &command).output() {
                 Ok(out) if !out.status.success() => {
                     eprintln!("clock sync: {}", combined_output(&out).trim());
                 }
@@ -565,17 +572,8 @@ fn ensure_distro(distro: &str, paths: &VmPaths) -> Result<()> {
 /// lifecycle and shell entrypoints invoke `wsl.exe` from the host, while the
 /// guest bootstrap contains Linux commands only.
 fn push_wsl_conf(distro: &str) -> Result<()> {
-    let mut child = wsl_cmd()
-        .args([
-            "-d",
-            distro,
-            "-u",
-            "root",
-            "--",
-            "sh",
-            "-c",
-            "rm -f /etc/wsl.conf && cat > /etc/wsl.conf && chmod 0644 /etc/wsl.conf",
-        ])
+    let script = "rm -f /etc/wsl.conf && cat > /etc/wsl.conf && chmod 0644 /etc/wsl.conf";
+    let mut child = root_script(distro, script)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -659,8 +657,7 @@ fn stream_guest_artifact(
     source_file.seek(SeekFrom::Start(0))?;
     let receive =
         crate::backend::runtime_guest::artifact_receive_command(destination, size, &sha256)?;
-    let mut child = wsl_cmd()
-        .args(["-d", distro, "-u", "root", "--", "sh", "-c", &receive])
+    let mut child = root_script(distro, &receive)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -709,8 +706,7 @@ pub(crate) fn stream_control_plane_update(
 
 fn clear_guest_artifacts(distro: &str) -> Result<()> {
     let command = format!("rm -rf {ARTIFACT_GUEST_ROOT} && mkdir -p {ARTIFACT_GUEST_ROOT}");
-    let out = wsl_cmd()
-        .args(["-d", distro, "-u", "root", "--", "sh", "-c", &command])
+    let out = root_script(distro, &command)
         .output()
         .context("clear stale guest artifacts")?;
     if !out.status.success() {
@@ -764,8 +760,7 @@ fn stream_boot_artifacts(
             let command = format!(
                 "printf '%s\\n' incomplete-or-malformed > {APISERVER_POISON_GUEST_ARTIFACT}"
             );
-            let out = wsl_cmd()
-                .args(["-d", distro, "-u", "root", "--", "sh", "-c", &command])
+            let out = root_script(distro, &command)
                 .output()
                 .context("stream poisoned api-server release evidence marker")?;
             if !out.status.success() {
@@ -807,19 +802,10 @@ fn stream_boot_artifacts(
 /// translation, no automount dependency, works on a distro that has
 /// nothing but busybox yet.
 fn push_bootstrap(distro: &str, script: &str) -> Result<()> {
-    let mut child = wsl_cmd()
-        .args([
-            "-d",
-            distro,
-            "-u",
-            "root",
-            "--",
-            "sh",
-            "-c",
-            &format!(
-                "mkdir -p /opt/appliance && cat > {BOOTSTRAP_GUEST_PATH} && chmod 0755 {BOOTSTRAP_GUEST_PATH}"
-            ),
-        ])
+    let receive = format!(
+        "mkdir -p /opt/appliance && cat > {BOOTSTRAP_GUEST_PATH} && chmod 0755 {BOOTSTRAP_GUEST_PATH}"
+    );
+    let mut child = root_script(distro, &receive)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -986,6 +972,13 @@ const WSL_RUNTIME_READINESS_PROBE: &str = "test -x /usr/local/bin/appliance-runt
 && nft --version >/dev/null 2>&1 \
 && jq --version >/dev/null 2>&1 \
 && ip -V >/dev/null 2>&1";
+
+/// The first boot installs packages before it creates the user, so this allows
+/// for a slow connection.
+const USER_LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Really writes: permission bits say nothing about a read-only folder.
+const USER_LOGIN_PROBE: &str = r#"T=$(mktemp "$HOME/.appliance-login.XXXXXX") && rm -f "$T""#;
 
 /// WSL imports the Alpine minirootfs without init. OpenRC supports standalone
 /// service invocation once its softlevel marker exists; if that attempt still
@@ -1363,7 +1356,13 @@ fn wsl_host_readiness(spec: &VmSpec) -> WslHostReadiness {
 /// (there is no macOS lease table here); everything downstream — the TCP
 /// forwards, the kubeconfig/agent handoff, the bringup phases and marker
 /// files `up` polls on — is the same contract.
-fn host_services(spec: &VmSpec, vm_dir: &Path, distro: &str, apiserver_staged: bool) -> Result<()> {
+fn host_services(
+    spec: &VmSpec,
+    vm_dir: &Path,
+    distro: &str,
+    apiserver_staged: bool,
+    stop: &AtomicBool,
+) -> Result<()> {
     let readiness = wsl_host_readiness(spec);
     let (guest_ip, prefix_len) = discover_guest_ip(distro, Duration::from_secs(120))?;
     crate::bringup::hostlog(&format!("guest address: {guest_ip}"));
@@ -1445,6 +1444,25 @@ fn host_services(spec: &VmSpec, vm_dir: &Path, distro: &str, apiserver_staged: b
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+
+    // Root answers while the bootstrap is still creating the normal user, so
+    // "ready" also needs a login the way `appliance vm shell` does it.
+    crate::bringup::hostlog("waiting for the normal user's login");
+    let (login_wait, _) =
+        crate::bringup::budgeted_wait(USER_LOGIN_TIMEOUT, crate::bringup::remaining_budget());
+    super::wait_for_login(login_wait, |limit| {
+        // As in the clock sync: a stopped distro must not be started again.
+        if !super::clock_sync_should_tick(stop) {
+            return Err("the VM is stopping".to_string());
+        }
+        let mut login = crate::shell::captured_command(&spec.name, USER_LOGIN_PROBE, false)
+            .map_err(|error| format!("{error:#}"))?;
+        let out = super::output_within(&mut login, limit)?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(format!("{}: {}", out.status, combined_output(&out).trim()))
+    })?;
     std::fs::write(vm_dir.join("core-ready"), b"core-ready\n")?;
 
     // Runtime is selected before the agent-only profile: it has no dev

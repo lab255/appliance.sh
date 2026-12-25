@@ -115,6 +115,15 @@ devices and keep it running".
   Windows egress remains a cooperative, bypassable proxy—not a Netstack hard
   boundary ([Windows egress contract](egress-firewall.md#windows-wsl-backend)).
 
+  **WSL versions.** Appliance 1.65.0 starts no VM with WSL 3.0.5: `up` ends
+  with `guest core shell did not answer within 120s`, or the k3s transfer
+  fails. Its scripts went through a second shell in the guest, which replaced
+  their variables too early. Later releases pass them unchanged. We saw this on
+  Windows Server 2022 and 2025. WSL 2.6.3 reads the command line the same way
+  in its source code, so 1.65.0 probably fails there too, but we have not run
+  it. Other WSL versions and Windows 11 on x64 are not tested. `wsl --version`
+  shows yours.
+
 ### Guest
 
 A deliberately tiny, versioned guest — not a general-purpose distro:

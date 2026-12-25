@@ -35,6 +35,8 @@ mod store;
 mod traffic;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod wsl_config;
+#[cfg(any(windows, test))]
+mod wsl_script;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};

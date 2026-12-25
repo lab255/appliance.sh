@@ -1,9 +1,13 @@
 use crate::spec::VmSpec;
 use anyhow::Result;
+#[cfg(any(windows, test))]
+use std::process::{Command, Output, Stdio};
 
 pub mod runtime_guest;
 #[cfg(any(windows, test))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(windows, test))]
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 pub mod kvm;
@@ -34,6 +38,53 @@ where
             break;
         }
     }
+}
+
+/// Wait until `attempt` succeeds, for at most `timeout`. Each attempt is told
+/// how long it may take, so one that hangs can be given up and tried again.
+#[cfg(any(windows, test))]
+pub(super) fn wait_for_login<F>(timeout: Duration, mut attempt: F) -> Result<()>
+where
+    F: FnMut(Duration) -> Result<(), String>,
+{
+    const ATTEMPT_LIMIT: Duration = Duration::from_secs(20);
+    const PAUSE: Duration = Duration::from_millis(250);
+    let deadline = Instant::now() + timeout;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Err(reason) = attempt(left.min(ATTEMPT_LIMIT)) else {
+            return Ok(());
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            anyhow::bail!(
+                "the VM is running, but its normal user could not log in with a writable home within {}s. Last try: {reason}",
+                timeout.as_secs()
+            );
+        }
+        std::thread::sleep(PAUSE.min(left));
+    }
+}
+
+/// `Command::output`, but a program still running after `limit` is ended.
+#[cfg(any(windows, test))]
+pub(super) fn output_within(cmd: &mut Command, limit: Duration) -> Result<Output, String> {
+    let deadline = Instant::now() + limit;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    while child.try_wait().map_err(|error| error.to_string())?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("no answer within {}s", limit.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().map_err(|error| error.to_string())
 }
 
 /// The seam between everything platform-neutral (CLI, state store,
@@ -114,6 +165,40 @@ mod tests {
             invocations += 1;
         }
         assert_eq!(invocations, 1);
+    }
+
+    #[test]
+    fn login_wait_retries_until_the_user_can_log_in() {
+        let mut attempts = 0;
+        wait_for_login(Duration::from_secs(60), |limit| {
+            assert!(limit <= Duration::from_secs(20));
+            attempts += 1;
+            if attempts < 3 { Err("no such user".to_string()) } else { Ok(()) }
+        })
+        .unwrap();
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn login_wait_ends_and_says_why() {
+        let error = wait_for_login(Duration::from_millis(1), |_| Err("no such user".to_string()))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("could not log in with a writable home"), "{error}");
+        assert!(error.ends_with("Last try: no such user"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hanging_program_is_ended_and_a_finished_one_keeps_its_output() {
+        let started = Instant::now();
+        let error = output_within(Command::new("sleep").arg("30"), Duration::from_millis(50)).unwrap_err();
+        assert!(error.contains("no answer"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        let mut cmd = Command::new("sh");
+        let out = output_within(cmd.args(["-c", "echo said; exit 3"]), Duration::from_secs(20)).unwrap();
+        assert_eq!((out.status.code(), out.stdout.as_slice()), (Some(3), b"said\n".as_slice()));
     }
 
     #[test]
