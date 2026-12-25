@@ -8,6 +8,8 @@
 #
 # Sections:
 #   TS:   build -> typecheck -> lint:check -> test  (Nx run-many across packages)
+#         packages/shell needs Aluminium for these, and is skipped without it:
+#         the last lines say so.
 #   Rust: cargo build -> cargo test -> cargo clippy  (credential-store + credhelper + vm)
 #
 # Usage: pnpm verify   (or: bash scripts/verify.sh)
@@ -63,3 +65,4 @@ step "5/5 rust (cargo build && cargo test && cargo clippy)"
 )
 
 printf '\n\033[1;32m==> verify: GREEN\033[0m\n'
+node packages/shell/scripts/aluminium.mjs
