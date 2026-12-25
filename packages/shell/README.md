@@ -67,6 +67,9 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | `src/page-comments.ts`      | What is put in those pages                                       |
 | `src/desktop-self.ts`       | Changing the shell itself; `self-files.ts`, `diff.ts`            |
 | `src/session.ts`            | A shell inside an appliance, over `appliance vm dev shell`       |
+| `src/terminal.ts`           | A terminal emulator; nothing uses it yet                         |
+| `src/terminal-input.ts`     | Keys, mouse and paste, as its program reads them                 |
+| `src/cell-widths.ts`        | How many cells a character takes                                 |
 | `aluminium/aluminium.patch` | What we add to Aluminium's TypeScript package and core           |
 | `aluminium/web/`            | A browser backend for Aluminium                                  |
 
