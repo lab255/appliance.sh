@@ -3750,6 +3750,24 @@ fn build_apkovl_for_readiness(
     Ok(gz.finish()?)
 }
 
+/// The image has the bootstrap token in it: only the user can open the new
+/// file, from the start. A file that is there is not used again, as another
+/// program could have it open. The WSL2 backend has no boot media.
+#[cfg_attr(windows, allow(dead_code))]
+fn create_boot_media(path: &Path) -> std::io::Result<fs::File> {
+    if path.exists() {
+        fs::remove_file(path)?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
 /// Assemble the FAT32 boot-media image. Rebuilt whenever inputs
 /// change is overkill for now — we rebuild on every `up`/`run`; it
 /// takes well under a second and guarantees the media matches the
@@ -3878,12 +3896,7 @@ pub fn build_boot_media(
     // observe the directory entry before the apkovl payload has reached the
     // backing file, producing an intermittent "invalid magic / short read".
     let partial = vm_dir.join("boot-media.img.partial");
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&partial)
+    let file = create_boot_media(&partial)
         .with_context(|| format!("create {}", partial.display()))?;
     file.set_len(volume_bytes)?;
 
@@ -5311,6 +5324,18 @@ mod tests {
             ensure_bootstrap_token(&dir).unwrap();
         });
         assert_eq!(fs::read(&path).unwrap().len(), 64);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn boot_media_is_written_privately() {
+        let dir = std::env::temp_dir().join(format!("appliance-media-private-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("boot-media.img.partial");
+        crate::fs_acl::tests::assert_written_privately(&path, &path, "s3cret", || {
+            create_boot_media(&path).unwrap().write_all(b"s3cret").unwrap();
+        });
         fs::remove_dir_all(&dir).unwrap();
     }
 
