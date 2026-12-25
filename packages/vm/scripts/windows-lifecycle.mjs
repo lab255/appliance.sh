@@ -40,7 +40,7 @@ function run(program, args, { input = '', code = 0, seconds = 60, env = {} } = {
 const vm = (args, options) => run(engine, args, options);
 const shell = (name, script, options) => vm(['shell', name, '--', script], options).out;
 const rootShell = (name, script) => vm(['shell', name, '--root', '--', script]).out;
-const up = (name) => vm(['up', name, '--timeout', '150'], { seconds: 170 });
+const up = (name, ...flags) => vm(['up', name, '--timeout', '150', ...flags], { seconds: 170 });
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 function lifecycle(name) {
@@ -61,6 +61,22 @@ function lifecycle(name) {
   vm(['stop', name]);
   up(name);
   assert.equal(shell(name, 'cat ~/kept'), 'from /persist/workspace\n');
+  // Again while it runs: `up` looks at the login and leaves the VM alone.
+  shell(name, 'touch /tmp/same-boot');
+  up(name);
+  shell(name, 'test -e /tmp/same-boot');
+}
+
+// The user and home of the last boot still exist, so only the wait for this
+// boot's own setup keeps the first command out of the home under the mount.
+function sharedFolder(name) {
+  const folder = join(work, 'shared');
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'from-windows'), 'hello\n');
+  vm(['stop', name]);
+  up(name, '--mount', folder);
+  assert.equal(shell(name, 'cat ~/from-windows; echo hi > ~/from-linux'), 'hello\n');
+  assert.equal(readFileSync(join(folder, 'from-linux'), 'utf8'), 'hi\n');
 }
 
 // The control-plane update sends six files the way a cluster gets its own.
@@ -102,7 +118,10 @@ try {
     const started = Date.now();
     name = `ci-${round}`;
     lifecycle(name);
-    if (round === ROUNDS) transfer(name);
+    if (round === ROUNDS) {
+      transfer(name);
+      sharedFolder(name);
+    }
     vm(['stop', name]);
     vm(['delete', name]);
     // Exits non-zero when no distro is left, which is also right.
@@ -110,7 +129,7 @@ try {
     assert.ok(!left.stdout.includes(`appliance-vm-${name}`), 'the distro is still registered');
     console.log(`round ${round} of ${ROUNDS} passed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
   }
-  console.log('all rounds and the file transfer passed');
+  console.log('all rounds, the file transfer and the shared folder passed');
 } catch (error) {
   console.error(error.message);
   for (const file of ['host.log', 'console.log']) {
