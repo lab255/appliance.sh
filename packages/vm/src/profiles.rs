@@ -65,10 +65,18 @@ pub fn upsert_vm_credentials(
     profile_names: &[String],
     credentials: &ProfileCredentials,
 ) -> Result<(), String> {
-    let Some(dir) = appliance_dir() else {
-        return Ok(());
-    };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    match appliance_dir() {
+        Some(dir) => upsert_vm_credentials_in(&dir, profile_names, credentials),
+        None => Ok(()),
+    }
+}
+
+fn upsert_vm_credentials_in(
+    dir: &std::path::Path,
+    profile_names: &[String],
+    credentials: &ProfileCredentials,
+) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
 
     let _lock = ProfilesLock::acquire(dir.join("profiles.json.lock"));
 
@@ -261,15 +269,9 @@ pub fn profile_key_id(profile_name: &str) -> Option<String> {
 
 fn atomic_write_json(path: &std::path::Path, value: &serde_json::Value) -> Result<(), String> {
     let raw = serde_json::to_string_pretty(value).map_err(|e| format!("serialize: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, raw).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))?;
-    Ok(())
+    // The files have secrets: nobody else can open them at any time.
+    appliance_credential_store::write_secret_file(path, raw.as_bytes())
+        .map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 /// RFC 3339 UTC timestamp without a chrono dependency — seconds
@@ -358,6 +360,70 @@ mod tests {
     fn default_vm_owns_local_and_legacy_microvm_profiles() {
         assert_eq!(vm_profile_ids("appliance"), vec!["local", "microvm"]);
         assert_eq!(vm_profile_ids("claude"), vec!["microvm-claude"]);
+    }
+
+    /// Writes both files, then checks the one called `name`.
+    fn assert_written_privately(name: &str) {
+        use std::io::Read as _;
+
+        let dir = std::env::temp_dir().join(format!("appliance-vm-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The temporary name that the file used to have is easy to guess.
+        let guessed = dir.join(format!("{name}.tmp"));
+        std::fs::write(&guessed, "").unwrap();
+        let mut watcher = std::fs::File::open(&guessed).unwrap();
+        let credentials = ProfileCredentials {
+            api_url: "http://api.appliance.localhost:8081".into(),
+            key_id: "key".into(),
+            secret: "s3cret".into(),
+        };
+        upsert_vm_credentials_in(&dir, &["local".into()], &credentials).unwrap();
+
+        let mut seen = String::new();
+        watcher.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "", "another program could read the secret");
+        let path = dir.join(name);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("s3cret"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("icacls").arg(&path).output();
+            let listing = String::from_utf8_lossy(&output.unwrap().stdout).into_owned();
+            // Three accounts with their own entry, and none that is inherited.
+            assert_eq!(listing.matches(":(F)").count(), 3, "{listing}");
+            assert!(!listing.contains("(I)"), "{listing}");
+        }
+
+        // A file cannot replace a folder: the write fails, and leaves nothing.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(path.join("old")).unwrap();
+        assert!(upsert_vm_credentials_in(&dir, &["local".into()], &credentials).is_err());
+        assert!(path.join("old").is_dir());
+        drop(watcher);
+        std::fs::remove_file(&guessed).unwrap();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let left = entry.unwrap().file_name().into_string().unwrap();
+            assert!(
+                ["profiles.json", "credentials.json"].contains(&left.as_str()),
+                "{left}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn profiles_are_written_privately() {
+        assert_written_privately("profiles.json");
+    }
+
+    #[test]
+    fn legacy_credentials_are_written_privately() {
+        assert_written_privately("credentials.json");
     }
 
     fn store(active: Option<&str>, names: &[&str]) -> serde_json::Value {
