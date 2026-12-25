@@ -63,6 +63,7 @@ build. That is also why it borrows Vite from `packages/app`.
 | `src/page-comments.ts`      | What is put in those pages                                       |
 | `src/desktop-self.ts`       | Changing the shell itself; `self-files.ts`, `diff.ts`            |
 | `src/session.ts`            | A shell inside an appliance, over `appliance vm dev shell`       |
+| `src/terminal.ts`           | A terminal emulator, by `cell-widths.ts`; nothing uses it yet    |
 | `aluminium/aluminium.patch` | What we add to Aluminium's TypeScript package and core           |
 | `aluminium/web/`            | A browser backend for Aluminium                                  |
 
