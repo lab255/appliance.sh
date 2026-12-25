@@ -231,6 +231,10 @@ fails on one of these because of a fault that is not fixed yet is marked with
 pass: take the mark off then. The same workflow keeps pictures of the main
 screens at three widths, made by `screens/run.mjs`, for looking at.
 
+On Linux it also presses real keys in a real window (`screens/keys.test.ts`), which
+the headless one can't stand in for. macOS is left out while a pull request is a
+draft: marking it as ready runs it.
+
 ## Known limits
 
 - An appliance built in the Workspace can't be installed from there yet. Package
@@ -257,6 +261,9 @@ screens at three widths, made by `screens/run.mjs`, for looking at.
 - Apps with a native window can't be commented on.
 - The macOS window's own title bar and menus can't be right-clicked. Comment on
   another part of the window and say so.
+- On Windows, stopping a command may do nothing until it ends by itself. The tests
+  show this over a stand-in; it was not tried with a real machine.
+- On Linux, Ctrl+Enter does not add a comment. Press the button.
 - On the web, changing the shell itself is shown with sample data only.
 - Signing in with a Claude account needs a terminal:
   `appliance agent login --oauth`.

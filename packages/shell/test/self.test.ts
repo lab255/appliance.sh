@@ -15,7 +15,7 @@ import { selfBrief } from '../src/feedback.ts';
 import { SELF } from '../src/host.ts';
 import { addNote, newBoard } from '../src/model.ts';
 import { digest, edited, readSource } from '../src/self-files.ts';
-import { failsOn, NO_SIGNAL } from './known.ts';
+import { errorsIn, failsOn, NO_SIGNAL, UNKNOWN_SIGNAL } from './known.ts';
 
 const package_ = fileURLToPath(new URL('..', import.meta.url));
 const cli = [process.execPath, join(package_, 'test/appliance-stand-in.mjs')];
@@ -176,9 +176,11 @@ if (process.env.REOPEN && !existsSync(once)) {
     }
   );
   let out = '';
+  let errors = '';
   child.stdout.on('data', (data) => (out += data));
+  child.stderr.on('data', (data) => (errors += data));
   await new Promise((resolve) => child.on('close', resolve));
-  return out.trim().split('\n');
+  return [...out.trim().split('\n'), ...errorsIn(errors)];
 }
 
 test('the launcher uses the edited copy, and the original when that fails or is told to', async () => {
@@ -197,7 +199,15 @@ test('the launcher uses the edited copy, and the original when that fails or is 
   assert.deepEqual(told, ['original:']);
 });
 
-const ASKED = failsOn({ win32: { why: NO_SIGNAL, match: /./ } });
-test('the launcher opens a window again when it asks', ASKED, async () => {
-  assert.deepEqual(await launch(['reopen'], { code: 0 }), ['copy:', 'copy:']);
-});
+/** What is seen on Windows: the window that asks ends, badly, as an edit that does not start. */
+const ASKED_IN_VAIN = [
+  'copy:',
+  'original:Your edited Appliance did not start, so this is the original. The edits are kept.',
+  UNKNOWN_SIGNAL,
+];
+test(
+  'the launcher opens a window again when it asks',
+  failsOn({ win32: { why: NO_SIGNAL, error: { actual: ASKED_IN_VAIN } } }, async () => {
+    assert.deepEqual(await launch(['reopen'], { code: 0 }), ['copy:', 'copy:']);
+  })
+);

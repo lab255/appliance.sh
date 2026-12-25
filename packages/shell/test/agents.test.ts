@@ -26,9 +26,12 @@ async function program(name: string, body: string): Promise<void> {
 }
 /** What such a copy of Node does before anything else. */
 const RUN_SCRIPT = `import { spawnSync } from 'node:child_process';
+import { basename } from 'node:path';
 const script = process.execPath.replace(/\\.exe$/, '');
 if (/[\\\\](bb|herdr)$/.test(script)) {
-  process.exit(spawnSync('bash', [script, ...process.argv.slice(1)], { stdio: 'inherit' }).status ?? 1);
+  // Node takes the first word for a file, and has made it a full path.
+  const [first, ...rest] = process.argv.slice(1);
+  process.exit(spawnSync('bash', [script, basename(first), ...rest], { stdio: 'inherit' }).status ?? 1);
 }`;
 
 before(async () => {

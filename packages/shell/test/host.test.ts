@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { DesktopHost } from '../src/desktop-host.ts';
 import type { Status } from '../src/host.ts';
 import { addAction, newBoard, type Board } from '../src/model.ts';
-import { failsOn, NO_TERMINAL } from './known.ts';
+import { failsOn } from './known.ts';
 
 const cli = [process.execPath, fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url))];
 const isolated = (name: string): Board => ({ ...newBoard(name), isolation: 'vm' });
@@ -45,15 +46,42 @@ const until = async (ready: () => boolean) => {
 };
 /** Its own number, in the shell. Git's shell on Windows numbers processes its own way. */
 const PID = '$(cat /proc/$$/winpid 2>/dev/null || echo $$)';
+/** What Linux says of a process. */
+const about = (pid: number) => readFileSync(`/proc/${pid}/status`, 'utf8');
 const running = (pid: number) => {
   try {
-    return process.kill(pid, 0);
-  } catch {
-    return false;
+    process.kill(pid, 0);
+    // One that has ended, but that its new parent has not collected, still answers.
+    return process.platform !== 'linux' || !/^State:\tZ/m.test(about(pid));
+  } catch (error) {
+    // No such process. Anything else says nothing of whether it runs.
+    if (['ESRCH', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+    throw error;
   }
 };
 /** Past the instant between two commands, when a terminal loses Control-C. */
 const settled = () => new Promise((r) => setTimeout(r, 150));
+
+/** What is stopped here ends by itself after this many seconds, and then says so. */
+const LONG = 12;
+const RAN_ON = 'stopping it did nothing: it ran to its own end';
+/** It was stopped, long before its own end. */
+async function stopped(out: ReturnType<typeof sink>): Promise<void> {
+  let timer: NodeJS.Timeout;
+  const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), (LONG * 1000) / 2)));
+  const status = await Promise.race([out.ended, late]);
+  clearTimeout(timer!);
+  if (!status) {
+    // Leave nothing for the next test to run into.
+    await out.ended;
+    assert.fail(/^over$/m.test(out.text) ? RAN_ON : `it ended too late, after: ${out.text}`);
+  }
+  assert.deepEqual(status, { is: 'done', code: -1 });
+}
+const NO_TERMINAL = {
+  why: 'On Windows the shell is over pipes, with no terminal to make an interrupt of Control-C. Going by the code, wsl.exe has none either: src/session.ts',
+  error: { message: RAN_ON },
+};
 
 before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-')));
@@ -93,51 +121,66 @@ test('odd commands do not break it', async () => {
 
 test(
   'stop interrupts a command and keeps the shell; again ends it',
-  failsOn({ win32: { why: NO_TERMINAL, match: /./ } }),
-  async () => {
+  failsOn({ win32: NO_TERMINAL }, async () => {
     await shell('KEPT=yes');
     const slow = sink();
-    host.shell('shop', 'echo begun; sleep 30', slow);
+    host.shell('shop', `echo begun; sleep ${LONG}; echo over`, slow);
     await until(() => slow.text.includes('begun'));
     await settled();
     host.interrupt('shop');
-    assert.deepEqual(await slow.ended, { is: 'done', code: -1 });
+    await stopped(slow);
     assert.equal((await shell('echo $KEPT')).text, 'yes\n');
 
     const stubborn = sink();
-    host.shell('shop', 'bash -c \'trap "" INT; echo begun; sleep 30\'', stubborn);
+    host.shell('shop', `bash -c 'trap "" INT; echo begun; sleep ${LONG}; echo over'`, stubborn);
     await until(() => stubborn.text.includes('begun'));
     await settled();
     host.interrupt('shop');
     host.interrupt('shop');
-    assert.deepEqual(await stubborn.ended, { is: 'done', code: -1 });
+    await stopped(stubborn);
     assert.equal((await shell('echo "[$KEPT]"')).text, '[]\n', 'a new shell');
-  }
+  })
 );
 
-test('blocks run beside the shell and stop on their own', async () => {
+test('blocks run beside the shell', async () => {
   const [server, check] = [sink(), sink()];
-  host.run('shop', 'server', 'echo listening; sleep 30', server);
+  host.run('shop', 'server', 'echo listening; sleep 1', server);
   host.run('shop', 'check', 'echo checked; false', check);
   assert.deepEqual(await check.ended, { is: 'done', code: 1 });
   assert.equal(check.text, 'checked\n');
-  await until(() => server.text.includes('listening'));
-  host.stop('shop', 'server');
-  assert.deepEqual(await server.ended, { is: 'done', code: -1 });
+  assert.deepEqual(await server.ended, { is: 'done', code: 0 });
+  assert.equal(server.text, 'listening\n');
 });
 
-const STOPPED = failsOn({ win32: { why: NO_TERMINAL, match: /./ } });
-test('a stopped block leaves nothing running in the machine', { timeout: 20_000, ...STOPPED }, async (t) => {
-  const stubborn = sink();
-  host.run('shop', 'stubborn', `bash -c 'trap "" INT; echo pid ${PID}; while :; do sleep 0.2; done'`, stubborn);
-  await until(() => /pid \d+\n/.test(stubborn.text));
-  const pid = Number(/pid (\d+)/.exec(stubborn.text)![1]);
-  t.after(() => running(pid) && process.kill(pid, 'SIGKILL'));
-  await settled();
-  host.stop('shop', 'stubborn');
-  assert.deepEqual(await stubborn.ended, { is: 'done', code: -1 });
-  await until(() => !running(pid));
-});
+test(
+  'a block stops on its own',
+  failsOn({ win32: NO_TERMINAL }, async () => {
+    const server = sink();
+    host.run('shop', 'server', `echo listening; sleep ${LONG}; echo over`, server);
+    await until(() => server.text.includes('listening'));
+    host.stop('shop', 'server');
+    await stopped(server);
+  })
+);
+
+test(
+  'a stopped block leaves nothing running in the machine',
+  failsOn({ win32: NO_TERMINAL }, async () => {
+    const stubborn = sink();
+    // It ignores Control-\ as well, which bash's manual says of every bash. The Mac's does not.
+    const script = `trap "" INT QUIT; echo pid ${PID}; for n in {1..${LONG * 5}}; do sleep 0.2; done; echo over`;
+    host.run('shop', 'stubborn', `bash -c '${script}'`, stubborn);
+    await until(() => /pid \d+\n/.test(stubborn.text));
+    const pid = Number(/pid (\d+)/.exec(stubborn.text)![1]);
+    await settled();
+    host.stop('shop', 'stubborn');
+    await stopped(stubborn);
+    await until(() => !running(pid)).catch((error) => {
+      if (process.platform === 'linux') error.message = `still there:\n${about(pid)}`;
+      throw error;
+    });
+  })
+);
 
 test('a board is kept, and never written over an edit made elsewhere', async () => {
   const board = isolated('Corner Shop');

@@ -13,7 +13,7 @@ import { DesktopHost } from '../src/desktop-host.ts';
 import { DesktopStore, needText, questionIn } from '../src/desktop-store.ts';
 import { newBoard, addAction } from '../src/model.ts';
 import { readPrefs, writePrefs } from '../src/windows.ts';
-import { failsOn, NO_SIGNAL } from './known.ts';
+import { errorsIn, failsOn, NO_SIGNAL, UNKNOWN_SIGNAL } from './known.ts';
 
 const cli = [process.execPath, fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url))];
 let home: string;
@@ -145,10 +145,11 @@ setTimeout(() => process.exit(0), 1500);`
     env: { ...process.env, HOME: own, USERPROFILE: own },
   });
   let out = '';
+  let errors = '';
   child.stdout.on('data', (data) => (out += data));
-  child.stderr.on('data', (data) => (out += data));
+  child.stderr.on('data', (data) => (errors += data));
   const code = await new Promise((resolve) => child.on('close', resolve));
-  return [...out.trim().split('\n'), `ended ${code}`];
+  return [...out.trim().split('\n'), ...errorsIn(errors), `ended ${code}`];
 }
 
 const apart = { workspace: true, together: false };
@@ -167,18 +168,31 @@ test('the launcher opens a window or two', async () => {
   assert.deepEqual(named, ['opened workspace', 'ended 0']);
 });
 
-const ASKED = failsOn({ win32: { why: NO_SIGNAL, match: /./ } });
-test('the launcher opens the other window for one that asks, and closes it', ASKED, async () => {
-  const [split, joined, twice] = await Promise.all([
-    launch([], together, `if (!applet) ask({ do: 'open', applet: 'catalogue', self: 'workspace' });`),
-    launch([], apart, `if (applet === 'catalogue') later(() => ask({ do: 'alone', self: null }), 700);`),
-    launch(
-      [],
-      apart,
-      `if (applet === 'catalogue') later(() => ask({ do: 'open', applet: 'workspace', self: applet }), 700);`
-    ),
-  ]);
-  assert.deepEqual(split, ['opened both', 'opened catalogue', 'ended 0']);
-  assert.deepEqual(joined.sort(), ['closed workspace', 'ended 0', 'opened catalogue', 'opened workspace']);
-  assert.deepEqual(twice.sort(), ['ended 0', 'opened catalogue', 'opened workspace']);
-});
+/** What is seen on Windows: the window that asks ends, badly, and nothing is done. */
+const ASKED_IN_VAIN = [
+  ['opened both', UNKNOWN_SIGNAL, 'ended 1'],
+  [UNKNOWN_SIGNAL, 'ended 1', 'opened catalogue', 'opened workspace'],
+  [UNKNOWN_SIGNAL, 'ended 1', 'opened catalogue', 'opened workspace'],
+];
+test(
+  'the launcher opens the other window for one that asks, and closes it',
+  failsOn({ win32: { why: NO_SIGNAL, error: { actual: ASKED_IN_VAIN } } }, async () => {
+    const [split, joined, twice] = await Promise.all([
+      launch([], together, `if (!applet) ask({ do: 'open', applet: 'catalogue', self: 'workspace' });`),
+      launch([], apart, `if (applet === 'catalogue') later(() => ask({ do: 'alone', self: null }), 700);`),
+      launch(
+        [],
+        apart,
+        `if (applet === 'catalogue') later(() => ask({ do: 'open', applet: 'workspace', self: applet }), 700);`
+      ),
+    ]);
+    assert.deepEqual(
+      [split, joined.sort(), twice.sort()],
+      [
+        ['opened both', 'opened catalogue', 'ended 0'],
+        ['closed workspace', 'ended 0', 'opened catalogue', 'opened workspace'],
+        ['ended 0', 'opened catalogue', 'opened workspace'],
+      ]
+    );
+  })
+);

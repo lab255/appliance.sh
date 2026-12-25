@@ -174,9 +174,11 @@ switch (args.slice(0, upTo < 0 ? undefined : upTo).join(' ')) {
       });
       process.exit(status ?? 1);
     }
+    // Like the machine's shell agent, it hangs up on whatever its shell leaves behind.
+    const session = `${shell}; code=$?; trap "" HUP; kill -HUP $(ps -o pid= -t "$(tty)") 2>/dev/null; exit $code`;
     // Through `cat`, as Node's pipes are sockets, which macOS's script refuses.
     const terminal =
-      process.platform === 'darwin' ? `script -q /dev/null ${shell}` : `script -qfc '${shell}' /dev/null`;
+      process.platform === 'darwin' ? `script -q /dev/null sh -c '${session}'` : `script -qfc '${session}' /dev/null`;
     const { status } = spawnSync('sh', ['-c', `cat | ${terminal}`], {
       stdio: 'inherit',
       // Like a real machine, it does not end just because its client was killed.
