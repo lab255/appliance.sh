@@ -15,11 +15,22 @@ const file = join(root, name, 'vm.json');
 /** Where the key store and what agents were told are kept. */
 const keys = join(process.env.HOME, 'keys');
 const option = (name) => args[args.indexOf(name) + 1];
-const read = () => JSON.parse(readFileSync(file, 'utf8'));
+/** Windows refuses to replace a file while another has it open, or to open one being replaced: soon it won't. */
+const insist = (act) => {
+  for (const end = Date.now() + 5000; ; ) {
+    try {
+      return act();
+    } catch (error) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || Date.now() > end) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+};
+const read = () => JSON.parse(insist(() => readFileSync(file, 'utf8')));
 /** All at once, as others may be reading it. */
 const write = (machine) => {
   writeFileSync(`${file}.new`, JSON.stringify(machine));
-  renameSync(`${file}.new`, file);
+  insist(() => renameSync(`${file}.new`, file));
 };
 
 // Installed appliances, as `appliance runtime` keeps them.
