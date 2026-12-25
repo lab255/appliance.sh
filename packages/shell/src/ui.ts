@@ -87,19 +87,17 @@ export interface Platform {
   mac: boolean;
   /** The window has no toolbar of its own, as in a browser: draw its buttons. */
   drawToolbar?: boolean;
-  /** How large the window opens, instead of its usual size. */
-  size?: { width: number; height: number };
 }
 
 /** Opens the window. Returns what it shows, for whoever wants to steer it. */
-export function app(host: Host, { mac, drawToolbar = false, size: opens }: Platform): Desk {
+export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
   const desk = new Desk(host);
   run(
     // Appliance's design system is dark only (DS v2, rule 4).
     // Both open in the middle, so apart they differ in shape: neither hides the other.
     {
       title: 'Appliance',
-      ...(opens ?? (host.only === 'catalogue' ? { width: 860, height: 820 } : { width: 1120, height: 760 })),
+      ...(host.only === 'catalogue' ? { width: 860, height: 820 } : { width: 1120, height: 760 }),
       minWidth: 380,
       minHeight: 520,
       appearance: 'dark',

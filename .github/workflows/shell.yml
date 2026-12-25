@@ -3,13 +3,11 @@
 name: Shell
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
     paths: &paths
       - 'packages/shell/**'
       - '.github/workflows/shell.yml'
       - '.nvmrc'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
   # Pull requests can only restore what was cached on main, or by themselves.
   push:
     branches: [main]
@@ -19,8 +17,9 @@ permissions:
   contents: read # for checkout
 
 concurrency:
-  group: shell-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Marking a draft as ready does not end what its last push started.
+  group: shell-${{ github.ref }}-${{ github.event.action == 'ready_for_review' }}
+  cancel-in-progress: true
 
 jobs:
   shell:
@@ -29,7 +28,13 @@ jobs:
       fail-fast: false
       matrix:
         # What Aluminium's own CI runs on. Its GTK part needs one this new.
-        os: [ubuntu-26.04, macos-26, windows-2025]
+        # macOS costs the most, so a draft goes without. Marking it as ready runs what was left out.
+        os: >-
+          ${{ fromJSON(
+            github.event.action == 'ready_for_review' && '["macos-26"]' ||
+            github.event.pull_request.draft && '["ubuntu-26.04", "windows-2025"]' ||
+            '["ubuntu-26.04", "windows-2025", "macos-26"]'
+          ) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -98,6 +103,11 @@ jobs:
       - name: Test
         if: ${{ !cancelled() }}
         run: pnpm test
+      - name: Press real keys (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          GSK_RENDERER: cairo
+        run: dbus-run-session -- xvfb-run --auto-servernum -s '-screen 0 1920x1080x24' node --test screens/keys.test.ts
       - name: Build the web version
         if: ${{ !cancelled() }}
         run: pnpm run build
@@ -106,6 +116,9 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: powershell
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Make the screen large enough (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: swift screens/enlarge.swift
       - name: Take pictures of the main screens
         if: ${{ !cancelled() }}
         env:
@@ -114,6 +127,10 @@ jobs:
           GSK_RENDERER: cairo
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
+            # GNOME's own font, which nothing sets without a desktop.
+            export XDG_CONFIG_HOME="$RUNNER_TEMP/config"
+            mkdir -p "$XDG_CONFIG_HOME/gtk-4.0"
+            printf '[Settings]\ngtk-font-name=Adwaita Sans 11\n' > "$XDG_CONFIG_HOME/gtk-4.0/settings.ini"
             dbus-run-session -- xvfb-run --auto-servernum -s '-screen 0 1920x1080x24' node screens/run.mjs "$OUT"
           else
             node screens/run.mjs "$OUT"

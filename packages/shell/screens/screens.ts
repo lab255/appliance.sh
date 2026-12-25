@@ -3,11 +3,11 @@
 
 import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DemoHost } from '../src/demo-host.ts';
-import { app } from '../src/ui.ts';
 
 const { SCREENS: folder = '.', HOME: home = '.' } = process.env;
 const width = Number(process.env.WIDTH);
@@ -31,7 +31,17 @@ async function camera(): Promise<(file: string) => Promise<string>> {
   return (file) => run('import', '-window', id, file);
 }
 
-const desk = app(new DemoHost(), { mac: process.platform === 'darwin', size: { width, height: 760 } });
+// The window always opens at its usual size: src has no way to ask for another,
+// as any change there puts people's own edits of it out of use. So ui.ts, and
+// nothing else, gets an `aluminium` that opens it at the size for the picture.
+registerHooks({
+  resolve: (name, context, next) =>
+    name === 'aluminium' && context.parentURL?.endsWith('/src/ui.ts')
+      ? { url: new URL('./sized.ts', import.meta.url).href, shortCircuit: true }
+      : next(name, context),
+});
+const { app } = await import('../src/ui.ts');
+const desk = app(new DemoHost(), { mac: process.platform === 'darwin' });
 
 async function tour(): Promise<void> {
   for (let n = 0; n < 200 && !desk.loaded.peek(); n++) await wait(50);
