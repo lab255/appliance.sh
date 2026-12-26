@@ -1587,7 +1587,10 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
         }
         let body = match mitm::request_body(&head) {
             Ok(body) => body,
-            Err(error) => return mitm::write_bad_request(&mut client, &error),
+            Err(error) => {
+                mitm::write_bad_request(&mut client, &error)?;
+                return close_after_refusal(&client);
+            }
         };
         let mut upstream = mitm::dial_first(&upstreams?, &ctx.network.connect)?;
         // Never forward the proxy bearer to the destination origin.
@@ -1701,12 +1704,29 @@ fn forbidden(client: &mut TcpStream, method: &str, body: &str) -> Result<()> {
         resp.push_str(body);
     }
     client.write_all(resp.as_bytes())?;
-    Ok(())
+    close_after_refusal(client)
+}
+
+/// Closing with a part of the request unread resets the connection, which can
+/// cost the client the reason. So take what it is still sending, for a moment.
+fn close_after_refusal(mut client: &TcpStream) -> Result<()> {
+    client.shutdown(std::net::Shutdown::Write)?;
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        client.set_read_timeout(Some(left))?;
+        if !matches!(client.read(&mut [0; 16 * 1024]), Ok(1..)) {
+            return Ok(());
+        }
+    }
 }
 
 fn require_proxy_authentication(client: &mut TcpStream) -> Result<()> {
     client.write_all(proxy_authentication_response().as_bytes())?;
-    Ok(())
+    close_after_refusal(client)
 }
 
 fn proxy_authentication_response() -> String {
@@ -3633,6 +3653,27 @@ mod tests {
         for host in [format!("127.0.0.1:{}", server.port()), "denied.test".to_string()] {
             let answer = ask(proxy, &format!("HEAD http://{host}/ HTTP/1.1\r\nHost: {host}\r\n\r\n"));
             assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n") && answer.ends_with("\r\n\r\n"), "{answer}");
+        }
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn a_refusal_arrives_while_the_client_is_still_sending() {
+        let name = "egress-refused-upload-unused";
+        let network = Network {
+            resolve: Box::new(|_| Ok(vec!["198.51.100.7:80".parse().unwrap()])),
+            connect: Box::new(|_| panic!("refused before")),
+        };
+        let proxy = proxy(name, &policy(Action::Allow, &[], &["denied.test"]), network);
+        for (host, framing, status) in [("a.test", "gzip", "400"), ("denied.test", "chunked", "403")] {
+            let mut client = TcpStream::connect(proxy).unwrap();
+            let head = format!("POST http://{host}/ HTTP/1.1\r\nHost: {host}\r\nTransfer-Encoding: {framing}\r\n\r\n");
+            client.write_all(head.as_bytes()).unwrap();
+            client.write_all(&[b'x'; 4096]).unwrap();
+            std::thread::sleep(SHORT);
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).expect("the whole answer, and no reset");
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{answer}");
         }
         std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
     }
