@@ -131,7 +131,7 @@ function repoVmBinaryCandidates(): string[] {
  *  binaries); the repo paths keep `pnpm`-checkout workflows working.
  *  Returns the path without exiting so callers that only want to inspect
  *  the binary (e.g. the dev-signing preflight) can probe it safely. */
-export function resolveVmBinary(): string | null {
+export function resolveVmBinary(timeout?: number): string | null {
   const candidates = [
     process.env.APPLIANCE_VM,
     path.join(os.homedir(), '.appliance', 'bin', 'appliance-vm'),
@@ -143,7 +143,7 @@ export function resolveVmBinary(): string | null {
     path.resolve('packages/vm/target/debug/appliance-vm'),
   ].filter((c): c is string => Boolean(c));
   for (const candidate of candidates) {
-    const probe = spawnSync(candidate, ['--version'], { stdio: 'ignore' });
+    const probe = spawnSync(candidate, ['--version'], { stdio: 'ignore', timeout });
     if (probe.status === 0) return candidate;
   }
   return null;
@@ -615,12 +615,21 @@ async function waitForRegistry(url: string, timeoutMs: number): Promise<void> {
   }
 }
 
+/** A VM name as part of a command to copy. */
+export function vmNameArg(name: string): string {
+  return /^[\w.-]+$/.test(name) ? name : `"${name}"`;
+}
+
+export function startCommand(name: string): string {
+  return `appliance vm up --cluster --name ${vmNameArg(name)}`;
+}
+
 /** The engine makes a missing bootstrap token at every start, and puts the VM's
  *  clock right. */
 export function restartAdvice(name: string): string {
   return (
-    `Restart the VM, which keeps its apps and data: \`appliance vm stop --name ${name}\`, ` +
-    `then \`appliance vm up --cluster --name ${name}\`.`
+    `Restart the VM, which keeps its apps and data: \`appliance vm stop --name ${vmNameArg(name)}\`, ` +
+    `then \`${startCommand(name)}\`.`
   );
 }
 
@@ -634,7 +643,7 @@ export async function mintVmKey(name: string, apiUrl: string, token: string): Pr
     if (!(cause instanceof ServerHasKeysError)) throw cause;
     throw new ServerHasKeysError(
       `The VM '${name}' has a key, but this computer has no working copy of it. ` +
-        `Run \`appliance vm recover-key ${name}\` to get it back.`
+        `Run \`appliance vm recover-key ${vmNameArg(name)}\` to get it back.`
     );
   }
 }
@@ -680,6 +689,6 @@ export function readVmBootstrapToken(name: string): string {
     // fall through to the error below
   }
   throw new Error(
-    `no bootstrap token at ${tokenPath}. ${restartAdvice(name)} If that does not help, check \`appliance vm console --name ${name}\` for boot errors.`
+    `no bootstrap token at ${tokenPath}. ${restartAdvice(name)} If that does not help, check \`appliance vm console --name ${vmNameArg(name)}\` for boot errors.`
   );
 }

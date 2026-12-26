@@ -252,6 +252,25 @@ export function upsertProfile(
 }
 
 /**
+ * Save one key to several profiles, with a single write of the file. Unlike
+ * `upsertProfile`, a credential store that refuses the key is an error: the
+ * key does not go to the file in its place.
+ */
+export function saveKeyToProfiles(names: string[], key: Pick<Profile, 'apiUrl' | 'keyId' | 'secret'>): void {
+  withProfilesLock(() => {
+    const file = readProfiles({ migrateCredentials: false });
+    for (const name of names) {
+      const createdAt = new Date().toISOString();
+      const persisted = persistProfileCredential(name, { managed: 'cli', createdAt, ...file.profiles[name], ...key });
+      if (persisted.credentialWriteFailed) throw new Error(`The credential store refused the key of '${name}'.`);
+      file.profiles[name] = persisted.profile;
+    }
+    file.activeProfile ??= names[0];
+    writeProfiles(file);
+  });
+}
+
+/**
  * Remove a profile. If it was active, falls back to the first remaining
  * profile (or null when the store is now empty).
  */

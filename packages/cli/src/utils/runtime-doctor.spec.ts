@@ -303,6 +303,8 @@ describe('triangulateAuth', () => {
     clockSkewSeconds: 2,
     vm: 'appliance',
     bootstrapTokenPresent: true,
+    isVmServer: true,
+    serverHasKeys: true,
   };
 
   it('passes when the signed request is accepted', () => {
@@ -338,6 +340,22 @@ describe('triangulateAuth', () => {
     expect(f.fix).toBeUndefined();
     expect(f.remediation).toContain('appliance vm recover-key appliance');
   });
+
+  it('names no recovery command for a VM without keys', () => {
+    const f = triangulateAuth({ ...base, bootstrapTokenPresent: false, serverHasKeys: false });
+    expect(f.remediation).toContain('appliance vm up --cluster --name appliance');
+    expect(f.remediation).not.toContain('recover-key');
+  });
+
+  it.each([true, false])(
+    'makes no key for a login to another server (bootstrap token: %s)',
+    (bootstrapTokenPresent) => {
+      const f = triangulateAuth({ ...base, bootstrapTokenPresent, isVmServer: false });
+      expect(f.fix).toBeUndefined();
+      expect(f.remediation).toContain('appliance login');
+      expect(f.remediation).not.toMatch(/recover-key|--fix/);
+    }
+  );
 
   it('reports ambiguity honestly when engine skew data is unavailable — and NEVER attaches the re-mint fix', () => {
     // Without the skew probe the 401 could be clock skew: minting would
@@ -577,7 +595,9 @@ describe('missingKeyRemedy', () => {
   it('names the recovery command only when the VM has a key', () => {
     expect(missingKeyRemedy('dev', true)).toContain('appliance vm recover-key dev');
     for (const unknownOrEmpty of [false, undefined]) {
-      expect(missingKeyRemedy('dev', unknownOrEmpty)).toContain('appliance vm up');
+      const remedy = missingKeyRemedy('my dev', unknownOrEmpty);
+      expect(remedy).toContain('`appliance vm up --cluster --name "my dev"`');
+      expect(remedy).not.toContain('recover-key');
     }
   });
 });
@@ -601,6 +621,7 @@ describe('bootstrapTokenFinding', () => {
     expect(bootstrapTokenFinding('appliance', true).severity).toBe('ok');
     const missing = bootstrapTokenFinding('appliance', false);
     expect(missing.severity).toBe('warn');
-    expect(missing.detail).toContain('no heal path');
+    expect(missing.detail).toContain('no new API key can be made');
+    expect(missing.remediation).toContain('appliance vm up --cluster --name appliance');
   });
 });
