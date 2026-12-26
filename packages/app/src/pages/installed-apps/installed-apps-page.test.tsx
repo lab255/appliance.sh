@@ -229,6 +229,55 @@ describe('Installed Apps mock scenarios', () => {
     }
   });
 
+  it('asks about the publisher when only the CLI knows its evidence is gone', async () => {
+    // Installed as a known publisher, so the page itself sees nothing to ask.
+    const item = fixture({ state: 'stopped' });
+    const refused = 'Unknown Publisher acknowledgement required; pass --accept-unknown-publisher for this run';
+    const run = vi.fn().mockRejectedValueOnce(refused).mockResolvedValue({ appId: 'notes-sync', urls: [] });
+    const installedApps = { list: vi.fn().mockResolvedValue([item]), run };
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+    try {
+      await act(async () =>
+        root.render(
+          <MemoryRouter>
+            <HostProvider host={{ platform: 'macos', installedApps } as unknown as ConsoleHost}>
+              <ToastProvider>
+                <InstalledAppsPage />
+              </ToastProvider>
+            </HostProvider>
+          </MemoryRouter>
+        )
+      );
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button[aria-label="Open Notes+Sync"]')!.click();
+        await settle();
+      });
+      expect(run).toHaveBeenLastCalledWith('notes-sync', 'local', {
+        acceptUnknownPublisher: false,
+        rememberUnknownPublisher: false,
+      });
+      const dialog = document.querySelector('[role="alertdialog"]')!;
+      expect(dialog.textContent).toContain('Notes+Sync');
+      expect(document.body.textContent).not.toContain('--accept-unknown-publisher');
+      await act(async () => {
+        Array.from(dialog.querySelectorAll('button'))
+          .find((button) => /30 days/.test(button.textContent ?? ''))!
+          .click();
+        await settle();
+      });
+      expect(run).toHaveBeenLastCalledWith('notes-sync', 'local', {
+        acceptUnknownPublisher: true,
+        rememberUnknownPublisher: true,
+      });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it('uses the Windows workspace label', () => {
     expect(localMachineLabel('windows')).toBe('This PC');
   });

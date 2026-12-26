@@ -141,37 +141,37 @@
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 147,
+    "line": 148,
     "source": "onClick={onOpen}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 167,
+    "line": 168,
     "source": "onClick={onStop}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 180,
+    "line": 181,
     "source": "<Button variant=\"ghost\" size=\"sm\" disabled={busy} onClick={onLogs} aria-label={`Logs for ${app.name}`}>"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 194,
+    "line": 195,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 236,
+    "line": 237,
     "source": "action={!filtered && onInstall ? <InstallFromFileButton onClick={onInstall} busy={busy} /> : undefined}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 446,
+    "line": 451,
     "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => navigate('/catalogue')}>"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 449,
+    "line": 454,
     "source": "<InstallFromFileButton onClick={() => void pickAndInstall()} busy={busy} />"
   },
   {
