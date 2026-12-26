@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -14,6 +15,7 @@ const before = process.cwd();
 
 beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-package-'));
   out = fs.mkdtempSync(path.join(os.tmpdir(), 'build-package-out-'));
   process.chdir(dir);
@@ -146,4 +148,26 @@ describe('a failed build', () => {
     expect(String(error)).toContain('ENOENT');
     expect(stray).toEqual([]);
   });
+});
+
+it('keeps the standard streams of a program that reads the output from the build script', () => {
+  const cli = path.join(before, 'src/appliance.ts');
+  write('index.js', 'app');
+  write('script.js', "console.log('SCRIPT ' + require('fs').readFileSync(0, 'utf8'))");
+  write(
+    'appliance.json',
+    JSON.stringify({ ...node, manifest: 'v1', name: 'demo', scripts: { build: 'node script.js' } })
+  );
+
+  const args = ['build', '--json', '--output', path.join(out, 'a.zip')];
+  const result = spawnSync('bun', [cli, ...args], { encoding: 'utf8', input: 'MESSAGE' });
+
+  expect(result.status, result.stderr).toBe(0);
+  const events = result.stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line).type);
+  expect(events).toEqual(['log', 'result']);
+  expect(result.stderr).toContain('SCRIPT');
+  expect(result.stderr).not.toContain('MESSAGE');
 });

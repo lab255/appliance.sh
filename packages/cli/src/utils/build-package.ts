@@ -24,7 +24,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync, execSync, type StdioOptions } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import archiver from 'archiver';
 import chalk from 'chalk';
@@ -71,6 +71,9 @@ export interface RunnablePackageOptions {
   onStage?: (message: string) => void;
 }
 
+// Standard output may be read by a program (`--json`, the MCP server), and
+// then standard input may be its messages: neither is for the build script.
+const SCRIPT_STDIO: StdioOptions = [process.stdin.isTTY ? 'inherit' : 'ignore', 2, 2];
 const PYTHON_VENV_DIR = '.venv';
 const LAUNCHER = 'run.sh';
 const ALWAYS_EXCLUDES = ['.git/**', '.env', '.env.*', 'appliance.zip', '*.tar'];
@@ -90,11 +93,11 @@ async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promis
   const { appliance, outputPath, lambdaPrep = true } = opts;
 
   if (appliance.scripts?.build) {
-    console.log(chalk.dim(`Running build: ${appliance.scripts.build}`));
+    console.error(chalk.dim(`Running build: ${appliance.scripts.build}`));
     try {
       // Platform shell (`cmd.exe` on Windows, `/bin/sh` elsewhere) —
       // the script is the user's own contract with their machine.
-      execSync(appliance.scripts.build, { stdio: 'inherit' });
+      execSync(appliance.scripts.build, { stdio: SCRIPT_STDIO });
     } catch {
       throw new Error('Build script failed.');
     }
@@ -331,7 +334,7 @@ function packageContainerSource(archive: archiver.Archiver) {
   if (!fs.existsSync('Dockerfile')) {
     throw new Error('Container appliances need a Dockerfile next to appliance.json.');
   }
-  console.log(chalk.dim('Packaging container build context (built server-side).'));
+  console.error(chalk.dim('Packaging container build context (built server-side).'));
   packageBundle(archive, undefined, undefined, readDockerignore());
 }
 
@@ -358,7 +361,7 @@ function packageFramework(
     // Container-runtime target: the server generates a Dockerfile and
     // builds from source — dependencies install inside the image, so
     // host node_modules/venvs are excluded noise, not payload.
-    console.log(chalk.dim('Packaging framework source (built server-side).'));
+    console.error(chalk.dim('Packaging framework source (built server-side).'));
     packageBundle(archive, undefined, appliance.includes, appliance.excludes);
     return;
   }
@@ -374,7 +377,7 @@ function packageFramework(
   }
   lines.push(`exec ${startCommand}`);
   archive.append(lines.join('\n'), { name: LAUNCHER, mode: 0o755 });
-  console.log(chalk.dim(`Generated ${LAUNCHER}: ${startCommand}`));
+  console.error(chalk.dim(`Generated ${LAUNCHER}: ${startCommand}`));
 
   const excludes = [...(appliance.excludes ?? []), LAUNCHER];
   if (fs.existsSync(venv)) {
@@ -387,10 +390,10 @@ function packageFramework(
 
 function installDependencies(framework: string | undefined, venv: string) {
   if (framework === 'python' && fs.existsSync('requirements.txt')) {
-    console.log(chalk.dim('Creating virtual environment and installing dependencies...'));
+    console.error(chalk.dim('Creating virtual environment and installing dependencies...'));
     try {
-      execFileSync('python', ['-m', 'venv', venv], { stdio: 'inherit' });
-      execFileSync(path.join(venv, 'bin', 'pip'), ['install', '-r', 'requirements.txt', '-q'], { stdio: 'inherit' });
+      execFileSync('python', ['-m', 'venv', venv], { stdio: SCRIPT_STDIO });
+      execFileSync(path.join(venv, 'bin', 'pip'), ['install', '-r', 'requirements.txt', '-q'], { stdio: SCRIPT_STDIO });
     } catch {
       throw new Error('Failed to install Python dependencies.');
     }
