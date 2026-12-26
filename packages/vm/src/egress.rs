@@ -26,14 +26,16 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::mitm;
+use crate::netstack::guard::is_local_target;
 use crate::spec::{NetLink, VmPaths, WslMode};
 
 /// What the proxy does with a connection no explicit rule covers.
@@ -1174,6 +1176,8 @@ fn build(name: &str, addr: SocketAddr, log: bool) -> Result<(TcpListener, Arc<Pr
     let ctx = Arc::new(ProxyCtx {
         name: name.to_string(),
         log,
+        network: Network::system(),
+        patience: Patience { answer: Duration::from_secs(300), rest: Duration::from_secs(10) },
         server_cfg: mitm::server_config(ca)?,
         client_cfg: mitm::client_config()?,
     });
@@ -1197,8 +1201,61 @@ fn accept_loop(listener: TcpListener, ctx: Arc<ProxyCtx>) {
 struct ProxyCtx {
     name: String,
     log: bool,
+    network: Network,
+    patience: Patience,
     server_cfg: Arc<rustls::ServerConfig>,
     client_cfg: Arc<rustls::ClientConfig>,
+}
+
+/// How the proxy looks up a `host:port` and connects to an address. Tests
+/// bring their own.
+struct Network {
+    resolve: Box<Resolve>,
+    connect: Box<Connect>,
+}
+
+type Resolve = dyn Fn(&str) -> std::io::Result<Vec<SocketAddr>> + Send + Sync;
+type Connect = dyn Fn(SocketAddr) -> std::io::Result<TcpStream> + Send + Sync;
+
+impl Network {
+    fn system() -> Self {
+        Network {
+            resolve: Box::new(|target| Ok(target.to_socket_addrs()?.collect())),
+            connect: Box::new(TcpStream::connect),
+        }
+    }
+}
+
+/// How long nothing may move once one side of a plain HTTP request has ended.
+/// `answer` also limits a server that takes nothing more of the request.
+#[derive(Clone, Copy)]
+struct Patience {
+    /// The client has ended, and the server still owes the answer.
+    answer: Duration,
+    /// The answer is complete, and the client has not ended.
+    rest: Duration,
+}
+
+/// Where an allowed request may go: the addresses of `host`, looked up once,
+/// without this computer's, its VMs' and link-local ones. Nothing left means
+/// that the host has only such addresses.
+fn upstreams(ctx: &ProxyCtx, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+    let target = format!("{host}:{port}");
+    let found = (ctx.network.resolve)(&target).with_context(|| format!("resolve {target}"))?;
+    let vms = vm_addresses();
+    Ok(found.into_iter().filter(|addr| !is_local_target(addr.ip(), &vms)).collect())
+}
+
+/// The address and the gateway that each VM on this computer has recorded.
+/// From the folders, so that a VM counts whatever state its `vm.json` is in.
+fn vm_addresses() -> Vec<IpAddr> {
+    let folders = std::fs::read_dir(crate::store::vm_root()).into_iter().flatten().flatten();
+    folders
+        .filter_map(|folder| folder.file_name().into_string().ok())
+        .flat_map(|name| [guest_ip_v4(&name), recorded_gateway(&name)])
+        .flatten()
+        .map(IpAddr::V4)
+        .collect()
 }
 
 /// Read an HTTP request head (up to and including the blank line).
@@ -1443,20 +1500,26 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
                 "deny",
                 Some("policy"),
             );
-            return refuse(&mut client, &target);
+            return refuse(&mut client, &target, &method);
         }
+        let upstreams = upstreams(ctx, &host, port);
+        if matches!(&upstreams, Ok(left) if left.is_empty()) {
+            return refuse_local(&mut client, ctx, &selection, &host, port, "CONNECT");
+        }
+        let upstreams = upstreams?;
         if intercept {
             // The client expects the tunnel up before its TLS hello.
             // intercept() records the decrypted request line itself.
             client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
             // No pre-validated addr on the legacy front door: `intercept`
-            // resolves `host:port` itself, but now rejects any forbidden
-            // (private/internal/host-LAN) result before dialing — a legit
-            // public CONNECT host resolves public, so it still works.
+            // rejects any forbidden (private/internal/host-LAN) one of these
+            // before dialing — a legit public CONNECT host resolves public,
+            // so it still works.
             let target = mitm::MitmTarget {
                 host: &host,
                 port,
                 upstream: None,
+                resolved: &upstreams,
             };
             return match &selection {
                 ProxyPolicySelection::Runtime(runtime) => mitm::intercept_observe(
@@ -1489,7 +1552,7 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
             "allow",
             None,
         );
-        let upstream = TcpStream::connect(&target).with_context(|| format!("connect {target}"))?;
+        let upstream = mitm::dial_first(&upstreams, &ctx.network.connect)?;
         client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
         splice(client, upstream)
     } else {
@@ -1504,6 +1567,10 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
                 if allowed { "allow" } else { "deny" }
             );
         }
+        let upstreams = if allowed { upstreams(ctx, &host, port) } else { Ok(Vec::new()) };
+        if allowed && matches!(&upstreams, Ok(left) if left.is_empty()) {
+            return refuse_local(&mut client, ctx, &selection, &host, port, &method);
+        }
         let req_path = target_path(&target);
         record_proxy_decision(
             &ctx.name,
@@ -1516,14 +1583,29 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
             (!allowed).then_some("policy"),
         );
         if !allowed {
-            return refuse(&mut client, &host);
+            return refuse(&mut client, &host, &method);
         }
-        let dest = format!("{host}:{port}");
-        let mut upstream = TcpStream::connect(&dest).with_context(|| format!("connect {dest}"))?;
+        let body = match mitm::request_body(&head) {
+            Ok(body) => body,
+            Err(error) => {
+                mitm::write_bad_request(&mut client, &method, &error)?;
+                return close_after_refusal(&client);
+            }
+        };
+        let mut upstream = mitm::dial_first(&upstreams?, &ctx.network.connect)?;
         // Never forward the proxy bearer to the destination origin.
         let forwarded_head = remove_header(&head, "proxy-authorization");
-        upstream.write_all(forwarded_head.as_bytes())?;
-        splice(client, upstream)
+        // With a body it is an ordinary request, which a server may always make of it.
+        let upgrade = matches!(body, mitm::Body::None | mitm::Body::Length(0)) && asks_for_upgrade(&head);
+        if upgrade {
+            upstream.write_all(forwarded_head.as_bytes())?;
+        } else {
+            // One request for each connection: the next one may name another
+            // host, so it has to come back here for its own decision.
+            let forwarded_head = remove_header(&forwarded_head, "upgrade");
+            upstream.write_all(mitm::force_connection_close(&forwarded_head).as_bytes())?;
+        }
+        exchange(client, upstream, body, upgrade, ctx.patience)
     }
 }
 
@@ -1589,19 +1671,63 @@ fn record_proxy_decision(
     }
 }
 
-fn refuse(client: &mut TcpStream, host: &str) -> Result<()> {
-    let body = format!("egress blocked by policy: {host}\n");
-    let resp = format!(
-        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+fn refuse(client: &mut TcpStream, host: &str, method: &str) -> Result<()> {
+    forbidden(client, method, &format!("egress blocked by policy: {host}\n"))
+}
+
+/// The policy allows the host, but it is this computer, a VM or link-local.
+fn refuse_local(
+    client: &mut TcpStream,
+    ctx: &ProxyCtx,
+    selection: &ProxyPolicySelection,
+    host: &str,
+    port: u16,
+    method: &str,
+) -> Result<()> {
+    if ctx.log {
+        eprintln!("egress [{}]: {method} {host}:{port} -> deny (local address)", selection_principal(selection));
+    }
+    record_proxy_decision(&ctx.name, selection, host, port, method, None, "deny", Some("local-address"));
+    forbidden(
+        client,
+        method,
+        &format!("The proxy does not connect to {host}, because it is this computer, one of its VMs or a link-local address.\n"),
+    )
+}
+
+fn forbidden(client: &mut TcpStream, method: &str, body: &str) -> Result<()> {
+    let mut resp = format!(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
+    // The answer to HEAD ends with its head.
+    if !method.eq_ignore_ascii_case("HEAD") {
+        resp.push_str(body);
+    }
     client.write_all(resp.as_bytes())?;
-    Ok(())
+    close_after_refusal(client)
+}
+
+/// Closing with a part of the request unread resets the connection, which can
+/// cost the client the reason. So take what it is still sending, for a moment.
+fn close_after_refusal(mut client: &TcpStream) -> Result<()> {
+    client.shutdown(std::net::Shutdown::Write)?;
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        client.set_read_timeout(Some(left))?;
+        if !matches!(client.read(&mut [0; 16 * 1024]), Ok(1..)) {
+            return Ok(());
+        }
+    }
 }
 
 fn require_proxy_authentication(client: &mut TcpStream) -> Result<()> {
     client.write_all(proxy_authentication_response().as_bytes())?;
-    Ok(())
+    close_after_refusal(client)
 }
 
 fn proxy_authentication_response() -> String {
@@ -1610,6 +1736,272 @@ fn proxy_authentication_response() -> String {
         "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"appliance-runtime\"\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+/// Does the request ask to change the protocol? The header alone does not.
+fn asks_for_upgrade(head: &str) -> bool {
+    header_value(head, "upgrade").is_some()
+        && mitm::header_list(head, "connection").any(|option| option.eq_ignore_ascii_case("upgrade"))
+}
+
+/// Pass on the body of one request and its answer. Ends when both sides have,
+/// or when one has and nothing moves any more. When the server agrees to the
+/// `upgrade` that the request asked for, everything passes from then on.
+fn exchange(
+    client: TcpStream,
+    upstream: TcpStream,
+    body: mitm::Body,
+    upgrade: bool,
+    patience: Patience,
+) -> Result<()> {
+    use std::net::Shutdown;
+    let request = Arc::new(Direction::new(&client, &upstream, Some(patience.answer))?);
+    let answer = Arc::new(Direction::new(&upstream, &client, None)?);
+    let (client_ended, client_end) = mpsc::channel::<()>();
+    let (answer_ended, answer_end) = mpsc::channel::<()>();
+    let (agree, agreed) = mpsc::channel::<()>();
+    let client_side = std::thread::spawn({
+        let (request, answer) = (request.clone(), answer.clone());
+        move || {
+            let _client_ended = client_ended;
+            if mitm::copy_body(&mut &*request, &mut &*request, body).is_err() {
+                // The server does not wait for the rest.
+                let _ = request.to.shutdown(Shutdown::Write);
+            }
+            if upgrade {
+                if let Some(early) = wait_for_upgrade(&agreed, &request.from) {
+                    let _ = (&*request).write_all(&early);
+                    return;
+                }
+            }
+            // Nothing after the body is passed on; this only sees the client end.
+            if std::io::copy(&mut &*request, &mut std::io::sink()).is_ok() {
+                // It may have closed only its own direction and still be reading,
+                // so the server hears the same and may finish.
+                let _ = request.to.shutdown(Shutdown::Write);
+                wait_while_moving(&answer_end, &answer.moved, patience.answer);
+            }
+            answer.stop.store(true, Ordering::Relaxed);
+        }
+    });
+    let mut from_server = BufReader::new(&*answer);
+    let head = pass_answer_head(&mut from_server, &mut &*answer, upgrade);
+    if matches!(head, Ok(true)) {
+        let passed = (&*answer).write_all(from_server.buffer());
+        let _ = agree.send(());
+        drop(answer_ended);
+        let _ = client_side.join();
+        passed?;
+        client.set_nonblocking(false)?;
+        upstream.set_nonblocking(false)?;
+        return splice(client, upstream);
+    }
+    drop(agree);
+    if head.is_ok() {
+        let _ = std::io::copy(&mut from_server, &mut &*answer);
+    } else {
+        let _ = (&*answer).write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }
+    drop(answer_ended);
+    let _ = client.shutdown(Shutdown::Write);
+    // Closing under a client that is still sending could cost it the answer.
+    wait_while_moving(&client_end, &request.moved, patience.rest);
+    request.stop.store(true, Ordering::Relaxed);
+    let _ = client_side.join();
+    Ok(())
+}
+
+/// Wait for the server's answer to an upgrade. Returns what the client has sent
+/// until then, or None when the server did not agree or the client is gone.
+fn wait_for_upgrade(agreed: &mpsc::Receiver<()>, mut client: &TcpStream) -> Option<Vec<u8>> {
+    let mut early = Vec::new();
+    loop {
+        match agreed.recv_timeout(Duration::from_millis(100)) {
+            Ok(()) => return Some(early),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        let mut buf = [0; 16 * 1024];
+        match client.read(&mut buf) {
+            Ok(n @ 1..) if early.len() + n <= 64 * 1024 => early.extend_from_slice(&buf[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+            Ok(1..) => {
+                // More than can be held for an answer that may not come.
+                let _ = client.shutdown(std::net::Shutdown::Both);
+                return None;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Pass on the head of the answer, and say in it that the connection closes:
+/// a client that kept it would lose its next request. Interim answers before
+/// it pass as they are. True when the server agreed to change the protocol; an
+/// error when there is no whole head of HTTP, which leaves the client without one.
+fn pass_answer_head(server: &mut impl BufRead, client: &mut impl Write, upgrade: bool) -> std::io::Result<bool> {
+    const LIMIT: usize = 256 * 1024;
+    loop {
+        let mut head = Vec::new();
+        loop {
+            let line = head.len();
+            server.by_ref().take((LIMIT - line) as u64).read_until(b'\n', &mut head)?;
+            if !head.starts_with(b"HTTP/") || !head[line..].ends_with(b"\n") {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            if matches!(&head[line..], b"\r\n" | b"\n") {
+                break;
+            }
+        }
+        let status = String::from_utf8_lossy(&head).split_whitespace().nth(1).and_then(|code| code.parse::<u16>().ok());
+        match status {
+            Some(101) if upgrade => {
+                client.write_all(&head)?;
+                return Ok(true);
+            }
+            Some(100 | 102..=199) => client.write_all(&head)?,
+            _ => {
+                client.write_all(&closing(&head))?;
+                return Ok(false);
+            }
+        }
+    }
+}
+
+/// The head of an answer, with `Connection: close` for what it said about the
+/// connection. Its other bytes stay as they are.
+fn closing(head: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(head.len() + 20);
+    let mut dropping = false;
+    for (n, line) in head.split_inclusive(|byte| *byte == b'\n').enumerate() {
+        if matches!(line, b"\r\n" | b"\n") {
+            break;
+        }
+        // A line that starts with a space belongs to the one before.
+        if !line.starts_with(b" ") && !line.starts_with(b"\t") {
+            let name = line.split(|byte| *byte == b':').next().unwrap_or_default().trim_ascii();
+            dropping = n > 0
+                && ["connection", "proxy-connection", "keep-alive"]
+                    .iter()
+                    .any(|about| name.eq_ignore_ascii_case(about.as_bytes()));
+        }
+        if !dropping {
+            out.extend_from_slice(line);
+        }
+    }
+    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out
+}
+
+/// Wait until `end` closes, or until `moved` has not changed for `limit`.
+fn wait_while_moving(end: &mpsc::Receiver<()>, moved: &AtomicU64, limit: Duration) {
+    let mut before = moved.load(Ordering::Relaxed);
+    while end.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+        let now = moved.load(Ordering::Relaxed);
+        if now == before {
+            return;
+        }
+        before = now;
+    }
+}
+
+/// One direction of an exchange: reads `from` one side and writes `to` the
+/// other. Counts what moves, and ends when told to. The sockets do not block,
+/// because a shutdown from another thread does not wake a waiting call on
+/// Windows, and a write that times out there leaves the connection undefined.
+struct Direction {
+    from: TcpStream,
+    to: TcpStream,
+    moved: AtomicU64,
+    stop: AtomicBool,
+    /// How long a write may wait for the other side to take something.
+    stall: Option<Duration>,
+}
+
+impl Direction {
+    fn new(from: &TcpStream, to: &TcpStream, stall: Option<Duration>) -> Result<Self> {
+        let (from, to) = (from.try_clone()?, to.try_clone()?);
+        from.set_nonblocking(true)?;
+        to.set_nonblocking(true)?;
+        Ok(Direction { from, to, moved: AtomicU64::new(0), stop: AtomicBool::new(false), stall })
+    }
+
+    /// Try until something moves. None when told to stop or stalled.
+    fn attempt(
+        &self,
+        stream: &TcpStream,
+        event: i16,
+        stall: Option<Duration>,
+        mut attempt: impl FnMut() -> std::io::Result<usize>,
+    ) -> Option<std::io::Result<usize>> {
+        let mut since = None;
+        while !self.stop.load(Ordering::Relaxed) {
+            match attempt() {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                done => {
+                    if let Ok(n) = done {
+                        self.moved.fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                    return Some(done);
+                }
+            }
+            let since = since.get_or_insert_with(Instant::now);
+            if stall.is_some_and(|limit| since.elapsed() >= limit) {
+                return None;
+            }
+            wait_for(stream, event, Duration::from_secs(1).min(stall.unwrap_or(Duration::MAX)));
+        }
+        None
+    }
+}
+
+impl Read for &Direction {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.attempt(&self.from, READABLE, None, || (&self.from).read(buf)).unwrap_or(Ok(0))
+    }
+}
+
+impl Write for &Direction {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.attempt(&self.to, WRITABLE, self.stall, || (&self.to).write(buf))
+            .unwrap_or_else(|| Err(std::io::ErrorKind::TimedOut.into()))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+const READABLE: i16 = libc::POLLIN;
+#[cfg(unix)]
+const WRITABLE: i16 = libc::POLLOUT;
+#[cfg(windows)]
+const READABLE: i16 = windows_sys::Win32::Networking::WinSock::POLLRDNORM;
+#[cfg(windows)]
+const WRITABLE: i16 = windows_sys::Win32::Networking::WinSock::POLLWRNORM;
+
+/// Wait until `stream` is ready or has failed, at most for `limit`.
+fn wait_for(stream: &TcpStream, event: i16, limit: Duration) {
+    let limit = limit.as_millis().clamp(1, 60_000) as i32;
+    #[cfg(unix)]
+    let ready = {
+        use std::os::fd::AsRawFd;
+        let mut poll = libc::pollfd { fd: stream.as_raw_fd(), events: event, revents: 0 };
+        unsafe { libc::poll(&mut poll, 1, limit) }
+    };
+    #[cfg(windows)]
+    let ready = {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{WSAPoll, WSAPOLLFD};
+        let mut poll = WSAPOLLFD { fd: stream.as_raw_socket() as _, events: event, revents: 0 };
+        unsafe { WSAPoll(&mut poll, 1, limit) }
+    };
+    if ready < 0 {
+        // The next attempt says what is wrong; this only must not spin.
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Pump bytes both directions until either side closes.
@@ -1658,7 +2050,8 @@ fn http_destination(head: &str, target: &str) -> Option<(String, u16)> {
 
 fn split_authority_port(authority: &str, default_port: u16) -> (String, u16) {
     match authority.rsplit_once(':') {
-        Some((host, raw_port)) if !host.is_empty() => {
+        // The last colon of `[::1]` is not the one before a port.
+        Some((host, raw_port)) if !host.is_empty() && !raw_port.ends_with(']') => {
             (host.to_string(), raw_port.parse().unwrap_or(default_port))
         }
         _ => (authority.to_string(), default_port),
@@ -1815,22 +2208,27 @@ fn parse_guest_prefix_len(raw: &str) -> Option<u8> {
 /// /24 — where the host sits on the vz NAT — and to the vz default
 /// subnet when the guest IP isn't known yet.
 pub fn guest_proxy_url(name: &str, port: u16) -> String {
+    format!("http://{}:{port}", guest_gateway(name))
+}
+
+/// The computer's address as this VM sees it.
+fn guest_gateway(name: &str) -> Ipv4Addr {
+    recorded_gateway(name).unwrap_or(Ipv4Addr::new(192, 168, 64, 1))
+}
+
+/// The same, or `None` before the VM's first start has recorded an address.
+fn recorded_gateway(name: &str) -> Option<Ipv4Addr> {
     let paths = VmPaths::for_name(name);
     if let Some(gw) = std::fs::read_to_string(paths.gateway_ip())
         .ok()
         .and_then(|raw| raw.trim().parse::<std::net::Ipv4Addr>().ok())
     {
-        return format!("http://{gw}:{port}");
+        return Some(gw);
     }
-    let gw = std::fs::read_to_string(paths.guest_ip())
-        .ok()
-        .and_then(|raw| raw.trim().parse::<std::net::Ipv4Addr>().ok())
-        .map(|ip| {
-            let o = ip.octets();
-            std::net::Ipv4Addr::new(o[0], o[1], o[2], 1)
-        })
-        .unwrap_or(std::net::Ipv4Addr::new(192, 168, 64, 1));
-    format!("http://{gw}:{port}")
+    guest_ip_v4(name).map(|ip| {
+        let o = ip.octets();
+        Ipv4Addr::new(o[0], o[1], o[2], 1)
+    })
 }
 
 /// Mint a fresh app credential and return the standards-compatible proxy URL
@@ -3016,6 +3414,508 @@ mod tests {
                 mitm,
             };
             assert_eq!(should_inspect_runtime(&policy, allowed), expected);
+        }
+    }
+
+    /// A web server on this computer that answers "reached" and passes on
+    /// everything that each connection sent.
+    fn web_server() -> (SocketAddr, std::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (requests, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = read_head(&mut stream).unwrap_or_default();
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nreached");
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.read_to_string(&mut request);
+                let _ = requests.send(request);
+            }
+        });
+        (addr, seen)
+    }
+
+    fn proxy(name: &str, policy: &EgressPolicy, network: Network) -> SocketAddr {
+        save_policy(name, policy).unwrap();
+        let (listener, mut ctx) = build(name, "127.0.0.1:0".parse().unwrap(), false).unwrap();
+        Arc::get_mut(&mut ctx).unwrap().network = network;
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || accept_loop(listener, ctx));
+        addr
+    }
+
+    fn ask(proxy: SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(proxy).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while let Ok(n @ 1..) = stream.read(&mut chunk) {
+            answer.extend_from_slice(&chunk[..n]);
+            // A tunnel is up: the test talks to the server through it.
+            if answer == b"HTTP/1.1 200 Connection established\r\n\r\n" {
+                stream.write_all(b"GET /tunnel HTTP/1.1\r\n\r\n").unwrap();
+                stream.shutdown(std::net::Shutdown::Write).unwrap();
+            }
+        }
+        String::from_utf8(answer).unwrap()
+    }
+
+    /// Both ways to ask for one destination.
+    fn both(proxy: SocketAddr, authority: &str) -> [String; 2] {
+        [
+            ask(proxy, &format!("CONNECT {authority} HTTP/1.1\r\n\r\n")),
+            ask(proxy, &format!("GET http://{authority}/secret?token=1 HTTP/1.1\r\nHost: {authority}\r\n\r\n")),
+        ]
+    }
+
+    const REFUSED: &str = "because it is this computer, one of its VMs or a link-local address.\n";
+
+    #[test]
+    fn the_proxy_does_not_connect_to_this_computer_even_when_a_rule_allows_it() {
+        let name = "egress-local-unused";
+        let (server, seen) = web_server();
+        let port = server.port();
+        let allow = ["127.0.0.1", "localhost", "[::1]", "0.0.0.0"];
+        let proxy = proxy(name, &policy(Action::Allow, &allow, &[]), Network::system());
+        for host in ["127.0.0.1", "localhost", "0.0.0.0", "[::1]", "[::ffff:127.0.0.1]"] {
+            for answer in both(proxy, &format!("{host}:{port}")) {
+                assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{host}: {answer}");
+                assert!(answer.ends_with(&format!("The proxy does not connect to {host}, {REFUSED}")), "{answer}");
+            }
+        }
+        // The log has the host, not the whole address.
+        let log = std::fs::read_to_string(VmPaths::for_name(name).dir.join("egress-events.jsonl")).unwrap();
+        assert!(log.contains("\"host\":\"127.0.0.1\"") && log.contains("\"decision\":\"deny\""), "{log}");
+        assert!(!log.contains("secret") && !log.contains("\"decision\":\"allow\""), "{log}");
+        // Other spellings. Where the system does not know one, the lookup
+        // fails and the connection just ends.
+        for host in ["localhost.", "127.1", "2130706433", "0x7f000001", "127.0.0.1."] {
+            for answer in both(proxy, &format!("{host}:{port}")) {
+                assert!(answer.is_empty() || answer.ends_with(REFUSED), "{host}: {answer}");
+            }
+        }
+        assert!(seen.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "nothing arrived");
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn the_proxy_connects_only_to_the_addresses_it_has_checked() {
+        let name = "egress-checked-unused";
+        let paths = VmPaths::for_name(name);
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        std::fs::write(paths.guest_ip(), "10.213.77.7\n").unwrap();
+        // Two other VMs. The second one's records are damaged.
+        let other = VmPaths::for_name("egress-checked-other-unused");
+        std::fs::create_dir_all(&other.dir).unwrap();
+        std::fs::write(other.spec(), "{ not json").unwrap();
+        std::fs::write(other.guest_ip(), "10.213.78.7\n").unwrap();
+        std::fs::write(other.gateway_ip(), "10.213.79.1\n").unwrap();
+        let damaged = VmPaths::for_name("egress-checked-damaged-unused");
+        std::fs::create_dir_all(damaged.guest_ip()).unwrap();
+        std::fs::write(damaged.gateway_ip(), b"\xff\xfe").unwrap();
+        let (server, _seen) = web_server();
+        let log = Arc::new(Mutex::new((Vec::<String>::new(), Vec::<String>::new())));
+        let (looked_up, dialed) = (log.clone(), log.clone());
+        let network = Network {
+            resolve: Box::new(move |target| {
+                let mut log = looked_up.lock().unwrap();
+                let again = log.0.iter().any(|seen| seen == target);
+                log.0.push(target.to_string());
+                let found: &[&str] = match target.rsplit_once(':').unwrap().0 {
+                    "public.test" => &["198.51.100.7"],
+                    "lan.test" => &["10.213.77.9"],
+                    "mixed.test" => &["127.0.0.1", "198.51.100.66", "::1", "198.51.100.7"],
+                    // Another address at the second lookup.
+                    "changing.test" if !again => &["198.51.100.7"],
+                    "changing.test" | "loopback.test" => &["127.0.0.1"],
+                    "gateway.test" => &["10.213.77.1"],
+                    "vm.test" => &["10.213.77.7"],
+                    "other-vm.test" => &["10.213.78.7"],
+                    "other-gateway.test" => &["10.213.79.1"],
+                    "beside-other-vm.test" => &["10.213.78.8"],
+                    "metadata.test" => &["169.254.169.254"],
+                    "translated.test" => &["64:ff9b::7f00:1"],
+                    "api.anthropic.com" => &["127.0.0.1"],
+                    other => panic!("{other}"),
+                };
+                Ok(found.iter().map(|ip| SocketAddr::new(ip.parse().unwrap(), 80)).collect())
+            }),
+            connect: Box::new(move |addr| {
+                dialed.lock().unwrap().1.push(addr.ip().to_string());
+                match addr.ip().to_string().as_str() {
+                    "198.51.100.66" => Err(std::io::ErrorKind::ConnectionRefused.into()),
+                    _ => TcpStream::connect(server),
+                }
+            }),
+        };
+        let mut policy = policy(Action::Allow, &[], &[]);
+        policy.mitm = true;
+        let rule = serde_json::from_str(r#"{"host":"api.anthropic.com"}"#).unwrap();
+        crate::creds::save_config(name, &crate::creds::CredentialConfig { rules: vec![rule] }).unwrap();
+        let proxy = proxy(name, &policy, network);
+
+        for (host, expected) in [
+            ("public.test", &["198.51.100.7"][..]),
+            ("lan.test", &["10.213.77.9"]),
+            ("mixed.test", &["198.51.100.66", "198.51.100.7"]),
+            ("changing.test", &["198.51.100.7"]),
+            ("loopback.test", &[]),
+            ("gateway.test", &[]),
+            ("vm.test", &[]),
+            ("other-vm.test", &[]),
+            ("other-gateway.test", &[]),
+            ("beside-other-vm.test", &["10.213.78.8"]),
+            ("metadata.test", &[]),
+            ("translated.test", &[]),
+            // Its requests are decrypted, and refused just as clearly.
+            ("api.anthropic.com", &[]),
+        ] {
+            for request in ["CONNECT {}:80 HTTP/1.1\r\n\r\n", "GET http://{}/ HTTP/1.1\r\nHost: {}\r\n\r\n"] {
+                *log.lock().unwrap() = Default::default();
+                let answer = ask(proxy, &request.replace("{}", host));
+                let (lookups, dials) = std::mem::take(&mut *log.lock().unwrap());
+                assert_eq!(lookups, [format!("{host}:80")], "one lookup");
+                assert_eq!(dials, expected, "{host}");
+                let end = if expected.is_empty() { REFUSED } else { "reached" };
+                assert!(answer.ends_with(end), "{host}: {answer}");
+            }
+        }
+        for vm in [paths, other, damaged] {
+            std::fs::remove_dir_all(vm.dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn each_plain_request_gets_its_own_decision() {
+        let name = "egress-one-request-unused";
+        let (server, seen) = web_server();
+        let network = Network {
+            resolve: Box::new(|_| Ok(vec!["198.51.100.7:80".parse().unwrap()])),
+            connect: Box::new(move |_| TcpStream::connect(server)),
+        };
+        let proxy = proxy(name, &policy(Action::Allow, &[], &[]), network);
+        let first = "POST http://one.test/ HTTP/1.1\r\nHost: one.test\r\nProxy-Connection: keep-alive\r\n\
+                     Content-Length: 4\r\n\r\nbody";
+        let answer = ask(proxy, &format!("{first}GET http://two.test/ HTTP/1.1\r\nHost: two.test\r\n\r\n"));
+        assert_eq!(answer.matches("reached").count(), 1, "{answer}");
+        // The server gets the whole first request, is told that no other
+        // follows, and nothing of the second.
+        let request = seen.recv().unwrap();
+        assert!(request.ends_with("Connection: close\r\n\r\nbody"), "{request}");
+
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    /// A proxy whose every host is `server`.
+    fn proxy_to(name: &str, server: SocketAddr) -> SocketAddr {
+        let network = Network {
+            resolve: Box::new(|_| Ok(vec!["198.51.100.7:80".parse().unwrap()])),
+            connect: Box::new(move |_| TcpStream::connect(server)),
+        };
+        proxy(name, &policy(Action::Allow, &[], &[]), network)
+    }
+
+    #[test]
+    fn a_client_that_reuses_its_connection_gets_every_answer() {
+        // The server keeps its side open, and does not say that it will not.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = read_head(&mut stream);
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfine\n");
+                    std::thread::sleep(LONG);
+                });
+            }
+        });
+        let name = "egress-reuse-unused";
+        let proxy = proxy_to(name, server);
+        let mut curl = std::process::Command::new("curl");
+        curl.args(["-sS", "--max-time", "15", "--noproxy", "", "-x", &format!("http://{proxy}")]);
+        let out = curl.args(["http://a.test/1", "http://a.test/2"]).output().expect("curl");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "fine\nfine\n", "{}", String::from_utf8_lossy(&out.stderr));
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn a_request_is_passed_on_whole_or_refused() {
+        let name = "egress-framing-unused";
+        let (server, seen) = web_server();
+        let proxy = proxy_to(name, server);
+        let request = |method: &str, headers: &str, body: &str| {
+            ask(proxy, &format!("{method} http://a.test/ HTTP/1.1\r\nHost: a.test\r\n{headers}\r\n{body}"))
+        };
+        let split = "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n";
+        assert!(request("POST", split, "4\r\nbody\r\n0\r\n\r\n").ends_with("reached"));
+        assert!(seen.recv().unwrap().ends_with("\r\n\r\n4\r\nbody\r\n0\r\n\r\n"));
+        let answer = request("POST", "Transfer-Encoding: gzip\r\n", "body");
+        assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n") && answer.contains("Transfer-Encoding"), "{answer}");
+        // Without the option in `Connection` it is not a request to upgrade.
+        request("GET", "Upgrade: websocket\r\n", "");
+        let passed = seen.recv().unwrap();
+        assert!(!passed.contains("Upgrade") && passed.ends_with("Connection: close\r\n\r\n"), "{passed}");
+        // Nor is one with a body.
+        request("POST", "Upgrade: websocket\r\nConnection: Upgrade\r\nContent-Length: 4\r\n", "body");
+        let passed = seen.recv().unwrap();
+        assert!(!passed.contains("Upgrade") && passed.ends_with("Connection: close\r\n\r\nbody"), "{passed}");
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn the_refusal_of_a_head_request_has_no_body() {
+        let name = "egress-head-unused";
+        let (server, _seen) = web_server();
+        let proxy = proxy(name, &policy(Action::Allow, &[], &["denied.test"]), Network::system());
+        for host in [format!("127.0.0.1:{}", server.port()), "denied.test".to_string()] {
+            let answer = ask(proxy, &format!("HEAD http://{host}/ HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+            assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n") && answer.ends_with("\r\n\r\n"), "{answer}");
+        }
+        let answer = ask(proxy, "HEAD http://a.test/ HTTP/1.1\r\nHost: a.test\r\nContent-Length: many\r\n\r\n");
+        assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n") && answer.ends_with("\r\n\r\n"), "{answer}");
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn a_refusal_arrives_while_the_client_is_still_sending() {
+        let name = "egress-refused-upload-unused";
+        let network = Network {
+            resolve: Box::new(|_| Ok(vec!["198.51.100.7:80".parse().unwrap()])),
+            connect: Box::new(|_| panic!("refused before")),
+        };
+        let proxy = proxy(name, &policy(Action::Allow, &[], &["denied.test"]), network);
+        for (host, framing, status) in [("a.test", "gzip", "400"), ("denied.test", "chunked", "403")] {
+            let mut client = TcpStream::connect(proxy).unwrap();
+            let head = format!("POST http://{host}/ HTTP/1.1\r\nHost: {host}\r\nTransfer-Encoding: {framing}\r\n\r\n");
+            client.write_all(head.as_bytes()).unwrap();
+            client.write_all(&[b'x'; 4096]).unwrap();
+            std::thread::sleep(SHORT);
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).expect("the whole answer, and no reset");
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{answer}");
+        }
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn an_ipv6_address_needs_no_port() {
+        let of = |target: &str| http_destination("", target).unwrap();
+        assert_eq!(of("http://[2001:db8::7]/a"), ("[2001:db8::7]".to_string(), 80));
+        assert_eq!(of("http://[2001:db8::7]:8080/"), ("[2001:db8::7]".to_string(), 8080));
+        assert_eq!(of("http://a.test:81/"), ("a.test".to_string(), 81));
+    }
+
+    /// Two connected sockets.
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        (near, listener.accept().unwrap().0)
+    }
+
+    /// Start one exchange for a request with `body`, whose client and server
+    /// the test plays. The receiver hears when the exchange has let go.
+    fn exchanging(body: mitm::Body, upgrade: bool, patience: Patience) -> (TcpStream, TcpStream, mpsc::Receiver<()>) {
+        let (client, from_client) = pair();
+        let (server, to_server) = pair();
+        let (done, ended) = mpsc::channel();
+        std::thread::spawn(move || {
+            exchange(from_client, to_server, body, upgrade, patience).unwrap();
+            done.send(()).unwrap();
+        });
+        (client, server, ended)
+    }
+
+    const NOTHING: mitm::Body = mitm::Body::None;
+    const SHORT: Duration = Duration::from_millis(200);
+    const LONG: Duration = Duration::from_secs(60);
+    const SOON: Duration = Duration::from_secs(15);
+
+    #[test]
+    fn a_request_ends_when_its_client_is_gone_and_the_server_stays_silent() {
+        // The server hears of it at once...
+        let (client, mut server, _ended) = exchanging(NOTHING, false, Patience { answer: LONG, rest: LONG });
+        drop(client);
+        assert_eq!(server.read(&mut [0; 1]).unwrap(), 0);
+        // ...and is dropped when it goes on saying nothing.
+        let (client, _server, ended) = exchanging(NOTHING, false, Patience { answer: SHORT, rest: LONG });
+        drop(client);
+        ended.recv_timeout(SOON).expect("the exchange ends");
+    }
+
+    #[test]
+    fn a_request_ends_when_it_is_answered_before_its_body_is_complete() {
+        let (mut client, mut server, ended) = exchanging(mitm::Body::Length(100), false, Patience { answer: LONG, rest: SHORT });
+        client.write_all(b"part").unwrap();
+        server.read_exact(&mut [0; 4]).unwrap();
+        server.write_all(b"HTTP/1.1 413 Too Large\r\n\r\ntoo large").unwrap();
+        drop(server);
+        ended.recv_timeout(SOON).expect("the exchange ends");
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert_eq!(answer, "HTTP/1.1 413 Too Large\r\nConnection: close\r\n\r\ntoo large");
+    }
+
+    #[test]
+    fn a_slow_answer_is_not_cut() {
+        for half_closed in [false, true] {
+            let (mut client, mut server, ended) = exchanging(NOTHING, false, Patience { answer: SHORT * 2, rest: SHORT });
+            if half_closed {
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+            } else {
+                // As long as the client is there, silence is fine too.
+                std::thread::sleep(SHORT * 6);
+            }
+            server.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+            // Together longer than any patience.
+            for _ in 0..20 {
+                server.write_all(b"x").unwrap();
+                std::thread::sleep(SHORT / 2);
+            }
+            drop(server);
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).unwrap();
+            assert!(answer.ends_with(&format!("\r\n\r\n{}", "x".repeat(20))), "half closed: {half_closed}, {answer}");
+            drop(client);
+            ended.recv_timeout(SOON).expect("the exchange ends");
+        }
+    }
+
+    /// What arrives at `stream` until it has all of `expected`.
+    fn arrives(stream: &mut TcpStream, expected: &[u8]) {
+        let mut got = vec![0; expected.len()];
+        stream.read_exact(&mut got).unwrap();
+        assert_eq!(String::from_utf8_lossy(&got), String::from_utf8_lossy(expected));
+    }
+
+    #[test]
+    fn the_answer_says_that_the_connection_closes() {
+        let (mut client, mut server, _ended) = exchanging(NOTHING, false, Patience { answer: LONG, rest: LONG });
+        // Interim answers pass as they are, at once.
+        for interim in ["HTTP/1.1 100 Continue\r\n\r\n", "HTTP/1.1 103 Early Hints\r\nConnection: x\r\n\r\n"] {
+            server.write_all(interim.as_bytes()).unwrap();
+            arrives(&mut client, interim.as_bytes());
+        }
+        server
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: keep-alive,\r\n x\r\nX-Name: \xff\r\nkeep-alive: timeout=5\r\n\r\nHTTP/")
+            .unwrap();
+        arrives(&mut client, b"HTTP/1.1 200 OK\r\nX-Name: \xff\r\nConnection: close\r\n\r\nHTTP/");
+    }
+
+    #[test]
+    fn an_answer_without_a_whole_head_of_http_is_not_passed_on() {
+        let field = |length: usize| format!("X-Name: {}\r\n", "x".repeat(length));
+        let long = |length: usize| format!("HTTP/1.1 200 OK\r\n{}Content-Length: 0\r\n\r\n", field(length));
+        let many = format!("HTTP/1.1 200 OK\r\n{}", field(1000).repeat(300));
+        for answer in [long(300_000), many, "Hello\n\nworld".into(), "HTTP/1.1 200 OK\r\nX-Na".into(), String::new()] {
+            let (mut client, mut server, ended) = exchanging(NOTHING, false, Patience { answer: LONG, rest: SHORT });
+            let start = answer.len().min(1);
+            server.write_all(&answer.as_bytes()[..start]).unwrap();
+            std::thread::sleep(SHORT);
+            // The proxy may have given up on it before all is sent.
+            let _ = server.write_all(&answer.as_bytes()[start..]);
+            let _ = server.shutdown(std::net::Shutdown::Write);
+            arrives(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+            drop(client);
+            ended.recv_timeout(SOON).expect("the exchange ends");
+        }
+        // Long, but within the limit.
+        let (mut client, mut server, _ended) = exchanging(NOTHING, false, Patience { answer: LONG, rest: LONG });
+        server.write_all(long(100_000).as_bytes()).unwrap();
+        arrives(&mut client, long(100_000).replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n").as_bytes());
+    }
+
+    #[test]
+    fn an_abandoned_upgrade_ends_like_any_other_request() {
+        for early in [5, 1 << 20] {
+            let (mut client, mut server, ended) = exchanging(NOTHING, true, Patience { answer: SHORT, rest: SHORT });
+            client.set_write_timeout(Some(SHORT * 3)).unwrap();
+            let _ = client.write_all(&vec![b'x'; early]);
+            drop(client);
+            assert_eq!(server.read(&mut [0; 1]).unwrap(), 0);
+            ended.recv_timeout(SOON).expect("the exchange ends");
+        }
+    }
+
+    #[test]
+    fn a_tunnel_opens_only_when_the_server_agrees() {
+        let patience = Patience { answer: SHORT, rest: SHORT };
+        let (mut client, mut server, ended) = exchanging(NOTHING, true, patience);
+        client.write_all(b"early").unwrap();
+        std::thread::sleep(SHORT);
+        let agreed = b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\nhello";
+        server.write_all(agreed).unwrap();
+        arrives(&mut client, agreed);
+        arrives(&mut server, b"early");
+        // No patience ends a tunnel.
+        std::thread::sleep(SHORT * 6);
+        client.write_all(b"up").unwrap();
+        arrives(&mut server, b"up");
+        server.write_all(b"down").unwrap();
+        arrives(&mut client, b"down");
+        drop((client, server));
+        ended.recv_timeout(SOON).expect("the tunnel ends");
+
+        // Declined, it is an ordinary answer, and nothing else is passed on.
+        let (mut client, mut server, ended) = exchanging(NOTHING, true, patience);
+        client.write_all(b"frames").unwrap();
+        server.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nno").unwrap();
+        arrives(&mut client, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno");
+        drop(client);
+        assert_eq!(server.read(&mut [0; 1]).unwrap(), 0);
+        ended.recv_timeout(SOON).expect("the exchange ends");
+    }
+
+    #[test]
+    fn a_complete_answer_of_a_server_that_stays_does_not_hold_the_exchange() {
+        let (mut client, mut server, ended) = exchanging(NOTHING, false, Patience { answer: SHORT, rest: SHORT });
+        server.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+        arrives(&mut client, b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        drop(client);
+        ended.recv_timeout(SOON).expect("the exchange ends");
+    }
+
+    #[test]
+    fn the_server_hears_at_once_that_a_body_is_damaged() {
+        let (mut client, mut server, _ended) =
+            exchanging(mitm::Body::Chunked, false, Patience { answer: LONG, rest: LONG });
+        client.write_all(b"2\r\nok\r\nzz\r\n").unwrap();
+        let mut got = String::new();
+        server.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "2\r\nok\r\nzz\r\n");
+    }
+
+    #[test]
+    fn an_upload_that_the_server_never_reads_ends_after_its_client_left() {
+        let patience = Patience { answer: SHORT, rest: SHORT };
+        let (mut client, _server, ended) = exchanging(mitm::Body::Length(1 << 26), false, patience);
+        client.set_write_timeout(Some(SHORT * 3)).unwrap();
+        let _ = client.write_all(&vec![b'x'; 1 << 25]);
+        drop(client);
+        ended.recv_timeout(SOON).expect("the exchange ends");
+    }
+
+    #[test]
+    fn an_upload_that_the_server_stopped_reading_ends() {
+        for server_ends in [true, false] {
+            let patience = Patience { answer: if server_ends { LONG } else { SHORT }, rest: SHORT };
+            let (mut client, mut server, ended) = exchanging(mitm::Body::Length(1 << 26), false, patience);
+            let mut sending = client.try_clone().unwrap();
+            let upload = std::thread::spawn(move || while sending.write_all(&[b'x'; 65536]).is_ok() {});
+            server.write_all(b"HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\n\r\n").unwrap();
+            if server_ends {
+                server.shutdown(std::net::Shutdown::Write).unwrap();
+            }
+            arrives(&mut client, b"HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            if !server_ends {
+                // The client has read it, and goes.
+                client.shutdown(std::net::Shutdown::Both).unwrap();
+            }
+            ended.recv_timeout(SOON).expect("the exchange ends");
+            drop(client);
+            upload.join().unwrap();
         }
     }
 }
