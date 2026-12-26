@@ -19,6 +19,8 @@ vi.mock('./credential-store.js', async (importOriginal) => {
   const options = { platform: 'linux' as const };
   return {
     ...original,
+    migrateWindowsCredentialFiles: ((paths) =>
+      original.migrateWindowsCredentialFiles(paths, options)) satisfies typeof original.migrateWindowsCredentialFiles,
     resolveProfileSecret: ((name, profile) =>
       original.resolveProfileSecret(name, profile, options)) satisfies typeof original.resolveProfileSecret,
     probeProfileCredential: ((name, profile) =>
