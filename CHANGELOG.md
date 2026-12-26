@@ -1,3 +1,20 @@
+## 1.68.1 (2026-12-26)
+
+### Bug Fixes
+
+- **cli:** build an app without touching the project ([#227](https://github.com/lab255/appliance.sh/pull/227))
+- **cli:** build from the source on every deploy ([#225](https://github.com/lab255/appliance.sh/pull/225))
+- **desktop:** make a secret's file private before writing the secret ([#219](https://github.com/lab255/appliance.sh/pull/219))
+- **shell:** keep the comments inside a small window ([#220](https://github.com/lab255/appliance.sh/pull/220))
+- **vm:** keep the engine's secrets private, and out of the Windows console log ([#221](https://github.com/lab255/appliance.sh/pull/221))
+- **vm:** let ordinary images run on a local VM, and say why a deploy fails ([#224](https://github.com/lab255/appliance.sh/pull/224))
+- **vm:** read the cluster file through the engine's own channel ([#222](https://github.com/lab255/appliance.sh/pull/222))
+- **vm:** keep the HTTP proxy away from local addresses ([#223](https://github.com/lab255/appliance.sh/pull/223))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.68.0 (2026-12-25)
 
 ### Features

@@ -1,6 +1,6 @@
 {
   "name": "@appliance.sh/shell",
-  "version": "1.68.0",
+  "version": "1.68.1",
   "private": true,
   "description": "Appliance's desktop and web shell: get and use appliances, build your own, and change the shell itself with plugins",
   "license": "MIT",
