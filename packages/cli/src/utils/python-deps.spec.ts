@@ -1,149 +1,106 @@
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { applianceFullInput } from '@appliance.sh/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { environmentPython, installRequirements } from './python-deps.js';
-
-let dir: string;
-let project: string;
-let temp: string;
-
-beforeEach(() => {
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'python-deps-')));
-  project = path.join(dir, 'repo/apps/web');
-  temp = path.join(dir, 'temp');
-  for (const each of [project, temp]) fs.mkdirSync(each, { recursive: true });
-});
-
-afterEach(() => {
-  vi.unstubAllEnvs();
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-function write(file: string, text: string): void {
-  fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
-  fs.writeFileSync(path.join(dir, file), text);
-}
-
-const install = (tempDir = path.join(temp, 'source')) =>
-  installRequirements(project, path.join(temp, '.venv'), tempDir, 'ignore');
-
-const filesIn = (folder: string) =>
-  fs
-    .readdirSync(path.join(dir, folder), { recursive: true, encoding: 'utf8' })
-    .filter((name) => fs.statSync(path.join(dir, folder, name)).isFile())
-    .map((name) => name.split(path.sep).join('/'))
-    .sort();
+import { buildApplianceZip } from './build-package.js';
+import { environmentPython } from './python-deps.js';
 
 it('uses the Python of the environment', () => {
   expect(environmentPython('env', 'win32')).toBe(path.join('env', 'Scripts', 'python.exe'));
   expect(environmentPython('env', 'linux')).toBe(path.join('env', 'bin', 'python'));
 });
 
-// The runner has a real Python there; a list without packages needs no network.
-it.runIf(process.platform === 'win32' && process.env.CI)(
-  'installs with real Python on Windows',
-  () => {
-    write('repo/apps/web/requirements.txt', '# nothing yet\n');
-    install();
-    expect(fs.existsSync(path.join(temp, '.venv', 'Scripts', 'python.exe'))).toBe(true);
-  },
-  120_000
-);
+// Before 21.3, pip could install such a package only with setuptools.
+const PIP = 'import ensurepip; v = ensurepip.version().split("."); exit((int(v[0]), int(v[1])) < (21, 3))';
+const hasPython = spawnSync('python', ['-c', PIP]).status === 0;
 
-// A stand-in for `python`. Its pip leaves a file in each folder that
-// FOLDERS names, as the real one does, and fails without the folder.
-describe.skipIf(process.platform === 'win32')('packages that are folders', () => {
+/** Makes a package without anything from the network. */
+const BACKEND = `import os, zipfile
+name = os.environ["NAMES"].split(",")[int(open("number").read())]
+def build_wheel(folder, *rest):
+    wheel = name + "-1-py3-none-any.whl"
+    info = name + "-1.dist-info/"
+    with zipfile.ZipFile(os.path.join(folder, wheel), "w") as file:
+        file.writestr(info + "METADATA", "Metadata-Version: 2.1\\nName: " + name + "\\nVersion: 1\\n")
+        file.writestr(info + "WHEEL", "Wheel-Version: 1.0\\nGenerator: test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n")
+        file.writestr(info + "RECORD", "")
+    return wheel
+build_editable = build_wheel
+`;
+
+// Real Python and pip, which read the project's own requirements.txt in the
+// project's own folder: every form that pip knows works.
+describe.runIf(hasPython)('requirements', () => {
+  let dir: string;
+  const before = process.cwd();
+  const names: string[] = [];
+
   beforeEach(() => {
-    write(
-      'bin/python',
-      `#!/bin/sh
-if [ "$2" = venv ]; then mkdir -p "$3/bin" && cp "$0" "$3/bin/python"; exit; fi
-[ "$PWD" = "$(pwd -P)" ] && [ "$*" = "-m pip install -r requirements.txt -q" ] || exit 1
-echo "$FOLDERS" | while read -r folder; do echo new > "$folder/PKG-INFO" || exit 1; done\n`
-    );
-    fs.chmodSync(path.join(dir, 'bin/python'), 0o755);
-    vi.stubEnv('PATH', `${path.join(dir, 'bin')}:${process.env.PATH}`);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'python-deps-')));
+    names.length = 0;
+    fs.mkdirSync(path.join(dir, 'app'));
+    process.chdir(path.join(dir, 'app'));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    process.chdir(before);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  function installs(requirements: string, folders: string[]): void {
-    write('repo/apps/web/requirements.txt', requirements);
-    vi.stubEnv('FOLDERS', folders.join('\n'));
-    const before = filesIn('repo');
-    install();
-    expect(filesIn('repo')).toEqual(before);
+  function write(file: string, text: string): void {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  }
+  function packageAt(folder: string, name: string): void {
+    write(`${folder}/number`, String(names.push(name) - 1));
+    write(`${folder}/backend.py`, BACKEND);
+    const system = 'requires = []\nbuild-backend = "backend"\nbackend-path = ["."]';
+    write(`${folder}/pyproject.toml`, `[build-system]\n${system}\n[project]\nname = "${name}"\nversion = "1"\n`);
   }
 
-  it('are installed from a copy: the project', () => {
-    write('repo/apps/web/PKG-INFO', 'mine');
-    fs.chmodSync(path.join(project, 'PKG-INFO'), 0o444);
-    installs('-e .', ['.']);
-    expect(fs.readFileSync(path.join(project, 'PKG-INFO'), 'utf8')).toBe('mine');
-  });
+  it('are installed as pip reads them', { timeout: 180_000 }, async () => {
+    packageAt('.', 'app');
+    for (const name of ['one', 'two', 'three', 'four', 'five', 'six']) packageAt(`../${name}`, name);
+    packageAt('../lib tools', 'seven');
+    write(
+      'requirements.txt',
+      `-rrequirements/base.txt
+-cconfig/constraints.txt
+-e \${LIBRARY}
+-e file://\${LIBRARIES}/lib%20tools#egg=seven
+-e ../app
+../two ; python_version > "3"
+three @ file://\${LIBRARIES}/three
+--editable=../four  # ours
+-e \\
+  ../five
+`
+    );
+    // The path of a list is relative to the list, that of a package is not.
+    write('requirements/base.txt', '-r ../../shared/more.txt\n');
+    write('../shared/more.txt', '-e ../six\n');
+    write('config/constraints.txt', '-c ../../shared/limits.txt\n');
+    write('../shared/limits.txt', 'six==1\n');
+    write('pip.py', "open('wrong', 'w')");
+    write('run.sh', 'mine');
+    write('.venv/installed', 'mine');
+    vi.stubEnv('NAMES', names.join());
+    vi.stubEnv('LIBRARY', '../one');
+    vi.stubEnv('LIBRARIES', process.platform === 'win32' ? `/${dir.replace(/\\/g, '/')}` : dir);
+    vi.stubEnv('PIP_NO_INDEX', '1');
 
-  it.each([
-    '-e ../../libs/one',
-    '--editable=../../libs/one  # ours',
-    '../../libs/one[extra] ; python_version > "3"',
-    'one @ file:../../libs/one',
-    '-e file:../../libs/one#egg=one',
-    '-e file://${PWD}/../../libs/one',
-    '-e "../../libs/one"',
-    '-e \\\n  ../../libs/one',
-    'flask\r\n./../../libs/one --config-settings a=b\r\n',
-  ])('are installed from a copy: outside of the project, as %j', (requirements) => {
-    write('repo/libs/one/setup.py', 'setup');
-    installs(requirements, ['../../libs/one']);
-  });
+    const python = { type: 'framework', framework: 'python', includes: ['.venv/**'] };
+    const appliance = applianceFullInput.parse({ manifest: 'v1', name: 'demo', ...python });
+    await buildApplianceZip({ appliance, outputPath: path.join(dir, 'a.zip') });
 
-  it('are installed from a copy: named by another list of requirements', () => {
-    write('repo/libs/one/setup.py', 'setup');
-    write('repo/libs/two/setup.py', 'setup');
-    // The path of a list is relative to the list that names it, that of a package is not.
-    write('repo/shared/base.txt', '-r more/dev.txt\n-e ../../libs/one\n');
-    write('repo/shared/more/dev.txt', '-r ../base.txt\n-e ../../libs/two\n');
-    installs('-r ../../shared/base.txt', ['../../libs/one', '../../libs/two']);
-    expect(filesIn('temp/source')).toEqual([
-      'apps/web/requirements.txt',
-      'libs/one/PKG-INFO',
-      'libs/one/setup.py',
-      'libs/two/PKG-INFO',
-      'libs/two/setup.py',
-      'shared/base.txt',
-      'shared/more/dev.txt',
-    ]);
-  });
-
-  it('are installed from a copy: behind a link', () => {
-    write('repo/libs/one/setup.py', 'setup');
-    fs.symlinkSync('../../libs', path.join(project, 'libs'));
-    installs('-e ./libs/one', ['libs/one']);
-  });
-
-  it('are found next to things that cannot be copied', () => {
-    write('repo/apps/web/data/private', '');
-    write('repo/apps/web/node_modules/a/index.js', '');
-    write('repo/apps/web/env/pyvenv.cfg', '');
-    fs.symlinkSync('nowhere', path.join(project, 'dead'));
-    fs.symlinkSync('..', path.join(project, 'around'));
-    fs.chmodSync(path.join(project, 'data/private'), 0);
-    write('repo/apps/web/requirements.txt', '-e .');
-    vi.stubEnv('FOLDERS', '.');
-    install();
-    expect(filesIn('temp/source')).toEqual(['PKG-INFO', 'requirements.txt']);
-  });
-
-  it('are installed when the project is a virtual environment itself', () => {
-    write('repo/apps/web/pyvenv.cfg', '');
-    installs('-e .', ['.']);
-  });
-
-  it('are installed when temporary folders are in the project', () => {
-    temp = path.join(project, 'temp');
-    fs.mkdirSync(temp);
-    write('repo/apps/web/requirements.txt', '-e .');
-    vi.stubEnv('FOLDERS', '.');
-    install();
-    expect(filesIn('repo/apps/web/temp/source')).toEqual(['PKG-INFO', 'requirements.txt']);
+    const zip = fs.readFileSync(path.join(dir, 'a.zip'), 'latin1');
+    for (const name of names) expect(zip).toContain(`/${name}-1.dist-info/METADATA`);
+    expect(fs.existsSync('wrong')).toBe(false);
+    expect(fs.readFileSync('run.sh', 'utf8')).toBe('mine');
+    expect(fs.readdirSync('.venv')).toEqual(['installed']);
   });
 });

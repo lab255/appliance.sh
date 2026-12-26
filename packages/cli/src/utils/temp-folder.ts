@@ -1,19 +1,27 @@
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-const EXIT_CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
-const folders = new Set<string>();
+/**
+ * What the names of all temporary files and folders start with. They can lie in
+ * the user's project, and be another build's: the name keeps them out of every
+ * archive.
+ */
+export const TEMP_PREFIX = '.appliance-tmp-';
 
-function remove(folder: string): void {
-  fs.rmSync(folder, { recursive: true, force: true });
-  folders.delete(folder);
+const EXIT_CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
+const inUse = new Set<string>();
+
+function remove(place: string): void {
+  fs.rmSync(place, { recursive: true, force: true });
+  inUse.delete(place);
 }
 
 function removeAll(): void {
-  for (const folder of folders) {
+  for (const place of inUse) {
     try {
-      remove(folder);
+      remove(place);
     } catch {
       // Such as a file still in use on Windows. The program ends as it was going to.
     }
@@ -26,24 +34,46 @@ function onSignal(signal: NodeJS.Signals): void {
   if (process.listenerCount(signal) === 1) process.exit(EXIT_CODES[signal as keyof typeof EXIT_CODES]);
 }
 
-/**
- * Give `work` a new temporary folder, and delete it afterwards: also when the
- * program ends before that, as with Ctrl+C or `process.exit()`.
- */
-export async function withTempFolder<T>(prefix: string, work: (folder: string) => Promise<T>): Promise<T> {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  if (folders.size === 0) {
+/** Delete `place` after `work`: also when the program ends before that, as with
+ *  Ctrl+C or `process.exit()`. */
+async function deleteAfter<T>(place: string, work: () => Promise<T>): Promise<T> {
+  if (inUse.size === 0) {
     process.on('exit', removeAll);
     for (const signal of Object.keys(EXIT_CODES)) process.on(signal, onSignal);
   }
-  folders.add(folder);
+  inUse.add(place);
   try {
-    return await work(folder);
+    return await work();
   } finally {
-    remove(folder);
-    if (folders.size === 0) {
+    remove(place);
+    if (inUse.size === 0) {
       process.off('exit', removeAll);
       for (const signal of Object.keys(EXIT_CODES)) process.off(signal, onSignal);
     }
   }
+}
+
+/** Give `work` a new temporary folder. */
+export async function withTempFolder<T>(work: (folder: string) => Promise<T>): Promise<T> {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), TEMP_PREFIX));
+  return deleteAfter(folder, () => work(folder));
+}
+
+/**
+ * Let `write` make a file next to `destination` that takes its place at the
+ * end. Until then, and when it fails, the file that was there stays as it is.
+ */
+export async function replaceFile<T>(destination: string, write: (file: string) => Promise<T>): Promise<T> {
+  const existing = fs.statSync(destination, { throwIfNoEntry: false });
+  // Such as /dev/null.
+  if (existing && !existing.isFile()) return write(destination);
+  const target = existing ? fs.realpathSync(destination) : destination;
+  if (existing) fs.accessSync(target, fs.constants.W_OK);
+  const file = path.join(path.dirname(target), TEMP_PREFIX + randomBytes(6).toString('hex'));
+  return deleteAfter(file, async () => {
+    const result = await write(file);
+    if (existing) fs.chmodSync(file, existing.mode);
+    fs.renameSync(file, target);
+    return result;
+  });
 }

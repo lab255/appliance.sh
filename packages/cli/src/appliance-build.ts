@@ -187,7 +187,7 @@ if (packageMode) {
 
       try {
         if (opts.uploadUrl && !outputExplicit) {
-          await withTempFolder('appliance-build-', (folder) => run(path.join(folder, DEFAULT_OUTPUT)));
+          await withTempFolder((folder) => run(path.join(folder, DEFAULT_OUTPUT)));
         } else {
           await run(path.resolve(opts.output));
         }

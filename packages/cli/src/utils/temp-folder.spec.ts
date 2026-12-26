@@ -1,10 +1,12 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { replaceFile } from './temp-folder.js';
 
 // The CLI's temporary folders are gone when it ends, however it ends.
 
@@ -36,7 +38,11 @@ afterEach(() => {
 
 function build() {
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-  const child = spawn('bun', [cli, 'build', '--json', '--upload-url', url], {
+  return run('build', '--json', '--upload-url', url);
+}
+
+function run(...args: string[]) {
+  const child = spawn('bun', [cli, ...args], {
     cwd: project,
     env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp },
     stdio: ['ignore', 'pipe', 'ignore'],
@@ -49,7 +55,7 @@ function build() {
   return { child, ended };
 }
 
-const left = () => fs.readdirSync(temp).filter((name) => name.startsWith('appliance-'));
+const left = () => fs.readdirSync(temp).filter((name) => name.startsWith('.appliance-tmp-'));
 
 it('after a failed upload', async () => {
   let during: string[] = [];
@@ -86,10 +92,73 @@ it.skipIf(process.platform === 'win32')('after Ctrl+C while packaging', async ()
 // As when the command handles Ctrl+C itself, like `appliance deploy`.
 it('after process.exit()', () => {
   const script = `import { withTempFolder } from ${JSON.stringify(path.resolve('src/utils/temp-folder.ts'))};
-    await withTempFolder('appliance-', async (folder) => { console.log(folder); process.exit(3); });`;
+    await withTempFolder(async (folder) => { console.log(folder); process.exit(3); });`;
   const env = { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp };
   const result = spawnSync('bun', ['-e', script], { env, encoding: 'utf8' });
   expect(result.status, result.stderr).toBe(3);
-  expect(path.basename(result.stdout.trim())).toMatch(/^appliance-/);
+  expect(path.basename(result.stdout.trim())).toMatch(/^\.appliance-tmp-/);
   expect(left()).toEqual([]);
+});
+
+describe('the file that is replaced', () => {
+  let file: string;
+  beforeEach(() => {
+    file = path.join(project, 'out.zip');
+    fs.writeFileSync(file, 'before', { mode: 0o600 });
+  });
+  const text = () => fs.readFileSync(file, 'utf8');
+  const write = async (temporary: string) => fs.writeFileSync(temporary, 'after');
+
+  it('stays as it is until the new one is whole', async () => {
+    await replaceFile(file, async (temporary) => {
+      await write(temporary);
+      expect(text()).toBe('before');
+      expect(path.dirname(temporary)).toBe(fs.realpathSync(project));
+    });
+    expect(text()).toBe('after');
+    const failure = replaceFile(file, async (temporary) => {
+      fs.writeFileSync(temporary, 'partly');
+      throw new Error('no space');
+    });
+    await expect(failure).rejects.toThrow('no space');
+    expect(text()).toBe('after');
+    expect(fs.readdirSync(project).sort()).toEqual(['Dockerfile', 'appliance.json', 'out.zip']);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps its rights, its links and its protection', async () => {
+    const link = path.join(project, 'link.zip');
+    fs.symlinkSync('out.zip', link);
+    await replaceFile(link, write);
+    expect(fs.readlinkSync(link)).toBe('out.zip');
+    expect(text()).toBe('after');
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+
+    fs.chmodSync(file, 0o400);
+    await expect(replaceFile(file, write)).rejects.toThrow('EACCES');
+    // Written to, and never replaced.
+    await replaceFile('/dev/null', async (given) => expect(given).toBe('/dev/null'));
+  });
+
+  // Windows has no signals to send to another program.
+  it.skipIf(process.platform === 'win32').each(['build', 'package'])('stays after Ctrl+C in %s', async (command) => {
+    fs.mkdirSync(path.join(project, 'payload/tool'), { recursive: true });
+    // Takes a while to compress.
+    for (const name of ['a', 'b', 'c'])
+      fs.writeFileSync(path.join(project, 'payload/tool', name), randomBytes(30_000_000));
+    if (command === 'package') {
+      const targets = { 'linux/amd64': { root: 'payload/tool', entrypoint: 'a' } };
+      const about = { name: 'demo', version: '1.0.0', license: 'MIT', publisher: { name: 'Fixture' } };
+      const manifest = { manifest: 'v2', kind: 'runnable', type: 'binary', ...about, payload: { targets } };
+      fs.writeFileSync(path.join(project, 'appliance.json'), JSON.stringify(manifest));
+    }
+    const before = fs.readdirSync(project).sort();
+    const { child, ended } = run(command, command === 'build' ? '--output' : '--out', 'out.zip');
+    const temporary = () => fs.readdirSync(project).some((name) => name.startsWith('.appliance-tmp-'));
+    await expect.poll(temporary, { timeout: 10_000, interval: 5 }).toBe(true);
+    child.kill('SIGINT');
+    expect((await ended).code).toBe(130);
+    expect(text()).toBe('before');
+    expect(fs.readdirSync(project).sort()).toEqual(before);
+    expect(left()).toEqual([]);
+  });
 });

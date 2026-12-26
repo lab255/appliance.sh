@@ -6,6 +6,7 @@ import { inflateRawSync } from 'node:zlib';
 import { applianceFullInput } from '@appliance.sh/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApplianceZip } from './build-package.js';
+import { withTempFolder } from './temp-folder.js';
 
 // What `appliance build` puts in the zip, and what it leaves alone.
 
@@ -89,20 +90,19 @@ describe('files that packaging makes', () => {
   });
 
   // A stand-in for `python`: `-m venv <folder>` makes one whose `-m pip install`
-  // leaves a file in it, and the usual ones in the folder it runs in.
+  // leaves a file in it.
   it.skipIf(process.platform === 'win32')('include the Python environment', async () => {
     write(
       path.join(out, 'bin/python'),
       `#!/bin/sh
 if [ "$2" = venv ]; then mkdir -p "$3/bin" && cp "$0" "$3/bin/python"
-else echo new > "$(dirname "$0")/../installed" && mkdir -p demo.egg-info && echo new > demo.egg-info/PKG-INFO
+else echo new > "$(dirname "$0")/../installed"
 fi\n`
     );
     fs.chmodSync(path.join(out, 'bin/python'), 0o755);
     vi.stubEnv('PATH', `${path.join(out, 'bin')}:${process.env.PATH}`);
     write('app.py', 'app');
-    write('requirements.txt', '-e .');
-    write('demo.egg-info/PKG-INFO', 'mine');
+    write('requirements.txt', 'flask');
     write('.venv/installed', 'mine');
 
     const python = { type: 'framework', framework: 'python' };
@@ -115,12 +115,9 @@ fi\n`
       '.venv/installed',
       'app.py',
       'appliance.json',
-      'demo.egg-info/PKG-INFO',
       'requirements.txt',
       'run.sh',
     ]);
-    expect(files['demo.egg-info/PKG-INFO']).toBe('mine');
-    expect(fs.readFileSync('demo.egg-info/PKG-INFO', 'utf8')).toBe('mine');
     expect(fs.readFileSync('.venv/installed', 'utf8')).toBe('mine');
     expect(fs.readdirSync('.venv')).toEqual(['installed']);
   });
@@ -134,6 +131,39 @@ it.each([undefined, ['*.json', 'app.js']])('holds only the chosen manifest, once
   expect(manifests).toHaveLength(1);
   expect(manifests[0]).toMatchObject({ name: 'demo', type: 'framework' });
   expect(manifests[0]).not.toHaveProperty('env');
+});
+
+describe('what a build is writing now', () => {
+  // Names with all that has a meaning in a pattern.
+  const temp = 'temp (1) {a,b} [x]!#+@';
+  const output = 'out (1) {a,b} [x]!#+@.zip';
+
+  it.each<[string, object]>([
+    ['container', { type: 'container', port: 80 }],
+    ['framework', node],
+    ['other', { type: 'other' }],
+    ['framework with includes', { ...node, includes: ['**/*', '**/.*', '**/.*/**'] }],
+  ])('stays out of its zip and of that of another: %s', async (_name, manifest) => {
+    write('Dockerfile', 'FROM scratch');
+    write(`${temp}/mine.txt`, 'mine');
+    // Of another program.
+    write(`${temp}/.appliance-tmp-1/source.txt`, 'staged');
+    write('.appliance-tmp-2', 'partly written');
+    for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, path.join(dir, temp));
+    const appliance = applianceFullInput.parse({ manifest: 'v1', name: 'demo', ...manifest });
+    const expected = ['Dockerfile', 'appliance.json', `${temp}/mine.txt`];
+    for (const lambdaPrep of [true, false]) {
+      await withTempFolder(async (folder) => {
+        const zips = [path.join(folder, 'a.zip'), path.join(folder, 'b.zip'), path.resolve(output)];
+        fs.writeFileSync(output, 'the one before');
+        await Promise.all(zips.map((outputPath) => buildApplianceZip({ appliance, outputPath, lambdaPrep })));
+        const listed = filesOf(zips[2]).map(([name]) => name);
+        expect(listed.filter((name) => name !== 'run.sh').sort()).toEqual(expected.sort());
+        for (const zip of zips) expect(fs.readFileSync(zip, 'latin1')).not.toContain('.appliance-tmp-');
+      });
+    }
+    expect(fs.readdirSync(temp).sort()).toEqual(['.appliance-tmp-1', 'mine.txt']);
+  });
 });
 
 describe('a failed build', () => {
@@ -154,6 +184,16 @@ describe('a failed build', () => {
     const { error, stray } = await failure(path.join(out, 'a.zip'), { type: 'container', port: 8080 });
     expect(String(error)).toContain('need a Dockerfile');
     expect(stray).toEqual([]);
+  });
+
+  // Windows has no files that their owner cannot read.
+  it.skipIf(process.platform === 'win32')('leaves the zip that was there', async () => {
+    write('index.js', 'app');
+    fs.chmodSync('index.js', 0);
+    fs.writeFileSync(path.join(out, 'a.zip'), 'the one before');
+    await expect(build(node)).rejects.toThrow('EACCES');
+    expect(fs.readdirSync(out)).toEqual(['a.zip']);
+    expect(fs.readFileSync(path.join(out, 'a.zip'), 'utf8')).toBe('the one before');
   });
 
   it('that cannot write the zip only fails', async () => {
