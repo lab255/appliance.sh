@@ -324,7 +324,6 @@ describe('a release with other pins', () => {
   });
 
   it.each([
-    ['knows the statement held', () => ({ keys: keysOf(newKey), successionNumber: 2 })],
     ['knows a later one', () => ({ keys: keysOf(thirdKey), successionNumber: 3 })],
     ['has another succession key', () => ({ successionKey: pub(thirdKey) })],
     ['has another succession key and a lower number', () => ({ successionKey: pub(thirdKey), successionNumber: 1 })],
@@ -337,9 +336,74 @@ describe('a release with other pins', () => {
     expect(trust).toMatchObject({ keys: next.keys, saved: {}, highestGeneration: { index: 700, blacklist: 700 } });
   });
 
-  it('changes nothing by its number alone', async () => {
+  // `keys`: whether the stored state trusts the pinned ones. `signed`: by the succession key pinned now.
+  it.each([
+    { number: 'lower', keys: 'same', signed: true, kept: false },
+    { number: 'lower', keys: 'same', signed: false, kept: false },
+    { number: 'lower', keys: 'different', signed: true, kept: false },
+    { number: 'lower', keys: 'different', signed: false, kept: false },
+    { number: 'equal', keys: 'same', signed: true, kept: true },
+    { number: 'equal', keys: 'same', signed: false, kept: false },
+    { number: 'equal', keys: 'different', signed: true, kept: false },
+    { number: 'equal', keys: 'different', signed: false, kept: false },
+    { number: 'higher', keys: 'same', signed: true, kept: true },
+    { number: 'higher', keys: 'same', signed: false, kept: false },
+    { number: 'higher', keys: 'different', signed: true, kept: true },
+    { number: 'higher', keys: 'different', signed: false, kept: false },
+  ])('$number number, $keys keys, signed: $signed: kept is $kept', async ({ number, keys, signed, kept }) => {
     const held = await changed();
-    for (const successionNumber of [1, 2, 3]) expect(await openedBy({ ...pins, successionNumber }, held)).toEqual(held);
+    const next = {
+      ...pins,
+      keys: keysOf(keys === 'same' ? newKey : thirdKey),
+      successionNumber: { lower: 3, equal: 2, higher: 1 }[number]!,
+      successionKey: pub(signed ? successionKey : thirdKey),
+      generationFloor: 700,
+    };
+    expect(await openedBy(next, held)).toEqual(kept ? held : await openCatalogueTrust(undefined, 'appliance', next));
+  });
+
+  it.each([
+    // The number of the release that wrote the state, and of the one that reads it.
+    { wrote: 1, reads: 1, keys: 'same', kept: true },
+    { wrote: 1, reads: 1, keys: 'different', kept: false },
+    { wrote: 1, reads: 2, keys: 'same', kept: false },
+    { wrote: 2, reads: 1, keys: 'same', kept: false },
+  ])('no statement held, $wrote then $reads, $keys keys: kept is $kept', async ({ wrote, reads, keys, kept }) => {
+    const before = { ...pins, successionNumber: wrote };
+    const trust = await save(await fresh(), 'index', await index(20, oldKey));
+    const next = { ...pins, successionNumber: reads, keys: keysOf(keys === 'same' ? oldKey : newKey) };
+    const stored = JSON.parse(JSON.stringify(storeCatalogueTrust(trust, before)));
+    expect(await openCatalogueTrust(stored, 'appliance', next)).toEqual(
+      kept ? trust : await openCatalogueTrust(undefined, 'appliance', next)
+    );
+  });
+
+  it('ends a change of key that was called off, also where statement 1 was followed', async () => {
+    // Statement 1 named both keys. Statement 2 names the old one alone, and a release pins that.
+    let held = await acceptCatalogueSuccession(await fresh(), pins, await named({ keys: [pub(oldKey), pub(newKey)] }));
+    held = await save(held, 'index', await index(600, newKey));
+    const next = { ...pins, successionNumber: 2, generationFloor: 700 };
+    const trust = await openedBy(next, held);
+    expect(trust.keys).toEqual(keysOf(oldKey));
+    expect(trust).toEqual(await openCatalogueTrust(undefined, 'appliance', next));
+    await expect(verify(trust, 'index', await index(9999, newKey))).rejects.toMatchObject({ code: 'unknown-key' });
+    // And statement 1 does not bring the other key back.
+    const first = await named({ keys: [pub(oldKey), pub(newKey)] });
+    await expect(acceptCatalogueSuccession(trust, next, first)).rejects.toMatchObject({ code: 'succession-not-newer' });
+  });
+
+  it('does not keep a forged statement because the pinned keys are the ones of the release before', async () => {
+    // It has the number that the new release pins, and names a key that the release does not.
+    const held = await acceptCatalogueSuccession(await fresh(), pins, await named({ keys: [pub(thirdKey)] }));
+    expect((await openedBy({ ...pins, successionNumber: 1 }, held)).keys).toEqual(keysOf(oldKey));
+  });
+
+  it('never compares a statement with a number below the pinned one', async () => {
+    const held = await acceptCatalogueSuccession(await fresh(), pins, await named());
+    const later = { ...pins, successionNumber: 3 };
+    await expect(acceptCatalogueSuccession(held, later, await named({ number: 2 }))).rejects.toMatchObject({
+      code: 'succession-not-newer',
+    });
   });
 
   it('checks the statement held again, and does not keep one that was changed', async () => {

@@ -3,7 +3,7 @@ import { cataloguePublisherSchema } from './catalogue';
 import { catalogueIdSchema } from './catalogue-id';
 import { verifyCatalogueSuccessionPair } from './catalogue-succession';
 import type { CataloguePins } from './catalogue-succession';
-import { CatalogueTrustError, checkTrustGeneration } from './catalogue-trust';
+import { CatalogueTrustError, canonicaliseJson, checkTrustGeneration } from './catalogue-trust';
 import type { CatalogueTrustPolicy, VerifiedCatalogue } from './catalogue-trust';
 
 /*
@@ -51,7 +51,11 @@ const stateSchema = z.object({
   schema: z.literal(STATE_SCHEMA),
   catalogue: catalogueIdSchema,
   /** What the version that wrote this had pinned. */
-  pinnedKeys: z.array(keyId),
+  pinned: z.object({
+    keys: z.array(keyId),
+    successionKey: keyId.nullable(),
+    successionNumber: z.int().nonnegative(),
+  }),
   succession: z.object(pairShape).nullable(),
   highestGeneration: z.object({ index: generation, blacklist: generation }),
   saved: z.object({ index: savedSchema.optional(), blacklist: savedSchema.optional() }),
@@ -75,19 +79,43 @@ function fromPins(catalogue: string, pins: CataloguePins): CatalogueTrust {
   };
 }
 
+const sameKeyIds = (a: string[], b: string[]) => [...a].sort().join() === [...b].sort().join();
+
+const pinnedBy = (pins: CataloguePins): StoredCatalogueTrust['pinned'] => ({
+  keys: Object.keys(pins.keys).sort(),
+  successionKey: pins.successionKey?.keyId ?? null,
+  successionNumber: pins.successionNumber,
+});
+
+/** What a stored state goes by: the statement it holds, or else the pins of the release that wrote it. */
+export interface HeldTrust {
+  number: number;
+  /** The ids of the catalogue keys that it trusts. */
+  keys: string[];
+  /** Whether the succession key pinned now signed the statement, as every check finds now. Null: it holds none. */
+  signed: boolean | null;
+}
+
 /**
- * Reads what `storeCatalogueTrust` made. `stored` is undefined the first time.
+ * Whether a stored state goes on counting in a release with these pins. The
+ * only place that decides it. If not, the client starts from the pins, because
+ * whoever had an earlier key could have set all of the state.
  *
- * A release may have changed the pinned keys since. Then a statement that is
- * held goes on counting, with all that was saved under its keys, if the
- * succession key pinned now signed it and its number is higher than the one
- * pinned now: it is newer than that release. Anything else starts again from
- * the pins, because whoever had the old keys could have set all of it. So a
- * release that cures a stolen succession key has to pin another one.
+ * - An earlier number: no. This release knows a later statement, which may have
+ *   dropped a key even if the pinned keys look the same as before.
+ * - The same number: if it trusts the pinned keys, and no others.
+ * - A later one: if the statement is good. It is newer than this release.
  *
- * Pinning a first succession key changes nothing here, because no statement was
- * accepted without one.
+ * A statement that is held but not signed by the succession key pinned now
+ * never counts. So a release that cures a stolen one has to pin another.
  */
+export function keepsStoredTrust(held: HeldTrust, pins: CataloguePins): boolean {
+  if (held.signed === false || held.number < pins.successionNumber) return false;
+  if (held.number === pins.successionNumber) return sameKeyIds(held.keys, Object.keys(pins.keys));
+  return held.signed === true;
+}
+
+/** Reads what `storeCatalogueTrust` made. `stored` is undefined the first time. */
 export async function openCatalogueTrust(
   stored: unknown,
   catalogue: string,
@@ -97,21 +125,23 @@ export async function openCatalogueTrust(
   if (stored === undefined) return fresh;
   const parsed = stateSchema.safeParse(stored);
   if (!parsed.success) throw new CatalogueTrustError('invalid-schema', 'the saved catalogue state is malformed');
-  const { schema: _, pinnedKeys, succession, ...state } = parsed.data;
+  const { schema: _, pinned, succession, ...state } = parsed.data;
   if (state.catalogue !== catalogue) {
     throw new CatalogueTrustError('wrong-catalogue', `the saved catalogue state is for ${state.catalogue}`);
   }
-  const sameKeys = [...pinnedKeys].sort().join() === Object.keys(pins.keys).sort().join();
-  if (!succession) return sameKeys ? { ...state, keys: pins.keys, succession } : fresh;
+  if (!succession) {
+    const held = { number: pinned.successionNumber, keys: pinned.keys, signed: null };
+    return keepsStoredTrust(held, pins) ? { ...state, keys: pins.keys, succession } : fresh;
+  }
   try {
     // From the bytes as they were received, with every check there was then.
     const { keys, number } = await verifySuccession(catalogue, pins, succession);
-    if (!sameKeys && number <= pins.successionNumber) return fresh;
+    if (!keepsStoredTrust({ number, keys: Object.keys(keys), signed: true }, pins)) return fresh;
     return { ...state, keys, succession: { ...succession, number } };
   } catch (error) {
-    if (!sameKeys || (error instanceof CatalogueTrustError && error.code === 'unknown-key')) return fresh;
     // Damaged, and no release explains it. Starting again would bring an old key back.
-    throw error;
+    if (canonicaliseJson(pinned) === canonicaliseJson(pinnedBy(pins))) throw error;
+    return fresh;
   }
 }
 
@@ -120,7 +150,7 @@ export function storeCatalogueTrust(trust: CatalogueTrust, pins: CataloguePins):
   return {
     schema: STATE_SCHEMA,
     ...rest,
-    pinnedKeys: Object.keys(pins.keys).sort(),
+    pinned: pinnedBy(pins),
     // The keys are not written: they are read from the signed statement each time.
     succession: succession && { json: succession.json, signatureJson: succession.signatureJson },
     highestGeneration: { ...highestGeneration },
@@ -193,8 +223,9 @@ export function rememberNeedsNewer(trust: CatalogueTrust): CatalogueTrust {
   return trust.needsNewer ? trust : { ...trust, needsNewer: true };
 }
 
-/** The number of the latest statement known: any other has to be higher. */
-const heldNumber = (trust: CatalogueTrust, pins: CataloguePins) => trust.succession?.number ?? pins.successionNumber;
+/** The number of the latest statement known: any other has to be higher. Never below the pinned one. */
+const heldNumber = (trust: CatalogueTrust, pins: CataloguePins) =>
+  Math.max(trust.succession?.number ?? 0, pins.successionNumber);
 
 /**
  * Takes over the catalogue keys that a succession statement names, and only
