@@ -1,7 +1,8 @@
 // Someone who only uses appliances, until they want to build one.
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { click, finish, fits, has, home, start, ui, until, widgets } from './driver.ts';
@@ -43,6 +44,56 @@ test('getting one asks first, and then it can be used', async () => {
   await click('Done');
   await until('it is running', () => has('Running'));
   await click('Stop');
+  await until('it stopped', () => has('Not running'));
+});
+
+test('one whose publisher nobody vouches for now can still be opened, after asking', async () => {
+  const lapsed = join(home, 'lapsed');
+  const states = async () =>
+    Object.values(JSON.parse(await readFile(join(home, 'apps.json'), 'utf8')) as Record<string, { state: string }>).map(
+      (app) => app.state
+    );
+  await writeFile(lapsed, '');
+  await click('Open Journal');
+  await until('the question', () => !!button('Open Anyway'));
+  assert.ok(has('Open Journal from an unknown publisher?'));
+  assert.ok(widgets().some((w) => w.text.startsWith('It says it is by “Example”')));
+  assert.ok(!widgets().some((w) => w.kind === 'WebView' || w.text.startsWith('It did not open')));
+  await click('Cancel');
+  await until('what is installed', () => has('Not running'));
+  assert.deepEqual(await states(), ['stopped']);
+
+  await click('Open Journal');
+  await until('the question again', () => !!button('Open Anyway'));
+  await click('Open Anyway');
+  await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
+  assert.ok(!button('Open Anyway'));
+  await click('Done');
+  await until('it is running', () => has('Running'));
+  await click('Stop Journal');
+  await until('it stopped', () => has('Not running'));
+  await rm(lapsed);
+});
+
+test('what an earlier try answers is not shown in place of a later one', async () => {
+  const slow = join(home, 'slow');
+  await writeFile(join(home, 'lapsed'), '');
+  await writeFile(slow, '');
+  await click('Open Journal');
+  await until('the first try is on its way', () => existsSync(`${slow}-now`));
+  await click('Done');
+  await until('what is installed', () => has('Not running'));
+  await rm(join(home, 'lapsed'));
+  await click('Open Journal');
+  await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
+  // Now the first one says that nobody vouches for it.
+  await rm(`${slow}-now`);
+  await new Promise((r) => setTimeout(r, 1000));
+  await ui.settle();
+  assert.ok(widgets().some((w) => w.kind === 'WebView') && !button('Open Anyway'));
+  await click('Done');
+  await until('it is running', () => has('Running'));
+  await click('Stop Journal');
   await until('it stopped', () => has('Not running'));
 });
 

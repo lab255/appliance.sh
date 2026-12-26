@@ -84,6 +84,18 @@ test('install, open, stop and uninstall, agreeing to each thing first', async ()
   assert.equal((await store.installed())[0].running, true);
   await store.stop(id);
   assert.equal((await store.installed())[0].running, false);
+
+  // Nobody vouches for its publisher any more: that is asked, each time, and is no failure.
+  await writeFile(join(home, 'lapsed'), '');
+  assert.equal(await store.open(id), null);
+  assert.equal((await store.installed())[0].running, false);
+  assert.equal(await store.open(id, true), 'http://127.0.0.1:4555/');
+  await store.stop(id);
+  assert.equal(await store.open(id), null);
+  await rm(join(home, 'lapsed'));
+  await assert.rejects(store.open('org.example.none'), /not installed/);
+  await assert.rejects(store.open('org.example.none', true), /not installed/);
+
   await store.uninstall(id);
   assert.deepEqual(await store.installed(), []);
 

@@ -291,7 +291,8 @@ function consent(desk: Desk, question: Question) {
 /** An installed appliance, in use. */
 function player(desk: Desk, id: string) {
   const { shelf } = desk;
-  const name = () => shelf.owned.get()?.find((o) => o.id === id)?.name ?? id;
+  const item = () => shelf.owned.get()?.find((o) => o.id === id);
+  const name = () => item()?.name ?? id;
   return Column(
     Row(
       heading(name).truncation('end').grow().minWidth(0),
@@ -313,6 +314,26 @@ function player(desk: Desk, id: string) {
           )
             .gap(12)
             .padding(20);
+        }
+        if (shelf.unvouched.get()) {
+          const publisher = item()?.publisher;
+          return scroll(
+            title(`Open ${name()} from an unknown publisher?`),
+            Text(
+              `${publisher ? `It says it is by “${publisher}”, but nobody vouches for them now` : 'Nobody vouches for who made it now'}. It runs apart from this computer’s own files. Open it only if you know where it came from.`
+            )
+              .wrap()
+              .testId('player.unvouched'),
+            Row(
+              Button('Cancel')
+                .role('cancel')
+                .testId('player.cancel')
+                .onClick(() => desk.go(INSTALLED)),
+              Button('Open Anyway')
+                .testId('player.agree')
+                .onClick(() => void shelf.open(id, true))
+            ).gap(8)
+          );
         }
         const url = shelf.page.get();
         if (!url) return Column(caption(() => `Starting ${name()}…`)).padding(20);

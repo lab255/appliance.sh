@@ -89,6 +89,17 @@ function runtime([command, id, ...rest]) {
   }
   if (!all[id]) refuse(`${id} is not installed`);
   if (command === 'open') {
+    // As when what vouched for its publisher has run out.
+    const lapsed = existsSync(join(process.env.HOME, 'lapsed'));
+    // Whoever is told to be slow answers once the test takes this away.
+    const slow = join(process.env.HOME, 'slow');
+    if (existsSync(slow)) {
+      renameSync(slow, `${slow}-now`);
+      while (existsSync(`${slow}-now`)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+    if (lapsed && !rest.includes('--accept-unknown-publisher')) {
+      refuse('Unknown Publisher acknowledgement required; pass --accept-unknown-publisher for this run');
+    }
     keep({ ...all, [id]: { ...all[id], state: 'running' } });
     return console.log('http://127.0.0.1:4555/');
   }

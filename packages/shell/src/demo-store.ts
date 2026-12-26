@@ -51,9 +51,10 @@ export class DemoStore implements Store {
     this.add(item);
     return null;
   }
-  async open(id: string): Promise<string> {
+  async open(id: string, unknown = false): Promise<string | null> {
     const owned = this.have.get(id);
     if (!owned) throw new Error('it is not installed');
+    if (owned.tier === 'unknown' && !owned.running && !unknown) return null;
     await new Promise((resolve) => setTimeout(resolve, 400));
     owned.running = true;
     if (this.page) return this.page(owned.name);

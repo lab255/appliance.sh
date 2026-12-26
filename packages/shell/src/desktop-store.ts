@@ -73,6 +73,9 @@ export function questionIn(said: string): Question | null {
   return { about: 'needs', name: appId, needs };
 }
 
+/** How `appliance runtime open` says that `--accept-unknown-publisher` is needed. */
+const UNVOUCHED = 'Unknown Publisher acknowledgement required';
+
 export class DesktopStore implements Store {
   private readonly cli: string[];
   constructor(cli: string[]) {
@@ -143,8 +146,15 @@ export class DesktopStore implements Store {
     }
   }
 
-  async open(id: string): Promise<string> {
-    const url = (await this.run('open', id, '--print')).trim().split('\n').pop() ?? '';
+  async open(id: string, unknown = false): Promise<string | null> {
+    let said: string;
+    try {
+      said = await this.run('open', id, '--print', ...(unknown ? ['--accept-unknown-publisher'] : []));
+    } catch (error) {
+      if (!unknown && (error as Error).message.includes(UNVOUCHED)) return null;
+      throw error;
+    }
+    const url = said.trim().split('\n').pop() ?? '';
     if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) throw new Error('It has no page to show.');
     return url;
   }

@@ -59,8 +59,11 @@ export interface Store {
   installed(): Promise<Owned[]>;
   /** Install it, or return what has to be agreed to first. */
   install(source: string, consent: Consent): Promise<Question | null>;
-  /** Start it if it is not running, and return where its page is. */
-  open(id: string): Promise<string>;
+  /**
+   * Start it if it is not running, and return where its page is, or null if
+   * nobody vouches for who made it now. `unknown`: open it all the same.
+   */
+  open(id: string, unknown?: boolean): Promise<string | null>;
   stop(id: string): Promise<void>;
   /** Remove it and its data. */
   uninstall(id: string): Promise<void>;
@@ -81,6 +84,9 @@ export class Shelf {
   /** The page of the appliance that is open. */
   readonly page = signal<string | null>(null);
   readonly pageTrouble = signal<string | null>(null);
+  /** Nobody vouches for who made the one being opened: it waits for a yes. */
+  readonly unvouched = signal(false);
+  private opening = 0;
   private readonly store: Store;
 
   constructor(store: Store) {
@@ -158,16 +164,26 @@ export class Shelf {
     void this.install(now.source, { ...now.consent, ...more });
   }
 
-  async open(id: string): Promise<void> {
+  /** `unknown`: although nobody vouches for who made it. That holds for this time only. */
+  async open(id: string, unknown = false): Promise<void> {
+    // What an earlier one answers is not about the one that is shown now.
+    const turn = ++this.opening;
     batch(() => {
       this.page.set(null);
       this.pageTrouble.set(null);
+      this.unvouched.set(false);
     });
     try {
-      this.page.set(await this.store.open(id));
+      const page = await this.store.open(id, unknown);
+      if (turn === this.opening) {
+        batch(() => {
+          this.page.set(page);
+          this.unvouched.set(page === null);
+        });
+      }
       await this.list();
     } catch (error) {
-      this.pageTrouble.set((error as Error).message);
+      if (turn === this.opening) this.pageTrouble.set((error as Error).message);
     }
   }
 
