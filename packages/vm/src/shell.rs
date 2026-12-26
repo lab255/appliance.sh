@@ -264,7 +264,10 @@ fn capture(
 ) -> Result<(i32, String)> {
     let mut stream = Until { stream, deadline, room };
     let size = format!("rows 24 cols 80{}", if root { " root" } else { "" });
-    let sent = writeln!(stream, "{size}\n{command}; printf '\\n{RC_MARK}%d__END__\\n' \"$?\"\nexit");
+    // In one write: `writeln!` sends its pieces one by one, and a guest that
+    // answers after the first and closes would fail the next.
+    let script = format!("{size}\n{command}; printf '\\n{RC_MARK}%d__END__\\n' \"$?\"\nexit\n");
+    let sent = stream.write_all(script.as_bytes());
     if stream.is_over() {
         bail!("the guest command did not finish in time");
     }
