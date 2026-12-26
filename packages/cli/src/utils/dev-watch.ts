@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -15,6 +16,8 @@ export const DEV_IGNORE_DIRS = [
   'build',
   'out',
   '.next',
+  '.svelte-kit',
+  '.astro',
   'target',
   '.appliance',
   '__pycache__',
@@ -33,71 +36,163 @@ export function shouldIgnorePath(relPath: string): boolean {
   return IGNORE_FILES.some((re) => re.test(base));
 }
 
-/** How long after a build a file that is gone again still counts as its. */
-const SETTLE_MS = 1000;
+/** How many builds in a row must change a file before it counts as theirs. */
+const OWN_AFTER = 3;
 
-export interface BuildWrites {
-  /** Call with true when a build starts, and with false when it has ended. */
-  building(running: boolean): void;
-  /** Whether a changed path (relative to the member dir) is the build's work. */
-  isOwn(relPath: string): boolean;
+/** Larger files are compared by size and time, not by content. */
+const MAX_COMPARED = 16 * 1024 * 1024;
+
+export interface ProjectChanges {
+  /** Whether there is something to build that no build has seen yet. */
+  changed(): boolean;
+  /** Call with true before the build script starts, and with false when it has ended. */
+  script(running: boolean): void;
+  /** Call when a build failed: saving a file again, even unchanged, is then a retry. */
+  failed(): void;
+}
+
+type Files = Map<string, { stamp: string; content: string }>;
+
+/**
+ * Tells what the user changed in a project from what the build script writes
+ * into it (a bundle in `public/`, say), which would otherwise start the next
+ * build, for ever.
+ *
+ * - A file with the same content as before has not changed.
+ * - What changed while no script ran was the user.
+ * - What changed while one ran could be either, so it gets another build. Only
+ *   when several builds in a row change the same file, or make new files in the
+ *   same folder, that is the script's work and starts no more of them.
+ *   `onOwn` is told once.
+ */
+export function createProjectChanges(dir: string, onOwn: (place: string) => void = () => {}): ProjectChanges {
+  let files = readProject(dir);
+  let due = false;
+  let hasFailed = false;
+  /** Whether the next build is only there for what the last one changed. */
+  let automatic = false;
+  const made = new Set<string>();
+  const inARow = new Map<string, number>();
+
+  return {
+    changed(): boolean {
+      const now = readProject(dir, files);
+      const byUser = differences(files, now, hasFailed).length > 0;
+      if (byUser) automatic = false;
+      const answer = byUser || due;
+      files = now;
+      due = false;
+      if (answer) hasFailed = false;
+      return answer;
+    },
+
+    script(running: boolean): void {
+      const now = readProject(dir, files);
+      const changes = differences(files, now);
+      if (running) {
+        if (changes.length > 0) automatic = false;
+        files = now;
+        due = false; // this build sees it all
+        return;
+      }
+      const places = new Set(changes.map(placesIn(files, made)));
+      for (const file of changes) if (!files.has(file)) made.add(file);
+      files = now;
+      // Without this limit, two builds that take turns would never end.
+      if (!automatic) for (const place of inARow.keys()) if (!places.has(place)) inARow.delete(place);
+      for (const place of places) {
+        const count = (inARow.get(place) ?? 0) + 1;
+        inARow.set(place, count);
+        if (count < OWN_AFTER) due = true;
+        if (count === OWN_AFTER) onOwn(place);
+      }
+      automatic = due;
+    },
+
+    failed(): void {
+      hasFailed = true;
+    },
+  };
+}
+
+/** The files of the project that can start a build. */
+function readProject(dir: string, before?: Files): Files {
+  const files: Files = new Map();
+  const walk = (folder: string): void => {
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(path.join(dir, folder), { withFileTypes: true });
+    } catch {
+      // Deleted meanwhile, or not ours to read: then it is not built either.
+    }
+    for (const entry of entries) {
+      const file = folder ? `${folder}/${entry.name}` : entry.name;
+      if (shouldIgnorePath(file)) continue;
+      if (entry.isDirectory()) {
+        walk(file);
+        continue;
+      }
+      const full = path.join(dir, file);
+      try {
+        const { size, mtimeNs, ctimeNs } = fs.lstatSync(full, { bigint: true });
+        const stamp = `${size} ${mtimeNs} ${ctimeNs}`;
+        const known = before?.get(file);
+        files.set(file, known?.stamp === stamp ? known : { stamp, content: contentOf(full, entry, size) ?? stamp });
+      } catch {
+        // Deleted meanwhile.
+      }
+    }
+  };
+  walk('');
+  return files;
+}
+
+function contentOf(full: string, entry: fs.Dirent, size: bigint): string | undefined {
+  try {
+    if (entry.isSymbolicLink()) return fs.readlinkSync(full);
+    if (!entry.isFile() || size > MAX_COMPARED) return undefined;
+    return createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+  } catch {
+    return undefined; // such as a file that another program has locked
+  }
+}
+
+function differences(before: Files, now: Files, evenIfSame = false): string[] {
+  const key = evenIfSame ? 'stamp' : 'content';
+  return [...new Set([...before.keys(), ...now.keys()])].filter((f) => before.get(f)?.[key] !== now.get(f)?.[key]);
 }
 
 /**
- * Tells what a build writes into the project (a bundle in `public/`, a
- * temporary config file) from what the user saves. Without this, a build
- * would start the next one, for ever.
- *
- * A file changed while a build ran could be either. It counts as a save the
- * first time, so none is lost; when the next build changes the same file
- * again, it is the build's. A file that was gone again at the end is too.
+ * What to count a changed file under: itself, or for a file that a build made,
+ * the closest folder that was there without it. Such files may have a new name
+ * each time.
  */
-export function createBuildWrites(dir: string): BuildWrites {
-  let from = Infinity;
-  let to = 0;
-  let before = new Set<string>();
-  let written = new Set<string>();
-  return {
-    building(running: boolean): void {
-      if (running) {
-        from = Date.now();
-        to = Infinity;
-        before = written;
-        written = new Set();
-      } else {
-        to = Date.now();
-      }
-    },
-    isOwn(relPath: string): boolean {
-      // The time of the change itself: a build script blocks this process, so
-      // what it did is only reported afterwards.
-      let stat: fs.Stats | undefined;
-      try {
-        stat = fs.lstatSync(path.join(dir, relPath), { throwIfNoEntry: false });
-      } catch {
-        return false; // cannot tell: better one build too many
-      }
-      if (!stat) return Date.now() < to + SETTLE_MS && Date.now() >= from;
-      const changed = Math.floor(stat.ctimeMs);
-      if (changed < from || changed > to) return false;
-      written.add(relPath);
-      return before.has(relPath);
-    },
+function placesIn(before: Files, made: Set<string>): (file: string) => string {
+  const own = new Set(['.']);
+  for (const file of before.keys()) {
+    if (made.has(file)) continue;
+    for (let up = path.posix.dirname(file); !own.has(up); up = path.posix.dirname(up)) own.add(up);
+  }
+  return (file) => {
+    if (before.has(file) && !made.has(file)) return file;
+    let place = path.posix.dirname(file);
+    while (!own.has(place)) place = path.posix.dirname(place);
+    return `${place}/`;
   };
 }
 
 /**
  * Watch a member directory recursively, invoking `onChange` for every
- * change that is neither ignored nor the build's own. Recursive fs.watch is
- * native on win32/darwin and supported on Linux since Node 20 — no chokidar, which keeps the bun
+ * non-ignored change. Recursive fs.watch is native on win32/darwin and
+ * supported on Linux since Node 20 — no chokidar, which keeps the bun
  * single-binary dependency-free. Caveat: events on network/WSL-mounted
  * paths can be dropped by the OS; the escape hatch is re-saving.
  */
-export function watchMember(dir: string, onChange: () => void, writes?: BuildWrites): { close(): void } {
+export function watchMember(dir: string, onChange: () => void): { close(): void } {
   const watcher = fs.watch(dir, { recursive: true }, (_event, filename) => {
     // A null filename (some platforms under load) is still a change —
     // better a redundant no-op rebuild than a missed one.
-    if (filename !== null && (shouldIgnorePath(String(filename)) || writes?.isOwn(String(filename)))) return;
+    if (filename !== null && shouldIgnorePath(String(filename))) return;
     onChange();
   });
   // A watcher error (e.g. the dir vanishing) must not crash the dev
@@ -113,18 +208,21 @@ export function watchMember(dir: string, onChange: () => void, writes?: BuildWri
  * one terminal); a member dirtied *while its own build runs* is queued
  * exactly once more, so a save-during-build is never lost and never
  * duplicated. `run` owns its error handling — a rejected build never
- * stops the queue.
+ * stops the queue. With `held`, nothing runs before `release()`. `changed`
+ * has the last word on whether a dirty member needs a build.
  */
 export function createRebuildQueue(
   run: (member: string) => Promise<void>,
-  debounceMs = 300
-): { notify(member: string): void; close(): void } {
+  debounceMs = 300,
+  opts: { held?: boolean; changed?: (member: string) => boolean } = {}
+): { notify(member: string): void; release(): void; close(): void } {
   const timers = new Map<string, NodeJS.Timeout>();
   const queue: string[] = [];
   const queued = new Set<string>();
   const redirty = new Set<string>();
   let running: string | null = null;
   let closed = false;
+  let held = opts.held ?? false;
 
   const enqueue = (member: string): void => {
     if (closed) return;
@@ -140,7 +238,7 @@ export function createRebuildQueue(
   };
 
   const pump = async (): Promise<void> => {
-    if (running !== null || closed) return;
+    if (running !== null || closed || held) return;
     const next = queue.shift();
     if (next === undefined) return;
     queued.delete(next);
@@ -165,9 +263,13 @@ export function createRebuildQueue(
         member,
         setTimeout(() => {
           timers.delete(member);
-          enqueue(member);
+          if (opts.changed?.(member) ?? true) enqueue(member);
         }, debounceMs)
       );
+    },
+    release(): void {
+      held = false;
+      void pump();
     },
     close(): void {
       closed = true;

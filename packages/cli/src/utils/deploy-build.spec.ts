@@ -16,6 +16,7 @@ const before = process.cwd();
 
 beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-build-'));
   process.chdir(dir);
   uploads = [];

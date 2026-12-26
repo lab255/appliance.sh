@@ -2,7 +2,7 @@ import { Command } from 'commander';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import chalk from 'chalk';
-import { dnsName } from '@appliance.sh/sdk';
+import { DeploymentStatus, dnsName } from '@appliance.sh/sdk';
 import { attachProfileOption } from './utils/profile-flag.js';
 import { getActiveProfileOverride, setActiveProfileOverride } from './utils/credentials.js';
 import { extractApplianceFile } from './utils/common.js';
@@ -22,7 +22,7 @@ import {
   type StackDeployResult,
 } from './utils/stack-deploy.js';
 import { ensureLocalRuntime, LOCAL_PROFILE } from './utils/microvm-up.js';
-import { createBuildWrites, createRebuildQueue, watchMember } from './utils/dev-watch.js';
+import { createProjectChanges, createRebuildQueue, watchMember } from './utils/dev-watch.js';
 import { LogMux } from './utils/log-mux.js';
 import { BRAND } from './utils/progress.js';
 import { isPrintedError } from './utils/deploy-core.js';
@@ -119,8 +119,55 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
   }
   const { client, apiUrl } = requireClient();
 
+  // Watch + rebuild: a member's save re-runs its exact stack deploy
+  // (BuildKit cache → seconds; unchanged digest → idempotent no-op).
+  // Watching starts before the initial deploy, so a save during it is
+  // built after it.
+  const watchers: Array<{ close(): void }> = [];
+  const changes = new Map(
+    (opts.watch ? apps : []).map((app) => [
+      app.relDir,
+      createProjectChanges(app.dir, (place) =>
+        console.log(chalk.dim(`${app.relDir}: every build changes ${place}, so that no longer starts the next one.`))
+      ),
+    ])
+  );
+  const onScript = (relDir: string, running: boolean): void => {
+    changes.get(relDir)?.script(running);
+    if (!running && opts.watch) queue.notify(relDir);
+  };
+  const rebuild = async (relDir: string): Promise<void> => {
+    const app = apps.find((a) => a.relDir === relDir);
+    if (!app) return;
+    console.log();
+    console.log(chalk.bold(`${BRAND} rebuilding ${relDir}`) + chalk.dim(' (file change)'));
+    try {
+      const outcome = await deployStackMember({
+        client,
+        apiUrl,
+        app,
+        memberInfo: result.memberInfo,
+        deployedUrls: result.urls,
+        onScript: (running) => onScript(relDir, running),
+      });
+      if (outcome.url) result.urls.set(relDir, outcome.url);
+      if (outcome.deployment.status !== DeploymentStatus.Succeeded) changes.get(relDir)?.failed();
+    } catch (error) {
+      changes.get(relDir)?.failed();
+      if (!isPrintedError(error)) printCliError(error, { apiUrl });
+      console.log(chalk.dim(`${relDir} redeploy failed — still watching; save again to retry.`));
+    }
+  };
+  const queue = createRebuildQueue(rebuild, undefined, {
+    held: true,
+    changed: (relDir) => changes.get(relDir)?.changed() ?? true,
+  });
+  if (opts.watch) {
+    for (const app of apps) watchers.push(watchMember(app.dir, () => queue.notify(app.relDir)));
+  }
+
   // Initial deploy — the exact `appliance stack deploy` engine.
-  const result = await deployStackApps({ client, apiUrl, apps });
+  const result = await deployStackApps({ client, apiUrl, apps, onScript });
   printSummary(result.rows);
   if (result.failed) {
     const remaining = apps.length - result.rows.length;
@@ -158,35 +205,7 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
     }
   }
 
-  // Watch + rebuild: a member's save re-runs its exact stack deploy
-  // (BuildKit cache → seconds; unchanged digest → idempotent no-op).
-  const watchers: Array<{ close(): void }> = [];
-  const writes = new Map(apps.map((app) => [app.relDir, createBuildWrites(app.dir)]));
-  const queue = createRebuildQueue(async (relDir) => {
-    const app = apps.find((a) => a.relDir === relDir);
-    if (!app) return;
-    console.log();
-    console.log(chalk.bold(`${BRAND} rebuilding ${relDir}`) + chalk.dim(' (file change)'));
-    try {
-      const outcome = await deployStackMember({
-        client,
-        apiUrl,
-        app,
-        memberInfo: result.memberInfo,
-        deployedUrls: result.urls,
-        onBuild: (running) => writes.get(relDir)?.building(running),
-      });
-      if (outcome.url) result.urls.set(relDir, outcome.url);
-    } catch (error) {
-      if (!isPrintedError(error)) printCliError(error, { apiUrl });
-      console.log(chalk.dim(`${relDir} redeploy failed — still watching; save again to retry.`));
-    }
-  });
-  if (opts.watch) {
-    for (const app of apps) {
-      watchers.push(watchMember(app.dir, () => queue.notify(app.relDir), writes.get(app.relDir)));
-    }
-  }
+  queue.release();
 
   let interrupted = false;
   process.on('SIGINT', () => {

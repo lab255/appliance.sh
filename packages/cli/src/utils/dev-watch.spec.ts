@@ -3,7 +3,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createBuildWrites, createRebuildQueue, shouldIgnorePath, watchMember } from './dev-watch.js';
+import {
+  createProjectChanges,
+  createRebuildQueue,
+  shouldIgnorePath,
+  watchMember,
+  type ProjectChanges,
+} from './dev-watch.js';
 
 describe('shouldIgnorePath', () => {
   it('ignores dependency/VCS/build-output trees anywhere in the path', () => {
@@ -12,6 +18,8 @@ describe('shouldIgnorePath', () => {
     expect(shouldIgnorePath('.git/HEAD')).toBe(true);
     expect(shouldIgnorePath('dist/main.js')).toBe(true);
     expect(shouldIgnorePath('target/debug/app')).toBe(true);
+    expect(shouldIgnorePath('.svelte-kit/output/client/a1.js')).toBe(true);
+    expect(shouldIgnorePath('.astro/types.d.ts')).toBe(true);
     expect(shouldIgnorePath('__pycache__/app.cpython-312.pyc')).toBe(true);
   });
 
@@ -118,6 +126,22 @@ describe('createRebuildQueue', () => {
     q.close();
   });
 
+  it('holds everything until it is released, and asks whether a build is needed', async () => {
+    const runs: string[] = [];
+    const run = async (m: string) => {
+      runs.push(m);
+    };
+    const q = createRebuildQueue(run, 10, { held: true, changed: (m) => m !== 'same' });
+    q.notify('web');
+    q.notify('same');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(runs).toEqual([]);
+    q.release();
+    await vi.runAllTimersAsync();
+    expect(runs).toEqual(['web']);
+    q.close();
+  });
+
   it('drops everything after close', async () => {
     const runs: string[] = [];
     const q = createRebuildQueue(async (m) => {
@@ -131,76 +155,132 @@ describe('createRebuildQueue', () => {
   });
 });
 
-describe('createBuildWrites', () => {
+describe('createProjectChanges', () => {
   let dir: string;
-  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  const write = (file: string) => fs.writeFileSync(path.join(dir, file), String(Math.random()));
+  const write = (file: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+  };
+  const remove = (file: string) => fs.rmSync(path.join(dir, file));
 
   beforeEach(() => {
     dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dev-watch-')));
+    write('index.js', 'first');
+    write('public/logo.svg', 'logo');
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  /** One build that does `work`; the pauses keep its times apart from ours. */
-  async function build(writes: ReturnType<typeof createBuildWrites>, work: () => void): Promise<void> {
-    await wait(20);
-    writes.building(true);
+  /** One build whose script does `work`. */
+  function build(changes: ProjectChanges, work: () => void = () => {}): void {
+    changes.script(true);
     work();
-    writes.building(false);
-    await wait(20);
+    changes.script(false);
   }
 
-  it('knows a file by the second build that writes it', async () => {
-    const writes = createBuildWrites(dir);
-    await build(writes, () => write('bundle.js'));
-    expect(writes.isOwn('bundle.js')).toBe(false);
-    await build(writes, () => write('bundle.js'));
-    expect(writes.isOwn('bundle.js')).toBe(true);
+  /** Builds as long as the last one asks for the next. */
+  function buildsUntilQuiet(changes: ProjectChanges, work: (build: number) => void): number {
+    for (let count = 1; count < 30; count++) {
+      build(changes, () => work(count));
+      if (!changes.changed()) return count;
+    }
+    return Infinity;
+  }
+
+  it('does not take a file with the same content for a change', () => {
+    const changes = createProjectChanges(dir);
+    write('index.js', 'first');
+    expect(changes.changed()).toBe(false);
+    write('index.js', 'second');
+    expect(changes.changed()).toBe(true);
+    expect(changes.changed()).toBe(false);
   });
 
-  it('never takes a save for the work of the build', async () => {
-    const writes = createBuildWrites(dir);
-    await build(writes, () => write('bundle.js'));
-    writes.isOwn('bundle.js');
-    // Saved while the next build runs, and after it.
-    await build(writes, () => {
-      write('bundle.js');
-      write('server.js');
-    });
-    expect(writes.isOwn('server.js')).toBe(false);
-    write('bundle.js');
-    expect(writes.isOwn('bundle.js')).toBe(false);
+  it('builds again for each save while a script runs', () => {
+    const changes = createProjectChanges(dir);
+    for (const text of ['second', 'third']) {
+      build(changes, () => write('index.js', text));
+      expect(changes.changed()).toBe(true);
+    }
+    build(changes);
+    expect(changes.changed()).toBe(false);
   });
 
-  it('leaves out a temporary file of the build, but not a later deletion', async () => {
-    const writes = createBuildWrites(dir);
-    expect(writes.isOwn('gone.js')).toBe(false);
-    await build(writes, () => {});
-    expect(writes.isOwn('config.timestamp-1.mjs')).toBe(true);
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000);
-    expect(writes.isOwn('gone.js')).toBe(false);
-    vi.restoreAllMocks();
+  it('builds again for a deletion, during a script and right after', () => {
+    const changes = createProjectChanges(dir);
+    build(changes, () => remove('index.js'));
+    expect(changes.changed()).toBe(true);
+    build(changes);
+    remove('public/logo.svg');
+    expect(changes.changed()).toBe(true);
   });
 
-  it('ends after a build whose script writes into the project', async () => {
-    write('server.js');
-    const script = "fs.writeFileSync('bundle.js', String(Date.now()))";
-    const writes = createBuildWrites(dir);
+  it('includes a save from before the script in the build', () => {
+    const changes = createProjectChanges(dir);
+    write('index.js', 'second');
+    build(changes);
+    expect(changes.changed()).toBe(false);
+  });
+
+  it('takes an unchanged file for a retry only after a failed build', () => {
+    const changes = createProjectChanges(dir);
+    build(changes);
+    changes.failed();
+    expect(changes.changed()).toBe(false);
+    write('index.js', 'first');
+    expect(changes.changed()).toBe(true);
+    write('index.js', 'first');
+    expect(changes.changed()).toBe(false);
+  });
+
+  it.each<[string, number, (build: number) => void]>([
+    ['the same bundle', 2, () => write('public/bundle.js', 'bundle')],
+    ['another bundle each time', 3, (n) => write('public/bundle.js', `bundle ${n}`)],
+    [
+      'a file with a new name each time',
+      3,
+      (n) => {
+        if (n > 1) remove(`public/assets-${n - 1}/app.js`);
+        write(`public/assets-${n}/app.js`, 'bundle');
+      },
+    ],
+    ['the source itself', 3, (n) => write('index.js', `formatted ${n}`)],
+    // Neither changes in two builds in a row.
+    ['two files by turns', 5, (n) => write(n % 2 ? 'index.js' : 'public/logo.svg', `build ${n}`)],
+  ])('comes to an end when the script writes %s', (_what, most, work) => {
+    const own: string[] = [];
+    const changes = createProjectChanges(dir, (place) => own.push(place));
+    expect(buildsUntilQuiet(changes, work)).toBeLessThanOrEqual(most);
+    expect(own).toHaveLength(most > 2 ? 1 : 0);
+
+    // The user's next change still counts, also in that place.
+    write('public/bundle.js', 'mine');
+    write('index.js', 'mine');
+    expect(changes.changed()).toBe(true);
+  });
+
+  it('follows real changes of files', async () => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const script = "fs.writeFileSync('public/bundle.js', String(Date.now()))";
+    const changes = createProjectChanges(dir);
     let builds = 0;
-    const queue = createRebuildQueue(async () => {
+    const run = async () => {
       builds++;
-      writes.building(true);
-      execFileSync(process.execPath, ['-e', script], { cwd: dir });
-      writes.building(false);
-      await wait(200);
-    }, 50);
-    const watcher = watchMember(dir, () => queue.notify('web'), writes);
+      build(changes, () => execFileSync(process.execPath, ['-e', script], { cwd: dir }));
+      queue.notify('web');
+      await wait(100);
+    };
+    const queue = createRebuildQueue(run, 50, { changed: () => changes.changed() });
+    const watcher = watchMember(dir, () => queue.notify('web'));
     await wait(300);
-    write('server.js');
+    write('index.js', 'second');
     await wait(3000);
+    const first = builds;
+    expect(first).toBeGreaterThanOrEqual(1);
+    expect(first).toBeLessThanOrEqual(3);
+    remove('index.js');
+    await wait(1500);
     watcher.close();
     queue.close();
-    expect(builds).toBeGreaterThanOrEqual(1);
-    expect(builds).toBeLessThanOrEqual(3);
+    expect(builds).toBeGreaterThan(first);
   }, 10_000);
 });

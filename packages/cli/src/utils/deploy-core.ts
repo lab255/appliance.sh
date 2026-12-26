@@ -268,7 +268,7 @@ function readSourceBundle(buildPath: string): Buffer {
 async function buildFromSource(
   program: Command,
   lambdaPrep: boolean,
-  onBuild?: (running: boolean) => void
+  onScript?: (running: boolean) => void
 ): Promise<Buffer> {
   console.log(chalk.dim('Building from source.'));
   if (fs.existsSync(DEFAULT_BUILD_OUTPUT)) {
@@ -283,13 +283,11 @@ async function buildFromSource(
     );
   }
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-deploy-'));
-  onBuild?.(true);
   try {
     const outputPath = path.join(tempDir, DEFAULT_BUILD_OUTPUT);
-    await buildApplianceZip({ appliance: manifest.data, outputPath, lambdaPrep });
+    await buildApplianceZip({ appliance: manifest.data, outputPath, lambdaPrep, onScript });
     return readSourceBundle(outputPath);
   } finally {
-    onBuild?.(false);
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
@@ -310,7 +308,7 @@ async function resolveBuildId(
   program: Command,
   opts: { imageUri?: string; existingBuild?: string },
   lambdaPrep: boolean,
-  onBuild?: (running: boolean) => void
+  onScript?: (running: boolean) => void
 ): Promise<string> {
   if (opts.imageUri) {
     console.log(chalk.dim(`Using image: ${opts.imageUri}`));
@@ -322,7 +320,7 @@ async function resolveBuildId(
 
   const buildData = opts.existingBuild
     ? readSourceBundle(opts.existingBuild)
-    : await buildFromSource(program, lambdaPrep, onBuild);
+    : await buildFromSource(program, lambdaPrep, onScript);
   const sizeMb = (buildData.length / 1024 / 1024).toFixed(1);
   console.log(chalk.dim(`Uploading build (${sizeMb} MB)...`));
   const uploadResult = await client.uploadBuild(buildData);
@@ -431,8 +429,8 @@ export interface RunDeployParams {
    *  this fires, aborting loses nothing — after it, the deploy runs to
    *  completion regardless of this process. SIGINT messaging keys on it. */
   onDispatched?: () => void;
-  /** Called with true before the source is built, and with false after. */
-  onBuild?: (running: boolean) => void;
+  /** See BuildOptions. */
+  onScript?: (running: boolean) => void;
 }
 
 // One full deploy: resolve target, find-or-create project + environment,
@@ -491,7 +489,7 @@ export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome>
     program,
     { imageUri: opts.imageUri, existingBuild },
     lambdaPrep,
-    params.onBuild
+    params.onScript
   );
 
   const manifestRuntime = await renderRuntimeConfig(program, projectName, environmentName);

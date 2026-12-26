@@ -126,9 +126,9 @@ export async function deployStackMember(params: {
   app: ResolvedStackApp;
   memberInfo: Map<string, StackMemberInfo>;
   deployedUrls: Map<string, string>;
-  onBuild?: (running: boolean) => void;
+  onScript?: (running: boolean) => void;
 }): Promise<DeployOutcome> {
-  const { client, apiUrl, app, memberInfo, deployedUrls, onBuild } = params;
+  const { client, apiUrl, app, memberInfo, deployedUrls, onScript } = params;
   const extraEnv = resolveStackAppEnv(app, memberInfo, deployedUrls);
   if (extraEnv) {
     console.log(chalk.dim(`Stack env: ${Object.keys(extraEnv).join(', ')}`));
@@ -142,7 +142,7 @@ export async function deployStackMember(params: {
       cliProject: projectName,
       cliEnvironment: app.environment,
       opts: { yes: true, extraEnv },
-      onBuild,
+      onScript,
     });
   });
 }
@@ -166,8 +166,9 @@ export async function deployStackApps(params: {
   client: ReturnType<typeof createApplianceClient>;
   apiUrl: string;
   apps: ResolvedStackApp[];
+  onScript?: (relDir: string, running: boolean) => void;
 }): Promise<StackDeployResult> {
-  const { client, apiUrl, apps } = params;
+  const { client, apiUrl, apps, onScript } = params;
   const memberInfo = await gatherMemberInfo(apps);
 
   const rows: StackRow[] = [];
@@ -179,7 +180,14 @@ export async function deployStackApps(params: {
     console.log();
     console.log(chalk.bold(`[${i + 1}/${apps.length}] ${app.relDir}`) + chalk.dim(` → ${app.environment}`));
     try {
-      const outcome = await deployStackMember({ client, apiUrl, app, memberInfo, deployedUrls });
+      const outcome = await deployStackMember({
+        client,
+        apiUrl,
+        app,
+        memberInfo,
+        deployedUrls,
+        onScript: (running) => onScript?.(app.relDir, running),
+      });
       outcomes.set(app.relDir, outcome);
       if (outcome.url) deployedUrls.set(app.relDir, outcome.url);
       const ok = outcome.deployment.status === DeploymentStatus.Succeeded;
