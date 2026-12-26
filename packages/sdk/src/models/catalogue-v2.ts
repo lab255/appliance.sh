@@ -167,6 +167,8 @@ export async function verifyCatalogueIndexV2Pair(options: {
   );
   const missing = unknownFeatures(requires);
   if (missing.length > 0) {
+    // Also for who reads expired ones: a newer version may be served by now that asks for nothing.
+    if (stale) throw new CatalogueTrustError('expired', 'catalogue index has expired');
     throw new CatalogueTrustError(
       'needs-newer-appliance',
       `This catalogue needs a newer version of Appliance (${missing.join(', ')}).`

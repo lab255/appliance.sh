@@ -245,6 +245,13 @@ describe('an index this version must not use', () => {
     await expect(read(index({ requires, ...overrides }), options)).rejects.toMatchObject({ code });
   });
 
+  it('is not believed about that when it has expired, also by who reads expired ones', async () => {
+    const options = { now: new Date('2027-02-16T00:00:00Z'), allowExpired: true };
+    await expect(read(index({ requires }), options)).rejects.toMatchObject({ code: 'expired' });
+    // Without it, an expired one is still read, and marked.
+    expect(await read(index(), options)).toMatchObject({ stale: true });
+  });
+
   it.each([['signed-notes'], [['Not A Name']], [Array(17).fill('signed-notes')], [null]])(
     'is refused as malformed when `requires` is %j',
     async (malformed) => {
