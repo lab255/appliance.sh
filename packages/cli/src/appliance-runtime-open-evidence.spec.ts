@@ -273,12 +273,23 @@ describe('opening an app that was installed from the catalogue', () => {
     expect(await open('2026-10-04T00:00:00Z', '--accept-unknown-publisher')).toContain('unsafe-app blacklist (malware');
   });
 
-  it('still refuses an entry for these bytes that contradicts them', async () => {
+  it.each([
+    ['', { license: 'GPL-3.0' }],
+    [', when it became a paid one', { license: 'LicenseRef-Proprietary', paid: true }],
+  ])('still refuses an entry for these bytes that contradicts them%s', async (_, change) => {
     const entry = await installListed();
-    saveIndex(9, [{ ...entry, license: 'GPL-3.0' }]);
-    expect(await open('2026-10-04T00:00:00Z', '--accept-unknown-publisher')).toContain(
-      'does not match its current catalogue index entry'
-    );
+    saveIndex(9, [{ ...entry, ...change }]);
+    for (const accept of [[], ['--accept-unknown-publisher'], ['--remember-unknown-publisher']]) {
+      expect(await open('2026-10-04T00:00:00Z', ...accept)).toContain(
+        'does not match its current catalogue index entry'
+      );
+    }
+  });
+
+  it('warns when the entry became a paid one that says the same', async () => {
+    const entry = await installListed();
+    saveIndex(9, [{ ...entry, paid: true }]);
+    expect(await open('2026-10-04T00:00:00Z')).toContain(WARNING);
   });
 
   it('still refuses changed bytes', async () => {

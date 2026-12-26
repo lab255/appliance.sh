@@ -488,9 +488,13 @@ async function runtimeRun(args: string[]): Promise<void> {
     const evidence = findLocalEvidence(index, bundlePath);
     // The index moves on after an install: every renewal raises its generation,
     // and an app can leave it. Without evidence today the publisher is unknown,
-    // which is a warning. An entry for these bytes that contradicts them is not.
-    if (installed?.verification.indexBound && evidence) {
-      assertIndexBinding(evidence.entry, loaded.digest, loaded.manifest);
+    // which is a warning. An entry for these bytes that contradicts them is
+    // refused, also a paid one, which is left out of the evidence above.
+    if (installed?.verification.indexBound && index && !index.stale) {
+      for (const entry of index.payload.entries) {
+        if (entry.appId !== loaded.manifest.name || entry.bundle.digest !== loaded.digest) continue;
+        assertIndexBinding(entry, loaded.digest, loaded.manifest);
+      }
     }
 
     const knownPublisher = Boolean(
