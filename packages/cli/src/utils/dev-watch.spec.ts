@@ -155,6 +155,22 @@ describe('createRebuildQueue', () => {
   });
 });
 
+/** As on a disk that counts time in steps of two seconds. */
+const clock = vi.hoisted(() => ({ coarse: false }));
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs')>();
+  const STEP = BigInt(2e9);
+  const lstatSync = (file: string, options: { bigint: true }) => {
+    const stat = original.lstatSync(file, options);
+    if (!clock.coarse) return stat;
+    return Object.assign(stat, {
+      mtimeNs: (stat.mtimeNs / STEP) * STEP,
+      ctimeNs: (stat.ctimeNs / STEP) * STEP,
+    });
+  };
+  return { ...original, lstatSync };
+});
+
 describe('createProjectChanges', () => {
   let dir: string;
   const write = (file: string, text: string) => {
@@ -168,7 +184,10 @@ describe('createProjectChanges', () => {
     write('index.js', 'first');
     write('public/logo.svg', 'logo');
   });
-  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => {
+    clock.coarse = false;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 
   /** One build whose script does `work`. */
   function build(changes: ProjectChanges, work: () => void = () => {}): void {
@@ -192,6 +211,16 @@ describe('createProjectChanges', () => {
     expect(changes.changed()).toBe(false);
     write('index.js', 'second');
     expect(changes.changed()).toBe(true);
+    expect(changes.changed()).toBe(false);
+  });
+
+  it('finds a second save of the same length at the same time', () => {
+    clock.coarse = true;
+    const changes = createProjectChanges(dir);
+    for (const text of ['one', 'two', 'six', 'ten']) {
+      write('index.js', text);
+      expect(changes.changed()).toBe(true);
+    }
     expect(changes.changed()).toBe(false);
   });
 
@@ -221,8 +250,10 @@ describe('createProjectChanges', () => {
     expect(changes.changed()).toBe(false);
   });
 
-  it('takes an unchanged file for a retry only after a failed build', () => {
+  it('takes an unchanged file for a retry only after a failed build', async () => {
     const changes = createProjectChanges(dir);
+    // Only the time of the file is different, and Windows counts it in steps.
+    await new Promise((resolve) => setTimeout(resolve, 50));
     build(changes);
     changes.failed();
     expect(changes.changed()).toBe(false);

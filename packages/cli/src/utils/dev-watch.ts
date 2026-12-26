@@ -42,6 +42,10 @@ const OWN_AFTER = 3;
 /** Larger files are compared by size and time, not by content. */
 const MAX_COMPARED = 16 * 1024 * 1024;
 
+/** Two saves this close together can have the same time: some disks count in
+ *  steps of two seconds. */
+const TIME_STEP_MS = 3000;
+
 export interface ProjectChanges {
   /** Whether there is something to build that no build has seen yet. */
   changed(): boolean;
@@ -51,7 +55,8 @@ export interface ProjectChanges {
   failed(): void;
 }
 
-type Files = Map<string, { stamp: string; content: string }>;
+/** `stamp`: size and times. Once it is `settled`, the same one means the same content. */
+type Files = Map<string, { stamp: string; settled: boolean; content: string }>;
 
 /**
  * Tells what the user changed in a project from what the build script writes
@@ -137,7 +142,13 @@ function readProject(dir: string, before?: Files): Files {
         const { size, mtimeNs, ctimeNs } = fs.lstatSync(full, { bigint: true });
         const stamp = `${size} ${mtimeNs} ${ctimeNs}`;
         const known = before?.get(file);
-        files.set(file, known?.stamp === stamp ? known : { stamp, content: contentOf(full, entry, size) ?? stamp });
+        if (known?.settled && known.stamp === stamp) {
+          files.set(file, known);
+          continue;
+        }
+        const latest = Math.max(Number(mtimeNs), Number(ctimeNs)) / 1e6;
+        const settled = Date.now() - latest > TIME_STEP_MS;
+        files.set(file, { stamp, settled, content: contentOf(full, entry, size) ?? stamp });
       } catch {
         // Deleted meanwhile.
       }
