@@ -2,7 +2,7 @@
 
 import { execFile } from 'node:child_process';
 import { spawnProblem } from './session.ts';
-import type { Consent, Listing, Need, Owned, Question, Store, Tier } from './shelf.ts';
+import type { Consent, Listing, Need, Owned, Question, Store, Tier, Unknown } from './shelf.ts';
 
 interface Entry {
   appId: string;
@@ -73,8 +73,12 @@ export function questionIn(said: string): Question | null {
   return { about: 'needs', name: appId, needs };
 }
 
-/** How `appliance runtime open` says that `--accept-unknown-publisher` is needed. */
+/** How `appliance runtime open` says that one of `ACCEPT` is needed. */
 const UNVOUCHED = 'Unknown Publisher acknowledgement required';
+const ACCEPT: Record<Unknown, string> = {
+  once: '--accept-unknown-publisher',
+  remember: '--remember-unknown-publisher',
+};
 
 export class DesktopStore implements Store {
   private readonly cli: string[];
@@ -146,10 +150,10 @@ export class DesktopStore implements Store {
     }
   }
 
-  async open(id: string, unknown = false): Promise<string | null> {
+  async open(id: string, unknown?: Unknown): Promise<string | null> {
     let said: string;
     try {
-      said = await this.run('open', id, '--print', ...(unknown ? ['--accept-unknown-publisher'] : []));
+      said = await this.run('open', id, '--print', ...(unknown ? [ACCEPT[unknown]] : []));
     } catch (error) {
       if (!unknown && (error as Error).message.includes(UNVOUCHED)) return null;
       throw error;

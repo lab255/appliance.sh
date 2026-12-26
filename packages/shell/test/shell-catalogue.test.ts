@@ -55,7 +55,7 @@ test('one whose publisher nobody vouches for now can still be opened, after aski
     );
   await writeFile(lapsed, '');
   await click('Open Journal');
-  await until('the question', () => !!button('Open Anyway'));
+  await until('the question', () => !!button('Open Once'));
   assert.ok(has('Open Journal from an unknown publisher?'));
   assert.ok(widgets().some((w) => w.text.startsWith('It says it is by “Example”')));
   assert.ok(!widgets().some((w) => w.kind === 'WebView' || w.text.startsWith('It did not open')));
@@ -64,15 +64,32 @@ test('one whose publisher nobody vouches for now can still be opened, after aski
   assert.deepEqual(await states(), ['stopped']);
 
   await click('Open Journal');
-  await until('the question again', () => !!button('Open Anyway'));
-  await click('Open Anyway');
+  await until('the question again', () => !!button('Open Once'));
+  await click('Open Once');
   await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
-  assert.ok(!button('Open Anyway'));
+  assert.ok(!button('Open Once'));
+  await click('Done');
+  await until('it is running', () => has('Running'));
+  await click('Stop Journal');
+  await until('it stopped', () => has('Not running'));
+
+  // It was for that time only. This is for longer.
+  await click('Open Journal');
+  await until('the question once more', () => !!button('Open and Remember for 30 Days'));
+  await click('Open and Remember for 30 Days');
+  await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
+  await click('Done');
+  await until('it is running', () => has('Running'));
+  await click('Stop Journal');
+  await until('it stopped', () => has('Not running'));
+  await click('Open Journal');
+  await until('its page, without a question', () => widgets().some((w) => w.kind === 'WebView'));
   await click('Done');
   await until('it is running', () => has('Running'));
   await click('Stop Journal');
   await until('it stopped', () => has('Not running'));
   await rm(lapsed);
+  await rm(join(home, 'remembered'));
 });
 
 test('what an earlier try answers is not shown in place of a later one', async () => {
@@ -90,7 +107,7 @@ test('what an earlier try answers is not shown in place of a later one', async (
   await rm(`${slow}-now`);
   await new Promise((r) => setTimeout(r, 1000));
   await ui.settle();
-  assert.ok(widgets().some((w) => w.kind === 'WebView') && !button('Open Anyway'));
+  assert.ok(widgets().some((w) => w.kind === 'WebView') && !button('Open Once'));
   await click('Done');
   await until('it is running', () => has('Running'));
   await click('Stop Journal');
@@ -137,6 +154,17 @@ test('a page that is too tall scrolls inside the window', async () => {
     await new Promise((r) => setTimeout(r, 50));
     await ui.settle();
     fits(200);
+  }
+});
+
+test('all the answers to that question fit in a narrow window', async () => {
+  await writeFile(join(home, 'lapsed'), '');
+  await ui.act({ cmd: 'resize', window: 1, width: 380, height: 600 });
+  choose('open:org.example.journal');
+  await until('the question', () => !!button('Open Once'));
+  for (const label of ['Cancel', 'Open Once', 'Open and Remember for 30 Days']) {
+    const [x, , width] = button(label)!.frame;
+    assert.ok(x >= 0 && x + width <= 380, `“${label}” is from ${x} to ${x + width}`);
   }
 });
 

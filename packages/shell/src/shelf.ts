@@ -52,6 +52,9 @@ export interface Consent {
   needs?: string[];
 }
 
+/** To open one that nobody vouches for: this time, or without asking again for 30 days. */
+export type Unknown = 'once' | 'remember';
+
 /** What installs and runs appliances. It has nothing to do with building them. */
 export interface Store {
   /** `stale`: it was read a while ago and can't be installed from. */
@@ -63,7 +66,7 @@ export interface Store {
    * Start it if it is not running, and return where its page is, or null if
    * nobody vouches for who made it now. `unknown`: open it all the same.
    */
-  open(id: string, unknown?: boolean): Promise<string | null>;
+  open(id: string, unknown?: Unknown): Promise<string | null>;
   stop(id: string): Promise<void>;
   /** Remove it and its data. */
   uninstall(id: string): Promise<void>;
@@ -164,8 +167,8 @@ export class Shelf {
     void this.install(now.source, { ...now.consent, ...more });
   }
 
-  /** `unknown`: although nobody vouches for who made it. That holds for this time only. */
-  async open(id: string, unknown = false): Promise<void> {
+  /** `unknown`: although nobody vouches for who made it. */
+  async open(id: string, unknown?: Unknown): Promise<void> {
     // What an earlier one answers is not about the one that is shown now.
     const turn = ++this.opening;
     batch(() => {

@@ -97,7 +97,9 @@ function runtime([command, id, ...rest]) {
       renameSync(slow, `${slow}-now`);
       while (existsSync(`${slow}-now`)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
-    if (lapsed && !rest.includes('--accept-unknown-publisher')) {
+    const remembered = join(process.env.HOME, 'remembered');
+    if (rest.includes('--remember-unknown-publisher')) writeFileSync(remembered, '');
+    if (lapsed && !existsSync(remembered) && !rest.includes('--accept-unknown-publisher')) {
       refuse('Unknown Publisher acknowledgement required; pass --accept-unknown-publisher for this run');
     }
     keep({ ...all, [id]: { ...all[id], state: 'running' } });

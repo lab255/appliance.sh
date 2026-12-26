@@ -329,10 +329,16 @@ function player(desk: Desk, id: string) {
                 .role('cancel')
                 .testId('player.cancel')
                 .onClick(() => desk.go(INSTALLED)),
-              Button('Open Anyway')
-                .testId('player.agree')
-                .onClick(() => void shelf.open(id, true))
-            ).gap(8)
+              Button('Open Once')
+                .testId('player.once')
+                .onClick(() => void shelf.open(id, 'once'))
+            ).gap(8),
+            // Beside the others it does not fit in a narrow window.
+            Row(
+              Button('Open and Remember for 30 Days')
+                .testId('player.remember')
+                .onClick(() => void shelf.open(id, 'remember'))
+            )
           );
         }
         const url = shelf.page.get();
