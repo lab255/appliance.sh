@@ -72,9 +72,21 @@ export interface RunnablePackageOptions {
 }
 
 const PYTHON_VENV_DIR = '.venv';
+const LAUNCHER = 'run.sh';
 const ALWAYS_EXCLUDES = ['.git/**', '.env', '.env.*', 'appliance.zip', '*.tar'];
 
 export async function buildApplianceZip(opts: BuildOptions): Promise<BuildResult> {
+  // What packaging makes itself never goes into the project: the user may have
+  // files of the same names there, and another build may run at the same time.
+  const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-build-'));
+  try {
+    return await writeApplianceZip(opts, stagingDir);
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
+}
+
+async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promise<BuildResult> {
   const { appliance, outputPath, lambdaPrep = true } = opts;
 
   if (appliance.scripts?.build) {
@@ -114,7 +126,7 @@ export async function buildApplianceZip(opts: BuildOptions): Promise<BuildResult
   if (appliance.type === ApplianceType.container) {
     packageContainerSource(archive);
   } else if (appliance.type === ApplianceType.framework) {
-    packageFramework(archive, appliance, lambdaPrep);
+    packageFramework(archive, appliance, lambdaPrep, stagingDir);
   } else {
     packageBundle(archive);
   }
@@ -336,7 +348,12 @@ function readDockerignore(): string[] | undefined {
     .map((l) => (l.endsWith('/') ? `${l}**` : l));
 }
 
-function packageFramework(archive: archiver.Archiver, appliance: FrameworkAppliance, lambdaPrep: boolean) {
+function packageFramework(
+  archive: archiver.Archiver,
+  appliance: FrameworkAppliance,
+  lambdaPrep: boolean,
+  stagingDir: string
+) {
   const framework = appliance.framework === 'auto' ? detectFramework() : appliance.framework;
 
   if (!lambdaPrep) {
@@ -348,7 +365,8 @@ function packageFramework(archive: archiver.Archiver, appliance: FrameworkApplia
     return;
   }
 
-  installDependencies(framework);
+  const venv = path.join(stagingDir, PYTHON_VENV_DIR);
+  installDependencies(framework, venv);
 
   const port = appliance.port ?? 8080;
   const startCommand = appliance.scripts?.start ?? defaultStartCommand(framework);
@@ -357,31 +375,24 @@ function packageFramework(archive: archiver.Archiver, appliance: FrameworkApplia
     lines.push(`source ${PYTHON_VENV_DIR}/bin/activate`);
   }
   lines.push(`exec ${startCommand}`);
-  fs.writeFileSync('run.sh', lines.join('\n'), { mode: 0o755 });
-  console.log(chalk.dim(`Generated run.sh: ${startCommand}`));
+  archive.append(lines.join('\n'), { name: LAUNCHER, mode: 0o755 });
+  console.log(chalk.dim(`Generated ${LAUNCHER}: ${startCommand}`));
 
-  packageBundle(archive, framework, appliance.includes, appliance.excludes);
-
-  archive.on('end', () => {
-    try {
-      fs.unlinkSync('run.sh');
-    } catch {
-      // ignore
-    }
-    try {
-      fs.rmSync(PYTHON_VENV_DIR, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
-  });
+  const excludes = [...(appliance.excludes ?? []), LAUNCHER];
+  if (fs.existsSync(venv)) {
+    // Only an `includes` pattern can reach a folder whose name starts with a dot.
+    for (const pattern of appliance.includes ?? []) archive.glob(pattern, { cwd: stagingDir, ignore: excludes });
+    excludes.push(`${PYTHON_VENV_DIR}/**`);
+  }
+  packageBundle(archive, framework, appliance.includes, excludes);
 }
 
-function installDependencies(framework: string | undefined) {
+function installDependencies(framework: string | undefined, venv: string) {
   if (framework === 'python' && fs.existsSync('requirements.txt')) {
     console.log(chalk.dim('Creating virtual environment and installing dependencies...'));
     try {
-      execFileSync('python', ['-m', 'venv', PYTHON_VENV_DIR], { stdio: 'inherit' });
-      execFileSync(`${PYTHON_VENV_DIR}/bin/pip`, ['install', '-r', 'requirements.txt', '-q'], { stdio: 'inherit' });
+      execFileSync('python', ['-m', 'venv', venv], { stdio: 'inherit' });
+      execFileSync(path.join(venv, 'bin', 'pip'), ['install', '-r', 'requirements.txt', '-q'], { stdio: 'inherit' });
     } catch {
       throw new Error('Failed to install Python dependencies.');
     }

@@ -1,0 +1,111 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { inflateRawSync } from 'node:zlib';
+import { applianceFullInput } from '@appliance.sh/sdk';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildApplianceZip } from './build-package.js';
+
+// What `appliance build` puts in the zip, and what it leaves alone.
+
+let dir: string;
+let out: string;
+const before = process.cwd();
+
+beforeEach(() => {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-package-'));
+  out = fs.mkdtempSync(path.join(os.tmpdir(), 'build-package-out-'));
+  process.chdir(dir);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  process.chdir(before);
+  for (const each of [dir, out]) fs.rmSync(each, { recursive: true, force: true });
+});
+
+function write(file: string, text: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+
+/** The files in a zip, as [name, text] in the order of its directory. */
+function filesOf(zipPath: string): [string, string][] {
+  const zip = fs.readFileSync(zipPath);
+  const end = zip.lastIndexOf('PK\x05\x06', undefined, 'latin1');
+  const files: [string, string][] = [];
+  let at = zip.readUInt32LE(end + 16);
+  for (let left = zip.readUInt16LE(end + 10); left > 0; left--) {
+    const [size, nameLength, extra, comment] = [20, 28, 30, 32].map((o) =>
+      o === 20 ? zip.readUInt32LE(at + o) : zip.readUInt16LE(at + o)
+    );
+    const name = zip.toString('utf8', at + 46, at + 46 + nameLength);
+    const local = zip.readUInt32LE(at + 42);
+    const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+    const data = zip.subarray(start, start + size);
+    if (!name.endsWith('/')) files.push([name, String(zip.readUInt16LE(at + 10) ? inflateRawSync(data) : data)]);
+    at += 46 + nameLength + extra + comment;
+  }
+  return files;
+}
+
+async function build(manifest: object, name = 'a.zip', lambdaPrep = true): Promise<[string, string][]> {
+  const outputPath = path.join(out, name);
+  const appliance = applianceFullInput.parse({ manifest: 'v1', name: 'demo', ...manifest });
+  await buildApplianceZip({ appliance, outputPath, lambdaPrep });
+  return filesOf(outputPath);
+}
+
+const node = { type: 'framework', framework: 'node' };
+
+describe('files that packaging makes', () => {
+  it("never replace or delete the project's own", async () => {
+    write('index.js', 'app');
+    write('run.sh', 'mine');
+    write('.venv/pyvenv.cfg', 'mine');
+
+    const files = await build(node);
+
+    expect(files.filter(([name]) => name === 'run.sh')).toEqual([
+      ['run.sh', '#!/bin/bash\nexport PORT=8080\nexec node index.js'],
+    ]);
+    expect(fs.readdirSync('.').sort()).toEqual(['.venv', 'index.js', 'run.sh']);
+    expect(fs.readFileSync('run.sh', 'utf8')).toBe('mine');
+    expect(fs.readFileSync('.venv/pyvenv.cfg', 'utf8')).toBe('mine');
+  });
+
+  it('are not shared by two builds at once', async () => {
+    write('index.js', 'app');
+    const [one, two] = await Promise.all([
+      build({ ...node, scripts: { start: 'node one.js' } }, 'one.zip'),
+      build({ ...node, scripts: { start: 'node two.js' } }, 'two.zip'),
+    ]);
+    expect(Object.fromEntries(one)['run.sh']).toContain('exec node one.js');
+    expect(Object.fromEntries(two)['run.sh']).toContain('exec node two.js');
+  });
+
+  // A stand-in for `python`: `-m venv <folder>` makes one with a `pip` that
+  // leaves a file behind.
+  it.skipIf(process.platform === 'win32')('include the Python environment', async () => {
+    const pip = '#!/bin/sh\\necho new > "$(dirname "$0")/../installed"\\n';
+    write(
+      path.join(out, 'bin/python'),
+      `#!/bin/sh\nmkdir -p "$3/bin"\nprintf '${pip}' > "$3/bin/pip"\nchmod +x "$3/bin/pip"\n`
+    );
+    fs.chmodSync(path.join(out, 'bin/python'), 0o755);
+    vi.stubEnv('PATH', `${path.join(out, 'bin')}:${process.env.PATH}`);
+    write('app.py', 'app');
+    write('requirements.txt', 'flask');
+    write('.venv/installed', 'mine');
+
+    const python = { type: 'framework', framework: 'python' };
+    const files = Object.fromEntries(await build({ ...python, includes: ['*', '.venv/**'] }));
+
+    expect(files['.venv/installed']).toBe('new\n');
+    expect(files['run.sh']).toContain('source .venv/bin/activate');
+    expect(fs.readFileSync('.venv/installed', 'utf8')).toBe('mine');
+    expect(fs.readdirSync('.venv')).toEqual(['installed']);
+  });
+});
