@@ -39,7 +39,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -158,32 +158,54 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
     if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
         return false;
     }
-    // IPv4-mapped (::ffff:a.b.c.d) — judge by the embedded v4 so a v6
-    // wrapper can't smuggle a private v4 past the filter.
-    if let Some(v4) = ip.to_ipv4_mapped() {
+    if let Some(v4) = embedded_v4(ip) {
         return is_public_v4(v4);
     }
-    let seg = ip.segments();
-    let s = seg[0];
+    let s = ip.segments()[0];
     if (s & 0xffc0) == 0xfe80 {
         return false; // fe80::/10 link-local
     }
     if (s & 0xfe00) == 0xfc00 {
         return false; // fc00::/7 ULA
     }
-    // 6to4 (2002::/16) embeds an IPv4 in segs[1..3]; judge by it so a
-    // private v4 can't tunnel out wrapped in a 6to4 address.
-    if s == 0x2002 {
-        let v4 = Ipv4Addr::from((u32::from(seg[1]) << 16) | u32::from(seg[2]));
-        return is_public_v4(v4);
-    }
-    // NAT64 well-known prefix (64:ff9b::/96) embeds an IPv4 in the low 32
-    // bits; judge by it for the same reason.
-    if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2..6] == [0, 0, 0, 0] {
-        let v4 = Ipv4Addr::from((u32::from(seg[6]) << 16) | u32::from(seg[7]));
-        return is_public_v4(v4);
-    }
     true
+}
+
+/// The IPv4 address an IPv6 one stands for, which is the one to judge.
+fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    let seg = ip.segments();
+    let at = |i: usize| Some(Ipv4Addr::from((u32::from(seg[i]) << 16) | u32::from(seg[i + 1])));
+    match seg {
+        _ if ip.is_loopback() || ip.is_unspecified() => None,
+        [0x2002, ..] => at(1), // 6to4
+        // NAT64: the well-known prefix, and the one for local use.
+        [0x64, 0xff9b, 0, 0, 0, 0, ..] | [0x64, 0xff9b, 1, ..] => at(6),
+        // IPv4-mapped, IPv4-translated and the old IPv4-compatible form.
+        [0, 0, 0, 0, 0, 0xffff, ..] | [0, 0, 0, 0, 0xffff, 0, ..] | [0, 0, 0, 0, 0, 0, ..] => at(6),
+        _ => None,
+    }
+}
+
+/// Is `ip` this computer, link-local, or one of the addresses of its VMs in
+/// `vms`? No request from a VM is ever passed on to these, whatever the policy
+/// says.
+pub fn is_local_target(ip: IpAddr, vms: &[IpAddr]) -> bool {
+    let ip = match ip {
+        IpAddr::V6(v6) => embedded_v4(v6).map_or(ip, IpAddr::V4),
+        IpAddr::V4(_) => ip,
+    };
+    let fixed = match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.octets()[0] == 0 || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80,
+    };
+    fixed || vms.contains(&ip) || is_own_address(ip)
+}
+
+/// Does one of this computer's interfaces have `ip` right now? The system only
+/// lets a socket take an address of its own; any other answer than "not mine"
+/// counts as yes. Nothing is sent.
+fn is_own_address(ip: IpAddr) -> bool {
+    !matches!(UdpSocket::bind((ip, 0)), Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable)
 }
 
 /// The §8.1 #1 gate: reject any non-public address **or** any address in
@@ -191,7 +213,7 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
 /// back-reference set, the raw-IP hatch, and the re-resolution all funnel
 /// through — the netstack never originates to a target this rejects.
 pub fn is_forbidden_target(ip: IpAddr) -> bool {
-    !is_public_ip(ip) || host_lan().iter().any(|n| n.contains(ip))
+    !is_public_ip(ip) || is_local_target(ip, &[]) || host_lan().iter().any(|n| n.contains(ip))
 }
 
 #[derive(Clone, Copy)]
@@ -584,6 +606,7 @@ fn forward_name(
                     host,
                     port,
                     upstream: Some(addr),
+                    resolved: &[],
                 };
                 let result = match context {
                     egress::PolicyContext::Runtime(runtime) => crate::mitm::intercept_observe(
@@ -1230,9 +1253,46 @@ mod tests {
         for s in ["2002:0808:0808::1", "64:ff9b::0808:0808"] {
             assert!(is_public_ip(s.parse().unwrap()), "{s} must be public");
         }
+        // The other ways to write an IPv4 address as an IPv6 one.
+        for prefix in ["::ffff:", "::ffff:0:", "::", "64:ff9b::", "64:ff9b:1::"] {
+            assert!(!is_public_ip(format!("{prefix}10.0.0.1").parse().unwrap()), "{prefix}");
+            assert!(is_public_ip(format!("{prefix}8.8.8.8").parse().unwrap()), "{prefix}");
+        }
         // is_forbidden_target subsumes is_public for non-public addrs.
         assert!(is_forbidden_target("10.0.0.1".parse().unwrap()));
         assert!(is_forbidden_target("169.254.0.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn local_targets_are_this_computer_link_local_and_the_vm() {
+        let vm = ["192.168.64.1".parse().unwrap(), "192.168.64.7".parse().unwrap()];
+        let local = |s: &str| is_local_target(s.parse().unwrap(), &vm);
+        let v4 = ["127.0.0.1", "127.9.8.7", "0.0.0.0", "0.1.2.3", "169.254.169.254", "192.168.64.1", "192.168.64.7"];
+        for s in v4 {
+            assert!(local(s), "{s}");
+            for prefix in ["::ffff:", "::ffff:0:", "::", "64:ff9b::", "64:ff9b:1::"] {
+                assert!(local(&format!("{prefix}{s}")), "{prefix}{s}");
+            }
+        }
+        for s in ["::1", "::", "fe80::1", "febf::1", "2002:7f00:1::1"] {
+            assert!(local(s), "{s}");
+        }
+        // The rest of the local network, and the internet.
+        for s in ["192.168.64.8", "192.0.2.10", "198.51.100.7", "8.8.8.8", "::ffff:192.0.2.10", "2001:db8::1"] {
+            assert!(!local(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn local_targets_include_the_address_of_every_interface() {
+        // The address this computer would use towards another one. This only
+        // asks for the route; nothing is sent.
+        let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+        if socket.connect("192.0.2.1:9").is_ok() {
+            let own = socket.local_addr().unwrap().ip();
+            assert!(is_local_target(own, &[]), "{own}");
+            assert!(is_forbidden_target(own), "{own}");
+        }
     }
 
     #[test]
