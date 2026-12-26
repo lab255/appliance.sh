@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApplianceBaseType } from '@appliance.sh/sdk';
 import {
   DEFAULT_LOCAL_CLUSTER_NAME,
@@ -13,6 +13,8 @@ import {
   isNodePortCollision,
   parseCpuToMillicores,
   parseMemoryToBytes,
+  podRefusal,
+  podsProblem,
   renderManifest,
   summarizePod,
 } from './LocalContainerDeploymentService';
@@ -275,6 +277,125 @@ describe('summarizePod', () => {
       status: { phase: 'Pending' },
     } as never);
     expect(health).toEqual({ name: 'demo-prod-new', phase: 'Pending', ready: false, restarts: 0 });
+  });
+});
+
+const REFUSED =
+  'pods "demo-prod-7d4b9-" is forbidden: violates PodSecurity "restricted:latest": runAsNonRoot != true (pod or container "app" must set securityContext.runAsNonRoot=true)';
+const refusedBy = (message: string) =>
+  ({
+    status: {
+      observedGeneration: 1,
+      conditions: [{ type: 'ReplicaFailure', status: 'True', reason: 'FailedCreate', message }],
+    },
+  }) as never;
+
+describe('why a rollout is stuck', () => {
+  it('tells a refusal by policy from one that can still pass', () => {
+    const refusal = podRefusal(refusedBy(REFUSED));
+    expect(refusal?.byPolicy).toBe(true);
+    expect(refusal?.reason).toMatch(/^the cluster refused to create the app's pods: violates PodSecurity/);
+    const rule =
+      "pods \"x-\" is forbidden: ValidatingAdmissionPolicy 'no-hostpath' with binding 'b' denied request: no host folders";
+    expect(podRefusal(refusedBy(rule))?.byPolicy).toBe(true);
+    expect(podRefusal(refusedBy('pods "x-" is forbidden: exceeded quota: small'))?.byPolicy).toBe(false);
+    expect(podRefusal({ status: { conditions: [{ type: 'Available', status: 'True' }] } } as never)).toBeUndefined();
+  });
+
+  const pod = (created: string, container: object, rest: object = {}) =>
+    ({
+      metadata: { name: created, creationTimestamp: new Date(created) },
+      status: { containerStatuses: [{ image: 'demo:1', ready: false, ...container }], ...rest },
+    }) as never;
+
+  it.each([
+    [
+      { state: { waiting: { reason: 'ImagePullBackOff', message: 'Back-off pulling image "demo:1"' } } },
+      'the image demo:1 could not be pulled',
+    ],
+    [
+      { state: { waiting: { reason: 'ImagePullBackOff', message: 'Back-off pulling image "demo:1": not\nfound' } } },
+      'the image demo:1 could not be pulled: not found',
+    ],
+    [
+      { state: { terminated: { exitCode: 128, reason: 'StartError', message: 'exec: "/x": no such file' } } },
+      'the container could not start: exec: "/x": no such file',
+    ],
+    [
+      { state: { waiting: { reason: 'CrashLoopBackOff' } }, lastState: { terminated: { exitCode: 3 } } },
+      'the app starts and then ends with exit code 3',
+    ],
+    [
+      { state: { terminated: { exitCode: 137, reason: 'OOMKilled' } } },
+      'the app was stopped because it ran out of memory',
+    ],
+    [
+      { state: { waiting: { reason: 'CreateContainerError', message: 'no command specified' } } },
+      'the container could not start: no command specified',
+    ],
+    [{ state: { waiting: { reason: 'ContainerCreating' } } }, undefined],
+  ])('explains %j', (container, reason) => {
+    expect(podsProblem([pod('2026-01-02T00:00:00Z', container)])).toBe(reason);
+  });
+
+  it('explains a pod that fits nowhere, and looks at the newest pod that is not ready', () => {
+    const conditions = [{ type: 'PodScheduled', status: 'False', message: '0/1 nodes: Insufficient memory.' }];
+    const old = pod('2026-01-01T00:00:00Z', { state: { terminated: { exitCode: 1 } } });
+    const ready = pod('2026-01-03T00:00:00Z', { ready: true });
+    const newest = pod('2026-01-02T00:00:00Z', {}, { conditions, containerStatuses: undefined });
+    expect(podsProblem([old, ready, newest])).toBe(
+      'the cluster has no place for the app: 0/1 nodes: Insufficient memory.'
+    );
+    expect(podsProblem([ready])).toBeUndefined();
+  });
+});
+
+describe('waiting for a rollout', () => {
+  afterEach(() => void vi.useRealTimers());
+
+  /** Waits while the cluster gives these answers, one a second. */
+  async function rollout(answer: (second: number) => object, pods: object[] = []) {
+    vi.useFakeTimers();
+    const started = Date.now();
+    const seconds = () => Math.round((Date.now() - started) / 1000);
+    const service = new LocalContainerDeploymentService({
+      type: ApplianceBaseType.ApplianceLocal,
+      name: 'dev',
+      local: { dataDir: '/tmp/dev' },
+    });
+    Object.assign(service, {
+      apps: { readNamespacedDeployment: async () => answer(seconds()) },
+      core: { listNamespacedPod: async () => ({ items: pods }) },
+    });
+    const waiting = (service as unknown as { waitForRollout(name: string): Promise<void> })
+      .waitForRollout('demo-prod')
+      .then(
+        () => 'ready',
+        (err: Error) => err.message
+      )
+      .then((outcome) => ({ outcome, after: seconds() }));
+    await vi.advanceTimersByTimeAsync(130_000);
+    return waiting;
+  }
+  const READY = { status: { readyReplicas: 1, updatedReplicas: 1, observedGeneration: 1 } };
+
+  it('stops early when a policy keeps refusing the pods', async () => {
+    const { outcome, after } = await rollout(() => refusedBy(REFUSED));
+    expect(outcome).toMatch(/^Rollout stopped: the cluster refused to create the app's pods: violates PodSecurity/);
+    expect(after).toBeLessThan(15);
+  });
+
+  it('goes on when only the refusal of the deploy before is left', async () => {
+    const { outcome } = await rollout((second) => (second < 5 ? refusedBy(REFUSED) : second < 20 ? {} : READY));
+    expect(outcome).toBe('ready');
+  });
+
+  it('gives the reason of the cluster after the full wait', async () => {
+    const crashed = { status: { containerStatuses: [{ ready: false, state: { terminated: { exitCode: 1 } } }] } };
+    expect(await rollout(() => ({}), [crashed])).toEqual({
+      outcome: 'Rollout did not complete within 120s: the app starts and then ends with exit code 1',
+      after: 120,
+    });
   });
 });
 

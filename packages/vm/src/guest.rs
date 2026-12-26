@@ -1833,8 +1833,14 @@ kind: Namespace
 metadata:
   name: appliance
   labels:
-    pod-security.kubernetes.io/enforce: restricted
+    # People bring their own images, and many run as root: "restricted"
+    # refuses those, so it only warns. "baseline" keeps pods off the host.
+    pod-security.kubernetes.io/enforce: baseline
     pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
     appliance.sh/workload-namespace: "true"
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -6151,7 +6157,8 @@ printf %s "$label" > "$STATE/${dev##*/}""#),
         assert!(start.contains("/run/appliance/capabilities/control-plane-update-v1"));
         assert!(start.contains(&format!("VSOCK-LISTEN:{ARTIFACT_VSOCK_PORT}")));
         assert!(start.contains("EXEC:/usr/local/bin/appliance-control-plane-artifact-agent,stderr"));
-        assert!(start.contains("pod-security.kubernetes.io/enforce: restricted"));
+        assert!(start.contains("pod-security.kubernetes.io/enforce: baseline\n"));
+        assert!(start.contains("pod-security.kubernetes.io/warn: restricted\n"));
         assert!(start.contains("!has(v.hostPath)"));
         assert!(start.contains("operator: DoesNotExist"));
         assert!(start.contains("v.hostPath.path.startsWith('/var/lib/appliance-control-plane/')"));
