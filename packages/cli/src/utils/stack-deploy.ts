@@ -166,9 +166,11 @@ export async function deployStackApps(params: {
   client: ReturnType<typeof createApplianceClient>;
   apiUrl: string;
   apps: ResolvedStackApp[];
+  /** Defaults to the active profile. */
+  profile?: string;
   onScript?: (relDir: string, running: boolean) => void;
 }): Promise<StackDeployResult> {
-  const { client, apiUrl, apps, onScript } = params;
+  const { client, apiUrl, apps, profile, onScript } = params;
   const memberInfo = await gatherMemberInfo(apps);
 
   const rows: StackRow[] = [];
@@ -203,7 +205,7 @@ export async function deployStackApps(params: {
         break; // Fail fast: later members may depend on this one.
       }
     } catch (error) {
-      if (!isPrintedError(error)) printCliError(error, { apiUrl });
+      if (!isPrintedError(error)) printCliError(error, { apiUrl, profile });
       rows.push({ app: app.relDir, target: `${app.project ?? '?'}/${app.environment}`, status: 'error', ok: false });
       failed = true;
       break;

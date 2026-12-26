@@ -140,9 +140,9 @@ function jsonResult(data: unknown): CallToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
 }
 
-function errorResult(err: unknown, apiUrl?: string): CallToolResult {
+function errorResult(err: unknown, from?: { apiUrl: string; profileName: string }): CallToolResult {
   const message = err instanceof Error ? err.message : String(err);
-  const hint = remediationHint(message, apiUrl);
+  const hint = remediationHint(message, from?.apiUrl, from?.profileName);
   return {
     content: [{ type: 'text', text: hint ? `${message}\n${hint}` : message }],
     isError: true,
@@ -291,7 +291,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
           projects,
         });
       } catch (err) {
-        return errorResult(err, bundle.apiUrl);
+        return errorResult(err, bundle);
       }
     }
   );
@@ -331,7 +331,12 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
             if (!project && fs.existsSync(path.join(dir, STACK_FILENAME))) {
               const loaded = loadStack(undefined, dir);
               const apps = resolveStackApps(loaded, environment);
-              const result = await deps.deployStackApps({ client: bundle.client, apiUrl: bundle.apiUrl, apps });
+              const result = await deps.deployStackApps({
+                client: bundle.client,
+                apiUrl: bundle.apiUrl,
+                profile: bundle.profileName,
+                apps,
+              });
               return jsonResult({
                 stack: loaded.stack.name,
                 failed: result.failed,
@@ -366,7 +371,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
             });
           });
         } catch (err) {
-          return errorResult(err, bundle.apiUrl);
+          return errorResult(err, bundle);
         }
       })
     )
@@ -385,10 +390,10 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
     withClient(async (bundle, { deploymentId }) => {
       try {
         const result = await bundle.client.getDeployment(deploymentId);
-        if (!result.success) return errorResult(new Error(result.error.message), bundle.apiUrl);
+        if (!result.success) return errorResult(new Error(result.error.message), bundle);
         return jsonResult(summarizeDeployment(result.data));
       } catch (err) {
-        return errorResult(err, bundle.apiUrl);
+        return errorResult(err, bundle);
       }
     })
   );
@@ -411,7 +416,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
       try {
         const env = await resolveEnvironment(bundle.client, project, environment);
         const result = await bundle.client.getEnvironmentHealth(env.projectId, env.id);
-        if (!result.success) return errorResult(new Error(result.error.message), bundle.apiUrl);
+        if (!result.success) return errorResult(new Error(result.error.message), bundle);
         const h = result.data;
         return jsonResult({
           project,
@@ -435,7 +440,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
               : null,
         });
       } catch (err) {
-        return errorResult(err, bundle.apiUrl);
+        return errorResult(err, bundle);
       }
     })
   );
@@ -476,7 +481,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
               `${workloads.error.message} — pod logs are only available on Kubernetes-driven bases ` +
                 '(the local VM or a BYO cluster), not on cloud/Lambda installations.'
             ),
-            bundle.apiUrl
+            bundle
           );
         }
         const pods = workloads.data.pods.filter((p) => !pod || p.name === pod);
@@ -505,7 +510,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
         const truncated = pods.length > MAX_PODS ? `\n(showing ${MAX_PODS} of ${pods.length} pods)` : '';
         return { content: [{ type: 'text', text: sections.join('\n\n') + truncated }] };
       } catch (err) {
-        return errorResult(err, bundle.apiUrl);
+        return errorResult(err, bundle);
       }
     })
   );
@@ -532,7 +537,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
         try {
           const env = await resolveEnvironment(bundle.client, project, environment);
           const started = await bundle.client.destroy(env.id);
-          if (!started.success) return errorResult(new Error(started.error.message), bundle.apiUrl);
+          if (!started.success) return errorResult(new Error(started.error.message), bundle);
           const { deployment } = await pollDeploymentUntilDone(bundle.client, started.data.id, {});
           return jsonResult({
             project,
@@ -541,7 +546,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
             deployment: summarizeDeployment(deployment),
           });
         } catch (err) {
-          return errorResult(err, bundle.apiUrl);
+          return errorResult(err, bundle);
         }
       })
     )

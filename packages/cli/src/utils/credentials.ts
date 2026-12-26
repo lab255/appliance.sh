@@ -33,6 +33,15 @@ export function getActiveProfileOverride(): string | undefined {
   return activeProfileOverride;
 }
 
+/** The profile that this command uses, if it can be told. */
+export function activeProfileName(): string | undefined {
+  try {
+    return activeProfileOverride ?? process.env.APPLIANCE_PROFILE ?? readProfiles().activeProfile ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Load the active profile's credentials. Picks the profile via:
  *   1. --profile flag (setActiveProfileOverride())
