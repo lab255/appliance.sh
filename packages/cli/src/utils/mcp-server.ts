@@ -355,6 +355,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
               program: manifestCommand(),
               cliProject: project,
               cliEnvironment: environment,
+              ownLinkOnly: directory !== undefined,
               opts: { yes: true },
               // The per-call profile never touches the process-wide
               // override (credentialsForProfile restores it before this

@@ -83,6 +83,9 @@ describe('what a deploy uploads', () => {
 
     expect(holds(await deploy(), 'second')).toBe(true);
     expect(fs.readFileSync('appliance.zip')).toEqual(old);
+    // Its whole path: --build is relative to where the command was called.
+    const output = vi.mocked(console.log).mock.calls.join('\n');
+    expect(output).toContain(`Not used: ${path.join(process.cwd(), 'appliance.zip')} `);
   });
 
   it.each(['appliance.zip', 'other.zip'])('uploads %s as it is when the user names it', async (name) => {

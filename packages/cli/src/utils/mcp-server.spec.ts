@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import * as os from 'node:os';
+import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { RunDeployParams } from './deploy-core.js';
 import { createApplianceMcpServer, selfInvokeArgv, type McpDeps } from './mcp-server.js';
 
 // The server is exercised end-to-end over an in-memory transport with a
@@ -124,6 +126,16 @@ describe('createApplianceMcpServer', () => {
       status: 'deployed',
       url: 'http://demo-dev.appliance.localhost:8081',
     });
+  });
+
+  it('deploy follows no link from above a directory that was named', async () => {
+    const runDeploy = vi.fn(async (_params: RunDeployParams): Promise<never> => {
+      throw new Error('stop here');
+    });
+    const client = await connect({ runDeploy });
+    await client.callTool({ name: 'deploy', arguments: { directory: os.tmpdir() } });
+    await client.callTool({ name: 'deploy', arguments: {} });
+    expect(runDeploy.mock.calls.map(([params]) => params.ownLinkOnly)).toEqual([true, false]);
   });
 
   it('deployment_status extracts the deployed URL from the record message', async () => {

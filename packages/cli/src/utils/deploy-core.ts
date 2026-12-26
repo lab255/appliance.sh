@@ -8,7 +8,7 @@ import { getActiveProfileOverride } from './credentials.js';
 import { extractApplianceFile, hasManifest } from './common.js';
 import { buildApplianceZip } from './build-package.js';
 import { withTempFolder } from './temp-folder.js';
-import { readLink, writeLink } from './link.js';
+import { findLinkLocation, readLink, writeLink } from './link.js';
 import { pollDeploymentUntilDone, extractDeploymentUrl } from './deploy-poll.js';
 import { startProgressLine, BRAND } from './progress.js';
 import { readBundleManifestForDeploy } from './bundle-read.js';
@@ -212,13 +212,24 @@ async function resolveTarget(
   cliProject: string | undefined,
   cliEnv: string | undefined,
   program: Command,
-  yes: boolean
+  yes: boolean,
+  ownLinkOnly = false
 ): Promise<{ projectName: string; environmentName: string; source: string }> {
   if (cliProject && cliEnv) {
     return { projectName: cliProject, environmentName: cliEnv, source: 'args' };
   }
 
-  const link = readLink();
+  let link = readLink();
+  const linkedFolder = findLinkLocation()?.rootDir;
+  if (link && ownLinkOnly && linkedFolder !== process.cwd()) {
+    console.log(
+      chalk.dim(
+        `${process.cwd()} is not linked. The link of ${linkedFolder} ` +
+          `(${link.projectName} → ${link.environmentName}) is not used for it.`
+      )
+    );
+    link = null;
+  }
   const manifest = await extractApplianceFile(program);
 
   let projectName = cliProject ?? link?.projectName;
@@ -273,7 +284,7 @@ async function buildFromSource(
   console.log(chalk.dim('Building from source.'));
   if (fs.existsSync(DEFAULT_BUILD_OUTPUT)) {
     console.log(
-      chalk.dim(`The ${DEFAULT_BUILD_OUTPUT} here is not used. To deploy it, pass --build ${DEFAULT_BUILD_OUTPUT}.`)
+      chalk.dim(`Not used: ${path.resolve(DEFAULT_BUILD_OUTPUT)} (to deploy that file as it is, name it with --build)`)
     );
   }
   const manifest = await extractApplianceFile(program);
@@ -418,6 +429,8 @@ export interface RunDeployParams {
   cliProject?: string;
   cliEnvironment?: string;
   opts: DeployOptions;
+  /** The user chose this folder, so the link of a folder above it does not count. */
+  ownLinkOnly?: boolean;
   /** Profile name to record in the link file. Callers that resolve a
    *  per-call profile without holding the process-wide override (the
    *  MCP server) pass it here; defaults to the override/env cascade. */
@@ -447,7 +460,8 @@ export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome>
     params.cliProject,
     params.cliEnvironment,
     program,
-    opts.yes
+    opts.yes,
+    params.ownLinkOnly
   );
 
   if (source === 'link') {

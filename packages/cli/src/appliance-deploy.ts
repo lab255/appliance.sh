@@ -5,7 +5,7 @@ import { createApplianceClient, DeploymentStatus } from '@appliance.sh/sdk';
 import { loadCredentials } from './utils/credentials.js';
 import { getActiveProfileOverride, setActiveProfileOverride } from './utils/credentials.js';
 import { attachProfileOption } from './utils/profile-flag.js';
-import { enterApplianceDir, registerManifestOptions } from './utils/common.js';
+import { choosesFolder, enterApplianceDir, registerManifestOptions } from './utils/common.js';
 import { assertSourceBundleForDeploy, existingBuildPath, isPrintedError, runDeploy } from './utils/deploy-core.js';
 import { printCliError } from './utils/errors.js';
 import chalk from 'chalk';
@@ -93,6 +93,7 @@ registerManifestOptions(program)
     }
     if (opts.build) opts.build = path.resolve(opts.build);
     if (opts.envFile) opts.envFile = path.resolve(opts.envFile);
+    const ownLinkOnly = choosesFolder(program);
     try {
       enterApplianceDir(program);
     } catch (error) {
@@ -185,6 +186,7 @@ registerManifestOptions(program)
         program,
         cliProject,
         cliEnvironment,
+        ownLinkOnly,
         opts: { build: opts.build, imageUri: opts.imageUri, envFile: opts.envFile, yes: opts.yes },
         onDispatched: () => {
           dispatched = true;

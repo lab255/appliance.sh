@@ -158,6 +158,11 @@ export function resolveApplianceDir(cmd: Command): string {
   return dirOpt ? path.resolve(process.cwd(), dirOpt) : process.cwd();
 }
 
+/** Whether the user chose the folder with --directory or --file. */
+export function choosesFolder(cmd: Command): boolean {
+  return ['directory', 'file'].some((option) => cmd.getOptionValueSource(option) === 'cli');
+}
+
 /**
  * Go to the folder that --directory or --file chooses, as if the command had
  * been called there: the build script, the source, the stack file, the linked
