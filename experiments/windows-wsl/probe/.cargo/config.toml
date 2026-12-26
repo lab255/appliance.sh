@@ -1,0 +1,4 @@
+# Lets one Windows machine build both halves: Rust ships the linker and the C
+# runtime the Linux build needs.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"

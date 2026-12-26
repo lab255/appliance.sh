@@ -1,0 +1,140 @@
+# Experiment, not for merging. Can Windows VMs be proven on hosted runners?
+name: 'Experiment: Windows WSL2'
+on:
+  push:
+    branches: [spike/windows-wsl-ci]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: experiment-windows-wsl
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            packages/vm
+            experiments/windows-wsl/probe
+      - name: Build the engine
+        run: cargo build --release --locked --manifest-path packages/vm/Cargo.toml
+      - name: Build the test program for Windows and Linux
+        working-directory: experiments/windows-wsl/probe
+        run: |
+          cargo build --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --target x86_64-unknown-linux-musl
+      # The engine starts guest commands with `wsl.exe ... -- sh -c`. This second
+      # copy uses `--exec sh -c` instead, to test that as the cause of a failure.
+      # Bare commands (`ip`) keep `--`: `--exec` did not find them in run 2.
+      # Only this build is patched; the product source in the branch is not.
+      - name: Build a second engine with one flag changed
+        run: |
+          mkdir bin | Out-Null
+          copy packages/vm/target/release/appliance-vm.exe bin/appliance-vm.exe
+          foreach ($f in 'packages/vm/src/shell.rs', 'packages/vm/src/backend/wsl.rs') {
+            (Get-Content $f -Raw) -creplace '"--"(,\s*"sh",\s*"-l?c")', '"--exec"$1' | Set-Content $f -NoNewline
+          }
+          git diff --stat
+          cargo build --release --locked --manifest-path packages/vm/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy packages/vm/target/release/appliance-vm.exe bin/appliance-vm-exec.exe
+      - name: Collect
+        run: |
+          copy experiments/windows-wsl/probe/target/release/wslprobe.exe bin/
+          copy experiments/windows-wsl/probe/target/x86_64-unknown-linux-musl/release/wslprobe bin/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin
+          path: bin
+          if-no-files-found: error
+          retention-days: 3
+
+  prove:
+    name: ${{ matrix.part }} (${{ matrix.runner }}, ${{ matrix.engine }}, machine ${{ matrix.machine }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-2022]
+        part: [raw, engine, transport, shared, preview, cluster, runtime]
+        # The patched copy; the unpatched one starts no VM (runs 1 to 5).
+        engine: [appliance-vm-exec]
+        machine: [1]
+        cycles: [5]
+        include:
+          # prove.ps1 must leave alone what it did not make.
+          - { runner: windows-2025, part: refusals, engine: appliance-vm-exec, machine: 1, cycles: 1 }
+          - { runner: windows-2022, part: refusals, engine: appliance-vm-exec, machine: 1, cycles: 1 }
+          # Everything in one go, as on a real PC: does each part clean up?
+          - {
+              runner: windows-2025,
+              part: 'raw,engine,transport,shared,preview,cluster,runtime',
+              engine: appliance-vm-exec,
+              machine: 1,
+              cycles: 1,
+            }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin
+          path: bin
+      - name: WSL as the runner has it
+        shell: powershell
+        run: |
+          $env:WSL_UTF8 = '1'
+          foreach ($a in '--version', '--status', '--list') { "> wsl $a"; wsl.exe $a; "exit $LASTEXITCODE" }
+          exit 0
+      # Only where the runner has no usable WSL; the log above says which.
+      - name: Update WSL if it is not usable yet
+        shell: powershell
+        run: |
+          $env:WSL_UTF8 = '1'
+          wsl.exe --version | Out-Null
+          if ($LASTEXITCODE -eq 0) { 'not needed'; exit 0 }
+          $t = Measure-Command { wsl.exe --update --web-download | Out-Host }
+          "wsl --update: exit $LASTEXITCODE after $([int]$t.TotalSeconds) s"
+          wsl.exe --version
+          exit 0
+      # Run 3 had no rule, and Docker in the VM could not reach the engine's
+      # outbound proxy. Only this throwaway machine is changed, never by prove.ps1.
+      - name: Let the engine accept connections from the VM
+        if: contains(matrix.part, 'preview')
+        shell: powershell
+        run: |
+          New-NetFirewallRule -DisplayName wslproof -Direction Inbound -Action Allow -Protocol TCP `
+            -Program (Resolve-Path 'bin/${{ matrix.engine }}.exe').Path | Out-Null
+      # Shorter than the job's limit, so that the trace is still uploaded.
+      - name: Prove
+        shell: powershell
+        timeout-minutes: 15
+        run: >-
+          ./experiments/windows-wsl/prove.ps1 -Part facts,${{ matrix.part }}
+          -Cycles ${{ matrix.cycles }} -Vm bin/${{ matrix.engine }}.exe -Probe bin/wslprobe.exe -GuestProbe bin/wslprobe -Out results
+      - name: Summary
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: Get-Content results*/results.md -Encoding UTF8 -ErrorAction SilentlyContinue | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ matrix.runner }}-${{ matrix.part }}-${{ matrix.engine }}-${{ matrix.machine }}
+          path: results*
+          retention-days: 14
