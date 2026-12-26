@@ -15,6 +15,12 @@ describe('remediationHint', () => {
     expect(remediationHint('403 Forbidden')).toMatch(/appliance whoami/);
   });
 
+  it('says how to clear a deployment that was interrupted', () => {
+    const hint = remediationHint('Deploy failed: HTTP 409: {"error":"Environment busy"}');
+    expect(hint).toMatch(/wait for it/);
+    expect(hint).toMatch(/appliance deployment cancel <project> <environment> --force/);
+  });
+
   it('points missing-kubeconfig failures at bringing the runtime up', () => {
     const hint = remediationHint('no kubeconfig at /x/kubeconfig.yaml — is the VM up?');
     expect(hint).toMatch(/appliance vm up/);

@@ -20,6 +20,9 @@ export function remediationHint(message: string, apiUrl?: string): string | null
   if (/\b403\b|forbidden/i.test(message)) {
     return 'This API key is not allowed to do that — check which profile is active with `appliance whoami`.';
   }
+  if (/environment busy/i.test(message)) {
+    return 'Another deployment here has not finished — wait for it. If it was interrupted (the runtime stopped, say), clear it with `appliance deployment cancel <project> <environment> --force`, then retry.';
+  }
   if (/kubeconfig/i.test(message)) {
     return 'No kubeconfig for this runtime — bring it up with `appliance vm up`, which writes the kubeconfig.';
   }

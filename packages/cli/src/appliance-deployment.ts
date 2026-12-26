@@ -234,7 +234,7 @@ program
 
     const refreshResult = await client.refresh(environmentId);
     if (!refreshResult.success) {
-      console.error(chalk.red(`Failed to start refresh: ${refreshResult.error.message}`));
+      printCliError(new Error(`Failed to start refresh: ${refreshResult.error.message}`));
       process.exit(1);
     }
 
