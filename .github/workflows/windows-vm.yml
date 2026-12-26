@@ -12,6 +12,8 @@ on:
       - 'packages/cli/src/appliance-workspace.ts'
       - 'packages/cli/src/utils/workspace.ts'
       - 'packages/cli/src/utils/microvm-up.ts'
+      - 'packages/cli/src/utils/profile-store.ts'
+      - 'packages/cli/src/utils/credential-store.ts'
       - 'packages/infra/src/lib/local/**'
       - 'packages/api-server/src/**'
       - '.github/workflows/windows-vm.yml'

@@ -160,11 +160,13 @@ async function workspace(name) {
   assert.deepEqual([spec.forwardPorts, spec.webPort], [false, null]);
 }
 
+const clusterEnv = { USERPROFILE: home, APPLIANCE_VM: engine, APPLIANCE_API_SERVER_BINARY: server };
+
 // A sample app on a new cluster, with the server built from this checkout. The
 // cluster decides here whether it accepts the pods we write.
 async function deploy(name) {
   run('wsl.exe', ['--shutdown']);
-  const env = { USERPROFILE: home, APPLIANCE_VM: engine, APPLIANCE_API_SERVER_BINARY: server };
+  const env = clusterEnv;
   run(cli, ['vm', 'up', '--cluster', '--allow-unsigned', '--name', name], { seconds: 180, env });
   const cwd = resolve('examples', 'demo-node-container');
   run(cli, ['deploy', 'sample', 'ci', '--profile', `microvm-${name}`, '--yes'], { seconds: 180, env, cwd });
@@ -176,6 +178,17 @@ async function deploy(name) {
       .on('error', failed);
   });
   assert.equal(status, 200, 'the deployed app');
+}
+
+// A new cluster under the name of a deleted one gets a new key. The old one,
+// kept by Windows, must not be in its way.
+function recreate(name) {
+  const options = { env: clusterEnv, seconds: 180 };
+  vm(['stop', name]);
+  run(cli, ['vm', 'delete', '--name', name], options);
+  run(cli, ['vm', 'up', '--cluster', '--allow-unsigned', '--name', name], options);
+  const { out } = run(cli, ['whoami', '--profile', `microvm-${name}`], options);
+  assert.match(out, /Server reachable/, 'the key of the new cluster');
 }
 
 let name;
@@ -207,9 +220,11 @@ try {
   const started = Date.now();
   name = 'ci-cluster';
   await deploy(name);
+  console.log(`the sample was deployed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  recreate(name);
   vm(['stop', name]);
   vm(['delete', name]);
-  console.log(`the sample was deployed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  console.log(`and the cluster made again after ${((Date.now() - started) / 1000).toFixed(1)}s`);
   console.log('all rounds, the sessions, the file transfer, the shared folder and the workspace passed');
 } catch (error) {
   console.error(error.message);

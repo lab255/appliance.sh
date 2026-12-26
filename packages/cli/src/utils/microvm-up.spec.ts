@@ -2,19 +2,32 @@ import { describe, it, expect, vi } from 'vitest';
 import { historyGuaranteesPlatformReady, renderVmStatus, savedKey, type EngineVmStatus } from './microvm-up.js';
 
 // As on Windows, where reading the profiles leaves no secret in them.
+const store = vi.hoisted(() => ({ secret: '', state: 'missing' }));
 vi.mock('./profile-store.js', async (original) => ({
   ...(await original<object>()),
   readProfiles: () => ({ version: 1, activeProfile: null, profiles: { vm: { apiUrl: 'x', keyId: 'k', secret: '' } } }),
 }));
 vi.mock('./credential-store.js', async (original) => ({
   ...(await original<object>()),
-  resolveProfileSecret: (name: string, { keyId }: { keyId: string }) => ({ keyId, secret: `stored for ${name}` }),
+  resolveProfileSecret: (_name: string, { keyId }: { keyId: string }) => ({ keyId, secret: store.secret }),
+  probeProfileCredential: () => ({ state: store.state }),
 }));
 
 describe('savedKey', () => {
   it('takes the secret from the key store of the system, not from the profile', () => {
-    expect(savedKey('vm')).toEqual({ keyId: 'k', secret: 'stored for vm' });
+    store.secret = 'stored';
+    expect(savedKey('vm')).toEqual({ keyId: 'k', secret: 'stored' });
     expect(savedKey('other')).toBeUndefined();
+  });
+
+  it('finds nothing when nothing is stored, so another profile gets its turn', () => {
+    Object.assign(store, { secret: '', state: 'missing' });
+    expect(savedKey('vm')).toBeUndefined();
+  });
+
+  it('says so when the key store refuses, instead of asking for a new key', () => {
+    Object.assign(store, { secret: '', state: 'denied' });
+    expect(() => savedKey('vm')).toThrow(/did not give the key of profile 'vm' \(denied\)/);
   });
 });
 

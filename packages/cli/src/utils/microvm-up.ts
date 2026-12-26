@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { mintApiKey, waitForApiServerUrl, apiServerUrlForHostPort } from '@appliance.sh/helper';
 import { createApplianceClient, PINNED_RELEASE_TRUST, VERSION as SDK_VERSION } from '@appliance.sh/sdk';
 import { saveCredentials } from './credentials.js';
-import { resolveProfileSecret, type KeychainApiKey } from './credential-store.js';
+import { probeProfileCredential, resolveProfileSecret, type KeychainApiKey } from './credential-store.js';
 import { readProfiles, removeProfile } from './profile-store.js';
 import { ensureApiServerArtifacts } from './api-server-artifact.js';
 
@@ -550,10 +550,18 @@ export async function runUp(
 }
 
 /** The key of a profile. On Windows its secret is not in the profile itself:
- *  reading the profiles moves it into the Credential Manager. */
+ *  reading the profiles moves it into the Credential Manager. Undefined when
+ *  none is saved; throws when there is one that the key store does not give. */
 export function savedKey(profile: string): KeychainApiKey | undefined {
   const entry = readProfiles().profiles[profile];
-  return entry && resolveProfileSecret(profile, entry);
+  if (!entry) return undefined;
+  const key = resolveProfileSecret(profile, entry);
+  if (key.secret) return key;
+  const { state } = probeProfileCredential(profile, entry);
+  if (state === 'missing' || state === 'not-applicable') return undefined;
+  throw new Error(
+    `The key store of this computer did not give the key of profile '${profile}' (${state}). Unlock it, allow the access and run the command again.`
+  );
 }
 
 /** One-line advisory when the guest api-server's version ≠ this CLI's
