@@ -7,32 +7,32 @@
 // the base's builder) — the CLI needs no docker/buildctl/crane.
 //
 //   1. Run any user `scripts.build` (platform shell).
-//   2. Open a zip stream at `outputPath`.
-//   3. Write the resolved manifest (sans per-env runtime overrides).
-//   4. Type-specific packaging:
+//   2. Add the resolved manifest (sans per-env runtime overrides).
+//   3. Type-specific packaging:
 //      - container : glob the project tree (Dockerfile + source),
 //        honoring .dockerignore.
 //      - framework : glob the project tree; for Lambda targets only,
 //        additionally pre-install deps + generate `run.sh` (the Lambda
 //        zip runtime executes the tree as-is — no image build there).
 //      - other     : glob the project tree as-is.
-//   5. Finalize the zip and return its on-disk size.
+//   4. Write the zip to `outputPath` and return its on-disk size.
 //
 // All console output remains chalk-coloured to match the rest of the
 // CLI; deploy's auto-build path calls this directly so the user sees
 // one continuous log.
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync, execSync, type StdioOptions } from 'node:child_process';
 import archiver from 'archiver';
 import chalk from 'chalk';
 import { ApplianceType } from '@appliance.sh/sdk';
 import type { ApplianceFullInput, ApplianceV2, ApplianceV2Service } from '@appliance.sh/sdk';
 import { verifyBundle } from './bundle-read.js';
-import { writeBundle, type BundleFileInput, type WriteBundleResult } from './bundle-write.js';
+import { writeArchive, writeBundle, type BundleFileInput, type WriteBundleResult } from './bundle-write.js';
 import { imageBuilder, type BuildImage, type ImageSource } from './image-build.js';
+import { environmentPython } from './python-deps.js';
+import { fileBehind, TEMP_PREFIX, withTempFolder } from './temp-folder.js';
 
 export interface BuildResult {
   outputPath: string;
@@ -71,32 +71,42 @@ export interface RunnablePackageOptions {
   onStage?: (message: string) => void;
 }
 
+// Standard output may be read by a program (`--json`, the MCP server), and
+// then standard input may be its messages: neither is for the build script.
+const SCRIPT_STDIO: StdioOptions = [process.stdin.isTTY ? 'inherit' : 'ignore', 2, 2];
 const PYTHON_VENV_DIR = '.venv';
-const ALWAYS_EXCLUDES = ['.git/**', '.env', '.env.*', 'appliance.zip', '*.tar'];
+const LAUNCHER = 'run.sh';
+const ALWAYS_EXCLUDES = [
+  '.git/**',
+  '.env',
+  '.env.*',
+  'appliance.zip',
+  '*.tar',
+  `**/${TEMP_PREFIX}*`,
+  `**/${TEMP_PREFIX}*/**`,
+];
 
 export async function buildApplianceZip(opts: BuildOptions): Promise<BuildResult> {
+  // `run.sh` and `.venv` are never written into the project: the user may have
+  // their own there, and another build may run at the same time.
+  return withTempFolder((stagingDir) => writeApplianceZip(opts, stagingDir));
+}
+
+async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promise<BuildResult> {
   const { appliance, outputPath, lambdaPrep = true } = opts;
 
   if (appliance.scripts?.build) {
-    console.log(chalk.dim(`Running build: ${appliance.scripts.build}`));
+    console.error(chalk.dim(`Running build: ${appliance.scripts.build}`));
     try {
       // Platform shell (`cmd.exe` on Windows, `/bin/sh` elsewhere) —
       // the script is the user's own contract with their machine.
-      execSync(appliance.scripts.build, { stdio: 'inherit' });
+      execSync(appliance.scripts.build, { stdio: SCRIPT_STDIO });
     } catch {
       throw new Error('Build script failed.');
     }
   }
 
-  const output = fs.createWriteStream(outputPath);
   const archive = archiver('zip', { zlib: { level: 9 } });
-
-  const done = new Promise<void>((resolve, reject) => {
-    output.on('close', resolve);
-    archive.on('error', reject);
-  });
-
-  archive.pipe(output);
 
   // Strip per-environment runtime config from the archived manifest;
   // those fields are re-rendered per deploy and forwarded via the
@@ -111,74 +121,129 @@ export async function buildApplianceZip(opts: BuildOptions): Promise<BuildResult
   } = appliance as typeof appliance & { memory?: number; timeout?: number; storage?: number };
   archive.append(JSON.stringify(manifestForZip, null, 2), { name: 'appliance.json' });
 
+  const target = fileBehind(outputPath);
+  const output = outputPatterns(outputPath, target);
   if (appliance.type === ApplianceType.container) {
-    packageContainerSource(archive);
+    packageContainerSource(archive, output);
   } else if (appliance.type === ApplianceType.framework) {
-    packageFramework(archive, appliance, lambdaPrep);
+    packageFramework(archive, appliance, lambdaPrep, stagingDir, output);
   } else {
-    packageBundle(archive);
+    packageBundle(archive, undefined, undefined, output);
   }
 
-  await archive.finalize();
-  await done;
+  // Opened only now, so nothing is left open when the project cannot be packaged.
+  await writeArchive(archive, target);
 
   const stats = fs.statSync(outputPath);
   return { outputPath, sizeBytes: stats.size };
 }
 
+/** Ignore patterns for the file that the zip replaces, under every name that it
+ *  has in the project: each zip would hold the one before. */
+function outputPatterns(outputPath: string, target: string): string[] {
+  const isTarget = sameFileAs(target);
+  const names = isTarget ? [...filesIn('.')].filter(isTarget) : [];
+  const folder = path.dirname(path.resolve(outputPath));
+  if (fs.existsSync(folder)) {
+    const file = path.join(fs.realpathSync(folder), path.basename(outputPath));
+    const relative = path.relative(fs.realpathSync('.'), file);
+    if (!relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) names.push(relative);
+  }
+  return names.map((name) =>
+    name
+      .split(path.sep)
+      .join('/')
+      .replace(/[*?[\]{}()!+@#\\]/g, '?')
+  );
+}
+
+/** Tells if a path leads to `target`: through a link, or with other letters
+ *  where upper and lower case are the same. Null when there is no such file. */
+function sameFileAs(target: string): ((file: string) => boolean) | null {
+  const stat = (file: string) => {
+    try {
+      return fs.statSync(file, { bigint: true });
+    } catch {
+      return undefined;
+    }
+  };
+  const existing = stat(target);
+  if (!existing?.isFile()) return null;
+  return (file) => {
+    const other = stat(file);
+    return other?.ino === existing.ino && other.dev === existing.dev;
+  };
+}
+
+function* filesIn(folder: string): Generator<string> {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(folder, { withFileTypes: true });
+  } catch {
+    return; // The archive fails for it, when it is not excluded.
+  }
+  for (const entry of entries) {
+    const file = path.join(folder, entry.name);
+    if (!entry.isDirectory()) yield file;
+    else if (entry.name !== '.git') yield* filesIn(file);
+  }
+}
+
 /** Build/copy v2 payload leaves, then write one runnable bundle. */
 export async function packageRunnableAppliance(options: RunnablePackageOptions): Promise<WriteBundleResult> {
+  return withTempFolder((stagingDir) => writeRunnableAppliance(options, stagingDir));
+}
+
+async function writeRunnableAppliance(options: RunnablePackageOptions, stagingDir: string): Promise<WriteBundleResult> {
   const projectDir = path.resolve(options.projectDir);
-  const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-package-'));
   const files: BundleFileInput[] = [];
   const imageLeaves = collectImageLeaves(options.manifest);
   const selectedImages = resolveSelections('--image', options.images ?? [], imageLeaves);
   const selectedBuilds = resolveSelections('--build', options.builds ?? [], imageLeaves);
   let buildImage = options.buildImage;
 
-  try {
-    options.onStage?.('Staging runnable payloads…');
-    for (const leaf of imageLeaves) {
-      const image = selectedImages.get(leaf.path);
-      const build = selectedBuilds.get(leaf.path);
-      if (image && build) throw new Error(`${leaf.path} has both --image and --build; use one.`);
-      if (image && isImageTarPath(projectDir, image)) {
-        const localPath = path.resolve(projectDir, image);
-        if (!fs.existsSync(localPath)) throw new Error(`image tar not found: ${image}`);
-        const stat = fs.lstatSync(localPath);
-        if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`--image tar must be a regular file: ${image}`);
-        files.push({ path: leaf.path, sourcePath: localPath });
-        continue;
-      }
-      if (!image && !build && options.manifest.type === 'compound') {
-        const name = leaf.service.join('.');
-        throw new Error(
-          `Service '${name}' needs an image: --build ${name}=<folder with its Dockerfile>, or --image ${name}=<ref>.`
-        );
-      }
-      const staged = path.join(stagingDir, `${files.length}.oci.tar`);
-      buildImage ??= hostContexts(projectDir, imageBuilder(projectDir));
-      await buildImage(image ? { ref: image } : buildSource(build ?? '.'), leaf.platform, staged);
-      files.push({ path: leaf.path, sourcePath: staged });
+  options.onStage?.('Staging runnable payloads…');
+  for (const leaf of imageLeaves) {
+    const image = selectedImages.get(leaf.path);
+    const build = selectedBuilds.get(leaf.path);
+    if (image && build) throw new Error(`${leaf.path} has both --image and --build; use one.`);
+    if (image && isImageTarPath(projectDir, image)) {
+      const localPath = path.resolve(projectDir, image);
+      if (!fs.existsSync(localPath)) throw new Error(`image tar not found: ${image}`);
+      const stat = fs.lstatSync(localPath);
+      if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`--image tar must be a regular file: ${image}`);
+      files.push({ path: leaf.path, sourcePath: localPath });
+      continue;
     }
-
-    collectBinaryPayloads(options.manifest, projectDir, files);
-    collectAssets(options.manifest, projectDir, files);
-    options.onStage?.(
-      options.signingKeyPath ? 'Writing and signing hand-off file…' : 'Writing unsigned hand-off file…'
-    );
-    const result = await writeBundle({
-      outputPath: options.outputPath,
-      manifest: options.manifest,
-      files,
-      signingKeyPath: options.signingKeyPath,
-    });
-    options.onStage?.('Verifying hand-off file…');
-    verifyBundle(result.outputPath);
-    return result;
-  } finally {
-    fs.rmSync(stagingDir, { recursive: true, force: true });
+    if (!image && !build && options.manifest.type === 'compound') {
+      const name = leaf.service.join('.');
+      throw new Error(
+        `Service '${name}' needs an image: --build ${name}=<folder with its Dockerfile>, or --image ${name}=<ref>.`
+      );
+    }
+    const staged = path.join(stagingDir, `${files.length}.oci.tar`);
+    buildImage ??= hostContexts(projectDir, imageBuilder(projectDir));
+    await buildImage(image ? { ref: image } : buildSource(build ?? '.'), leaf.platform, staged);
+    files.push({ path: leaf.path, sourcePath: staged });
   }
+
+  collectBinaryPayloads(options.manifest, projectDir, files);
+  collectAssets(options.manifest, projectDir, files);
+  const target = fileBehind(options.outputPath);
+  const isTarget = sameFileAs(target);
+  const isOutput = (file: string) => path.resolve(file) === path.resolve(options.outputPath) || !!isTarget?.(file);
+  options.onStage?.(options.signingKeyPath ? 'Writing and signing hand-off file…' : 'Writing unsigned hand-off file…');
+  const written = await writeBundle({
+    outputPath: target,
+    manifest: options.manifest,
+    files: files.filter(({ sourcePath }) => !isOutput(sourcePath!)),
+    signingKeyPath: options.signingKeyPath,
+    check: (file) => {
+      options.onStage?.('Verifying hand-off file…');
+      verifyBundle(file);
+    },
+  });
+  return { ...written, outputPath: path.resolve(options.outputPath) };
 }
 
 /** `<folder>[#<Dockerfile>]`, both relative to the project. */
@@ -296,6 +361,7 @@ function addDirectoryFiles(projectDir: string, root: string, files: BundleFileIn
   }
   const walk = (directory: string) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.name.startsWith(TEMP_PREFIX)) continue;
       const absolute = path.join(directory, entry.name);
       if (entry.isSymbolicLink()) throw new Error(`Binary payload may not contain symlinks: ${absolute}`);
       if (entry.isDirectory()) walk(absolute);
@@ -317,17 +383,17 @@ type FrameworkAppliance = Extract<ApplianceFullInput, { type: 'framework' }>;
  * `.dockerignore` patterns are honored so the zip matches what a
  * local `docker build .` would have sent to the daemon.
  */
-function packageContainerSource(archive: archiver.Archiver) {
+function packageContainerSource(archive: archiver.Archiver, output: string[]) {
   if (!fs.existsSync('Dockerfile')) {
     throw new Error('Container appliances need a Dockerfile next to appliance.json.');
   }
-  console.log(chalk.dim('Packaging container build context (built server-side).'));
-  packageBundle(archive, undefined, undefined, readDockerignore());
+  console.error(chalk.dim('Packaging container build context (built server-side).'));
+  packageBundle(archive, undefined, undefined, [...output, ...readDockerignore()]);
 }
 
 /** Best-effort .dockerignore → glob ignore patterns (skips negations). */
-function readDockerignore(): string[] | undefined {
-  if (!fs.existsSync('.dockerignore')) return undefined;
+function readDockerignore(): string[] {
+  if (!fs.existsSync('.dockerignore')) return [];
   return fs
     .readFileSync('.dockerignore', 'utf-8')
     .split('\n')
@@ -336,19 +402,26 @@ function readDockerignore(): string[] | undefined {
     .map((l) => (l.endsWith('/') ? `${l}**` : l));
 }
 
-function packageFramework(archive: archiver.Archiver, appliance: FrameworkAppliance, lambdaPrep: boolean) {
+function packageFramework(
+  archive: archiver.Archiver,
+  appliance: FrameworkAppliance,
+  lambdaPrep: boolean,
+  stagingDir: string,
+  output: string[]
+) {
   const framework = appliance.framework === 'auto' ? detectFramework() : appliance.framework;
 
   if (!lambdaPrep) {
     // Container-runtime target: the server generates a Dockerfile and
     // builds from source — dependencies install inside the image, so
     // host node_modules/venvs are excluded noise, not payload.
-    console.log(chalk.dim('Packaging framework source (built server-side).'));
-    packageBundle(archive, undefined, appliance.includes, appliance.excludes);
+    console.error(chalk.dim('Packaging framework source (built server-side).'));
+    packageBundle(archive, undefined, appliance.includes, [...output, ...(appliance.excludes ?? [])]);
     return;
   }
 
-  installDependencies(framework);
+  const venv = path.join(stagingDir, PYTHON_VENV_DIR);
+  installDependencies(framework, venv, stagingDir);
 
   const port = appliance.port ?? 8080;
   const startCommand = appliance.scripts?.start ?? defaultStartCommand(framework);
@@ -357,31 +430,31 @@ function packageFramework(archive: archiver.Archiver, appliance: FrameworkApplia
     lines.push(`source ${PYTHON_VENV_DIR}/bin/activate`);
   }
   lines.push(`exec ${startCommand}`);
-  fs.writeFileSync('run.sh', lines.join('\n'), { mode: 0o755 });
-  console.log(chalk.dim(`Generated run.sh: ${startCommand}`));
+  archive.append(lines.join('\n'), { name: LAUNCHER, mode: 0o755 });
+  console.error(chalk.dim(`Generated ${LAUNCHER}: ${startCommand}`));
 
-  packageBundle(archive, framework, appliance.includes, appliance.excludes);
-
-  archive.on('end', () => {
-    try {
-      fs.unlinkSync('run.sh');
-    } catch {
-      // ignore
-    }
-    try {
-      fs.rmSync(PYTHON_VENV_DIR, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
-  });
+  const excludes = [...output, ...(appliance.excludes ?? []), LAUNCHER];
+  if (fs.existsSync(venv)) {
+    // Only an `includes` pattern can reach a folder whose name starts with a dot.
+    const ignore = [...excludes, `${TEMP_PREFIX}*/**`];
+    for (const pattern of appliance.includes ?? []) archive.glob(pattern, { cwd: stagingDir, ignore });
+    excludes.push(`${PYTHON_VENV_DIR}/**`);
+  }
+  packageBundle(archive, framework, appliance.includes, excludes);
 }
 
-function installDependencies(framework: string | undefined) {
+function installDependencies(framework: string | undefined, venv: string, stagingDir: string) {
   if (framework === 'python' && fs.existsSync('requirements.txt')) {
-    console.log(chalk.dim('Creating virtual environment and installing dependencies...'));
+    console.error(chalk.dim('Creating virtual environment and installing dependencies...'));
+    // pip unpacks sources in the temporary folder, which can lie in the project.
+    const temp = path.join(stagingDir, `${TEMP_PREFIX}pip`);
+    fs.mkdirSync(temp);
+    const options = { stdio: SCRIPT_STDIO, env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp } };
     try {
-      execFileSync('python', ['-m', 'venv', PYTHON_VENV_DIR], { stdio: 'inherit' });
-      execFileSync(`${PYTHON_VENV_DIR}/bin/pip`, ['install', '-r', 'requirements.txt', '-q'], { stdio: 'inherit' });
+      execFileSync('python', ['-m', 'venv', venv], options);
+      // -I: not a `pip.py` of the project.
+      const pip = ['-I', '-m', 'pip', 'install', '-r', 'requirements.txt', '-q'];
+      execFileSync(environmentPython(venv), pip, options);
     } catch {
       throw new Error('Failed to install Python dependencies.');
     }
@@ -409,7 +482,9 @@ function defaultStartCommand(framework: string | undefined): string {
 
 function packageBundle(archive: archiver.Archiver, framework?: string, includes?: string[], excludes?: string[]) {
   const defaultExcludes = framework === 'node' ? [] : ['node_modules/**'];
-  const ignorePatterns = [...ALWAYS_EXCLUDES, ...defaultExcludes, ...(excludes ?? [])];
+  // The zip gets the resolved manifest under this name, and unpacking a second
+  // file of the same name would replace it.
+  const ignorePatterns = ['appliance.json', ...ALWAYS_EXCLUDES, ...defaultExcludes, ...(excludes ?? [])];
 
   if (includes && includes.length > 0) {
     for (const pattern of includes) {

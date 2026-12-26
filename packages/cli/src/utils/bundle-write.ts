@@ -1,9 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import archiver from 'archiver';
 import { applianceV2Input, type ApplianceV2 } from '@appliance.sh/sdk';
 import { canonicalJsonBytes, computeBundleDigest, type BundleDigestEntry } from './bundle-digest.js';
 import { readDevSigningKey, signEnvelope } from './bundle-sign.js';
+import { replaceFile } from './temp-folder.js';
 
 export interface BundleFileInput {
   path: string;
@@ -16,6 +18,8 @@ export interface WriteBundleOptions {
   manifest: unknown;
   files: BundleFileInput[];
   signingKeyPath?: string;
+  /** Looks at the written file before it takes the place of `outputPath`. */
+  check?: (file: string) => void;
 }
 
 export interface WriteBundleResult {
@@ -68,23 +72,15 @@ export async function writeBundle(options: WriteBundleOptions): Promise<WriteBun
   const signature = signingKey ? signEnvelope({ digest }, 'bundle', signingKey) : undefined;
   const outputPath = path.resolve(options.outputPath);
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  const output = fs.createWriteStream(outputPath, { flags: 'w' });
   // Images are large and mostly compressed already: 9 takes four times as
   // long as 6 to save a few percent.
   const archive = archiver('zip', { zlib: { level: 6 } });
-  const complete = new Promise<void>((resolve, reject) => {
-    output.once('close', resolve);
-    output.once('error', reject);
-    archive.once('error', reject);
-  });
-  archive.pipe(output);
   for (const entry of entries) archive.append(Buffer.from(entry.data), { name: entry.path, mode: 0o600 });
   archive.append(`${digest}\n`, { name: 'digest', mode: 0o600 });
   if (signature) {
     archive.append(`${canonicalJsonBytes(signature).toString('utf8')}\n`, { name: 'signature.sig', mode: 0o600 });
   }
-  await archive.finalize();
-  await complete;
+  await writeArchive(archive, outputPath, options.check);
 
   return {
     outputPath,
@@ -93,6 +89,24 @@ export async function writeBundle(options: WriteBundleOptions): Promise<WriteBun
     keyId: signingKey?.keyId,
     manifest,
   };
+}
+
+/** Finish an archive as `destination`, which is replaced only by a whole one. */
+export async function writeArchive(
+  archive: archiver.Archiver,
+  destination: string,
+  check?: (file: string) => void
+): Promise<void> {
+  await replaceFile(destination, async (file) => {
+    const output = fs.createWriteStream(file);
+    const closed = new Promise<void>((resolve) => output.once('close', () => resolve()));
+    try {
+      await Promise.all([pipeline(archive, output), archive.finalize()]);
+    } finally {
+      await closed; // the file is moved or deleted now
+    }
+    check?.(file);
+  });
 }
 
 function attachPublisherKeyId(manifest: unknown, keyId: string): unknown {
