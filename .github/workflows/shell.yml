@@ -82,7 +82,7 @@ jobs:
             packages/shell/.aluminium/target/release/libaluminium_node.so
             packages/shell/.aluminium/target/release/libaluminium_node.dylib
             packages/shell/.aluminium/target/release/aluminium_node.dll
-          key: aluminium-${{ matrix.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('packages/shell/aluminium/**', 'packages/shell/scripts/aluminium.mjs', 'packages/shell/scripts/setup.mjs') }}
+          key: aluminium-${{ matrix.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('packages/shell/aluminium/**', 'packages/shell/scripts/aluminium.mjs', 'packages/shell/scripts/setup.mjs', 'packages/shell/scripts/source.mjs') }}
       - name: Build Aluminium
         if: steps.aluminium.outputs.cache-hit != 'true'
         run: pnpm run setup
