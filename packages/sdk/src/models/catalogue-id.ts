@@ -9,8 +9,11 @@ const RESERVED = new Set(['local', 'private', 'v1', 'v2']);
 
 /**
  * The id of a catalogue. It has no dot, slash, colon, percent sign or capital,
- * so it is safe as one segment of an address or of a path on any system. Check
- * an id with this before it goes into either.
+ * so it is safe as one segment of an address. Check an id with this first.
+ *
+ * Never use an id, of a catalogue or of an app, as the whole name of a file or
+ * folder: `con` and `nul` are ids, and devices on Windows. Put a fixed prefix
+ * before it.
  */
 export const catalogueIdSchema = z
   .string()
