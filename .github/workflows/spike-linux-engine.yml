@@ -1,0 +1,187 @@
+# Experiment only: which engine should run our VMs on Linux?
+# Runs on pushes to its own branch and nowhere else. Delete with the branch.
+name: 'Spike: Linux engine'
+on:
+  push:
+    branches: [spike/linux-engine]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-linux-engine
+  cancel-in-progress: true
+
+env:
+  LAB: ${{ github.workspace }}/experiments/linux-engine
+  CLOUD_HYPERVISOR: v55.0
+  CLOUD_HYPERVISOR_SHA256: ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59
+  LIBKRUN: v2.0.0
+  LIBKRUN_COMMIT: 35010041be248e17d662730b1869d249151918e2
+  VIRTIOFSD: 1.15.0
+  VHOST_DEVICE_VSOCK: 0.4.0
+
+jobs:
+  host:
+    name: KVM on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - name: What is there before any setup
+        run: |
+          uname -srm; . /etc/os-release; echo "$PRETTY_NAME"
+          id
+          lscpu | grep -iE 'model name|virtualization|hypervisor' || true
+          ls -l /dev/kvm /dev/vhost-vsock /dev/vsock /dev/net/tun 2>&1 || true
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo 'RESULT: usable without root, no setup'; elif [ -e /dev/kvm ]; then echo 'RESULT: present, not usable without setup'; else echo 'RESULT: /dev/kvm is absent'; fi
+          sysctl kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns net.unix.max_dgram_qlen 2>&1 || true
+          sudo dmesg | grep -i kvm | tail -5 || true
+
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: experiments/linux-engine/lab
+      - name: Cache engine tools
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: ~/tools
+          key: spike-tools-${{ env.LIBKRUN_COMMIT }}-${{ env.VIRTIOFSD }}-${{ env.VHOST_DEVICE_VSOCK }}-${{ env.CLOUD_HYPERVISOR }}
+      - name: Build tools from their published sources
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libcap-ng-dev libseccomp-dev libclang-dev >/dev/null
+          mkdir -p ~/tools/include
+          curl -fsSL -o ~/tools/cloud-hypervisor "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/$CLOUD_HYPERVISOR/cloud-hypervisor-static"
+          echo "$CLOUD_HYPERVISOR_SHA256  $HOME/tools/cloud-hypervisor" | sha256sum -c
+          git clone -q --depth 1 -b "$LIBKRUN" https://github.com/libkrun/libkrun /tmp/libkrun
+          test "$(git -C /tmp/libkrun rev-parse HEAD)" = "$LIBKRUN_COMMIT"
+          (cd /tmp/libkrun && time make BLK=1 NET=1 && make BLK=1 NET=1 PREFIX=/tmp/krun install) > /tmp/krun.log 2>&1 &
+          krun=$!
+          cargo install -q --locked --root /tmp/vfs "virtiofsd@$VIRTIOFSD" > /tmp/vfs.log 2>&1 &
+          vfs=$!
+          cargo install -q --locked --root /tmp/vsock "vhost-device-vsock@$VHOST_DEVICE_VSOCK" > /tmp/vsock.log 2>&1 &
+          vsock=$!
+          wait $krun || { tail -60 /tmp/krun.log; exit 1; }
+          wait $vfs || { tail -60 /tmp/vfs.log; exit 1; }
+          wait $vsock || { tail -60 /tmp/vsock.log; exit 1; }
+          cp /tmp/vfs/bin/virtiofsd /tmp/vsock/bin/vhost-device-vsock ~/tools/
+          find /tmp/krun -name 'libkrun.so*' -exec cp -a {} ~/tools/ \;
+          cp /tmp/krun/include/libkrun.h ~/tools/include/
+      - name: Build the lab
+        run: |
+          set -eux
+          cargo build --release --locked --manifest-path "$LAB/lab/Cargo.toml"
+          cp "$LAB/lab/target/release/engine-lab" ~/tools/
+          gcc -O2 -Wall -static -pthread -o ~/tools/guest-peer "$LAB/guest-peer.c"
+          gcc -O2 -Wall -I ~/tools/include -o ~/tools/krun-launch "$LAB/krun-launch.c" -L ~/tools -lkrun -Wl,-rpath,'$ORIGIN'
+      - name: Sizes and dependencies
+        run: |
+          cd ~/tools; chmod +x cloud-hypervisor
+          strip -o /tmp/libkrun.stripped libkrun.so.2.0.0; strip -o /tmp/virtiofsd.stripped virtiofsd; strip -o /tmp/vdv.stripped vhost-device-vsock
+          ls -l . /tmp/*.stripped
+          for f in cloud-hypervisor libkrun.so.2 virtiofsd vhost-device-vsock; do echo "== $f"; ldd $f 2>&1 | sed 's/(0x.*//'; done
+          ./cloud-hypervisor --version; ./virtiofsd --version; ./vhost-device-vsock --version
+      - name: Build the product's boot media
+        run: |
+          set -eux
+          export HOME=/tmp/lab-home; mkdir -p "$HOME"
+          tools=/home/runner/tools
+          "$tools/engine-lab" media lab > /tmp/media.json
+          python3 "$LAB/prepare.py" /tmp/media.json
+          cat /tmp/media.json
+          mkdir /tmp/ird; (cd /tmp/ird && zcat "$(python3 -c 'import json;print(json.load(open("/tmp/media.json"))["initramfs"])')" | cpio -idm --quiet 2>/dev/null || true)
+          find /tmp/ird/lib/modules -name '*.ko*' | grep -E 'virtio|vsock|fuse' || true
+          tar -C /tmp -cSf - lab-home media.json -C /home/runner tools | zstd -q -T0 > /tmp/lab.tar.zst
+          ls -l /tmp/lab.tar.zst
+      - name: Can virtiofsd sandbox itself without root here?
+        run: |
+          mkdir -p /tmp/s
+          for mode in namespace chroot none; do
+            code=0; timeout 2 ~/tools/virtiofsd --socket-path /tmp/s/$mode.sock --shared-dir /tmp/s --sandbox $mode > /tmp/s/$mode.log 2>&1 || code=$?
+            echo "sandbox=$mode exit=$code (124 = kept running) $(tail -2 /tmp/s/$mode.log | tr '\n' ' ')"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lab
+          path: /tmp/lab.tar.zst
+          compression-level: 0
+          retention-days: 3
+
+  engine:
+    name: ${{ matrix.engine }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [krun, krun-acpi, krun-pci, ch, qemu, qemu-kvsock]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: lab
+          path: /tmp
+      - name: Unpack
+        run: |
+          tar -C /tmp --zstd -xSf /tmp/lab.tar.zst && rm /tmp/lab.tar.zst
+          du -sh --apparent-size /tmp/lab-home; du -sh /tmp/lab-home
+      - name: Install QEMU from Ubuntu
+        if: startsWith(matrix.engine, 'qemu')
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 | grep -E 'Need to get|After this|newly installed'
+          qemu-system-x86_64 --version; dpkg-query -W -f '${Package} ${Version} ${Installed-Size}K\n' qemu-system-x86 qemu-system-common qemu-system-data seabios
+      - name: How long does a grant on /dev/kvm last?
+        run: |
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+          test -w /dev/kvm && echo 'ACL grant: usable'
+          python3 -c 'import fcntl,os; k=os.open("/dev/kvm",os.O_RDWR); os.close(fcntl.ioctl(k,0xAE01,0))'; sleep 1
+          test -w /dev/kvm && echo 'after one VM: still usable' || echo 'after one VM: the ACL is gone'
+          getfacl -p /dev/kvm; udevadm info /dev/kvm | grep -i tags || true
+      - name: The one root step that lasts, join the kvm group
+        run: |
+          sudo usermod -aG kvm "$USER"
+          ls -l /dev/kvm /dev/vhost-vsock
+      - name: Watch from another local user
+        if: matrix.engine == 'qemu-kvsock'
+        run: |
+          cp "$LAB/other-user.py" /tmp/other-user.py; chmod 755 /tmp/other-user.py
+          sudo -u nobody python3 /tmp/other-user.py > /tmp/other-user.log 2>&1 &
+      - name: Test without root
+        env:
+          HOME: /tmp/lab-home
+          LAB_BIN: /tmp/tools
+        run: |
+          # A fresh login's groups, then every privilege dropped for good.
+          sudo setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs \
+            env HOME="$HOME" LAB_BIN="$LAB_BIN" python3 "$LAB/lab.py" '${{ matrix.engine }}' /tmp/w /tmp/media.json /tmp/out
+          if [ -f /tmp/other-user.log ]; then echo "Other user: $(cat /tmp/other-user.log)" | tee -a /tmp/out/table.md; fi
+          cat /tmp/out/table.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Logs on trouble
+        if: always()
+        run: |
+          cd /tmp/out || exit 0
+          for f in *.engine.log; do echo "=== $f"; tail -c 3000 "$f"; done
+          for f in *.console.log; do echo "=== $f"; tail -c 2500 "$f" | tr -d '\r'; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out-${{ matrix.engine }}
+          path: /tmp/out
+          retention-days: 30
