@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -15,6 +16,7 @@ if (process.platform !== 'win32' || !process.env.GITHUB_ACTIONS) {
 const ROUNDS = 5;
 const engine = resolve(process.argv[2]);
 const cli = resolve(process.argv[3]);
+const server = resolve(process.argv[4]);
 const work = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), 'windows-lifecycle-'));
 const home = join(work, 'home');
 mkdirSync(home);
@@ -22,12 +24,13 @@ let calls = 0;
 
 // Output goes to files: `up` leaves the VM's host process behind, and that
 // would keep a pipe open.
-function run(program, args, { input = '', code = 0, seconds = 60, env = {} } = {}) {
+function run(program, args, { input = '', code = 0, seconds = 60, env = {}, cwd } = {}) {
   const base = join(work, String(++calls));
   writeFileSync(`${base}.in`, input);
   const stdio = [openSync(`${base}.in`, 'r'), openSync(`${base}.out`, 'w'), openSync(`${base}.err`, 'w')];
   const result = spawnSync(program, args, {
     stdio,
+    cwd,
     timeout: seconds * 1000,
     env: { ...process.env, HOME: home, ...env },
   });
@@ -157,6 +160,37 @@ async function workspace(name) {
   assert.deepEqual([spec.forwardPorts, spec.webPort], [false, null]);
 }
 
+const clusterEnv = { USERPROFILE: home, APPLIANCE_VM: engine, APPLIANCE_API_SERVER_BINARY: server };
+
+// A sample app on a new cluster, with the server built from this checkout. The
+// cluster decides here whether it accepts the pods we write.
+async function deploy(name) {
+  run('wsl.exe', ['--shutdown']);
+  const env = clusterEnv;
+  run(cli, ['vm', 'up', '--cluster', '--allow-unsigned', '--name', name], { seconds: 180, env });
+  const cwd = resolve('examples', 'demo-node-container');
+  run(cli, ['deploy', 'sample', 'ci', '--profile', `microvm-${name}`, '--yes'], { seconds: 180, env, cwd });
+  const { hostPort } = JSON.parse(readFileSync(join(home, '.appliance', 'vm', name, 'vm.json'), 'utf8'));
+  const headers = { host: 'sample-ci.appliance.localhost' };
+  const status = await new Promise((done, failed) => {
+    get({ host: '127.0.0.1', port: hostPort, headers, timeout: 5000 }, (response) => done(response.statusCode))
+      .on('timeout', () => failed(new Error('the deployed app does not answer')))
+      .on('error', failed);
+  });
+  assert.equal(status, 200, 'the deployed app');
+}
+
+// A new cluster under the name of a deleted one gets a new key. The old one,
+// kept by Windows, must not be in its way.
+function recreate(name) {
+  const options = { env: clusterEnv, seconds: 180 };
+  vm(['stop', name]);
+  run(cli, ['vm', 'delete', '--name', name], options);
+  run(cli, ['vm', 'up', '--cluster', '--allow-unsigned', '--name', name], options);
+  const { out } = run(cli, ['whoami', '--profile', `microvm-${name}`], options);
+  assert.match(out, /Server reachable/, 'the key of the new cluster');
+}
+
 let name;
 try {
   const { capabilities } = JSON.parse(vm(['capabilities', '--json']).out);
@@ -183,6 +217,14 @@ try {
   await workspace(name);
   vm(['stop', name]);
   vm(['delete', name]);
+  const started = Date.now();
+  name = 'ci-cluster';
+  await deploy(name);
+  console.log(`the sample was deployed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  recreate(name);
+  vm(['stop', name]);
+  vm(['delete', name]);
+  console.log(`and the cluster made again after ${((Date.now() - started) / 1000).toFixed(1)}s`);
   console.log('all rounds, the sessions, the file transfer, the shared folder and the workspace passed');
 } catch (error) {
   console.error(error.message);

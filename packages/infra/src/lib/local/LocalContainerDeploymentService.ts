@@ -145,11 +145,17 @@ const DEFAULT_LOCAL_INGRESS_CLASS = 'traefik';
 
 // Rollout-wait budget. Matches the previous kubectl-shell timeout
 // (`--timeout=120s`) so behaviour at the deploy boundary is
-// unchanged. Polled every ROLLOUT_POLL_INTERVAL_MS until the
-// Deployment's observedGeneration catches up and all replicas report
-// Ready, or this budget elapses.
+// unchanged. Polled every ROLLOUT_POLL_INTERVAL_MS until only the new
+// version runs, or this budget elapses.
 const ROLLOUT_TIMEOUT_MS = 120_000;
 const ROLLOUT_POLL_INTERVAL_MS = 1_000;
+// A refusal has to last this long before the rollout gives up: the rules of a
+// VM can change while it starts.
+const ROLLOUT_REFUSED_MS = 10_000;
+// We do not know how to ask an app whether it is ready, so Kubernetes takes it
+// for ready as soon as its process runs. Without this, a version that ends
+// right after its start counts as deployed and replaces the one that works.
+const MIN_READY_SECONDS = 5;
 
 /**
  * Drives appliance deploys against an arbitrary Kubernetes cluster
@@ -645,14 +651,17 @@ export class KubernetesDeploymentService {
 
   /**
    * Poll the Deployment until the controller has observed our latest
-   * generation and all desired replicas report Ready, or the rollout
-   * budget elapses. Mirrors `kubectl rollout status` semantics: an
+   * generation, every replica is a new one and enough are available, or
+   * the rollout budget elapses. Same rule as `kubectl rollout status`:
+   * ready replicas alone say nothing, the old version's count too. An
    * error from the API surfaces as the rollout failure, a stable but
-   * un-ready state surfaces as a timeout.
+   * un-ready state surfaces as a timeout with the cluster's reason.
+   * New pods refused by a policy end it early: waiting cannot help.
    */
   private async waitForRollout(stackName: string): Promise<void> {
     const deadline = Date.now() + ROLLOUT_TIMEOUT_MS;
     let lastErr: unknown;
+    let refusedSince: number | undefined;
     while (Date.now() < deadline) {
       try {
         const dep = await this.apps.readNamespacedDeployment({
@@ -663,18 +672,70 @@ export class KubernetesDeploymentService {
         const status = dep.status ?? {};
         const observed = status.observedGeneration ?? -1;
         const generation = dep.metadata?.generation ?? 0;
-        const ready = status.readyReplicas ?? 0;
         const updated = status.updatedReplicas ?? 0;
-        if (observed >= generation && updated >= desiredReplicas && ready >= desiredReplicas) {
+        if (
+          observed >= generation &&
+          updated >= desiredReplicas &&
+          (status.replicas ?? 0) <= updated &&
+          (status.availableReplicas ?? 0) >= updated
+        ) {
           return;
         }
+        const refusal = observed >= generation ? await this.newestRefusal(dep) : undefined;
+        if (refusal?.byPolicy) {
+          refusedSince ??= Date.now();
+          if (Date.now() - refusedSince >= ROLLOUT_REFUSED_MS) {
+            throw new RolloutRefusedError(`Rollout stopped: ${refusal.reason}`);
+          }
+        } else {
+          refusedSince = undefined;
+        }
       } catch (err) {
+        if (err instanceof RolloutRefusedError) throw err;
         lastErr = err;
       }
       await sleep(ROLLOUT_POLL_INTERVAL_MS);
     }
-    const tail = lastErr instanceof Error ? `: ${lastErr.message}` : '';
+    const reason = await this.stuckReason(stackName);
+    const tail = reason ? `: ${reason}` : lastErr instanceof Error ? `: ${lastErr.message}` : '';
     throw new Error(`Rollout did not complete within ${Math.floor(ROLLOUT_TIMEOUT_MS / 1000)}s${tail}`);
+  }
+
+  /**
+   * Why the cluster refuses the pods of the newest version. The Deployment
+   * itself also repeats the refusal of an older one, so ask the ReplicaSets.
+   */
+  private async newestRefusal(dep: k8s.V1Deployment): Promise<ReturnType<typeof podRefusal>> {
+    const refusal = podRefusal(dep);
+    if (!refusal) return undefined;
+    try {
+      const sets = await this.apps.listNamespacedReplicaSet({
+        namespace: this.cluster.namespace,
+        labelSelector: `app.kubernetes.io/name=${dep.metadata?.name}`,
+      });
+      const newest = newestReplicaSet(dep, sets.items ?? []);
+      return newest && podRefusal(newest);
+    } catch {
+      // Not every account may list them. Then it is unknown whose refusal it is.
+      return { ...refusal, byPolicy: false };
+    }
+  }
+
+  /** Why the rollout is stuck, or undefined when the cluster cannot say. */
+  private async stuckReason(stackName: string): Promise<string | undefined> {
+    const namespace = this.cluster.namespace;
+    try {
+      const dep = await this.apps.readNamespacedDeployment({ name: stackName, namespace });
+      const refusal = await this.newestRefusal(dep);
+      if (refusal) return refusal.reason;
+      const pods = await this.core.listNamespacedPod({
+        namespace,
+        labelSelector: `app.kubernetes.io/name=${stackName}`,
+      });
+      return podsProblem(pods.items ?? []);
+    } catch {
+      return undefined;
+    }
   }
 
   private async resourceExists(kind: string, apiVersion: string, name: string): Promise<boolean> {
@@ -868,6 +929,94 @@ export function summarizePod(pod: k8s.V1Pod): PodHealth {
     restarts,
     ...(reason ? { reason } : {}),
   };
+}
+
+/** The cluster will not create the app's pods, however long we wait. */
+class RolloutRefusedError extends Error {}
+
+/** One line of a cluster message, short enough for a sentence. */
+function clusterMessage(message: string | undefined): string {
+  const line = (message ?? '').replace(/\s+/g, ' ').trim();
+  return line.length > 500 ? `${line.slice(0, 499)}…` : line;
+}
+
+/** The ReplicaSet of the Deployment's latest version. */
+export function newestReplicaSet(dep: k8s.V1Deployment, sets: k8s.V1ReplicaSet[]): k8s.V1ReplicaSet | undefined {
+  const revision = (set: k8s.V1ReplicaSet) =>
+    Number(set.metadata?.annotations?.['deployment.kubernetes.io/revision'] ?? 0);
+  return sets
+    .filter((set) => set.metadata?.ownerReferences?.some((owner) => owner.uid === dep.metadata?.uid))
+    .sort((a, b) => revision(b) - revision(a))[0];
+}
+
+/**
+ * The reason a Deployment or ReplicaSet gives for having no pods. `byPolicy`
+ * marks a refusal by pod security or one of our own admission rules; others,
+ * such as a full quota or someone's webhook, can still pass.
+ */
+export function podRefusal(
+  from: k8s.V1Deployment | k8s.V1ReplicaSet
+): { reason: string; byPolicy: boolean } | undefined {
+  const failure = from.status?.conditions?.find((c) => c.type === 'ReplicaFailure' && c.status === 'True');
+  if (!failure) return undefined;
+  const message = clusterMessage(failure.message).replace(/^pods "[^"]*" is forbidden: /, '');
+  return {
+    reason: `the cluster refused to create the app's pods: ${message || failure.reason}`,
+    byPolicy: /violates PodSecurity|ValidatingAdmissionPolicy 'appliance-/.test(message),
+  };
+}
+
+/** What keeps the newest pod that is not ready from starting. */
+export function podsProblem(pods: k8s.V1Pod[]): string | undefined {
+  const created = (pod: k8s.V1Pod) => new Date(pod.metadata?.creationTimestamp ?? 0).getTime();
+  const [pod] = pods
+    .filter((p) => !p.metadata?.deletionTimestamp && !summarizePod(p).ready)
+    .sort((a, b) => created(b) - created(a));
+  if (!pod) return undefined;
+
+  const unscheduled = pod.status?.conditions?.find((c) => c.type === 'PodScheduled' && c.status === 'False');
+  if (unscheduled) return `the cluster has no place for the app: ${clusterMessage(unscheduled.message)}`;
+
+  // Init containers run first, and one container can fail while another is
+  // still being created: take the first that has a reason.
+  const main = pod.status?.containerStatuses ?? [];
+  const named = main.length > 1;
+  return (
+    firstProblem(pod.status?.initContainerStatuses, (c) => `the init container ${c.name}`) ??
+    firstProblem(main, (c) => (named ? `the container ${c.name}` : undefined))
+  );
+}
+
+/** The problem of the first container that is not ready and has one. */
+function firstProblem(
+  containers: k8s.V1ContainerStatus[] | undefined,
+  nameOf: (container: k8s.V1ContainerStatus) => string | undefined
+): string | undefined {
+  for (const container of containers ?? []) {
+    const problem = container.ready ? undefined : containerProblem(container, nameOf(container));
+    if (problem) return problem;
+  }
+  return undefined;
+}
+
+/** What keeps one container from being ready. Without a name it is the app itself. */
+function containerProblem(container: k8s.V1ContainerStatus, name?: string): string | undefined {
+  const waiting = container.state?.waiting;
+  if (/ImagePull|InvalidImageName|ErrImage/.test(waiting?.reason ?? '')) {
+    // Older clusters say only that they wait, which adds nothing.
+    const why = clusterMessage(waiting?.message).replace(/^Back-off pulling image "[^"]*"(: )?/, '');
+    return `the image ${container.image} could not be pulled${why && `: ${why}`}`;
+  }
+  const ended = container.state?.terminated ?? container.lastState?.terminated;
+  if (ended?.reason === 'StartError') {
+    return `${name ?? 'the container'} could not start: ${clusterMessage(ended.message)}`;
+  }
+  if (ended) {
+    return ended.reason === 'OOMKilled'
+      ? `${name ?? 'the app'} was stopped because it ran out of memory`
+      : `${name ?? 'the app'} starts and then ends with exit code ${ended.exitCode}`;
+  }
+  return waiting?.message && `${name ?? 'the container'} could not start: ${clusterMessage(waiting.message)}`;
 }
 
 /** RFC3339 creation timestamp off a resource's metadata, when present.
@@ -1107,6 +1256,9 @@ export function renderManifest(params: ManifestParams): string {
       : envEntries.map(([k, v]) => `        - name: ${yamlString(k)}\n          value: ${yamlString(v)}`).join('\n');
   const envSection = envBlock ? `\n        env:\n${envBlock}` : '';
 
+  // The seccomp profile is the one Docker uses. allowPrivilegeEscalation stays
+  // unset: turning it off breaks images that start with sudo or setuid tools.
+  //
   // `imagePullPolicy: IfNotPresent` so k3d picks up the imported
   // image instead of trying to re-pull from a registry it cannot
   // reach (host-built images aren't in any remote registry).
@@ -1125,6 +1277,7 @@ metadata:
     appliance.sh/environment-id: ${yamlString(metadata.environmentId)}
 spec:
   replicas: ${replicas}
+  minReadySeconds: ${MIN_READY_SECONDS}
   selector:
     matchLabels:
       app.kubernetes.io/name: ${yamlString(name)}
@@ -1134,6 +1287,9 @@ spec:
         app.kubernetes.io/name: ${yamlString(name)}
         app.kubernetes.io/managed-by: appliance.sh
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: app
         image: ${yamlString(image)}

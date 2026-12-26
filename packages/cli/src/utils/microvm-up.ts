@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { mintApiKey, waitForApiServerUrl, apiServerUrlForHostPort } from '@appliance.sh/helper';
 import { createApplianceClient, PINNED_RELEASE_TRUST, VERSION as SDK_VERSION } from '@appliance.sh/sdk';
 import { saveCredentials } from './credentials.js';
+import { probeProfileCredential, resolveProfileSecret, type KeychainApiKey } from './credential-store.js';
 import { readProfiles, removeProfile } from './profile-store.js';
 import { ensureApiServerArtifacts } from './api-server-artifact.js';
 
@@ -485,8 +486,7 @@ export async function runUp(
   // Existing credentials: the VM's own profile first, then (default VM
   // only) the legacy `microvm` profile from pre-cutover installs — a
   // verified legacy key is adopted into `local` rather than re-minted.
-  const profiles = readProfiles().profiles;
-  const existing = profiles[profile] ?? (name === DEFAULT_VM_NAME ? profiles[LEGACY_MICROVM_PROFILE] : undefined);
+  const existing = savedKey(profile) ?? (name === DEFAULT_VM_NAME ? savedKey(LEGACY_MICROVM_PROFILE) : undefined);
   const apiServerUrl = apiServerUrlForHostPort(ports.hostPort);
   let verified = false;
   if (existing) {
@@ -549,6 +549,21 @@ export async function runUp(
   }
 }
 
+/** The key of a profile. On Windows its secret is not in the profile itself:
+ *  reading the profiles moves it into the Credential Manager. Undefined when
+ *  none is saved; throws when there is one that the key store does not give. */
+export function savedKey(profile: string): KeychainApiKey | undefined {
+  const entry = readProfiles().profiles[profile];
+  if (!entry) return undefined;
+  const key = resolveProfileSecret(profile, entry);
+  if (key.secret) return key;
+  const { state } = probeProfileCredential(profile, entry);
+  if (state === 'missing' || state === 'not-applicable') return undefined;
+  throw new Error(
+    `The key store of this computer did not give the key of profile '${profile}' (${state}). Unlock it, allow the access and run the command again.`
+  );
+}
+
 /** One-line advisory when the guest api-server's version ≠ this CLI's
  *  SDK version (they release in lockstep, so skew means the guest
  *  binary — baked into boot media — lags the CLI, or vice versa).
@@ -556,11 +571,11 @@ export async function runUp(
  *  nothing and never fail the bring-up. */
 async function warnOnServerVersionSkew(profile: string, apiServerUrl: string): Promise<void> {
   try {
-    const entry = readProfiles().profiles[profile];
-    if (!entry) return;
+    const key = savedKey(profile);
+    if (!key) return;
     const client = createApplianceClient({
       baseUrl: apiServerUrl,
-      credentials: { keyId: entry.keyId, secret: entry.secret },
+      credentials: { keyId: key.keyId, secret: key.secret },
       product: 'cli',
     });
     const info = await client.getClusterInfo();
