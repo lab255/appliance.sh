@@ -1265,9 +1265,11 @@ mod tests {
 
     #[test]
     fn local_targets_are_this_computer_link_local_and_the_vm() {
-        let vm = ["192.168.64.1".parse().unwrap(), "192.168.64.7".parse().unwrap()];
+        // From the ranges for documentation: this computer, which counts as
+        // local too, can have any other address, also one a VM would have.
+        let vm = ["203.0.113.1".parse().unwrap(), "203.0.113.7".parse().unwrap()];
         let local = |s: &str| is_local_target(s.parse().unwrap(), &vm);
-        let v4 = ["127.0.0.1", "127.9.8.7", "0.0.0.0", "0.1.2.3", "169.254.169.254", "192.168.64.1", "192.168.64.7"];
+        let v4 = ["127.0.0.1", "127.9.8.7", "0.0.0.0", "0.1.2.3", "169.254.169.254", "203.0.113.1", "203.0.113.7"];
         for s in v4 {
             assert!(local(s), "{s}");
             for prefix in ["::ffff:", "::ffff:0:", "::", "64:ff9b::", "64:ff9b:1::"] {
@@ -1278,7 +1280,7 @@ mod tests {
             assert!(local(s), "{s}");
         }
         // The rest of the local network, and the internet.
-        for s in ["192.168.64.8", "192.0.2.10", "198.51.100.7", "8.8.8.8", "::ffff:192.0.2.10", "2001:db8::1"] {
+        for s in ["203.0.113.8", "192.0.2.10", "198.51.100.7", "8.8.8.8", "::ffff:192.0.2.10", "2001:db8::1"] {
             assert!(!local(s), "{s}");
         }
     }

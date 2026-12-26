@@ -118,11 +118,13 @@ test('comment on a part, have an agent answer, and choose whether to use what it
 test('a long list of comments scrolls inside the window, however small', async () => {
   for (let n = 1; n <= 6; n++) {
     await click('Comment');
+    await until('it waits for a press', () => has('Press what you mean'));
     await click('Answer');
     await until('a comment on the button', () => has('Button “Answer”'));
     await ui.act({ cmd: 'type', id: widgets().find((w) => w.kind === 'TextArea')!.id, text: `Thought ${n}` });
     await press('Enter', COMMAND);
-    await until('its count', () => has(`All Comments (${n})`));
+    // The count is there a little before the comment closes.
+    await until('its count', () => has(`All Comments (${n})`) && !widgets().some((w) => w.kind === 'TextArea'));
   }
   await click('All Comments (6)');
   for (const [width, height] of [
