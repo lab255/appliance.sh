@@ -5,18 +5,19 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 
+const base = await realpath(await mkdtemp(join(tmpdir(), 'appliance-setup-')));
 // Nobody's own settings or hooks. Before the script is read, which keeps what there is.
-Object.assign(process.env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' });
+await writeFile(join(base, 'gitconfig'), '');
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: join(base, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' });
 const script = new URL('../scripts/source.mjs', import.meta.url).href;
 const { getSource } = (await import(script)) as {
   getSource(what: { root: string; rev: string; source: string; patch: string }): void;
 };
 
-let base: string;
 let around: string;
 let root: string;
 let source: string;
@@ -54,7 +55,6 @@ const get = () => getSource({ root, rev, source, patch });
 const patched = async () => assert.equal(await readFile(join(root, 'README.md'), 'utf8'), 'Theirs, and ours\n');
 
 before(async () => {
-  base = await realpath(await mkdtemp(join(tmpdir(), 'appliance-setup-')));
   source = join(base, 'source');
   // The same names as in the repository around it, as Aluminium has.
   rev = await repository(source, { 'README.md': 'Theirs\n', 'only-theirs.txt': 'x\n' });
