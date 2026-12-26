@@ -326,6 +326,10 @@ describe('a release with other pins', () => {
   it.each([
     ['knows a later one', () => ({ keys: keysOf(thirdKey), successionNumber: 3 })],
     ['has another succession key', () => ({ successionKey: pub(thirdKey) })],
+    [
+      'has another succession key, and the number and keys of the statement held',
+      () => ({ successionKey: pub(thirdKey), successionNumber: 2, keys: keysOf(newKey) }),
+    ],
     ['has another succession key and a lower number', () => ({ successionKey: pub(thirdKey), successionNumber: 1 })],
     ['has none', () => ({ successionKey: null })],
   ])('starts from its own when it %s', async (_, change) => {
@@ -368,10 +372,14 @@ describe('a release with other pins', () => {
     { wrote: 1, reads: 1, keys: 'different', kept: false },
     { wrote: 1, reads: 2, keys: 'same', kept: false },
     { wrote: 2, reads: 1, keys: 'same', kept: false },
-  ])('no statement held, $wrote then $reads, $keys keys: kept is $kept', async ({ wrote, reads, keys, kept }) => {
+    { wrote: 1, reads: 1, keys: 'same', succession: 'different', kept: false },
+    { wrote: 1, reads: 1, keys: 'same', succession: 'dropped', kept: false },
+  ])('no statement held: $wrote then $reads, $keys keys, $succession succession key: kept is $kept', async (row) => {
+    const { wrote, reads, keys, succession, kept } = row;
     const before = { ...pins, successionNumber: wrote };
     const trust = await save(await fresh(), 'index', await index(20, oldKey));
     const next = { ...pins, successionNumber: reads, keys: keysOf(keys === 'same' ? oldKey : newKey) };
+    if (succession) next.successionKey = succession === 'dropped' ? null : pub(thirdKey);
     const stored = JSON.parse(JSON.stringify(storeCatalogueTrust(trust, before)));
     expect(await openCatalogueTrust(stored, 'appliance', next)).toEqual(
       kept ? trust : await openCatalogueTrust(undefined, 'appliance', next)

@@ -92,6 +92,8 @@ export interface HeldTrust {
   number: number;
   /** The ids of the catalogue keys that it trusts. */
   keys: string[];
+  /** The id of the succession key pinned when it was written. */
+  successionKey: string | null;
   /** Whether the succession key pinned now signed the statement, as every check finds now. Null: it holds none. */
   signed: boolean | null;
 }
@@ -103,7 +105,8 @@ export interface HeldTrust {
  *
  * - An earlier number: no. This release knows a later statement, which may have
  *   dropped a key even if the pinned keys look the same as before.
- * - The same number: if it trusts the pinned keys, and no others.
+ * - The same number: if it trusts the pinned keys, and no others, and was written
+ *   under the same succession key, or under none, when no statement was accepted.
  * - A later one: if the statement is good. It is newer than this release.
  *
  * A statement that is held but not signed by the succession key pinned now
@@ -111,7 +114,10 @@ export interface HeldTrust {
  */
 export function keepsStoredTrust(held: HeldTrust, pins: CataloguePins): boolean {
   if (held.signed === false || held.number < pins.successionNumber) return false;
-  if (held.number === pins.successionNumber) return sameKeyIds(held.keys, Object.keys(pins.keys));
+  if (held.number === pins.successionNumber) {
+    const sameSuccessionKey = held.successionKey === null || held.successionKey === pins.successionKey?.keyId;
+    return sameSuccessionKey && sameKeyIds(held.keys, Object.keys(pins.keys));
+  }
   return held.signed === true;
 }
 
@@ -129,14 +135,15 @@ export async function openCatalogueTrust(
   if (state.catalogue !== catalogue) {
     throw new CatalogueTrustError('wrong-catalogue', `the saved catalogue state is for ${state.catalogue}`);
   }
+  const { successionKey } = pinned;
   if (!succession) {
-    const held = { number: pinned.successionNumber, keys: pinned.keys, signed: null };
+    const held = { number: pinned.successionNumber, keys: pinned.keys, successionKey, signed: null };
     return keepsStoredTrust(held, pins) ? { ...state, keys: pins.keys, succession } : fresh;
   }
   try {
     // From the bytes as they were received, with every check there was then.
     const { keys, number } = await verifySuccession(catalogue, pins, succession);
-    if (!keepsStoredTrust({ number, keys: Object.keys(keys), signed: true }, pins)) return fresh;
+    if (!keepsStoredTrust({ number, keys: Object.keys(keys), successionKey, signed: true }, pins)) return fresh;
     return { ...state, keys, succession: { ...succession, number } };
   } catch (error) {
     // Damaged, and no release explains it. Starting again would bring an old key back.
