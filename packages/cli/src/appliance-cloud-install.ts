@@ -2,7 +2,6 @@
 
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { createApplianceClient } from '@appliance.sh/sdk';
 import {
   createAwsCloudInstallDependencies,
   defaultSourceImage,
@@ -11,6 +10,7 @@ import {
   type ImageArchitecture,
 } from '@appliance.sh/install-aws';
 import { readProfiles, upsertProfile } from './utils/profile-store.js';
+import { savedKeyWorks } from './utils/saved-key.js';
 
 const program = new Command();
 
@@ -54,14 +54,7 @@ program
       region: options.region,
       awsProfile: options.awsProfile,
       log: (message) => console.log(chalk.dim(`  ${message}`)),
-      validateExistingProfile: async (profile) => {
-        const result = await createApplianceClient({
-          baseUrl: profile.apiUrl,
-          credentials: { keyId: profile.keyId, secret: profile.secret },
-          product: 'cli',
-        }).whoami();
-        return result.success;
-      },
+      validateExistingProfile: (profile) => savedKeyWorks(profileName, profile),
       writeProfile: (name, profile) => {
         upsertProfile(name, { ...profile, managed: 'cli' }, { makeActive: true });
       },
