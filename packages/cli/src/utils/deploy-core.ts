@@ -1,6 +1,5 @@
 import { Command } from 'commander';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { input } from '@inquirer/prompts';
 import { createApplianceClient, DeploymentStatus, isDockerBase, isKubernetesBase } from '@appliance.sh/sdk';
@@ -8,6 +7,7 @@ import type { Project, Environment, Deployment } from '@appliance.sh/sdk';
 import { getActiveProfileOverride } from './credentials.js';
 import { extractApplianceFile, hasManifest } from './common.js';
 import { buildApplianceZip } from './build-package.js';
+import { withTempFolder } from './temp-folder.js';
 import { readLink, writeLink } from './link.js';
 import { pollDeploymentUntilDone, extractDeploymentUrl } from './deploy-poll.js';
 import { startProgressLine, BRAND } from './progress.js';
@@ -282,14 +282,11 @@ async function buildFromSource(
       `Cannot build: ${manifest.error.message}\nTo deploy without building, pass --build <path> or --image-uri <uri>.`
     );
   }
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-deploy-'));
-  try {
-    const outputPath = path.join(tempDir, DEFAULT_BUILD_OUTPUT);
+  return withTempFolder('appliance-deploy-', async (folder) => {
+    const outputPath = path.join(folder, DEFAULT_BUILD_OUTPUT);
     await buildApplianceZip({ appliance: manifest.data, outputPath, lambdaPrep, onScript });
     return readSourceBundle(outputPath);
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
+  });
 }
 
 // Resolve which build to deploy. Three mutually-exclusive paths:
