@@ -5,7 +5,7 @@ import { createApplianceClient, DeploymentStatus } from '@appliance.sh/sdk';
 import { loadCredentials } from './utils/credentials.js';
 import { getActiveProfileOverride, setActiveProfileOverride } from './utils/credentials.js';
 import { attachProfileOption } from './utils/profile-flag.js';
-import { registerManifestOptions } from './utils/common.js';
+import { enterApplianceDir, registerManifestOptions } from './utils/common.js';
 import { assertSourceBundleForDeploy, existingBuildPath, isPrintedError, runDeploy } from './utils/deploy-core.js';
 import { printCliError } from './utils/errors.js';
 import chalk from 'chalk';
@@ -89,6 +89,14 @@ registerManifestOptions(program)
 
     if (opts.imageUri && opts.build) {
       console.error(chalk.red('Provide either --image-uri or --build, not both.'));
+      process.exit(1);
+    }
+    if (opts.build) opts.build = path.resolve(opts.build);
+    if (opts.envFile) opts.envFile = path.resolve(opts.envFile);
+    try {
+      enterApplianceDir(program);
+    } catch (error) {
+      console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exit(1);
     }
 

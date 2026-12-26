@@ -3,7 +3,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ensureHelperBinOnPath } from '@appliance.sh/helper';
 import { applianceV2Input } from '@appliance.sh/sdk';
-import { extractApplianceFile, registerManifestOptions, resolveApplianceDir } from './utils/common.js';
+import {
+  enterApplianceDir,
+  extractApplianceFile,
+  registerManifestOptions,
+  resolveApplianceDir,
+} from './utils/common.js';
 import { buildApplianceZip, hostContexts, packageRunnableAppliance } from './utils/build-package.js';
 import { imageBuilder } from './utils/image-build.js';
 import { withTempFolder } from './utils/temp-folder.js';
@@ -144,6 +149,12 @@ if (packageMode) {
         return process.exit(1);
       };
 
+      const namedOutput = path.resolve(opts.output);
+      try {
+        enterApplianceDir(program);
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error));
+      }
       const applianceFile = await extractApplianceFile(program);
       if (!applianceFile.success) {
         return fail(applianceFile.error.message);
@@ -189,7 +200,7 @@ if (packageMode) {
         if (opts.uploadUrl && !outputExplicit) {
           await withTempFolder((folder) => run(path.join(folder, DEFAULT_OUTPUT)));
         } else {
-          await run(path.resolve(opts.output));
+          await run(namedOutput);
         }
       } catch (err) {
         fail(err instanceof Error ? err.message : String(err));

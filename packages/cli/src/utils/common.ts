@@ -158,6 +158,21 @@ export function resolveApplianceDir(cmd: Command): string {
   return dirOpt ? path.resolve(process.cwd(), dirOpt) : process.cwd();
 }
 
+/**
+ * Go to the folder that --directory or --file chooses, as if the command had
+ * been called there: the build script, the source, the stack file, the linked
+ * target and the env files are all looked up in the current folder. Resolve
+ * the command's other relative paths before.
+ */
+export function enterApplianceDir(cmd: Command): void {
+  const dir = resolveApplianceDir(cmd);
+  if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Folder not found: ${dir}`);
+  const file = cmd.getOptionValue('file') as string | undefined;
+  if (file && file !== 'appliance.json') cmd.setOptionValue('file', path.resolve(file));
+  cmd.setOptionValue('directory', undefined);
+  process.chdir(dir);
+}
+
 /** Whether the folder (or the given --file / --directory) has a manifest. */
 export function hasManifest(cmd: Command): boolean {
   return resolveManifestPath(cmd) !== null;
