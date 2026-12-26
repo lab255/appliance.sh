@@ -269,7 +269,7 @@ pub fn intercept<S: Read + Write>(
     }
     let body = match request_body(&head) {
         Ok(body) => body,
-        Err(error) => return write_bad_request(&mut client_tls, &error),
+        Err(error) => return write_bad_request(&mut client_tls, &request_line, &error),
     };
     // Record the decrypted request for the desktop traffic view.
     {
@@ -373,7 +373,7 @@ pub fn intercept_observe<S: Read + Write>(
     }
     let body = match request_body(&head) {
         Ok(body) => body,
-        Err(error) => return write_bad_request(&mut client_tls, &error),
+        Err(error) => return write_bad_request(&mut client_tls, request_line, &error),
     };
     if log {
         eprintln!(
@@ -508,12 +508,17 @@ pub(crate) fn copy_body<R: Read, W: Write>(reader: &mut R, writer: &mut W, body:
 }
 
 /// The answer to a request that the proxy cannot pass on as it is.
-pub(crate) fn write_bad_request<W: Write>(client: &mut W, error: &anyhow::Error) -> Result<()> {
+/// `request`: its method, or the line that starts with it.
+pub(crate) fn write_bad_request<W: Write>(client: &mut W, request: &str, error: &anyhow::Error) -> Result<()> {
     let body = format!("{error}\n");
-    let resp = format!(
-        "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+    let mut resp = format!(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
         body.len()
     );
+    // The answer to HEAD ends with its head.
+    if !request.split_whitespace().next().is_some_and(|method| method.eq_ignore_ascii_case("HEAD")) {
+        resp.push_str(&body);
+    }
     client.write_all(resp.as_bytes())?;
     client.flush()?;
     Ok(())

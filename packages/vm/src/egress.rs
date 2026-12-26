@@ -1588,14 +1588,15 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
         let body = match mitm::request_body(&head) {
             Ok(body) => body,
             Err(error) => {
-                mitm::write_bad_request(&mut client, &error)?;
+                mitm::write_bad_request(&mut client, &method, &error)?;
                 return close_after_refusal(&client);
             }
         };
         let mut upstream = mitm::dial_first(&upstreams?, &ctx.network.connect)?;
         // Never forward the proxy bearer to the destination origin.
         let forwarded_head = remove_header(&head, "proxy-authorization");
-        let upgrade = asks_for_upgrade(&head);
+        // With a body it is an ordinary request, which a server may always make of it.
+        let upgrade = matches!(body, mitm::Body::None | mitm::Body::Length(0)) && asks_for_upgrade(&head);
         if upgrade {
             upstream.write_all(forwarded_head.as_bytes())?;
         } else {
@@ -1767,8 +1768,11 @@ fn exchange(
                 // The server does not wait for the rest.
                 let _ = request.to.shutdown(Shutdown::Write);
             }
-            if upgrade && wait_for_upgrade(&agreed, &request.from) {
-                return;
+            if upgrade {
+                if let Some(early) = wait_for_upgrade(&agreed, &request.from) {
+                    let _ = (&*request).write_all(&early);
+                    return;
+                }
             }
             // Nothing after the body is passed on; this only sees the client end.
             if std::io::copy(&mut &*request, &mut std::io::sink()).is_ok() {
@@ -1781,7 +1785,8 @@ fn exchange(
         }
     });
     let mut from_server = BufReader::new(&*answer);
-    if matches!(pass_answer_head(&mut from_server, &mut &*answer, upgrade), Ok(true)) {
+    let head = pass_answer_head(&mut from_server, &mut &*answer, upgrade);
+    if matches!(head, Ok(true)) {
         let passed = (&*answer).write_all(from_server.buffer());
         let _ = agree.send(());
         drop(answer_ended);
@@ -1792,7 +1797,11 @@ fn exchange(
         return splice(client, upstream);
     }
     drop(agree);
-    let _ = std::io::copy(&mut from_server, &mut &*answer);
+    if head.is_ok() {
+        let _ = std::io::copy(&mut from_server, &mut &*answer);
+    } else {
+        let _ = (&*answer).write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }
     drop(answer_ended);
     let _ = client.shutdown(Shutdown::Write);
     // Closing under a client that is still sending could cost it the answer.
@@ -1802,52 +1811,57 @@ fn exchange(
     Ok(())
 }
 
-/// Wait for the server's answer to an upgrade, without taking anything that
-/// the client has sent already. False when there is none or the client is gone.
-fn wait_for_upgrade(agreed: &mpsc::Receiver<()>, client: &TcpStream) -> bool {
+/// Wait for the server's answer to an upgrade. Returns what the client has sent
+/// until then, or None when the server did not agree or the client is gone.
+fn wait_for_upgrade(agreed: &mpsc::Receiver<()>, mut client: &TcpStream) -> Option<Vec<u8>> {
+    let mut early = Vec::new();
     loop {
         match agreed.recv_timeout(Duration::from_millis(100)) {
-            Ok(()) => return true,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
-            Err(mpsc::RecvTimeoutError::Timeout) => match client.peek(&mut [0; 1]) {
-                Ok(1..) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                _ => return false,
-            },
+            Ok(()) => return Some(early),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        let mut buf = [0; 16 * 1024];
+        match client.read(&mut buf) {
+            Ok(n @ 1..) if early.len() + n <= 64 * 1024 => early.extend_from_slice(&buf[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+            Ok(1..) => {
+                // More than can be held for an answer that may not come.
+                let _ = client.shutdown(std::net::Shutdown::Both);
+                return None;
+            }
+            _ => return None,
         }
     }
 }
 
 /// Pass on the head of the answer, and say in it that the connection closes:
 /// a client that kept it would lose its next request. Interim answers before
-/// it pass as they are. True when the server agreed to change the protocol.
+/// it pass as they are. True when the server agreed to change the protocol; an
+/// error when there is no whole head of HTTP, which leaves the client without one.
 fn pass_answer_head(server: &mut impl BufRead, client: &mut impl Write, upgrade: bool) -> std::io::Result<bool> {
+    const LIMIT: usize = 256 * 1024;
     loop {
-        // Something else than HTTP passes as it is.
-        let start = server.fill_buf()?;
-        let start = &start[..start.len().min(5)];
-        if start != &b"HTTP/"[..start.len()] {
-            return Ok(false);
-        }
         let mut head = Vec::new();
-        let whole = loop {
+        loop {
             let line = head.len();
-            server.by_ref().take(64 * 1024).read_until(b'\n', &mut head)?;
-            match &head[line..] {
-                b"\r\n" | b"\n" => break true,
-                rest if !rest.ends_with(b"\n") || head.len() > 256 * 1024 => break false,
-                _ => {}
+            server.by_ref().take((LIMIT - line) as u64).read_until(b'\n', &mut head)?;
+            if !head.starts_with(b"HTTP/") || !head[line..].ends_with(b"\n") {
+                return Err(std::io::ErrorKind::InvalidData.into());
             }
-        };
+            if matches!(&head[line..], b"\r\n" | b"\n") {
+                break;
+            }
+        }
         let status = String::from_utf8_lossy(&head).split_whitespace().nth(1).and_then(|code| code.parse::<u16>().ok());
         match status {
-            Some(101) if upgrade && whole => {
+            Some(101) if upgrade => {
                 client.write_all(&head)?;
                 return Ok(true);
             }
-            Some(100 | 102..=199) if whole => client.write_all(&head)?,
+            Some(100 | 102..=199) => client.write_all(&head)?,
             _ => {
-                client.write_all(&if whole { closing(&head) } else { head })?;
+                client.write_all(&closing(&head))?;
                 return Ok(false);
             }
         }
@@ -3642,6 +3656,10 @@ mod tests {
         request("GET", "Upgrade: websocket\r\n", "");
         let passed = seen.recv().unwrap();
         assert!(!passed.contains("Upgrade") && passed.ends_with("Connection: close\r\n\r\n"), "{passed}");
+        // Nor is one with a body.
+        request("POST", "Upgrade: websocket\r\nConnection: Upgrade\r\nContent-Length: 4\r\n", "body");
+        let passed = seen.recv().unwrap();
+        assert!(!passed.contains("Upgrade") && passed.ends_with("Connection: close\r\n\r\nbody"), "{passed}");
         std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
     }
 
@@ -3654,6 +3672,8 @@ mod tests {
             let answer = ask(proxy, &format!("HEAD http://{host}/ HTTP/1.1\r\nHost: {host}\r\n\r\n"));
             assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n") && answer.ends_with("\r\n\r\n"), "{answer}");
         }
+        let answer = ask(proxy, "HEAD http://a.test/ HTTP/1.1\r\nHost: a.test\r\nContent-Length: many\r\n\r\n");
+        assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n") && answer.ends_with("\r\n\r\n"), "{answer}");
         std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
     }
 
@@ -3729,12 +3749,12 @@ mod tests {
         let (mut client, mut server, ended) = exchanging(mitm::Body::Length(100), false, Patience { answer: LONG, rest: SHORT });
         client.write_all(b"part").unwrap();
         server.read_exact(&mut [0; 4]).unwrap();
-        server.write_all(b"too large").unwrap();
+        server.write_all(b"HTTP/1.1 413 Too Large\r\n\r\ntoo large").unwrap();
         drop(server);
         ended.recv_timeout(SOON).expect("the exchange ends");
         let mut answer = String::new();
         client.read_to_string(&mut answer).unwrap();
-        assert_eq!(answer, "too large");
+        assert_eq!(answer, "HTTP/1.1 413 Too Large\r\nConnection: close\r\n\r\ntoo large");
     }
 
     #[test]
@@ -3747,6 +3767,7 @@ mod tests {
                 // As long as the client is there, silence is fine too.
                 std::thread::sleep(SHORT * 6);
             }
+            server.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
             // Together longer than any patience.
             for _ in 0..20 {
                 server.write_all(b"x").unwrap();
@@ -3755,7 +3776,7 @@ mod tests {
             drop(server);
             let mut answer = String::new();
             client.read_to_string(&mut answer).unwrap();
-            assert_eq!(answer.len(), 20, "half closed: {half_closed}");
+            assert!(answer.ends_with(&format!("\r\n\r\n{}", "x".repeat(20))), "half closed: {half_closed}, {answer}");
             drop(client);
             ended.recv_timeout(SOON).expect("the exchange ends");
         }
@@ -3780,6 +3801,42 @@ mod tests {
             .write_all(b"HTTP/1.1 200 OK\r\nConnection: keep-alive,\r\n x\r\nX-Name: \xff\r\nkeep-alive: timeout=5\r\n\r\nHTTP/")
             .unwrap();
         arrives(&mut client, b"HTTP/1.1 200 OK\r\nX-Name: \xff\r\nConnection: close\r\n\r\nHTTP/");
+    }
+
+    #[test]
+    fn an_answer_without_a_whole_head_of_http_is_not_passed_on() {
+        let field = |length: usize| format!("X-Name: {}\r\n", "x".repeat(length));
+        let long = |length: usize| format!("HTTP/1.1 200 OK\r\n{}Content-Length: 0\r\n\r\n", field(length));
+        let many = format!("HTTP/1.1 200 OK\r\n{}", field(1000).repeat(300));
+        for answer in [long(300_000), many, "Hello\n\nworld".into(), "HTTP/1.1 200 OK\r\nX-Na".into(), String::new()] {
+            let (mut client, mut server, ended) = exchanging(NOTHING, false, Patience { answer: LONG, rest: SHORT });
+            let start = answer.len().min(1);
+            server.write_all(&answer.as_bytes()[..start]).unwrap();
+            std::thread::sleep(SHORT);
+            // The proxy may have given up on it before all is sent.
+            let _ = server.write_all(&answer.as_bytes()[start..]);
+            let _ = server.shutdown(std::net::Shutdown::Write);
+            arrives(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+            drop(client);
+            ended.recv_timeout(SOON).expect("the exchange ends");
+        }
+        // Long, but within the limit.
+        let (mut client, mut server, _ended) = exchanging(NOTHING, false, Patience { answer: LONG, rest: LONG });
+        server.write_all(long(100_000).as_bytes()).unwrap();
+        arrives(&mut client, long(100_000).replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n").as_bytes());
+    }
+
+    #[test]
+    fn an_abandoned_upgrade_ends_like_any_other_request() {
+        for early in [5, 1 << 20] {
+            let (mut client, mut server, ended) = exchanging(NOTHING, true, Patience { answer: SHORT, rest: SHORT });
+            client.set_write_timeout(Some(SHORT * 3)).unwrap();
+            let _ = client.write_all(&vec![b'x'; early]);
+            drop(client);
+            assert_eq!(server.read(&mut [0; 1]).unwrap(), 0);
+            ended.recv_timeout(SOON).expect("the exchange ends");
+        }
     }
 
     #[test]
