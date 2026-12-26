@@ -119,3 +119,31 @@ it.each([undefined, ['*.json', 'app.js']])('holds only the chosen manifest, once
   expect(manifests[0]).toMatchObject({ name: 'demo', type: 'framework' });
   expect(manifests[0]).not.toHaveProperty('env');
 });
+
+describe('a failed build', () => {
+  /** The build's error, and any that came outside of it: those end the program. */
+  async function failure(outputPath: string, manifest: object): Promise<{ error: unknown; stray: unknown[] }> {
+    const stray: unknown[] = [];
+    const listener = (error: unknown) => stray.push(error);
+    process.on('uncaughtException', listener);
+    const appliance = applianceFullInput.parse({ manifest: 'v1', name: 'demo', ...manifest });
+    const error = await buildApplianceZip({ appliance, outputPath }).catch((e: unknown) => e);
+    fs.rmSync(path.dirname(outputPath), { recursive: true, force: true });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    process.off('uncaughtException', listener);
+    return { error, stray };
+  }
+
+  it('without a Dockerfile only fails', async () => {
+    const { error, stray } = await failure(path.join(out, 'a.zip'), { type: 'container', port: 8080 });
+    expect(String(error)).toContain('need a Dockerfile');
+    expect(stray).toEqual([]);
+  });
+
+  it('that cannot write the zip only fails', async () => {
+    write('index.js', 'app');
+    const { error, stray } = await failure(path.join(out, 'missing', 'a.zip'), node);
+    expect(String(error)).toContain('ENOENT');
+    expect(stray).toEqual([]);
+  });
+});

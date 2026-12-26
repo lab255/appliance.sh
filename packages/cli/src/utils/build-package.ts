@@ -7,16 +7,15 @@
 // the base's builder) — the CLI needs no docker/buildctl/crane.
 //
 //   1. Run any user `scripts.build` (platform shell).
-//   2. Open a zip stream at `outputPath`.
-//   3. Write the resolved manifest (sans per-env runtime overrides).
-//   4. Type-specific packaging:
+//   2. Add the resolved manifest (sans per-env runtime overrides).
+//   3. Type-specific packaging:
 //      - container : glob the project tree (Dockerfile + source),
 //        honoring .dockerignore.
 //      - framework : glob the project tree; for Lambda targets only,
 //        additionally pre-install deps + generate `run.sh` (the Lambda
 //        zip runtime executes the tree as-is — no image build there).
 //      - other     : glob the project tree as-is.
-//   5. Finalize the zip and return its on-disk size.
+//   4. Write the zip to `outputPath` and return its on-disk size.
 //
 // All console output remains chalk-coloured to match the rest of the
 // CLI; deploy's auto-build path calls this directly so the user sees
@@ -26,6 +25,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync, execSync } from 'node:child_process';
+import { pipeline } from 'node:stream/promises';
 import archiver from 'archiver';
 import chalk from 'chalk';
 import { ApplianceType } from '@appliance.sh/sdk';
@@ -100,15 +100,7 @@ async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promis
     }
   }
 
-  const output = fs.createWriteStream(outputPath);
   const archive = archiver('zip', { zlib: { level: 9 } });
-
-  const done = new Promise<void>((resolve, reject) => {
-    output.on('close', resolve);
-    archive.on('error', reject);
-  });
-
-  archive.pipe(output);
 
   // Strip per-environment runtime config from the archived manifest;
   // those fields are re-rendered per deploy and forwarded via the
@@ -131,8 +123,14 @@ async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promis
     packageBundle(archive);
   }
 
-  await archive.finalize();
-  await done;
+  // Opened only now, so nothing is left open when the project cannot be packaged.
+  const output = fs.createWriteStream(outputPath);
+  const closed = new Promise<void>((resolve) => output.once('close', () => resolve()));
+  try {
+    await Promise.all([pipeline(archive, output), archive.finalize()]);
+  } finally {
+    await closed; // the caller may delete the folder it is in
+  }
 
   const stats = fs.statSync(outputPath);
   return { outputPath, sizeBytes: stats.size };
