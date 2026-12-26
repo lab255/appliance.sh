@@ -46,6 +46,17 @@ describe('runnable payload packaging', () => {
     fs.writeFileSync(path.join(dir, 'payload/tool/linux-amd64/.appliance-tmp-1/0.oci.tar'), 'staged');
     const outputPath = path.join(dir, 'payload/tool/linux-amd64/binary.appliance.zip');
     fs.writeFileSync(outputPath, 'the one before');
+    const link = path.join(dir, 'latest.appliance.zip');
+    // Windows makes links only with a special right.
+    if (process.platform !== 'win32') {
+      fs.symlinkSync('payload/tool/linux-amd64/binary.appliance.zip', link);
+      const result = await packageRunnableAppliance({ manifest, projectDir: dir, outputPath: link });
+      expect(result.outputPath).toBe(link);
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+      const first = path.join(dir, 'first');
+      unpackBundle(outputPath, first);
+      expect(fs.readdirSync(path.join(first, 'payload/tool/linux-amd64'))).toEqual(['bin']);
+    }
     await packageRunnableAppliance({ manifest, projectDir: dir, outputPath });
     expect(verifyBundle(outputPath).manifest.type).toBe('binary');
     const unpacked = path.join(dir, 'unpacked');

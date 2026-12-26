@@ -59,6 +59,21 @@ export async function withTempFolder<T>(work: (folder: string) => Promise<T>): P
   return deleteAfter(folder, () => work(folder));
 }
 
+/** The file that a path leads to, through links: also when it is not there yet. */
+export function fileBehind(destination: string): string {
+  // Fails for links that lead in a circle.
+  const existing = fs.statSync(destination, { throwIfNoEntry: false });
+  // Such as /dev/stdout, whose link does not name a path on Linux.
+  if (existing) return existing.isFile() ? fs.realpathSync(destination) : destination;
+  let file = path.resolve(destination);
+  while (fs.existsSync(path.dirname(file))) {
+    file = path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) break;
+    file = path.resolve(path.dirname(file), fs.readlinkSync(file));
+  }
+  return file;
+}
+
 /**
  * Let `write` make a file next to `destination` that takes its place at the
  * end. Until then, and when it fails, the file that was there stays as it is.
@@ -67,7 +82,7 @@ export async function replaceFile<T>(destination: string, write: (file: string) 
   const existing = fs.statSync(destination, { throwIfNoEntry: false });
   // Such as /dev/null.
   if (existing && !existing.isFile()) return write(destination);
-  const target = existing ? fs.realpathSync(destination) : destination;
+  const target = fileBehind(destination);
   if (existing) fs.accessSync(target, fs.constants.W_OK);
   const file = path.join(path.dirname(target), TEMP_PREFIX + randomBytes(6).toString('hex'));
   return deleteAfter(file, async () => {

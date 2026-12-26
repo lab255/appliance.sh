@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { replaceFile } from './temp-folder.js';
+import { fileBehind, replaceFile } from './temp-folder.js';
 
 // The CLI's temporary folders are gone when it ends, however it ends.
 
@@ -133,10 +133,32 @@ describe('the file that is replaced', () => {
     expect(text()).toBe('after');
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
 
+    const later = path.join(project, 'later.zip');
+    fs.mkdirSync(path.join(project, 'dist'));
+    fs.symlinkSync('dist/2.zip', path.join(project, '1.zip'));
+    fs.symlinkSync('../later.zip', path.join(project, 'dist/2.zip'));
+    await replaceFile(path.join(project, '1.zip'), async (temporary) => {
+      expect(path.dirname(temporary)).toBe(fs.realpathSync(project));
+      await write(temporary);
+    });
+    expect(fs.readFileSync(later, 'utf8')).toBe('after');
+    expect(fs.lstatSync(later).isFile()).toBe(true);
+    expect(fs.readlinkSync(path.join(project, '1.zip'))).toBe('dist/2.zip');
+    expect(fs.readlinkSync(path.join(project, 'dist/2.zip'))).toBe('../later.zip');
+    fs.mkdirSync(path.join(temp, 'inner'));
+    fs.symlinkSync(path.join(temp, 'inner'), path.join(project, 'folder'));
+    fs.symlinkSync('../3.zip', path.join(temp, 'inner/3.zip'));
+    await replaceFile(path.join(project, 'folder/3.zip'), write);
+    expect(fs.readFileSync(path.join(temp, '3.zip'), 'utf8')).toBe('after');
+    fs.symlinkSync('circle.zip', path.join(project, 'circle.zip'));
+    await expect(replaceFile(path.join(project, 'circle.zip'), write)).rejects.toThrow('ELOOP');
+
     fs.chmodSync(file, 0o400);
     await expect(replaceFile(file, write)).rejects.toThrow('EACCES');
     // Written to, and never replaced.
     await replaceFile('/dev/null', async (given) => expect(given).toBe('/dev/null'));
+    fs.symlinkSync('/dev/null', path.join(project, 'null.zip'));
+    expect(fileBehind(path.join(project, 'null.zip'))).toBe(path.join(project, 'null.zip'));
   });
 
   // Windows has no signals to send to another program.

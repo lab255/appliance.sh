@@ -32,7 +32,7 @@ import { verifyBundle } from './bundle-read.js';
 import { writeArchive, writeBundle, type BundleFileInput, type WriteBundleResult } from './bundle-write.js';
 import { imageBuilder, type BuildImage, type ImageSource } from './image-build.js';
 import { environmentPython } from './python-deps.js';
-import { TEMP_PREFIX, withTempFolder } from './temp-folder.js';
+import { fileBehind, TEMP_PREFIX, withTempFolder } from './temp-folder.js';
 
 export interface BuildResult {
   outputPath: string;
@@ -121,7 +121,8 @@ async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promis
   } = appliance as typeof appliance & { memory?: number; timeout?: number; storage?: number };
   archive.append(JSON.stringify(manifestForZip, null, 2), { name: 'appliance.json' });
 
-  const output = outputPattern(outputPath);
+  const target = fileBehind(outputPath);
+  const output = outputPatterns(outputPath, target);
   if (appliance.type === ApplianceType.container) {
     packageContainerSource(archive, output);
   } else if (appliance.type === ApplianceType.framework) {
@@ -131,25 +132,61 @@ async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promis
   }
 
   // Opened only now, so nothing is left open when the project cannot be packaged.
-  await writeArchive(archive, outputPath);
+  await writeArchive(archive, target);
 
   const stats = fs.statSync(outputPath);
   return { outputPath, sizeBytes: stats.size };
 }
 
-/** An ignore pattern for the file that the zip replaces, when it is in the
- *  project: each zip would hold the one before. */
-function outputPattern(outputPath: string): string[] {
+/** Ignore patterns for the file that the zip replaces, under every name that it
+ *  has in the project: each zip would hold the one before. */
+function outputPatterns(outputPath: string, target: string): string[] {
+  const isTarget = sameFileAs(target);
+  const names = isTarget ? [...filesIn('.')].filter(isTarget) : [];
   const folder = path.dirname(path.resolve(outputPath));
-  if (!fs.existsSync(folder)) return [];
-  const relative = path.relative(fs.realpathSync('.'), path.join(fs.realpathSync(folder), path.basename(outputPath)));
-  if (relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return [];
-  return [
-    relative
+  if (fs.existsSync(folder)) {
+    const file = path.join(fs.realpathSync(folder), path.basename(outputPath));
+    const relative = path.relative(fs.realpathSync('.'), file);
+    if (!relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) names.push(relative);
+  }
+  return names.map((name) =>
+    name
       .split(path.sep)
       .join('/')
-      .replace(/[*?[\]{}()!+@#\\]/g, '?'),
-  ];
+      .replace(/[*?[\]{}()!+@#\\]/g, '?')
+  );
+}
+
+/** Tells if a path leads to `target`: through a link, or with other letters
+ *  where upper and lower case are the same. Null when there is no such file. */
+function sameFileAs(target: string): ((file: string) => boolean) | null {
+  const stat = (file: string) => {
+    try {
+      return fs.statSync(file, { bigint: true });
+    } catch {
+      return undefined;
+    }
+  };
+  const existing = stat(target);
+  if (!existing?.isFile()) return null;
+  return (file) => {
+    const other = stat(file);
+    return other?.ino === existing.ino && other.dev === existing.dev;
+  };
+}
+
+function* filesIn(folder: string): Generator<string> {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(folder, { withFileTypes: true });
+  } catch {
+    return; // The archive fails for it, when it is not excluded.
+  }
+  for (const entry of entries) {
+    const file = path.join(folder, entry.name);
+    if (!entry.isDirectory()) yield file;
+    else if (entry.name !== '.git') yield* filesIn(file);
+  }
 }
 
 /** Build/copy v2 payload leaves, then write one runnable bundle. */
@@ -192,10 +229,12 @@ async function writeRunnableAppliance(options: RunnablePackageOptions, stagingDi
 
   collectBinaryPayloads(options.manifest, projectDir, files);
   collectAssets(options.manifest, projectDir, files);
-  const isOutput = (file: string) => path.resolve(file) === path.resolve(options.outputPath);
+  const target = fileBehind(options.outputPath);
+  const isTarget = sameFileAs(target);
+  const isOutput = (file: string) => path.resolve(file) === path.resolve(options.outputPath) || !!isTarget?.(file);
   options.onStage?.(options.signingKeyPath ? 'Writing and signing hand-off file…' : 'Writing unsigned hand-off file…');
-  return writeBundle({
-    outputPath: options.outputPath,
+  const written = await writeBundle({
+    outputPath: target,
     manifest: options.manifest,
     files: files.filter(({ sourcePath }) => !isOutput(sourcePath!)),
     signingKeyPath: options.signingKeyPath,
@@ -204,6 +243,7 @@ async function writeRunnableAppliance(options: RunnablePackageOptions, stagingDi
       verifyBundle(file);
     },
   });
+  return { ...written, outputPath: path.resolve(options.outputPath) };
 }
 
 /** `<folder>[#<Dockerfile>]`, both relative to the project. */
@@ -381,7 +421,7 @@ function packageFramework(
   }
 
   const venv = path.join(stagingDir, PYTHON_VENV_DIR);
-  installDependencies(framework, venv);
+  installDependencies(framework, venv, stagingDir);
 
   const port = appliance.port ?? 8080;
   const startCommand = appliance.scripts?.start ?? defaultStartCommand(framework);
@@ -396,20 +436,25 @@ function packageFramework(
   const excludes = [...output, ...(appliance.excludes ?? []), LAUNCHER];
   if (fs.existsSync(venv)) {
     // Only an `includes` pattern can reach a folder whose name starts with a dot.
-    for (const pattern of appliance.includes ?? []) archive.glob(pattern, { cwd: stagingDir, ignore: excludes });
+    const ignore = [...excludes, `${TEMP_PREFIX}*/**`];
+    for (const pattern of appliance.includes ?? []) archive.glob(pattern, { cwd: stagingDir, ignore });
     excludes.push(`${PYTHON_VENV_DIR}/**`);
   }
   packageBundle(archive, framework, appliance.includes, excludes);
 }
 
-function installDependencies(framework: string | undefined, venv: string) {
+function installDependencies(framework: string | undefined, venv: string, stagingDir: string) {
   if (framework === 'python' && fs.existsSync('requirements.txt')) {
     console.error(chalk.dim('Creating virtual environment and installing dependencies...'));
+    // pip unpacks sources in the temporary folder, which can lie in the project.
+    const temp = path.join(stagingDir, `${TEMP_PREFIX}pip`);
+    fs.mkdirSync(temp);
+    const options = { stdio: SCRIPT_STDIO, env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp } };
     try {
-      execFileSync('python', ['-m', 'venv', venv], { stdio: SCRIPT_STDIO });
+      execFileSync('python', ['-m', 'venv', venv], options);
       // -I: not a `pip.py` of the project.
       const pip = ['-I', '-m', 'pip', 'install', '-r', 'requirements.txt', '-q'];
-      execFileSync(environmentPython(venv), pip, { stdio: SCRIPT_STDIO });
+      execFileSync(environmentPython(venv), pip, options);
     } catch {
       throw new Error('Failed to install Python dependencies.');
     }

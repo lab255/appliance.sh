@@ -95,6 +95,8 @@ describe('files that packaging makes', () => {
     write(
       path.join(out, 'bin/python'),
       `#!/bin/sh
+echo "$TMPDIR $TEMP $TMP" >> "${out}/temp"
+echo source > "$TMPDIR/left"
 if [ "$2" = venv ]; then mkdir -p "$3/bin" && cp "$0" "$3/bin/python"
 else echo new > "$(dirname "$0")/../installed"
 fi\n`
@@ -106,7 +108,7 @@ fi\n`
     write('.venv/installed', 'mine');
 
     const python = { type: 'framework', framework: 'python' };
-    const files = Object.fromEntries(await build({ ...python, includes: ['**/*', '.venv/**'] }));
+    const files = Object.fromEntries(await build({ ...python, includes: ['**/*', '.venv/**', '.*/**'] }));
 
     expect(files['.venv/installed']).toBe('new\n');
     expect(files['run.sh']).toContain('source .venv/bin/activate');
@@ -120,6 +122,10 @@ fi\n`
     ]);
     expect(fs.readFileSync('.venv/installed', 'utf8')).toBe('mine');
     expect(fs.readdirSync('.venv')).toEqual(['installed']);
+    // Both Python processes keep their temporary files where no archive takes them in.
+    const folders = fs.readFileSync(path.join(out, 'temp'), 'utf8').trim().split(/\s/);
+    expect(folders).toHaveLength(6);
+    for (const folder of folders) expect(folder).toMatch(/\.appliance-tmp-\w+\/\.appliance-tmp-pip$/);
   });
 });
 
@@ -163,6 +169,46 @@ describe('what a build is writing now', () => {
       });
     }
     expect(fs.readdirSync(temp).sort()).toEqual(['.appliance-tmp-1', 'mine.txt']);
+  });
+});
+
+// Windows makes links only with a special right.
+describe.skipIf(process.platform === 'win32')('the zip before', () => {
+  it.each<[string, string, (link: string) => void]>([
+    ['a link to it', 'appliance.zip', () => {}],
+    ['a link to a link to it', 'latest.zip', () => fs.symlinkSync('appliance.zip', 'latest.zip')],
+    ['itself, with links to it', 'dist/current [1].zip', () => {}],
+    ['a link from elsewhere', path.join('..', 'elsewhere.zip'), (link) => fs.symlinkSync(link, '../elsewhere.zip')],
+  ])('stays out when the output is %s', async (_what, output, prepare) => {
+    fs.mkdirSync('app/dist', { recursive: true });
+    process.chdir('app');
+    write('index.js', 'app');
+    write('dist/current [1].zip', 'the one before');
+    fs.symlinkSync('dist/current [1].zip', 'appliance.zip');
+    prepare(path.resolve('appliance.zip'));
+    const appliance = applianceFullInput.parse({ manifest: 'v1', name: 'demo', ...node });
+    for (let n = 0; n < 2; n++) {
+      const { outputPath } = await buildApplianceZip({
+        appliance,
+        outputPath: path.resolve(output),
+        lambdaPrep: false,
+      });
+      expect(outputPath).toBe(path.resolve(output));
+      const names = filesOf('dist/current [1].zip').map(([name]) => name);
+      expect(names.sort()).toEqual(['appliance.json', 'index.js']);
+    }
+    expect(fs.readlinkSync('appliance.zip')).toBe('dist/current [1].zip');
+  });
+
+  it('stays out when upper and lower case are the same', async () => {
+    write('index.js', 'app');
+    write('Release.zip', 'the one before');
+    const names = fs.existsSync('release.zip') ? ['Release.zip'] : ['Release.zip', 'release.zip'];
+    const appliance = applianceFullInput.parse({ manifest: 'v1', name: 'demo', ...node });
+    await buildApplianceZip({ appliance, outputPath: path.resolve('release.zip'), lambdaPrep: false });
+    const listed = filesOf('release.zip').map(([name]) => name);
+    expect(listed.includes('Release.zip')).toBe(names.length === 2);
+    expect(fs.readdirSync('.').sort()).toEqual([...names, 'index.js'].sort());
   });
 });
 
