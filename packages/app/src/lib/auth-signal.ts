@@ -8,20 +8,16 @@ import * as React from 'react';
 // 401s on every panel.
 
 let expired = false;
-/** The VM whose server has a key that this computer has lost, if that is why. */
-let lostKeyVm: string | null = null;
 const listeners = new Set<() => void>();
 
 function emit() {
   for (const l of listeners) l();
 }
 
-/** Flag that the server rejected the stored credential. Idempotent; a report
- *  without a reason keeps the reason known before. */
-export function reportAuthFailure(vmWithLostKey: string | null = lostKeyVm): void {
-  if (expired && lostKeyVm === vmWithLostKey) return;
+/** Flag that the server rejected the stored credential. Idempotent. */
+export function reportAuthFailure(): void {
+  if (expired) return;
   expired = true;
-  lostKeyVm = vmWithLostKey;
   emit();
 }
 
@@ -29,7 +25,6 @@ export function reportAuthFailure(vmWithLostKey: string | null = lostKeyVm): voi
 export function clearAuthFailure(): void {
   if (!expired) return;
   expired = false;
-  lostKeyVm = null;
   emit();
 }
 
@@ -45,10 +40,4 @@ function getSnapshot(): boolean {
 /** Whether an auth failure has been reported since the last clear. */
 export function useAuthExpired(): boolean {
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
-/** The VM to get the key back from, when that is what the failure needs. */
-export function useLostKeyVm(): string | null {
-  const read = () => lostKeyVm;
-  return React.useSyncExternalStore(subscribe, read, read);
 }

@@ -7,9 +7,7 @@ import { cn } from '@/lib/utils';
 import { useHost } from '@/providers/host-provider';
 import { useSelectedCluster } from '@/hooks/use-selected-cluster';
 import { useKeyRole } from '@/hooks/use-key-role';
-import { useAuthExpired, useLostKeyVm } from '@/lib/auth-signal';
-import { devMachineLabel } from '@/lib/host';
-import { retryAfterRecovery } from '@/lib/microvm-heal';
+import { useAuthExpired } from '@/lib/auth-signal';
 import { ClusterCompatBanner } from '@/components/cluster-compat-banner';
 import { TerminalLayer } from '@/pages/local-runtime/terminal-drawer';
 import { ClusterSwitcher } from './cluster-switcher';
@@ -17,7 +15,6 @@ import { WorkspaceSwitcher } from './workspace-switcher';
 import { TerminalDock } from './terminal-dock';
 import { Banner, BannerPresence } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { CommandSnippet } from '@/components/ui/command-snippet';
 import { StatusPill } from '@/components/ui/status-pill';
 import { ModeChoicePage } from '@/pages/mode-choice';
 import { useAppMode } from '@/hooks/use-app-mode';
@@ -271,7 +268,6 @@ export function AppShell() {
 // errors, with a Reconnect CTA into the connect page.
 function AuthExpiredBanner() {
   const expired = useAuthExpired();
-  const lostKeyVm = useLostKeyVm();
   const [hidden, setHidden] = React.useState(false);
   React.useEffect(() => {
     if (!expired) setHidden(false);
@@ -286,32 +282,19 @@ function AuthExpiredBanner() {
           className="mb-4"
           action={
             <>
-              {lostKeyVm ? (
-                <Button variant="outline" size="sm" onClick={() => void retryAfterRecovery()}>
-                  Try again
-                </Button>
-              ) : (
-                <Link
-                  to="/setup/connect"
-                  className="rounded-md border border-[var(--color-warning-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--color-warning-background)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"
-                >
-                  Reconnect
-                </Link>
-              )}
+              <Link
+                to="/setup/connect"
+                className="rounded-md border border-[var(--color-warning-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--color-warning-background)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"
+              >
+                Reconnect
+              </Link>
               <Button variant="ghost" size="sm" onClick={() => setHidden(true)}>
                 Hide for now
               </Button>
             </>
           }
         >
-          {lostKeyVm ? (
-            <>
-              This computer has no working key for {devMachineLabel(lostKeyVm)}. To get it back, run:
-              <CommandSnippet command={`appliance vm recover-key ${lostKeyVm}`} className="mt-2 max-w-lg" />
-            </>
-          ) : (
-            'Your connection to the server expired.'
-          )}
+          Your connection to the server expired.
         </Banner>
       ) : null}
     </BannerPresence>

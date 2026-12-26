@@ -1086,12 +1086,7 @@
   },
   {
     "file": "packages/app/src/components/layout/app-shell.tsx",
-    "line": 290,
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => void retryAfterRecovery()}>"
-  },
-  {
-    "file": "packages/app/src/components/layout/app-shell.tsx",
-    "line": 301,
+    "line": 291,
     "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setHidden(true)}>"
   },
   {
