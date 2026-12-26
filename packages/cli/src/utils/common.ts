@@ -158,6 +158,11 @@ export function resolveApplianceDir(cmd: Command): string {
   return dirOpt ? path.resolve(process.cwd(), dirOpt) : process.cwd();
 }
 
+/** Whether the folder (or the given --file / --directory) has a manifest. */
+export function hasManifest(cmd: Command): boolean {
+  return resolveManifestPath(cmd) !== null;
+}
+
 function resolveManifestPath(cmd: Command): string | null {
   const fileOpt = cmd.getOptionValue('file') as string | undefined;
   const dirOpt = cmd.getOptionValue('directory') as string | undefined;

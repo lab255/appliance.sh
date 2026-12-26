@@ -1,11 +1,12 @@
 import { Command } from 'commander';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { input } from '@inquirer/prompts';
 import { createApplianceClient, DeploymentStatus, isDockerBase, isKubernetesBase } from '@appliance.sh/sdk';
 import type { Project, Environment, Deployment } from '@appliance.sh/sdk';
 import { getActiveProfileOverride } from './credentials.js';
-import { extractApplianceFile } from './common.js';
+import { extractApplianceFile, hasManifest } from './common.js';
 import { buildApplianceZip } from './build-package.js';
 import { readLink, writeLink } from './link.js';
 import { pollDeploymentUntilDone, extractDeploymentUrl } from './deploy-poll.js';
@@ -18,7 +19,7 @@ import chalk from 'chalk';
 // here throws instead of process.exit-ing so an orchestrator can run
 // several deploys in one process and still print a summary.
 
-export const DEFAULT_BUILD_OUTPUT = 'appliance.zip';
+const DEFAULT_BUILD_OUTPUT = 'appliance.zip';
 
 // Error whose message has already been rendered to the terminal (e.g.
 // via a progress line's fail state). Callers should exit/continue
@@ -42,9 +43,26 @@ export function assertSourceBundleForDeploy(buildPath: string): void {
   }
 }
 
+/**
+ * The existing zip to deploy, or undefined to build one from the source.
+ * A zip lying in the project folder says nothing about the source as it is
+ * now, so it only counts when the user names it, or when there is no
+ * manifest to build from.
+ */
+export function existingBuildPath(program: Command, build: string | undefined): string | undefined {
+  if (build) {
+    const named = path.resolve(build);
+    if (!fs.existsSync(named)) throw new Error(`Build not found: ${named}`);
+    return named;
+  }
+  const leftover = path.resolve(DEFAULT_BUILD_OUTPUT);
+  return fs.existsSync(leftover) && !hasManifest(program) ? leftover : undefined;
+}
+
 export interface DeployOptions {
-  /** Path to an appliance.zip; DEFAULT_BUILD_OUTPUT triggers auto-build. */
-  build: string;
+  /** Path to an appliance.zip to deploy as is. Left out, the project is
+   *  built from its source every time. */
+  build?: string;
   /** Deploy an already-published image instead of uploading a build. */
   imageUri?: string;
   /** Env file with runtime variables; defaults to `.env.<environment>`. */
@@ -240,11 +258,41 @@ async function resolveTarget(
   return { projectName, environmentName, source };
 }
 
+function readSourceBundle(buildPath: string): Buffer {
+  assertSourceBundleForDeploy(buildPath);
+  return fs.readFileSync(buildPath);
+}
+
+// The zip is only on its way to the server, so it is kept out of the project
+// folder: an appliance.zip the user made there is never overwritten.
+async function buildFromSource(program: Command, lambdaPrep: boolean): Promise<Buffer> {
+  console.log(chalk.dim('Building from source.'));
+  if (fs.existsSync(DEFAULT_BUILD_OUTPUT)) {
+    console.log(
+      chalk.dim(`The ${DEFAULT_BUILD_OUTPUT} here is not used. To deploy it, pass --build ${DEFAULT_BUILD_OUTPUT}.`)
+    );
+  }
+  const manifest = await extractApplianceFile(program);
+  if (!manifest.success) {
+    throw new Error(
+      `Cannot build: ${manifest.error.message}\nTo deploy without building, pass --build <path> or --image-uri <uri>.`
+    );
+  }
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-deploy-'));
+  try {
+    const outputPath = path.join(tempDir, DEFAULT_BUILD_OUTPUT);
+    await buildApplianceZip({ appliance: manifest.data, outputPath, lambdaPrep });
+    return readSourceBundle(outputPath);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 // Resolve which build to deploy. Three mutually-exclusive paths:
 //   --image-uri <uri>    : register an external image build (no upload)
-//   <existing zip path>  : upload the existing zip
-//   <no zip + default>   : auto-build the manifest into appliance.zip,
-//                          then upload it
+//   <existing zip>       : upload it as is (see existingBuildPath)
+//   <neither>            : build the source into a temporary zip, then
+//                          upload it
 //
 // Uploaded zips are SOURCE — the api-server builds the image
 // server-side (BuildKit against the base's builder) on every base, so
@@ -254,7 +302,7 @@ async function resolveTarget(
 async function resolveBuildId(
   client: ReturnType<typeof createApplianceClient>,
   program: Command,
-  opts: { imageUri?: string; build: string },
+  opts: { imageUri?: string; existingBuild?: string },
   lambdaPrep: boolean
 ): Promise<string> {
   if (opts.imageUri) {
@@ -265,34 +313,9 @@ async function resolveBuildId(
     return createResult.data.buildId;
   }
 
-  const buildPath = path.resolve(opts.build);
-  const buildExists = fs.existsSync(buildPath);
-  const isDefaultBuildPath = opts.build === DEFAULT_BUILD_OUTPUT;
-
-  if (!buildExists && !isDefaultBuildPath) {
-    // User passed an explicit --build path that doesn't exist. Bail
-    // with the file they actually wanted — no auto-build surprise.
-    throw new Error(`Build not found: ${buildPath}`);
-  }
-
-  if (!buildExists) {
-    // Default path doesn't exist — auto-build inline so `appliance
-    // deploy` works as a single command. Mirrors `vercel` building
-    // implicitly before deploy.
-    console.log(chalk.dim('No appliance.zip found — building first.'));
-    const manifest = await extractApplianceFile(program);
-    if (!manifest.success) {
-      throw new Error(
-        `Cannot auto-build: ${manifest.error.message}. Run \`appliance build\` first, or pass --image-uri / --build <path>.`
-      );
-    }
-    const built = await buildApplianceZip({ appliance: manifest.data, outputPath: buildPath, lambdaPrep });
-    const sizeMb = (built.sizeBytes / 1024 / 1024).toFixed(1);
-    console.log(chalk.green(`Built: ${built.outputPath} (${sizeMb} MB)`));
-  }
-
-  assertSourceBundleForDeploy(buildPath);
-  const buildData = fs.readFileSync(buildPath);
+  const buildData = opts.existingBuild
+    ? readSourceBundle(opts.existingBuild)
+    : await buildFromSource(program, lambdaPrep);
   const sizeMb = (buildData.length / 1024 / 1024).toFixed(1);
   console.log(chalk.dim(`Uploading build (${sizeMb} MB)...`));
   const uploadResult = await client.uploadBuild(buildData);
@@ -412,11 +435,9 @@ export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome>
 
   // Inspect an existing archive before target resolution or API mutation so a
   // runnable/invalid bundle cannot be obscured by an unrelated link/prompt
-  // error. The resolveBuildId guard below also covers a just-auto-built zip.
-  if (!opts.imageUri) {
-    const existingBuild = path.resolve(opts.build);
-    if (fs.existsSync(existingBuild)) assertSourceBundleForDeploy(existingBuild);
-  }
+  // error. The guard in resolveBuildId also covers a zip built just now.
+  const existingBuild = opts.imageUri ? undefined : existingBuildPath(program, opts.build);
+  if (existingBuild) assertSourceBundleForDeploy(existingBuild);
 
   const { projectName, environmentName, source } = await resolveTarget(
     params.cliProject,
@@ -456,7 +477,7 @@ export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome>
   }
   const lambdaPrep = !(baseConfig && isKubernetesBase(baseConfig));
 
-  const buildId = await resolveBuildId(client, program, { imageUri: opts.imageUri, build: opts.build }, lambdaPrep);
+  const buildId = await resolveBuildId(client, program, { imageUri: opts.imageUri, existingBuild }, lambdaPrep);
 
   const manifestRuntime = await renderRuntimeConfig(program, projectName, environmentName);
   const envFileVars = loadEnvFile(opts.envFile, environmentName);

@@ -3,7 +3,7 @@ import chalk from 'chalk';
 import { createApplianceClient, DeploymentStatus } from '@appliance.sh/sdk';
 import { loadCredentials } from './credentials.js';
 import { extractApplianceFile, registerManifestOptions } from './common.js';
-import { DEFAULT_BUILD_OUTPUT, isPrintedError, runDeploy, type DeployOutcome } from './deploy-core.js';
+import { isPrintedError, runDeploy, type DeployOutcome } from './deploy-core.js';
 import { resolveStackAppEnv, type ResolvedStackApp, type StackMemberInfo } from './stack.js';
 import { printCliError } from './errors.js';
 
@@ -140,7 +140,7 @@ export async function deployStackMember(params: {
       program: manifestCommand(),
       cliProject: projectName,
       cliEnvironment: app.environment,
-      opts: { build: DEFAULT_BUILD_OUTPUT, yes: true, extraEnv },
+      opts: { yes: true, extraEnv },
     });
   });
 }

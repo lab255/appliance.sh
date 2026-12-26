@@ -11,7 +11,7 @@ import { readProfiles, resolveProfile } from './profile-store.js';
 import { resolveEnvironment } from './deployment-target.js';
 import { extractDeploymentUrl, pollDeploymentUntilDone, urlsByEnvironment } from './deploy-poll.js';
 import { remediationHint } from './errors.js';
-import { DEFAULT_BUILD_OUTPUT, runDeploy } from './deploy-core.js';
+import { runDeploy } from './deploy-core.js';
 import { deployStackApps, manifestCommand, withDir } from './stack-deploy.js';
 import { STACK_FILENAME, loadStack, resolveStackApps } from './stack.js';
 import { runPreflight } from './preflight.js';
@@ -350,7 +350,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
               program: manifestCommand(),
               cliProject: project,
               cliEnvironment: environment,
-              opts: { build: DEFAULT_BUILD_OUTPUT, yes: true },
+              opts: { yes: true },
               // The per-call profile never touches the process-wide
               // override (credentialsForProfile restores it before this
               // runs), so the link file must be told explicitly which
