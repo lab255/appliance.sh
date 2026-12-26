@@ -330,14 +330,41 @@ describe('a release with other pins', () => {
     ['has another succession key and a lower number', () => ({ successionKey: pub(thirdKey), successionNumber: 1 })],
     ['has none', () => ({ successionKey: null })],
   ])('starts from its own when it %s', async (_, change) => {
-    const next = { ...pins, ...change() };
-    expect(await openedBy(next, await changed())).toEqual(await openCatalogueTrust(undefined, 'appliance', next));
+    const next = { ...pins, ...change(), generationFloor: 700 };
+    const trust = await openedBy(next, await changed());
+    expect(trust).toEqual(await openCatalogueTrust(undefined, 'appliance', next));
+    // Never at zero, but where that release starts.
+    expect(trust).toMatchObject({ keys: next.keys, saved: {}, highestGeneration: { index: 700, blacklist: 700 } });
+  });
+
+  it('changes nothing by its number alone', async () => {
+    const held = await changed();
+    for (const successionNumber of [1, 2, 3]) expect(await openedBy({ ...pins, successionNumber }, held)).toEqual(held);
+  });
+
+  it('checks the statement held again, and does not keep one that was changed', async () => {
+    const during = { ...pins, keys: keysOf(oldKey, newKey), successionNumber: 1 };
+    const stored = storeCatalogueTrust(await changed(), pins);
+    const { json, signatureJson } = stored.succession!;
+    for (const spoiled of [
+      { json: json.replace('"number":2', '"number":3'), signatureJson },
+      { json: json.trimEnd(), signatureJson },
+      { json: '', signatureJson },
+      { json, signatureJson: '{}' },
+      await named({ number: 2 }, oldKey),
+      await named({ number: 2, catalogue: 'ada-example' }),
+      await named({ number: 2, keys: [pub(successionKey)] }),
+    ]) {
+      expect(await openCatalogueTrust({ ...stored, succession: spoiled }, 'appliance', during)).toEqual(
+        await openCatalogueTrust(undefined, 'appliance', during)
+      );
+    }
   });
 
   it('starts from its own when the catalogue key is another, so that a high generation does not stay', async () => {
     const trust = await save(await fresh(), 'index', await index(Number.MAX_SAFE_INTEGER, oldKey));
     const next = await reopen(trust, { ...pins, keys: { [newKey.keyId]: newKey.publicKey } });
-    expect(next.highestGeneration.index).toBe(0);
+    expect(next.highestGeneration).toEqual({ index: 10, blacklist: 10 });
   });
 
   it('refuses the statement that brings a replaced key back', async () => {

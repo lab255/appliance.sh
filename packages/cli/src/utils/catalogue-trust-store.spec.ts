@@ -185,7 +185,7 @@ describe('coming from 1.68', () => {
       })
     );
     expect((await store().read()).highestGeneration.index).toBe(12);
-    expect((await store('ada-example').read()).highestGeneration).toEqual({ index: 0, blacklist: 0 });
+    expect((await store('ada-example').read()).highestGeneration).toEqual({ index: 2, blacklist: 2 });
   });
 
   it('leaves the files of 1.68 as they are, and 1.68 goes on from them', async () => {
@@ -206,7 +206,7 @@ describe('coming from 1.68', () => {
 
   it('believes nothing there that a pinned key did not sign', async () => {
     await saveAs168(8, 9, testKey());
-    expect(await store().read()).toMatchObject({ highestGeneration: { index: 0, blacklist: 0 }, saved: {} });
+    expect(await store().read()).toMatchObject({ highestGeneration: { index: 2, blacklist: 2 }, saved: {} });
     fs.writeFileSync(path.join(home, 'catalogue', 'verified-cli-index.json'), '{');
     await expect(store().read()).resolves.toBeTruthy();
   });

@@ -68,7 +68,7 @@ function fromPins(catalogue: string, pins: CataloguePins): CatalogueTrust {
     catalogue,
     keys: pins.keys,
     succession: null,
-    highestGeneration: { index: 0, blacklist: 0 },
+    highestGeneration: { index: pins.generationFloor, blacklist: pins.generationFloor },
     saved: {},
     needsNewer: false,
     maxSeenWallClock: null,
@@ -78,13 +78,15 @@ function fromPins(catalogue: string, pins: CataloguePins): CatalogueTrust {
 /**
  * Reads what `storeCatalogueTrust` made. `stored` is undefined the first time.
  *
- * A release may have changed the pins since. A statement that is held goes on
- * counting, with all that was saved under its keys, if the succession key
- * pinned now signed it and its number is higher than the one pinned now: then
- * it is newer than that release. Otherwise, and without a statement if the
- * catalogue keys changed, this starts again from the pins. Whoever had the old
- * keys could have set all of the rest. Pinning a first succession key changes
- * nothing here, because no statement was accepted without one.
+ * A release may have changed the pinned keys since. Then a statement that is
+ * held goes on counting, with all that was saved under its keys, if the
+ * succession key pinned now signed it and its number is higher than the one
+ * pinned now: it is newer than that release. Anything else starts again from
+ * the pins, because whoever had the old keys could have set all of it. So a
+ * release that cures a stolen succession key has to pin another one.
+ *
+ * Pinning a first succession key changes nothing here, because no statement was
+ * accepted without one.
  */
 export async function openCatalogueTrust(
   stored: unknown,
@@ -99,16 +101,16 @@ export async function openCatalogueTrust(
   if (state.catalogue !== catalogue) {
     throw new CatalogueTrustError('wrong-catalogue', `the saved catalogue state is for ${state.catalogue}`);
   }
-  if (!succession) {
-    const samePins = [...pinnedKeys].sort().join() === Object.keys(pins.keys).sort().join();
-    return samePins ? { ...state, keys: pins.keys, succession } : fresh;
-  }
+  const sameKeys = [...pinnedKeys].sort().join() === Object.keys(pins.keys).sort().join();
+  if (!succession) return sameKeys ? { ...state, keys: pins.keys, succession } : fresh;
   try {
+    // From the bytes as they were received, with every check there was then.
     const { keys, number } = await verifySuccession(catalogue, pins, succession);
-    if (number <= pins.successionNumber) return fresh;
+    if (!sameKeys && number <= pins.successionNumber) return fresh;
     return { ...state, keys, succession: { ...succession, number } };
   } catch (error) {
-    if (error instanceof CatalogueTrustError && error.code === 'unknown-key') return fresh;
+    if (!sameKeys || (error instanceof CatalogueTrustError && error.code === 'unknown-key')) return fresh;
+    // Damaged, and no release explains it. Starting again would bring an old key back.
     throw error;
   }
 }

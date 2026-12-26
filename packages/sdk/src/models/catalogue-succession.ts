@@ -24,6 +24,7 @@ export interface CatalogueKey {
 /** What a release of the client trusts before it has seen anything. */
 export interface CataloguePins {
   keys: Readonly<Record<string, string>>;
+  /** The lowest generation accepted. In a release made after a statement, the one that statement names. */
   generationFloor: number;
   /** Null: no statement is accepted, or asked for. */
   successionKey: CatalogueKey | null;
