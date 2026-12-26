@@ -734,6 +734,14 @@ export function bootstrapTokenFinding(vm: string, present: boolean): RuntimeFind
   };
 }
 
+/** What to do when this computer has no key for the VM. A server that has keys
+ *  makes no more, so `vm up` would only name the other command. */
+export function missingKeyRemedy(vm: string, serverHasKeys: boolean | undefined): string {
+  return serverHasKeys
+    ? `Run \`appliance vm recover-key ${vm}\` to get a working key back from the VM.`
+    : 'Run `appliance vm up` — it adopts or mints the VM credential profile.';
+}
+
 // ---- IO probes ---------------------------------------------------------------
 
 async function probeBootstrapReachable(apiUrl: string): Promise<boolean> {
@@ -943,7 +951,7 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
         engine?.bootstrapInitialized === false
           ? `no credential profile for VM '${vm}' and the guest key store is empty — the engine mints one automatically at (next) bring-up`
           : `no credential profile for VM '${vm}' on this host`,
-      remediation: 'Run `appliance vm up` — it adopts or mints the VM credential profile.',
+      remediation: missingKeyRemedy(vm, engine?.bootstrapInitialized),
     });
   } else {
     let credential: { keyId: string; secret: string } | null = null;
@@ -967,7 +975,7 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
         title: 'API key accepted by the api-server',
         severity: 'warn',
         detail: `profile '${resolved.name}' has no usable credential (keyId/secret empty or credential store unavailable)`,
-        remediation: 'Run `appliance vm up` to re-adopt or mint credentials.',
+        remediation: missingKeyRemedy(vm, engine?.bootstrapInitialized),
       });
     } else {
       const { keyId, secret } = credential;

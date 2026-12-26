@@ -11,6 +11,7 @@ import {
   doctorVmForProfile,
   extractIngressClaims,
   hostnameOfApiUrl,
+  missingKeyRemedy,
   parseEngineListing,
   portOfApiUrl,
   renderBindingFinding,
@@ -568,6 +569,15 @@ describe('credential migration conflicts', () => {
       const finding = classifyCredentialMigrationConflict({ key, files: [file] });
       expect(finding.severity).toBe('fail');
       expect(finding.remediation).toContain(file);
+    }
+  });
+});
+
+describe('missingKeyRemedy', () => {
+  it('names the recovery command only when the VM has a key', () => {
+    expect(missingKeyRemedy('dev', true)).toContain('appliance vm recover-key dev');
+    for (const unknownOrEmpty of [false, undefined]) {
+      expect(missingKeyRemedy('dev', unknownOrEmpty)).toContain('appliance vm up');
     }
   });
 });
