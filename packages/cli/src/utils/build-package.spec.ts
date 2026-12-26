@@ -109,3 +109,13 @@ describe('files that packaging makes', () => {
     expect(fs.readdirSync('.venv')).toEqual(['installed']);
   });
 });
+
+it.each([undefined, ['*.json', 'app.js']])('holds only the chosen manifest, once (includes: %s)', async (includes) => {
+  write('appliance.json', JSON.stringify({ manifest: 'v1', type: 'container', name: 'other' }));
+  write('app.js', 'app');
+  const files = await build({ ...node, includes, env: { MODE: 'dev' } });
+  const manifests = files.filter(([name]) => name === 'appliance.json').map(([, text]) => JSON.parse(text));
+  expect(manifests).toHaveLength(1);
+  expect(manifests[0]).toMatchObject({ name: 'demo', type: 'framework' });
+  expect(manifests[0]).not.toHaveProperty('env');
+});

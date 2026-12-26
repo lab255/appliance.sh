@@ -420,7 +420,9 @@ function defaultStartCommand(framework: string | undefined): string {
 
 function packageBundle(archive: archiver.Archiver, framework?: string, includes?: string[], excludes?: string[]) {
   const defaultExcludes = framework === 'node' ? [] : ['node_modules/**'];
-  const ignorePatterns = [...ALWAYS_EXCLUDES, ...defaultExcludes, ...(excludes ?? [])];
+  // The zip gets the resolved manifest under this name, and unpacking a second
+  // file of the same name would replace it.
+  const ignorePatterns = ['appliance.json', ...ALWAYS_EXCLUDES, ...defaultExcludes, ...(excludes ?? [])];
 
   if (includes && includes.length > 0) {
     for (const pattern of includes) {
