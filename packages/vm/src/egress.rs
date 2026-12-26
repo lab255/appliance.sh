@@ -26,13 +26,13 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::mitm;
 use crate::netstack::guard::is_local_target;
@@ -1227,6 +1227,7 @@ impl Network {
 }
 
 /// How long nothing may move once one side of a plain HTTP request has ended.
+/// `answer` also limits a server that takes nothing more of the request.
 #[derive(Clone, Copy)]
 struct Patience {
     /// The client has ended, and the server still owes the answer.
@@ -1499,24 +1500,26 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
                 "deny",
                 Some("policy"),
             );
-            return refuse(&mut client, &target);
+            return refuse(&mut client, &target, &method);
         }
         let upstreams = upstreams(ctx, &host, port);
         if matches!(&upstreams, Ok(left) if left.is_empty()) {
             return refuse_local(&mut client, ctx, &selection, &host, port, "CONNECT");
         }
+        let upstreams = upstreams?;
         if intercept {
             // The client expects the tunnel up before its TLS hello.
             // intercept() records the decrypted request line itself.
             client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
             // No pre-validated addr on the legacy front door: `intercept`
-            // resolves `host:port` itself, but now rejects any forbidden
-            // (private/internal/host-LAN) result before dialing — a legit
-            // public CONNECT host resolves public, so it still works.
+            // rejects any forbidden (private/internal/host-LAN) one of these
+            // before dialing — a legit public CONNECT host resolves public,
+            // so it still works.
             let target = mitm::MitmTarget {
                 host: &host,
                 port,
                 upstream: None,
+                resolved: &upstreams,
             };
             return match &selection {
                 ProxyPolicySelection::Runtime(runtime) => mitm::intercept_observe(
@@ -1549,7 +1552,7 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
             "allow",
             None,
         );
-        let upstream = mitm::dial_first(&upstreams?, &ctx.network.connect)?;
+        let upstream = mitm::dial_first(&upstreams, &ctx.network.connect)?;
         client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
         splice(client, upstream)
     } else {
@@ -1580,19 +1583,25 @@ fn handle_conn(mut client: TcpStream, ctx: &ProxyCtx) -> Result<()> {
             (!allowed).then_some("policy"),
         );
         if !allowed {
-            return refuse(&mut client, &host);
+            return refuse(&mut client, &host, &method);
         }
+        let body = match mitm::request_body(&head) {
+            Ok(body) => body,
+            Err(error) => return mitm::write_bad_request(&mut client, &error),
+        };
         let mut upstream = mitm::dial_first(&upstreams?, &ctx.network.connect)?;
         // Never forward the proxy bearer to the destination origin.
         let forwarded_head = remove_header(&head, "proxy-authorization");
-        if header_value(&head, "upgrade").is_some() {
+        let upgrade = asks_for_upgrade(&head);
+        if upgrade {
             upstream.write_all(forwarded_head.as_bytes())?;
-            return splice(client, upstream);
+        } else {
+            // One request for each connection: the next one may name another
+            // host, so it has to come back here for its own decision.
+            let forwarded_head = remove_header(&forwarded_head, "upgrade");
+            upstream.write_all(mitm::force_connection_close(&forwarded_head).as_bytes())?;
         }
-        // One request for each connection: the next one may name another
-        // host, so it has to come back here for its own decision.
-        upstream.write_all(mitm::force_connection_close(&forwarded_head).as_bytes())?;
-        exchange(client, upstream, head, ctx.patience)
+        exchange(client, upstream, body, upgrade, ctx.patience)
     }
 }
 
@@ -1658,8 +1667,8 @@ fn record_proxy_decision(
     }
 }
 
-fn refuse(client: &mut TcpStream, host: &str) -> Result<()> {
-    forbidden(client, &format!("egress blocked by policy: {host}\n"))
+fn refuse(client: &mut TcpStream, host: &str, method: &str) -> Result<()> {
+    forbidden(client, method, &format!("egress blocked by policy: {host}\n"))
 }
 
 /// The policy allows the host, but it is this computer, a VM or link-local.
@@ -1677,15 +1686,20 @@ fn refuse_local(
     record_proxy_decision(&ctx.name, selection, host, port, method, None, "deny", Some("local-address"));
     forbidden(
         client,
+        method,
         &format!("The proxy does not connect to {host}, because it is this computer, one of its VMs or a link-local address.\n"),
     )
 }
 
-fn forbidden(client: &mut TcpStream, body: &str) -> Result<()> {
-    let resp = format!(
-        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+fn forbidden(client: &mut TcpStream, method: &str, body: &str) -> Result<()> {
+    let mut resp = format!(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
+    // The answer to HEAD ends with its head.
+    if !method.eq_ignore_ascii_case("HEAD") {
+        resp.push_str(body);
+    }
     client.write_all(resp.as_bytes())?;
     Ok(())
 }
@@ -1703,44 +1717,153 @@ fn proxy_authentication_response() -> String {
     )
 }
 
+/// Does the request ask to change the protocol? The header alone does not.
+fn asks_for_upgrade(head: &str) -> bool {
+    header_value(head, "upgrade").is_some()
+        && mitm::header_list(head, "connection").any(|option| option.eq_ignore_ascii_case("upgrade"))
+}
+
 /// Pass on the body of one request and its answer. Ends when both sides have,
-/// or when one has and nothing moves any more.
-fn exchange(mut client: TcpStream, upstream: TcpStream, head: String, patience: Patience) -> Result<()> {
+/// or when one has and nothing moves any more. When the server agrees to the
+/// `upgrade` that the request asked for, everything passes from then on.
+fn exchange(
+    client: TcpStream,
+    upstream: TcpStream,
+    body: mitm::Body,
+    upgrade: bool,
+    patience: Patience,
+) -> Result<()> {
     use std::net::Shutdown;
-    let mut from_client = Incoming::new(client.try_clone()?)?;
-    let mut from_server = Incoming::new(upstream.try_clone()?)?;
-    let (sent, answered) = (from_client.bytes.clone(), from_server.bytes.clone());
-    let (stop_client, stop_server) = (from_client.stop.clone(), from_server.stop.clone());
+    let request = Arc::new(Direction::new(&client, &upstream, Some(patience.answer))?);
+    let answer = Arc::new(Direction::new(&upstream, &client, None)?);
     let (client_ended, client_end) = mpsc::channel::<()>();
     let (answer_ended, answer_end) = mpsc::channel::<()>();
-    let client_side = std::thread::spawn(move || {
-        let _client_ended = client_ended;
-        let mut to_server = &upstream;
-        let _ = mitm::copy_request_body(&mut from_client, &mut to_server, &head);
-        // Nothing after the body is passed on; this only sees the client end.
-        if std::io::copy(&mut from_client, &mut std::io::sink()).is_ok() {
-            // It may have closed only its own direction and still be reading,
-            // so the server hears the same and may finish.
-            let _ = upstream.shutdown(Shutdown::Write);
-            wait_while_moving(&answer_end, &answered, patience.answer);
+    let (agree, agreed) = mpsc::channel::<()>();
+    let client_side = std::thread::spawn({
+        let (request, answer) = (request.clone(), answer.clone());
+        move || {
+            let _client_ended = client_ended;
+            if mitm::copy_body(&mut &*request, &mut &*request, body).is_err() {
+                // The server does not wait for the rest.
+                let _ = request.to.shutdown(Shutdown::Write);
+            }
+            if upgrade && wait_for_upgrade(&agreed, &request.from) {
+                return;
+            }
+            // Nothing after the body is passed on; this only sees the client end.
+            if std::io::copy(&mut &*request, &mut std::io::sink()).is_ok() {
+                // It may have closed only its own direction and still be reading,
+                // so the server hears the same and may finish.
+                let _ = request.to.shutdown(Shutdown::Write);
+                wait_while_moving(&answer_end, &answer.moved, patience.answer);
+            }
+            answer.stop.store(true, Ordering::Relaxed);
         }
-        stop_server.store(true, Ordering::Relaxed);
     });
-    let _ = std::io::copy(&mut from_server, &mut client);
+    let mut from_server = BufReader::new(&*answer);
+    if matches!(pass_answer_head(&mut from_server, &mut &*answer, upgrade), Ok(true)) {
+        let passed = (&*answer).write_all(from_server.buffer());
+        let _ = agree.send(());
+        drop(answer_ended);
+        let _ = client_side.join();
+        passed?;
+        client.set_nonblocking(false)?;
+        upstream.set_nonblocking(false)?;
+        return splice(client, upstream);
+    }
+    drop(agree);
+    let _ = std::io::copy(&mut from_server, &mut &*answer);
     drop(answer_ended);
     let _ = client.shutdown(Shutdown::Write);
     // Closing under a client that is still sending could cost it the answer.
-    wait_while_moving(&client_end, &sent, patience.rest);
-    stop_client.store(true, Ordering::Relaxed);
+    wait_while_moving(&client_end, &request.moved, patience.rest);
+    request.stop.store(true, Ordering::Relaxed);
     let _ = client_side.join();
     Ok(())
 }
 
-/// Wait until `end` closes, or until `bytes` has not changed for `limit`.
-fn wait_while_moving(end: &mpsc::Receiver<()>, bytes: &AtomicU64, limit: Duration) {
-    let mut before = bytes.load(Ordering::Relaxed);
+/// Wait for the server's answer to an upgrade, without taking anything that
+/// the client has sent already. False when there is none or the client is gone.
+fn wait_for_upgrade(agreed: &mpsc::Receiver<()>, client: &TcpStream) -> bool {
+    loop {
+        match agreed.recv_timeout(Duration::from_millis(100)) {
+            Ok(()) => return true,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+            Err(mpsc::RecvTimeoutError::Timeout) => match client.peek(&mut [0; 1]) {
+                Ok(1..) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                _ => return false,
+            },
+        }
+    }
+}
+
+/// Pass on the head of the answer, and say in it that the connection closes:
+/// a client that kept it would lose its next request. Interim answers before
+/// it pass as they are. True when the server agreed to change the protocol.
+fn pass_answer_head(server: &mut impl BufRead, client: &mut impl Write, upgrade: bool) -> std::io::Result<bool> {
+    loop {
+        // Something else than HTTP passes as it is.
+        let start = server.fill_buf()?;
+        let start = &start[..start.len().min(5)];
+        if start != &b"HTTP/"[..start.len()] {
+            return Ok(false);
+        }
+        let mut head = Vec::new();
+        let whole = loop {
+            let line = head.len();
+            server.by_ref().take(64 * 1024).read_until(b'\n', &mut head)?;
+            match &head[line..] {
+                b"\r\n" | b"\n" => break true,
+                rest if !rest.ends_with(b"\n") || head.len() > 256 * 1024 => break false,
+                _ => {}
+            }
+        };
+        let status = String::from_utf8_lossy(&head).split_whitespace().nth(1).and_then(|code| code.parse::<u16>().ok());
+        match status {
+            Some(101) if upgrade && whole => {
+                client.write_all(&head)?;
+                return Ok(true);
+            }
+            Some(100 | 102..=199) if whole => client.write_all(&head)?,
+            _ => {
+                client.write_all(&if whole { closing(&head) } else { head })?;
+                return Ok(false);
+            }
+        }
+    }
+}
+
+/// The head of an answer, with `Connection: close` for what it said about the
+/// connection. Its other bytes stay as they are.
+fn closing(head: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(head.len() + 20);
+    let mut dropping = false;
+    for (n, line) in head.split_inclusive(|byte| *byte == b'\n').enumerate() {
+        if matches!(line, b"\r\n" | b"\n") {
+            break;
+        }
+        // A line that starts with a space belongs to the one before.
+        if !line.starts_with(b" ") && !line.starts_with(b"\t") {
+            let name = line.split(|byte| *byte == b':').next().unwrap_or_default().trim_ascii();
+            dropping = n > 0
+                && ["connection", "proxy-connection", "keep-alive"]
+                    .iter()
+                    .any(|about| name.eq_ignore_ascii_case(about.as_bytes()));
+        }
+        if !dropping {
+            out.extend_from_slice(line);
+        }
+    }
+    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out
+}
+
+/// Wait until `end` closes, or until `moved` has not changed for `limit`.
+fn wait_while_moving(end: &mpsc::Receiver<()>, moved: &AtomicU64, limit: Duration) {
+    let mut before = moved.load(Ordering::Relaxed);
     while end.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
-        let now = bytes.load(Ordering::Relaxed);
+        let now = moved.load(Ordering::Relaxed);
         if now == before {
             return;
         }
@@ -1748,37 +1871,102 @@ fn wait_while_moving(end: &mpsc::Receiver<()>, bytes: &AtomicU64, limit: Duratio
     }
 }
 
-/// The reading side of a connection: counts the bytes, and ends when told to.
-/// On Windows, a shutdown from another thread does not wake a waiting read.
-struct Incoming {
-    stream: TcpStream,
-    bytes: Arc<AtomicU64>,
-    stop: Arc<AtomicBool>,
+/// One direction of an exchange: reads `from` one side and writes `to` the
+/// other. Counts what moves, and ends when told to. The sockets do not block,
+/// because a shutdown from another thread does not wake a waiting call on
+/// Windows, and a write that times out there leaves the connection undefined.
+struct Direction {
+    from: TcpStream,
+    to: TcpStream,
+    moved: AtomicU64,
+    stop: AtomicBool,
+    /// How long a write may wait for the other side to take something.
+    stall: Option<Duration>,
 }
 
-impl Incoming {
-    fn new(stream: TcpStream) -> Result<Self> {
-        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
-        Ok(Incoming { stream, bytes: Arc::default(), stop: Arc::default() })
+impl Direction {
+    fn new(from: &TcpStream, to: &TcpStream, stall: Option<Duration>) -> Result<Self> {
+        let (from, to) = (from.try_clone()?, to.try_clone()?);
+        from.set_nonblocking(true)?;
+        to.set_nonblocking(true)?;
+        Ok(Direction { from, to, moved: AtomicU64::new(0), stop: AtomicBool::new(false), stall })
+    }
+
+    /// Try until something moves. None when told to stop or stalled.
+    fn attempt(
+        &self,
+        stream: &TcpStream,
+        event: i16,
+        stall: Option<Duration>,
+        mut attempt: impl FnMut() -> std::io::Result<usize>,
+    ) -> Option<std::io::Result<usize>> {
+        let mut since = None;
+        while !self.stop.load(Ordering::Relaxed) {
+            match attempt() {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                done => {
+                    if let Ok(n) = done {
+                        self.moved.fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                    return Some(done);
+                }
+            }
+            let since = since.get_or_insert_with(Instant::now);
+            if stall.is_some_and(|limit| since.elapsed() >= limit) {
+                return None;
+            }
+            wait_for(stream, event, Duration::from_secs(1).min(stall.unwrap_or(Duration::MAX)));
+        }
+        None
     }
 }
 
-impl Read for Incoming {
+impl Read for &Direction {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
-        while !self.stop.load(Ordering::Relaxed) {
-            // Only look while waiting: a read that times out just as data
-            // arrives could lose it.
-            match self.stream.peek(&mut [0; 1]) {
-                Err(e) if matches!(e.kind(), Interrupted | TimedOut | WouldBlock) => continue,
-                Err(e) => return Err(e),
-                Ok(_) => {}
-            }
-            let n = self.stream.read(buf)?;
-            self.bytes.fetch_add(n as u64, Ordering::Relaxed);
-            return Ok(n);
-        }
-        Ok(0)
+        self.attempt(&self.from, READABLE, None, || (&self.from).read(buf)).unwrap_or(Ok(0))
+    }
+}
+
+impl Write for &Direction {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.attempt(&self.to, WRITABLE, self.stall, || (&self.to).write(buf))
+            .unwrap_or_else(|| Err(std::io::ErrorKind::TimedOut.into()))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+const READABLE: i16 = libc::POLLIN;
+#[cfg(unix)]
+const WRITABLE: i16 = libc::POLLOUT;
+#[cfg(windows)]
+const READABLE: i16 = windows_sys::Win32::Networking::WinSock::POLLRDNORM;
+#[cfg(windows)]
+const WRITABLE: i16 = windows_sys::Win32::Networking::WinSock::POLLWRNORM;
+
+/// Wait until `stream` is ready or has failed, at most for `limit`.
+fn wait_for(stream: &TcpStream, event: i16, limit: Duration) {
+    let limit = limit.as_millis().clamp(1, 60_000) as i32;
+    #[cfg(unix)]
+    let ready = {
+        use std::os::fd::AsRawFd;
+        let mut poll = libc::pollfd { fd: stream.as_raw_fd(), events: event, revents: 0 };
+        unsafe { libc::poll(&mut poll, 1, limit) }
+    };
+    #[cfg(windows)]
+    let ready = {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{WSAPoll, WSAPOLLFD};
+        let mut poll = WSAPOLLFD { fd: stream.as_raw_socket() as _, events: event, revents: 0 };
+        unsafe { WSAPoll(&mut poll, 1, limit) }
+    };
+    if ready < 0 {
+        // The next attempt says what is wrong; this only must not spin.
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -1828,7 +2016,8 @@ fn http_destination(head: &str, target: &str) -> Option<(String, u16)> {
 
 fn split_authority_port(authority: &str, default_port: u16) -> (String, u16) {
     match authority.rsplit_once(':') {
-        Some((host, raw_port)) if !host.is_empty() => {
+        // The last colon of `[::1]` is not the one before a port.
+        Some((host, raw_port)) if !host.is_empty() && !raw_port.ends_with(']') => {
             (host.to_string(), raw_port.parse().unwrap_or(default_port))
         }
         _ => (authority.to_string(), default_port),
@@ -3381,14 +3570,79 @@ mod tests {
         let request = seen.recv().unwrap();
         assert!(request.ends_with("Connection: close\r\n\r\nbody"), "{request}");
 
-        // A request to change the protocol keeps its connection.
-        let upgrade = "GET http://one.test/ HTTP/1.1\r\nHost: one.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
-        let mut client = TcpStream::connect(proxy).unwrap();
-        client.write_all(format!("{upgrade}frames").as_bytes()).unwrap();
-        client.shutdown(std::net::Shutdown::Write).unwrap();
-        client.read_to_string(&mut String::new()).unwrap();
-        assert_eq!(seen.recv().unwrap(), format!("{upgrade}frames"));
         std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    /// A proxy whose every host is `server`.
+    fn proxy_to(name: &str, server: SocketAddr) -> SocketAddr {
+        let network = Network {
+            resolve: Box::new(|_| Ok(vec!["198.51.100.7:80".parse().unwrap()])),
+            connect: Box::new(move |_| TcpStream::connect(server)),
+        };
+        proxy(name, &policy(Action::Allow, &[], &[]), network)
+    }
+
+    #[test]
+    fn a_client_that_reuses_its_connection_gets_every_answer() {
+        // The server keeps its side open, and does not say that it will not.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = read_head(&mut stream);
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfine\n");
+                    std::thread::sleep(LONG);
+                });
+            }
+        });
+        let name = "egress-reuse-unused";
+        let proxy = proxy_to(name, server);
+        let mut curl = std::process::Command::new("curl");
+        curl.args(["-sS", "--max-time", "15", "--noproxy", "", "-x", &format!("http://{proxy}")]);
+        let out = curl.args(["http://a.test/1", "http://a.test/2"]).output().expect("curl");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "fine\nfine\n", "{}", String::from_utf8_lossy(&out.stderr));
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn a_request_is_passed_on_whole_or_refused() {
+        let name = "egress-framing-unused";
+        let (server, seen) = web_server();
+        let proxy = proxy_to(name, server);
+        let request = |method: &str, headers: &str, body: &str| {
+            ask(proxy, &format!("{method} http://a.test/ HTTP/1.1\r\nHost: a.test\r\n{headers}\r\n{body}"))
+        };
+        let split = "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n";
+        assert!(request("POST", split, "4\r\nbody\r\n0\r\n\r\n").ends_with("reached"));
+        assert!(seen.recv().unwrap().ends_with("\r\n\r\n4\r\nbody\r\n0\r\n\r\n"));
+        let answer = request("POST", "Transfer-Encoding: gzip\r\n", "body");
+        assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n") && answer.contains("Transfer-Encoding"), "{answer}");
+        // Without the option in `Connection` it is not a request to upgrade.
+        request("GET", "Upgrade: websocket\r\n", "");
+        let passed = seen.recv().unwrap();
+        assert!(!passed.contains("Upgrade") && passed.ends_with("Connection: close\r\n\r\n"), "{passed}");
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn the_refusal_of_a_head_request_has_no_body() {
+        let name = "egress-head-unused";
+        let (server, _seen) = web_server();
+        let proxy = proxy(name, &policy(Action::Allow, &[], &["denied.test"]), Network::system());
+        for host in [format!("127.0.0.1:{}", server.port()), "denied.test".to_string()] {
+            let answer = ask(proxy, &format!("HEAD http://{host}/ HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+            assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n") && answer.ends_with("\r\n\r\n"), "{answer}");
+        }
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn an_ipv6_address_needs_no_port() {
+        let of = |target: &str| http_destination("", target).unwrap();
+        assert_eq!(of("http://[2001:db8::7]/a"), ("[2001:db8::7]".to_string(), 80));
+        assert_eq!(of("http://[2001:db8::7]:8080/"), ("[2001:db8::7]".to_string(), 8080));
+        assert_eq!(of("http://a.test:81/"), ("a.test".to_string(), 81));
     }
 
     /// Two connected sockets.
@@ -3399,21 +3653,20 @@ mod tests {
         (near, listener.accept().unwrap().0)
     }
 
-    /// Start one exchange for a request with `head`, whose client and server
+    /// Start one exchange for a request with `body`, whose client and server
     /// the test plays. The receiver hears when the exchange has let go.
-    fn exchanging(head: &str, patience: Patience) -> (TcpStream, TcpStream, mpsc::Receiver<()>) {
+    fn exchanging(body: mitm::Body, upgrade: bool, patience: Patience) -> (TcpStream, TcpStream, mpsc::Receiver<()>) {
         let (client, from_client) = pair();
         let (server, to_server) = pair();
-        let head = head.to_string();
         let (done, ended) = mpsc::channel();
         std::thread::spawn(move || {
-            exchange(from_client, to_server, head, patience).unwrap();
+            exchange(from_client, to_server, body, upgrade, patience).unwrap();
             done.send(()).unwrap();
         });
         (client, server, ended)
     }
 
-    const GET: &str = "GET / HTTP/1.1\r\n\r\n";
+    const NOTHING: mitm::Body = mitm::Body::None;
     const SHORT: Duration = Duration::from_millis(200);
     const LONG: Duration = Duration::from_secs(60);
     const SOON: Duration = Duration::from_secs(15);
@@ -3421,19 +3674,18 @@ mod tests {
     #[test]
     fn a_request_ends_when_its_client_is_gone_and_the_server_stays_silent() {
         // The server hears of it at once...
-        let (client, mut server, _ended) = exchanging(GET, Patience { answer: LONG, rest: LONG });
+        let (client, mut server, _ended) = exchanging(NOTHING, false, Patience { answer: LONG, rest: LONG });
         drop(client);
         assert_eq!(server.read(&mut [0; 1]).unwrap(), 0);
         // ...and is dropped when it goes on saying nothing.
-        let (client, _server, ended) = exchanging(GET, Patience { answer: SHORT, rest: LONG });
+        let (client, _server, ended) = exchanging(NOTHING, false, Patience { answer: SHORT, rest: LONG });
         drop(client);
         ended.recv_timeout(SOON).expect("the exchange ends");
     }
 
     #[test]
     fn a_request_ends_when_it_is_answered_before_its_body_is_complete() {
-        let head = "POST / HTTP/1.1\r\nContent-Length: 100\r\n\r\n";
-        let (mut client, mut server, ended) = exchanging(head, Patience { answer: LONG, rest: SHORT });
+        let (mut client, mut server, ended) = exchanging(mitm::Body::Length(100), false, Patience { answer: LONG, rest: SHORT });
         client.write_all(b"part").unwrap();
         server.read_exact(&mut [0; 4]).unwrap();
         server.write_all(b"too large").unwrap();
@@ -3447,7 +3699,7 @@ mod tests {
     #[test]
     fn a_slow_answer_is_not_cut() {
         for half_closed in [false, true] {
-            let (mut client, mut server, ended) = exchanging(GET, Patience { answer: SHORT * 2, rest: SHORT });
+            let (mut client, mut server, ended) = exchanging(NOTHING, false, Patience { answer: SHORT * 2, rest: SHORT });
             if half_closed {
                 client.shutdown(std::net::Shutdown::Write).unwrap();
             } else {
@@ -3465,6 +3717,107 @@ mod tests {
             assert_eq!(answer.len(), 20, "half closed: {half_closed}");
             drop(client);
             ended.recv_timeout(SOON).expect("the exchange ends");
+        }
+    }
+
+    /// What arrives at `stream` until it has all of `expected`.
+    fn arrives(stream: &mut TcpStream, expected: &[u8]) {
+        let mut got = vec![0; expected.len()];
+        stream.read_exact(&mut got).unwrap();
+        assert_eq!(String::from_utf8_lossy(&got), String::from_utf8_lossy(expected));
+    }
+
+    #[test]
+    fn the_answer_says_that_the_connection_closes() {
+        let (mut client, mut server, _ended) = exchanging(NOTHING, false, Patience { answer: LONG, rest: LONG });
+        // Interim answers pass as they are, at once.
+        for interim in ["HTTP/1.1 100 Continue\r\n\r\n", "HTTP/1.1 103 Early Hints\r\nConnection: x\r\n\r\n"] {
+            server.write_all(interim.as_bytes()).unwrap();
+            arrives(&mut client, interim.as_bytes());
+        }
+        server
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: keep-alive,\r\n x\r\nX-Name: \xff\r\nkeep-alive: timeout=5\r\n\r\nHTTP/")
+            .unwrap();
+        arrives(&mut client, b"HTTP/1.1 200 OK\r\nX-Name: \xff\r\nConnection: close\r\n\r\nHTTP/");
+    }
+
+    #[test]
+    fn a_tunnel_opens_only_when_the_server_agrees() {
+        let patience = Patience { answer: SHORT, rest: SHORT };
+        let (mut client, mut server, ended) = exchanging(NOTHING, true, patience);
+        client.write_all(b"early").unwrap();
+        std::thread::sleep(SHORT);
+        let agreed = b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\nhello";
+        server.write_all(agreed).unwrap();
+        arrives(&mut client, agreed);
+        arrives(&mut server, b"early");
+        // No patience ends a tunnel.
+        std::thread::sleep(SHORT * 6);
+        client.write_all(b"up").unwrap();
+        arrives(&mut server, b"up");
+        server.write_all(b"down").unwrap();
+        arrives(&mut client, b"down");
+        drop((client, server));
+        ended.recv_timeout(SOON).expect("the tunnel ends");
+
+        // Declined, it is an ordinary answer, and nothing else is passed on.
+        let (mut client, mut server, ended) = exchanging(NOTHING, true, patience);
+        client.write_all(b"frames").unwrap();
+        server.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nno").unwrap();
+        arrives(&mut client, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno");
+        drop(client);
+        assert_eq!(server.read(&mut [0; 1]).unwrap(), 0);
+        ended.recv_timeout(SOON).expect("the exchange ends");
+    }
+
+    #[test]
+    fn a_complete_answer_of_a_server_that_stays_does_not_hold_the_exchange() {
+        let (mut client, mut server, ended) = exchanging(NOTHING, false, Patience { answer: SHORT, rest: SHORT });
+        server.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+        arrives(&mut client, b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        drop(client);
+        ended.recv_timeout(SOON).expect("the exchange ends");
+    }
+
+    #[test]
+    fn the_server_hears_at_once_that_a_body_is_damaged() {
+        let (mut client, mut server, _ended) =
+            exchanging(mitm::Body::Chunked, false, Patience { answer: LONG, rest: LONG });
+        client.write_all(b"2\r\nok\r\nzz\r\n").unwrap();
+        let mut got = String::new();
+        server.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "2\r\nok\r\nzz\r\n");
+    }
+
+    #[test]
+    fn an_upload_that_the_server_never_reads_ends_after_its_client_left() {
+        let patience = Patience { answer: SHORT, rest: SHORT };
+        let (mut client, _server, ended) = exchanging(mitm::Body::Length(1 << 26), false, patience);
+        client.set_write_timeout(Some(SHORT * 3)).unwrap();
+        let _ = client.write_all(&vec![b'x'; 1 << 25]);
+        drop(client);
+        ended.recv_timeout(SOON).expect("the exchange ends");
+    }
+
+    #[test]
+    fn an_upload_that_the_server_stopped_reading_ends() {
+        for server_ends in [true, false] {
+            let patience = Patience { answer: if server_ends { LONG } else { SHORT }, rest: SHORT };
+            let (mut client, mut server, ended) = exchanging(mitm::Body::Length(1 << 26), false, patience);
+            let mut sending = client.try_clone().unwrap();
+            let upload = std::thread::spawn(move || while sending.write_all(&[b'x'; 65536]).is_ok() {});
+            server.write_all(b"HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\n\r\n").unwrap();
+            if server_ends {
+                server.shutdown(std::net::Shutdown::Write).unwrap();
+            }
+            arrives(&mut client, b"HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            if !server_ends {
+                // The client has read it, and goes.
+                client.shutdown(std::net::Shutdown::Both).unwrap();
+            }
+            ended.recv_timeout(SOON).expect("the exchange ends");
+            drop(client);
+            upload.join().unwrap();
         }
     }
 }

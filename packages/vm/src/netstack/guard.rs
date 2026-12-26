@@ -606,6 +606,7 @@ fn forward_name(
                     host,
                     port,
                     upstream: Some(addr),
+                    resolved: &[],
                 };
                 let result = match context {
                     egress::PolicyContext::Runtime(runtime) => crate::mitm::intercept_observe(

@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -203,12 +203,13 @@ pub fn client_config() -> Result<Arc<ClientConfig>> {
 /// filtered through [`is_forbidden_target`]. Folds what used to be three
 /// positional args (and the `too_many_arguments` allow on `intercept`)
 /// into one. `upstream = Some(addr)` (netstack accept-path) dials exactly
-/// that addr; `None` (legacy CONNECT) resolves `host:port` host-side,
+/// that addr; `None` (legacy CONNECT) dials what the proxy has `resolved`,
 /// still private-range-rejected.
 pub struct MitmTarget<'a> {
     pub host: &'a str,
     pub port: u16,
     pub upstream: Option<SocketAddr>,
+    pub resolved: &'a [SocketAddr],
 }
 
 /// Intercept one CONNECT tunnel: terminate the client's TLS with a
@@ -231,9 +232,9 @@ pub struct MitmTarget<'a> {
 /// `Some`, we dial **exactly that addr** — never re-resolve `host` — so a
 /// DNS rebind / multi-A private record can't relocate the dial after the
 /// credential decision (§8.1 #1 on the brokered path). When `None` (the
-/// legacy CONNECT front door) we resolve `host:port` here, but still
-/// reject any forbidden (private/internal/host-LAN) result and iterate the
-/// public candidates until one connects. Either way the dial is gated by
+/// legacy CONNECT front door) we take the addresses that the proxy has
+/// `resolved`, but still reject any forbidden (private/internal/host-LAN)
+/// one and iterate the public candidates until one connects. Either way the dial is gated by
 /// the private-range filter and `intercept` never originates — nor injects
 /// a brokered credential into a request — to a forbidden target.
 pub fn intercept<S: Read + Write>(
@@ -248,6 +249,7 @@ pub fn intercept<S: Read + Write>(
         host,
         port,
         upstream,
+        resolved,
     } = target;
     let server_conn = ServerConnection::new(server_cfg).context("server tls conn")?;
     let mut client_tls = StreamOwned::new(server_conn, client_tcp);
@@ -265,6 +267,10 @@ pub fn intercept<S: Read + Write>(
     if log {
         eprintln!("egress mitm: {host} :: {request_line}");
     }
+    let body = match request_body(&head) {
+        Ok(body) => body,
+        Err(error) => return write_bad_request(&mut client_tls, &error),
+    };
     // Record the decrypted request for the desktop traffic view.
     {
         let mut parts = request_line.split_whitespace();
@@ -310,7 +316,7 @@ pub fn intercept<S: Read + Write>(
     // public one (legacy CONNECT); never a forbidden target. The dial is
     // reached only AFTER the injection decision above, so a refusal here
     // returns before any credential is written upstream.
-    let upstream_tcp = dial_upstream(host, port, upstream)?;
+    let upstream_tcp = dial_upstream(host, port, upstream, resolved)?;
     let sni = ServerName::try_from(host.to_string()).context("server name")?;
     let client_conn = ClientConnection::new(client_cfg, sni).context("client tls conn")?;
     let mut up_tls = StreamOwned::new(client_conn, upstream_tcp);
@@ -323,7 +329,7 @@ pub fn intercept<S: Read + Write>(
         rewritten = crate::creds::set_header(&rewritten, &header, &value);
     }
     up_tls.write_all(rewritten.as_bytes())?;
-    copy_request_body(&mut client_tls, &mut up_tls, &head)?;
+    copy_body(&mut client_tls, &mut up_tls, body)?;
     up_tls.flush()?;
 
     // Upstream now EOF-delimits the response — stream it straight back.
@@ -351,6 +357,7 @@ pub fn intercept_observe<S: Read + Write>(
         host,
         port,
         upstream,
+        resolved,
     } = target;
     let server_conn = ServerConnection::new(server_cfg).context("server tls conn")?;
     let mut client_tls = StreamOwned::new(server_conn, client_tcp);
@@ -364,6 +371,10 @@ pub fn intercept_observe<S: Read + Write>(
     if method.is_empty() || version != "HTTP/1.1" || request_parts.next().is_some() {
         anyhow::bail!("runtime inspection supports HTTP/1.1 requests only");
     }
+    let body = match request_body(&head) {
+        Ok(body) => body,
+        Err(error) => return write_bad_request(&mut client_tls, &error),
+    };
     if log {
         eprintln!(
             "egress inspect [{}]: {host} :: {request_line}",
@@ -375,7 +386,7 @@ pub fn intercept_observe<S: Read + Write>(
         .protocol_version()
         .map(|value| format!("{value:?}"));
 
-    let upstream_tcp = dial_upstream(host, port, upstream)?;
+    let upstream_tcp = dial_upstream(host, port, upstream, resolved)?;
     let sni = ServerName::try_from(host.to_string()).context("server name")?;
     let client_conn = ClientConnection::new(client_cfg, sni).context("client tls conn")?;
     let mut up_tls = StreamOwned::new(client_conn, upstream_tcp);
@@ -384,7 +395,7 @@ pub fn intercept_observe<S: Read + Write>(
     // never cross the MITM boundary to the destination origin.
     let forwarded_head = remove_http_header_bytes(&head_bytes, b"proxy-authorization");
     up_tls.write_all(&forwarded_head)?;
-    let request_body = copy_request_body_count(&mut client_tls, &mut up_tls, &head)?;
+    let request_body = copy_body(&mut client_tls, &mut up_tls, body)?;
     up_tls.flush()?;
 
     let response_head_bytes = read_http_head_bytes(&mut up_tls)?;
@@ -445,22 +456,67 @@ fn remove_http_header_bytes(head: &[u8], name: &[u8]) -> Vec<u8> {
     output
 }
 
-fn copy_request_body_count<R: Read, W: Write>(
-    reader: &mut R,
-    writer: &mut W,
-    head: &str,
-) -> Result<u64> {
-    if header_value(head, "transfer-encoding")
-        .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"))
-    {
-        return copy_chunked_count(reader, writer);
+/// How the end of a request body is found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Body {
+    None,
+    Length(u64),
+    Chunked,
+}
+
+/// The items of a header that is a list, from all of its lines, in order.
+pub(crate) fn header_list<'a>(head: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    head.lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .filter(move |(key, _)| key.trim().eq_ignore_ascii_case(name))
+        .flat_map(|(_, value)| value.split(','))
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+}
+
+/// An error when the end cannot be told: passing on such a request without
+/// its body would change what it says.
+pub(crate) fn request_body(head: &str) -> Result<Body> {
+    let codings: Vec<String> = header_list(head, "transfer-encoding")
+        .map(str::to_ascii_lowercase)
+        .filter(|coding| coding != "identity")
+        .collect();
+    if let Some((last, others)) = codings.split_last() {
+        if last != "chunked" || others.contains(last) {
+            anyhow::bail!("The request has a Transfer-Encoding that the proxy cannot pass on.");
+        }
+        return Ok(Body::Chunked);
     }
-    if let Some(len) =
-        header_value(head, "content-length").and_then(|value| value.parse::<u64>().ok())
-    {
-        return copy_n_count(reader, writer, len);
+    let mut lengths = header_list(head, "content-length");
+    let Some(length) = lengths.next() else { return Ok(Body::None) };
+    match length.parse() {
+        Ok(n) if length.bytes().all(|b| b.is_ascii_digit()) && lengths.all(|other| other == length) => {
+            Ok(Body::Length(n))
+        }
+        _ => anyhow::bail!("The request has an invalid Content-Length."),
     }
-    Ok(0)
+}
+
+/// Forward a request body. Returns how many bytes that were.
+pub(crate) fn copy_body<R: Read, W: Write>(reader: &mut R, writer: &mut W, body: Body) -> Result<u64> {
+    match body {
+        Body::None => Ok(0),
+        Body::Length(len) => copy_n_count(reader, writer, len),
+        Body::Chunked => copy_chunked_count(reader, writer),
+    }
+}
+
+/// The answer to a request that the proxy cannot pass on as it is.
+pub(crate) fn write_bad_request<W: Write>(client: &mut W, error: &anyhow::Error) -> Result<()> {
+    let body = format!("{error}\n");
+    let resp = format!(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    client.write_all(resp.as_bytes())?;
+    client.flush()?;
+    Ok(())
 }
 
 fn copy_response_body_count<R: Read, W: Write>(
@@ -511,23 +567,24 @@ fn copy_chunked_count<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> Resu
     let mut total = 0u64;
     loop {
         let size_line = read_line(reader)?;
-        writer.write_all(size_line.as_bytes())?;
+        writer.write_all(&size_line)?;
         total = total.saturating_add(size_line.len() as u64);
+        let size_line = String::from_utf8_lossy(&size_line);
         let hex = size_line.trim_end().split(';').next().unwrap_or("").trim();
         let size = u64::from_str_radix(hex, 16).context("invalid chunk size")?;
         if size == 0 {
             loop {
                 let line = read_line(reader)?;
-                writer.write_all(line.as_bytes())?;
+                writer.write_all(&line)?;
                 total = total.saturating_add(line.len() as u64);
-                if line == "\r\n" || line.is_empty() {
+                if line == b"\r\n" || line.is_empty() {
                     return Ok(total);
                 }
             }
         }
         total = total.saturating_add(copy_n_count(reader, writer, size)?);
         let crlf = read_line(reader)?;
-        writer.write_all(crlf.as_bytes())?;
+        writer.write_all(&crlf)?;
         total = total.saturating_add(crlf.len() as u64);
     }
 }
@@ -584,20 +641,17 @@ pub(crate) fn dial_first<S>(
 
 /// Dial the upstream for an intercepted flow. When the netstack threaded a
 /// pre-validated public addr, connect to exactly that (no re-resolve);
-/// otherwise resolve `host:port` host-side and **iterate the public
-/// candidates until one connects** (the legacy multi-addr fallback). Either
+/// otherwise **iterate the public ones of `resolved` until one connects**
+/// (the legacy multi-addr fallback). Either
 /// way [`public_upstreams`] filters every candidate through the private-
 /// range gate, so we refuse rather than dial a forbidden target.
-fn dial_upstream(host: &str, port: u16, validated: Option<SocketAddr>) -> Result<TcpStream> {
-    let resolved: Vec<SocketAddr> = if validated.is_some() {
-        Vec::new()
-    } else {
-        (host, port)
-            .to_socket_addrs()
-            .with_context(|| format!("resolve {host}:{port}"))?
-            .collect()
-    };
-    let candidates = public_upstreams(validated, &resolved);
+fn dial_upstream(
+    host: &str,
+    port: u16,
+    validated: Option<SocketAddr>,
+    resolved: &[SocketAddr],
+) -> Result<TcpStream> {
+    let candidates = public_upstreams(validated, resolved);
     if candidates.is_empty() {
         anyhow::bail!("refusing intercept dial: {host}:{port} has no public upstream");
     }
@@ -681,65 +735,8 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.trim())
 }
 
-/// Forward a request body (if any) by Content-Length or chunked
-/// encoding. Requests without either carry no body.
-pub(crate) fn copy_request_body<R: Read, W: Write>(reader: &mut R, writer: &mut W, head: &str) -> Result<()> {
-    if header_value(head, "transfer-encoding")
-        .map(|v| v.to_ascii_lowercase().contains("chunked"))
-        .unwrap_or(false)
-    {
-        return copy_chunked(reader, writer);
-    }
-    if let Some(len) =
-        header_value(head, "content-length").and_then(|v| v.trim().parse::<u64>().ok())
-    {
-        copy_n(reader, writer, len)?;
-    }
-    Ok(())
-}
-
-fn copy_n<R: Read, W: Write>(reader: &mut R, writer: &mut W, mut remaining: u64) -> Result<()> {
-    let mut buf = [0u8; 8192];
-    while remaining > 0 {
-        let want = remaining.min(buf.len() as u64) as usize;
-        let n = reader.read(&mut buf[..want])?;
-        if n == 0 {
-            break;
-        }
-        writer.write_all(&buf[..n])?;
-        remaining -= n as u64;
-    }
-    Ok(())
-}
-
-/// Copy a chunked-encoded body verbatim (size lines + data) through to
-/// the terminating zero-size chunk.
-fn copy_chunked<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> Result<()> {
-    loop {
-        let size_line = read_line(reader)?;
-        writer.write_all(size_line.as_bytes())?;
-        let hex = size_line.trim_end().split(';').next().unwrap_or("").trim();
-        let size = u64::from_str_radix(hex, 16).unwrap_or(0);
-        if size == 0 {
-            // Trailer (possibly empty) up to the final blank line.
-            loop {
-                let line = read_line(reader)?;
-                writer.write_all(line.as_bytes())?;
-                if line == "\r\n" || line.is_empty() {
-                    break;
-                }
-            }
-            break;
-        }
-        copy_n(reader, writer, size)?;
-        // Trailing CRLF after the chunk data.
-        let crlf = read_line(reader)?;
-        writer.write_all(crlf.as_bytes())?;
-    }
-    Ok(())
-}
-
-fn read_line<R: Read>(reader: &mut R) -> Result<String> {
+/// One line as it came: a trailer may hold any bytes.
+fn read_line<R: Read>(reader: &mut R) -> Result<Vec<u8>> {
     let mut buf = Vec::with_capacity(32);
     let mut byte = [0u8; 1];
     loop {
@@ -752,7 +749,7 @@ fn read_line<R: Read>(reader: &mut R) -> Result<String> {
             break;
         }
     }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    Ok(buf)
 }
 
 #[cfg(test)]
@@ -867,22 +864,22 @@ mod tests {
     }
 
     #[test]
-    fn copy_request_body_honors_content_length() {
+    fn copy_body_honors_content_length() {
         // Body has trailing bytes beyond Content-Length that must NOT
         // be copied (they belong to the next request on the stream).
         let head = "POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\n";
         let mut reader = Cursor::new(b"helloEXTRA".to_vec());
         let mut out: Vec<u8> = Vec::new();
-        copy_request_body(&mut reader, &mut out, head).unwrap();
+        copy_body(&mut reader, &mut out, request_body(head).unwrap()).unwrap();
         assert_eq!(out, b"hello");
     }
 
     #[test]
-    fn copy_request_body_none_when_no_length() {
+    fn copy_body_none_when_no_length() {
         let head = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
         let mut reader = Cursor::new(b"unexpected".to_vec());
         let mut out: Vec<u8> = Vec::new();
-        copy_request_body(&mut reader, &mut out, head).unwrap();
+        copy_body(&mut reader, &mut out, request_body(head).unwrap()).unwrap();
         assert!(out.is_empty());
     }
 
@@ -892,7 +889,7 @@ mod tests {
         let mut request = Cursor::new(b"a\0b\r\n".to_vec());
         let mut request_out = Vec::new();
         assert_eq!(
-            copy_request_body_count(&mut request, &mut request_out, request_head).unwrap(),
+            copy_body(&mut request, &mut request_out, request_body(request_head).unwrap()).unwrap(),
             5
         );
         assert_eq!(request_out, b"a\0b\r\n");
@@ -929,11 +926,40 @@ mod tests {
 
     #[test]
     fn copy_chunked_forwards_body_verbatim() {
-        let body = "4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n";
-        let mut reader = Cursor::new(body.as_bytes().to_vec());
+        // The trailer is not UTF-8.
+        let body = b"4\r\nWiki\r\n5;x=y\r\npedia\r\n0\r\nX-Sum: \xff\r\n\r\n";
+        let mut reader = Cursor::new([&body[..], b"EXTRA"].concat());
         let mut out: Vec<u8> = Vec::new();
-        copy_chunked(&mut reader, &mut out).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), body);
+        copy_body(&mut reader, &mut out, Body::Chunked).unwrap();
+        assert_eq!(out, body);
+        // A damaged one is an error, not the end.
+        assert!(copy_body(&mut Cursor::new(b"zz\r\n"), &mut out, Body::Chunked).is_err());
+        assert!(copy_body(&mut Cursor::new(b"4\r\nWiki\r\n"), &mut out, Body::Chunked).is_err());
+    }
+
+    #[test]
+    fn the_body_of_a_request_is_found_or_the_request_refused() {
+        let body = |headers: &str| request_body(&format!("POST / HTTP/1.1\r\n{headers}\r\n")).ok();
+        assert_eq!(body(""), Some(Body::None));
+        assert_eq!(body("Content-Length: 5\r\ncontent-length: 5\r\n"), Some(Body::Length(5)));
+        for chunked in [
+            "Transfer-Encoding: Chunked\r\n",
+            "Transfer-Encoding: gzip, chunked\r\nContent-Length: 5\r\n",
+            "Transfer-Encoding: gzip\r\nHost: x\r\ntransfer-encoding: chunked\r\n",
+        ] {
+            assert_eq!(body(chunked), Some(Body::Chunked), "{chunked}");
+        }
+        for unclear in [
+            "Transfer-Encoding: gzip\r\n",
+            "Transfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n",
+            "Transfer-Encoding: chunked, chunked\r\n",
+            "Transfer-Encoding: xchunked\r\n",
+            "Content-Length: 5\r\nContent-Length: 6\r\n",
+            "Content-Length: +5\r\n",
+            "Content-Length: many\r\n",
+        ] {
+            assert_eq!(body(unclear), None, "{unclear}");
+        }
     }
 
     #[test]
@@ -1055,10 +1081,11 @@ mod tests {
 
     #[test]
     fn dial_upstream_refuses_forbidden_host_without_connecting() {
-        // End-to-end on the legacy path: "localhost" resolves only to
-        // loopback (forbidden), so the dial is refused with no TcpStream
-        // ever opened — `intercept` would return before injecting a cred.
-        let err = dial_upstream("localhost", 443, None).unwrap_err();
+        // Only loopback (forbidden), so the dial is refused with no TcpStream
+        // ever opened — `intercept` would return before injecting a cred. The
+        // name is not looked up again: this one cannot be.
+        let local = ["127.0.0.1:443".parse().unwrap()];
+        let err = dial_upstream("no-such-host.invalid", 443, None, &local).unwrap_err();
         assert!(err.to_string().contains("no public upstream"), "got: {err}");
     }
 }
