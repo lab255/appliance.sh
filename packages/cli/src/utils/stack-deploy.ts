@@ -126,8 +126,9 @@ export async function deployStackMember(params: {
   app: ResolvedStackApp;
   memberInfo: Map<string, StackMemberInfo>;
   deployedUrls: Map<string, string>;
+  onBuild?: (running: boolean) => void;
 }): Promise<DeployOutcome> {
-  const { client, apiUrl, app, memberInfo, deployedUrls } = params;
+  const { client, apiUrl, app, memberInfo, deployedUrls, onBuild } = params;
   const extraEnv = resolveStackAppEnv(app, memberInfo, deployedUrls);
   if (extraEnv) {
     console.log(chalk.dim(`Stack env: ${Object.keys(extraEnv).join(', ')}`));
@@ -141,6 +142,7 @@ export async function deployStackMember(params: {
       cliProject: projectName,
       cliEnvironment: app.environment,
       opts: { yes: true, extraEnv },
+      onBuild,
     });
   });
 }

@@ -265,7 +265,11 @@ function readSourceBundle(buildPath: string): Buffer {
 
 // The zip is only on its way to the server, so it is kept out of the project
 // folder: an appliance.zip the user made there is never overwritten.
-async function buildFromSource(program: Command, lambdaPrep: boolean): Promise<Buffer> {
+async function buildFromSource(
+  program: Command,
+  lambdaPrep: boolean,
+  onBuild?: (running: boolean) => void
+): Promise<Buffer> {
   console.log(chalk.dim('Building from source.'));
   if (fs.existsSync(DEFAULT_BUILD_OUTPUT)) {
     console.log(
@@ -279,11 +283,13 @@ async function buildFromSource(program: Command, lambdaPrep: boolean): Promise<B
     );
   }
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-deploy-'));
+  onBuild?.(true);
   try {
     const outputPath = path.join(tempDir, DEFAULT_BUILD_OUTPUT);
     await buildApplianceZip({ appliance: manifest.data, outputPath, lambdaPrep });
     return readSourceBundle(outputPath);
   } finally {
+    onBuild?.(false);
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
@@ -303,7 +309,8 @@ async function resolveBuildId(
   client: ReturnType<typeof createApplianceClient>,
   program: Command,
   opts: { imageUri?: string; existingBuild?: string },
-  lambdaPrep: boolean
+  lambdaPrep: boolean,
+  onBuild?: (running: boolean) => void
 ): Promise<string> {
   if (opts.imageUri) {
     console.log(chalk.dim(`Using image: ${opts.imageUri}`));
@@ -315,7 +322,7 @@ async function resolveBuildId(
 
   const buildData = opts.existingBuild
     ? readSourceBundle(opts.existingBuild)
-    : await buildFromSource(program, lambdaPrep);
+    : await buildFromSource(program, lambdaPrep, onBuild);
   const sizeMb = (buildData.length / 1024 / 1024).toFixed(1);
   console.log(chalk.dim(`Uploading build (${sizeMb} MB)...`));
   const uploadResult = await client.uploadBuild(buildData);
@@ -424,6 +431,8 @@ export interface RunDeployParams {
    *  this fires, aborting loses nothing — after it, the deploy runs to
    *  completion regardless of this process. SIGINT messaging keys on it. */
   onDispatched?: () => void;
+  /** Called with true before the source is built, and with false after. */
+  onBuild?: (running: boolean) => void;
 }
 
 // One full deploy: resolve target, find-or-create project + environment,
@@ -477,7 +486,13 @@ export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome>
   }
   const lambdaPrep = !(baseConfig && isKubernetesBase(baseConfig));
 
-  const buildId = await resolveBuildId(client, program, { imageUri: opts.imageUri, existingBuild }, lambdaPrep);
+  const buildId = await resolveBuildId(
+    client,
+    program,
+    { imageUri: opts.imageUri, existingBuild },
+    lambdaPrep,
+    params.onBuild
+  );
 
   const manifestRuntime = await renderRuntimeConfig(program, projectName, environmentName);
   const envFileVars = loadEnvFile(opts.envFile, environmentName);

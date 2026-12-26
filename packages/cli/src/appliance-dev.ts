@@ -22,7 +22,7 @@ import {
   type StackDeployResult,
 } from './utils/stack-deploy.js';
 import { ensureLocalRuntime, LOCAL_PROFILE } from './utils/microvm-up.js';
-import { createRebuildQueue, watchMember } from './utils/dev-watch.js';
+import { createBuildWrites, createRebuildQueue, watchMember } from './utils/dev-watch.js';
 import { LogMux } from './utils/log-mux.js';
 import { BRAND } from './utils/progress.js';
 import { isPrintedError } from './utils/deploy-core.js';
@@ -161,6 +161,7 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
   // Watch + rebuild: a member's save re-runs its exact stack deploy
   // (BuildKit cache → seconds; unchanged digest → idempotent no-op).
   const watchers: Array<{ close(): void }> = [];
+  const writes = new Map(apps.map((app) => [app.relDir, createBuildWrites(app.dir)]));
   const queue = createRebuildQueue(async (relDir) => {
     const app = apps.find((a) => a.relDir === relDir);
     if (!app) return;
@@ -173,6 +174,7 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
         app,
         memberInfo: result.memberInfo,
         deployedUrls: result.urls,
+        onBuild: (running) => writes.get(relDir)?.building(running),
       });
       if (outcome.url) result.urls.set(relDir, outcome.url);
     } catch (error) {
@@ -182,7 +184,7 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
   });
   if (opts.watch) {
     for (const app of apps) {
-      watchers.push(watchMember(app.dir, () => queue.notify(app.relDir)));
+      watchers.push(watchMember(app.dir, () => queue.notify(app.relDir), writes.get(app.relDir)));
     }
   }
 
