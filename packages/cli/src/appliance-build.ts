@@ -1,12 +1,12 @@
 import { Command } from 'commander';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { ensureHelperBinOnPath } from '@appliance.sh/helper';
 import { applianceV2Input } from '@appliance.sh/sdk';
 import { extractApplianceFile, registerManifestOptions, resolveApplianceDir } from './utils/common.js';
 import { buildApplianceZip, hostContexts, packageRunnableAppliance } from './utils/build-package.js';
 import { imageBuilder } from './utils/image-build.js';
+import { withTempFolder } from './utils/temp-folder.js';
 import chalk from 'chalk';
 
 // When invoked directly (commander dispatch covers this too), make
@@ -153,11 +153,7 @@ if (packageMode) {
       // the user asked to keep: write it into a temp dir unless they
       // named an output explicitly, and always remove the temp copy.
       const outputExplicit = program.getOptionValueSource('output') !== 'default';
-      const tempDir =
-        opts.uploadUrl && !outputExplicit ? fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-build-')) : null;
-      const outputPath = tempDir ? path.join(tempDir, DEFAULT_OUTPUT) : path.resolve(opts.output);
-
-      try {
+      const run = async (outputPath: string): Promise<void> => {
         const result = await buildApplianceZip({
           appliance: applianceFile.data,
           outputPath,
@@ -187,10 +183,16 @@ if (packageMode) {
         if (json) {
           emit({ type: 'result', result: { sizeBytes: result.sizeBytes, uploaded: Boolean(opts.uploadUrl) } });
         }
+      };
+
+      try {
+        if (opts.uploadUrl && !outputExplicit) {
+          await withTempFolder('appliance-build-', (folder) => run(path.join(folder, DEFAULT_OUTPUT)));
+        } else {
+          await run(path.resolve(opts.output));
+        }
       } catch (err) {
         fail(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
       }
     });
 }

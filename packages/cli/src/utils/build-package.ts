@@ -22,9 +22,8 @@
 // one continuous log.
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
-import { execFileSync, execSync, type StdioOptions } from 'node:child_process';
+import { execSync, type StdioOptions } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import archiver from 'archiver';
 import chalk from 'chalk';
@@ -33,6 +32,8 @@ import type { ApplianceFullInput, ApplianceV2, ApplianceV2Service } from '@appli
 import { verifyBundle } from './bundle-read.js';
 import { writeBundle, type BundleFileInput, type WriteBundleResult } from './bundle-write.js';
 import { imageBuilder, type BuildImage, type ImageSource } from './image-build.js';
+import { installRequirements } from './python-deps.js';
+import { withTempFolder } from './temp-folder.js';
 
 export interface BuildResult {
   outputPath: string;
@@ -81,12 +82,7 @@ const ALWAYS_EXCLUDES = ['.git/**', '.env', '.env.*', 'appliance.zip', '*.tar'];
 export async function buildApplianceZip(opts: BuildOptions): Promise<BuildResult> {
   // What packaging makes itself never goes into the project: the user may have
   // files of the same names there, and another build may run at the same time.
-  const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-build-'));
-  try {
-    return await writeApplianceZip(opts, stagingDir);
-  } finally {
-    fs.rmSync(stagingDir, { recursive: true, force: true });
-  }
+  return withTempFolder('appliance-build-', (stagingDir) => writeApplianceZip(opts, stagingDir));
 }
 
 async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promise<BuildResult> {
@@ -141,57 +137,54 @@ async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promis
 
 /** Build/copy v2 payload leaves, then write one runnable bundle. */
 export async function packageRunnableAppliance(options: RunnablePackageOptions): Promise<WriteBundleResult> {
+  return withTempFolder('appliance-package-', (stagingDir) => writeRunnableAppliance(options, stagingDir));
+}
+
+async function writeRunnableAppliance(options: RunnablePackageOptions, stagingDir: string): Promise<WriteBundleResult> {
   const projectDir = path.resolve(options.projectDir);
-  const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-package-'));
   const files: BundleFileInput[] = [];
   const imageLeaves = collectImageLeaves(options.manifest);
   const selectedImages = resolveSelections('--image', options.images ?? [], imageLeaves);
   const selectedBuilds = resolveSelections('--build', options.builds ?? [], imageLeaves);
   let buildImage = options.buildImage;
 
-  try {
-    options.onStage?.('Staging runnable payloads…');
-    for (const leaf of imageLeaves) {
-      const image = selectedImages.get(leaf.path);
-      const build = selectedBuilds.get(leaf.path);
-      if (image && build) throw new Error(`${leaf.path} has both --image and --build; use one.`);
-      if (image && isImageTarPath(projectDir, image)) {
-        const localPath = path.resolve(projectDir, image);
-        if (!fs.existsSync(localPath)) throw new Error(`image tar not found: ${image}`);
-        const stat = fs.lstatSync(localPath);
-        if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`--image tar must be a regular file: ${image}`);
-        files.push({ path: leaf.path, sourcePath: localPath });
-        continue;
-      }
-      if (!image && !build && options.manifest.type === 'compound') {
-        const name = leaf.service.join('.');
-        throw new Error(
-          `Service '${name}' needs an image: --build ${name}=<folder with its Dockerfile>, or --image ${name}=<ref>.`
-        );
-      }
-      const staged = path.join(stagingDir, `${files.length}.oci.tar`);
-      buildImage ??= hostContexts(projectDir, imageBuilder(projectDir));
-      await buildImage(image ? { ref: image } : buildSource(build ?? '.'), leaf.platform, staged);
-      files.push({ path: leaf.path, sourcePath: staged });
+  options.onStage?.('Staging runnable payloads…');
+  for (const leaf of imageLeaves) {
+    const image = selectedImages.get(leaf.path);
+    const build = selectedBuilds.get(leaf.path);
+    if (image && build) throw new Error(`${leaf.path} has both --image and --build; use one.`);
+    if (image && isImageTarPath(projectDir, image)) {
+      const localPath = path.resolve(projectDir, image);
+      if (!fs.existsSync(localPath)) throw new Error(`image tar not found: ${image}`);
+      const stat = fs.lstatSync(localPath);
+      if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`--image tar must be a regular file: ${image}`);
+      files.push({ path: leaf.path, sourcePath: localPath });
+      continue;
     }
-
-    collectBinaryPayloads(options.manifest, projectDir, files);
-    collectAssets(options.manifest, projectDir, files);
-    options.onStage?.(
-      options.signingKeyPath ? 'Writing and signing hand-off file…' : 'Writing unsigned hand-off file…'
-    );
-    const result = await writeBundle({
-      outputPath: options.outputPath,
-      manifest: options.manifest,
-      files,
-      signingKeyPath: options.signingKeyPath,
-    });
-    options.onStage?.('Verifying hand-off file…');
-    verifyBundle(result.outputPath);
-    return result;
-  } finally {
-    fs.rmSync(stagingDir, { recursive: true, force: true });
+    if (!image && !build && options.manifest.type === 'compound') {
+      const name = leaf.service.join('.');
+      throw new Error(
+        `Service '${name}' needs an image: --build ${name}=<folder with its Dockerfile>, or --image ${name}=<ref>.`
+      );
+    }
+    const staged = path.join(stagingDir, `${files.length}.oci.tar`);
+    buildImage ??= hostContexts(projectDir, imageBuilder(projectDir));
+    await buildImage(image ? { ref: image } : buildSource(build ?? '.'), leaf.platform, staged);
+    files.push({ path: leaf.path, sourcePath: staged });
   }
+
+  collectBinaryPayloads(options.manifest, projectDir, files);
+  collectAssets(options.manifest, projectDir, files);
+  options.onStage?.(options.signingKeyPath ? 'Writing and signing hand-off file…' : 'Writing unsigned hand-off file…');
+  const result = await writeBundle({
+    outputPath: options.outputPath,
+    manifest: options.manifest,
+    files,
+    signingKeyPath: options.signingKeyPath,
+  });
+  options.onStage?.('Verifying hand-off file…');
+  verifyBundle(result.outputPath);
+  return result;
 }
 
 /** `<folder>[#<Dockerfile>]`, both relative to the project. */
@@ -366,8 +359,9 @@ function packageFramework(
     return;
   }
 
-  const venv = path.join(stagingDir, PYTHON_VENV_DIR);
-  installDependencies(framework, venv);
+  const venvParent = path.join(stagingDir, 'environment');
+  const venv = path.join(venvParent, PYTHON_VENV_DIR);
+  installDependencies(framework, venv, path.join(stagingDir, 'source'));
 
   const port = appliance.port ?? 8080;
   const startCommand = appliance.scripts?.start ?? defaultStartCommand(framework);
@@ -382,18 +376,17 @@ function packageFramework(
   const excludes = [...(appliance.excludes ?? []), LAUNCHER];
   if (fs.existsSync(venv)) {
     // Only an `includes` pattern can reach a folder whose name starts with a dot.
-    for (const pattern of appliance.includes ?? []) archive.glob(pattern, { cwd: stagingDir, ignore: excludes });
+    for (const pattern of appliance.includes ?? []) archive.glob(pattern, { cwd: venvParent, ignore: excludes });
     excludes.push(`${PYTHON_VENV_DIR}/**`);
   }
   packageBundle(archive, framework, appliance.includes, excludes);
 }
 
-function installDependencies(framework: string | undefined, venv: string) {
+function installDependencies(framework: string | undefined, venv: string, tempDir: string) {
   if (framework === 'python' && fs.existsSync('requirements.txt')) {
     console.error(chalk.dim('Creating virtual environment and installing dependencies...'));
     try {
-      execFileSync('python', ['-m', 'venv', venv], { stdio: SCRIPT_STDIO });
-      execFileSync(path.join(venv, 'bin', 'pip'), ['install', '-r', 'requirements.txt', '-q'], { stdio: SCRIPT_STDIO });
+      installRequirements('.', venv, tempDir, SCRIPT_STDIO);
     } catch {
       throw new Error('Failed to install Python dependencies.');
     }

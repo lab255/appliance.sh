@@ -88,25 +88,39 @@ describe('files that packaging makes', () => {
     expect(Object.fromEntries(two)['run.sh']).toContain('exec node two.js');
   });
 
-  // A stand-in for `python`: `-m venv <folder>` makes one with a `pip` that
-  // leaves a file behind.
+  // A stand-in for `python`: `-m venv <folder>` makes one whose `-m pip install`
+  // leaves a file in it, and the usual ones in the folder it runs in.
   it.skipIf(process.platform === 'win32')('include the Python environment', async () => {
-    const pip = '#!/bin/sh\\necho new > "$(dirname "$0")/../installed"\\n';
     write(
       path.join(out, 'bin/python'),
-      `#!/bin/sh\nmkdir -p "$3/bin"\nprintf '${pip}' > "$3/bin/pip"\nchmod +x "$3/bin/pip"\n`
+      `#!/bin/sh
+if [ "$2" = venv ]; then mkdir -p "$3/bin" && cp "$0" "$3/bin/python"
+else echo new > "$(dirname "$0")/../installed" && mkdir -p demo.egg-info && echo new > demo.egg-info/PKG-INFO
+fi\n`
     );
     fs.chmodSync(path.join(out, 'bin/python'), 0o755);
     vi.stubEnv('PATH', `${path.join(out, 'bin')}:${process.env.PATH}`);
     write('app.py', 'app');
-    write('requirements.txt', 'flask');
+    write('requirements.txt', '-e .');
+    write('demo.egg-info/PKG-INFO', 'mine');
     write('.venv/installed', 'mine');
 
     const python = { type: 'framework', framework: 'python' };
-    const files = Object.fromEntries(await build({ ...python, includes: ['*', '.venv/**'] }));
+    const files = Object.fromEntries(await build({ ...python, includes: ['**/*', '.venv/**'] }));
 
     expect(files['.venv/installed']).toBe('new\n');
     expect(files['run.sh']).toContain('source .venv/bin/activate');
+    expect(Object.keys(files).sort()).toEqual([
+      '.venv/bin/python',
+      '.venv/installed',
+      'app.py',
+      'appliance.json',
+      'demo.egg-info/PKG-INFO',
+      'requirements.txt',
+      'run.sh',
+    ]);
+    expect(files['demo.egg-info/PKG-INFO']).toBe('mine');
+    expect(fs.readFileSync('demo.egg-info/PKG-INFO', 'utf8')).toBe('mine');
     expect(fs.readFileSync('.venv/installed', 'utf8')).toBe('mine');
     expect(fs.readdirSync('.venv')).toEqual(['installed']);
   });
