@@ -68,7 +68,8 @@ export class CatalogueTrustError extends Error {
       | 'expired'
       | 'clock-rollback'
       | 'wrong-catalogue'
-      | 'needs-newer-appliance',
+      | 'needs-newer-appliance'
+      | 'succession-not-newer',
     message: string
   ) {
     super(message);

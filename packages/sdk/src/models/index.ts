@@ -13,6 +13,8 @@ export * from './workloads';
 export * from './stack';
 export * from './catalogue';
 export * from './catalogue-id';
+export * from './catalogue-state';
+export * from './catalogue-succession';
 export * from './catalogue-trust';
 export * from './catalogue-v2';
 export * from './release-trust';
