@@ -461,7 +461,7 @@ export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome>
     console.log(
       chalk.dim(
         `Deploying linked target: ${chalk.bold(projectName)} → ${chalk.bold(environmentName)} ` +
-          `(unlink with \`appliance unlink\`)`
+          `(linked in ${findLinkLocation()?.rootDir}, unlink with \`appliance unlink\`)`
       )
     );
   } else if (source === 'manifest') {

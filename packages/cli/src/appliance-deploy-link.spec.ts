@@ -81,6 +81,11 @@ it.each([
   expect(await target(folder, ...args)).toBe('demo');
 });
 
+it('follows the link above the folder it is called in, and says where that is', async () => {
+  expect(await target('web')).toBe('demo');
+  expect(output.join('\n')).toContain(`demo → dev (linked in ${root}, unlink with`);
+});
+
 it.each([
   ['.', ['-d', 'web']],
   ['.', ['-f', 'web/appliance.json']],
