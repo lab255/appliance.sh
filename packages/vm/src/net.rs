@@ -100,23 +100,6 @@ pub fn wait_tcp(addr: SocketAddr, timeout: Duration) -> Result<()> {
     }
 }
 
-/// Fetch the guest's admin kubeconfig over the handoff endpoint and
-/// rewrite its server address to the host-forwarded port.
-pub fn fetch_kubeconfig(guest_ip: IpAddr, handoff_port: u16, api_port: u16) -> Result<String> {
-    let url = format!("http://{guest_ip}:{handoff_port}/k3s.yaml");
-    let body = ureq::get(&url)
-        .timeout(Duration::from_secs(5))
-        .call()
-        .with_context(|| format!("GET {url}"))?
-        .into_string()?;
-    // k3s writes `server: https://127.0.0.1:6443`; our forward keeps
-    // the same loopback shape, only the port can differ.
-    Ok(body.replace(
-        "server: https://127.0.0.1:6443",
-        &format!("server: https://127.0.0.1:{api_port}"),
-    ))
-}
-
 /// Bidirectional byte pump for one proxied connection.
 pub(crate) fn pump(mut a: TcpStream, mut b: TcpStream) {
     let mut a2 = match a.try_clone() {
@@ -199,7 +182,7 @@ pub fn spawn_proxy_netstack_principal(
 }
 
 /// Like [`spawn_proxy_netstack`] but on an OS-chosen loopback port,
-/// returned to the caller. Used for the one-shot kubeconfig handoff,
+/// returned to the caller. Used for the readiness markers,
 /// which under the netstack must also be reached through the stack
 /// rather than at `guest_ip:9991` directly.
 pub fn spawn_proxy_netstack_ephemeral(

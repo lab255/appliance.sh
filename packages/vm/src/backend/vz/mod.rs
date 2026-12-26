@@ -304,7 +304,7 @@ impl VmBackend for VzBackend {
             let apiserver_staged = boot_media.apiserver_staged;
             std::thread::spawn(move || {
                 if let Err(err) =
-                    crate::guest::host_services(&spec, &paths_dir, netstack.as_ref(), apiserver_staged)
+                    crate::guest::host_services(&spec, &paths_dir, netstack.as_ref(), apiserver_staged, &STOP_REQUESTED)
                 {
                     crate::bringup::hostlog(&format!("host services: {err:#}"));
                     // Record the failure so `up` can stop waiting and

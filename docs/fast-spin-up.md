@@ -15,7 +15,7 @@
 
 ## Context
 
-`appliance agent start` → `runAgent` (`cli/utils/agent.ts:1022`) → `ensureSandboxVm` (`agent.ts:1045`) → `runVm(['up', …])` (`utils/sandbox.ts:510`), which **blocks until k3s is fully up** — `host_services` only writes `kubeconfig.yaml` after the guest's k3s handoff answers (`guest.rs:895-902`, served once `k3s server` writes `k3s.yaml`, `guest.rs:235-249`) — and then `waitForDocker` blocks on the backgrounded `dockerd` (`sandbox.ts:513,520`). `up` itself polls on exactly one host-side file: `paths.kubeconfig().exists()` (`main.rs:539`).
+`appliance agent start` → `runAgent` (`cli/utils/agent.ts:1022`) → `ensureSandboxVm` (`agent.ts:1045`) → `runVm(['up', …])` (`utils/sandbox.ts:510`), which **blocks until k3s is fully up** — `host_services` only writes `kubeconfig.yaml` after the guest's `k3s-api-up` marker (set once `k3s server` writes `k3s.yaml`; the host then reads the file through its own channel) — and then `waitForDocker` blocks on the backgrounded `dockerd` (`sandbox.ts:513,520`). `up` itself polls on exactly one host-side file: `paths.kubeconfig().exists()` (`main.rs:539`).
 
 But **agents never use k3s or dockerd**. They ride the vsock `SHELL_AGENT`, which comes up **early** in boot (`guest.rs:137`, before the dev/docker/k3s blocks) and is bridged to the host by the shell relay started in `run_foreground` (`backend/vz/mod.rs:134`) independent of k3s. The agent runtime they actually need is Node + a CLI, installed **on first use** via `command -v <bin> || npm install -g <pkg>` (`installCommandFor`, `agent.ts:172`) into `NPM_CONFIG_PREFIX="$HOME/.local"` (`guest.rs:321`) where `HOME=/persist/workspace` (`guest.rs:275`) **is the VirtioFS-mounted host repo** (`guest.rs:404-412`). So the agent's global npm tree lands **inside the user's project** (`<repo>/.local`) and is reinstalled per-project (each new mount is a different tree).
 
@@ -59,7 +59,7 @@ Serializes as `agentOnly` in `vm.json`. Legacy specs lack it and parse to `false
 
 ### 1.2 Guest bootstrap: gate out k3s
 
-Wrap the k3s region of `APPLIANCE_START` (`guest.rs:156-249` — the `k3s` binary copy, `registries.yaml`, the registry manifest, `k3s server`, and the kubeconfig handoff) behind a new substitution marker `__K3S_PROVISION__`, exactly like `__DEV_PROVISION__`/`__DOCKER_PROVISION__` already work (`guest.rs:689-691`):
+Wrap the k3s region of `APPLIANCE_START` (`guest.rs:156-249` — the `k3s` binary copy, `registries.yaml`, the registry manifest, `k3s server`, and its readiness markers) behind a new substitution marker `__K3S_PROVISION__`, exactly like `__DEV_PROVISION__`/`__DOCKER_PROVISION__` already work (`guest.rs:689-691`):
 
 - `agent_only = false` → marker is the existing k3s block (byte-for-byte unchanged).
 - `agent_only = true` → marker is replaced with an **agent-handoff** block: wait for the Node toolchain (`/persist/.dev-ready`, written by `DEV_PROVISION`, `guest.rs:392`) — the **grippable** marker, **not** the shell agent's "listening" console echo (it goes to console/serial, not a file the host can grip) — then serve a one-line `agent-ready` sentinel over `httpd` on `KUBECONFIG_PORT` (free in agent-only mode — no k3s competes for it) at `/srv/handoff/agent-ready`. This **reuses the existing handoff httpd machinery** (`guest.rs:244-249`) and the host's `wait_http` + fetch path verbatim — minimal new code. The host-side belt-and-suspenders probe is the vsock `command -v node` (`waitForAgentRuntime`, `sandbox.ts`).
@@ -74,7 +74,7 @@ The non-root user, vsock shell agent, dev toolchain, and egress CA trust **all s
 
 1. Network discovery + the **forwards an agent needs are none** — k3s api/ingress/registry/NodePort forwards (`guest.rs:855-882`) are k3s-specific and are **skipped** in agent-only mode (the agent reaches the world through the egress proxy, not these). The egress proxy itself is unaffected — it's spawned in `Cmd::Run` (`main.rs:611-614`), upstream of and independent from `host_services`.
 2. Set a new `Phase::Agent` (kebab `"agent"`, label `"preparing agent runtime (node + shell)"`) instead of `Phase::Cluster`. Small, additive change to `bringup.rs:23-52`; the desktop already renders arbitrary phase strings (`bringup.rs:131-135`).
-3. `wait_http` the `agent-ready` sentinel (replacing the kubeconfig handoff fetch, `guest.rs:898-901`), then write a host-side marker file `paths.dir/agent-ready` (new `VmPaths::agent_ready()`, sibling of `kubeconfig()` at `spec.rs:320`) and set `Phase::Ready`.
+3. `wait_http` the `agent-ready` sentinel (in place of the `k3s-api-up` marker and the kubeconfig), then write a host-side marker file `paths.dir/agent-ready` (new `VmPaths::agent_ready()`, sibling of `kubeconfig()` at `spec.rs:320`) and set `Phase::Ready`.
 
 **What `up` returns on:** `main.rs:539` changes from "poll `kubeconfig().exists()`" to "poll the **readiness marker for this spec**": `agent_ready()` when `spec.agent_only`, else `kubeconfig()`. The final "kubernetes/ingress" banner (`main.rs:591-595`) is swapped for an agent-runtime banner in agent-only mode (no k3s URLs to print). `status`/`list` cluster-readiness (`main.rs:643,692`) likewise keys on the spec's marker.
 

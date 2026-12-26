@@ -44,9 +44,9 @@ const K3S_SHA256_ARM64: &str =
 const K3S_SHA256_AMD64: &str =
     "74897e4af26ea383ce50f445752f40ca63a0aef0d90994fb74073c43063eeeb2";
 
-/// Kubeconfig HTTP handoff port served by busybox httpd inside the
-/// guest (bound to the shared-network interface; the host fetches
-/// http://<guest-ip>:9991/k3s.yaml once k3s is up).
+/// Where busybox httpd in the guest serves the readiness markers the host
+/// polls: `/progress`, or `/agent-ready`. The kubeconfig itself goes through
+/// the engine's own channel (`kubeconfig.rs`).
 pub const KUBECONFIG_PORT: u16 = 9991;
 
 /// NodePort the in-VM registry service binds (inside the NodePort
@@ -699,11 +699,16 @@ pub(crate) const K3S_COMMON: &str = r#"
 mkdir -p "$PERSIST/k3s" /etc/rancher/k3s
 
 # --- bring-up progress handoff ---------------------------------------
+# Readiness markers only; the host reads the kubeconfig through its own
+# channel. A WSL distro keeps its files, so make the folder new.
 # Serve /srv/handoff from the START of the k3s block, not once k3s.yaml
 # exists: the host polls /progress to advance honest sub-phases through
-# the long "cluster" window, and later fetches /k3s.yaml off the same
-# httpd. Grippable markers only — the host never scrapes console echo.
-mkdir -p /srv/handoff
+# the long "cluster" window. Grippable markers only — the host never
+# scrapes console echo.
+rm -rf /srv/handoff
+mkdir -p /srv && mkdir /srv/handoff || {
+  echo "FATAL: could not make a new /srv/handoff" >&2; exit 1
+}
 : > /srv/handoff/progress
 httpd -f -p __KUBECONFIG_PORT__ -h /srv/handoff &
 echo base-system-ready >> /srv/handoff/progress
@@ -813,20 +818,22 @@ fi
 # Single-node dev cluster. Traefik (bundled) terminates ingress on
 # node port 80 via servicelb — the host forwards 127.0.0.1:<hostPort>
 # here. The kubeconfig is world-readable on purpose: everyone in the VM
-# may use its cluster, and the file never leaves the VM except over the
-# host handoff below.
+# may use its cluster, and the file never leaves the VM except through
+# the engine's own channel. k3s writes it at every start; without the
+# old one, the marker below means the new one.
+rm -f /etc/rancher/k3s/k3s.yaml || {
+  echo "FATAL: could not remove the old k3s.yaml" >&2; exit 1
+}
 /usr/local/bin/k3s server \
   --data-dir "$PERSIST/k3s" \
   --write-kubeconfig-mode 644 \
   >/var/log/k3s.log 2>&1 &
 
 # --- kubeconfig handoff ----------------------------------------------
-# Publish the admin kubeconfig into the already-running handoff httpd
-# once k3s writes it, and mark the API up for the progress poller. The
-# host rewrites the server address to its forwarded localhost port.
+# Tell the progress poller once k3s has written the kubeconfig. The host
+# then reads it and changes the server address to its forwarded port.
 (
   while [ ! -s /etc/rancher/k3s/k3s.yaml ]; do sleep 1; done
-  cp /etc/rancher/k3s/k3s.yaml /srv/handoff/k3s.yaml
   echo k3s-api-up >> /srv/handoff/progress
 ) &
 "#;
@@ -890,7 +897,10 @@ fi
 # This block runs as root; the npm self-heal runs as the appliance user —
 # hand the prefix over or the unprivileged install EACCESes.
 chown appliance /persist/npm-global 2>/dev/null || true
-mkdir -p /srv/handoff
+rm -rf /srv/handoff
+mkdir -p /srv && mkdir /srv/handoff || {
+  echo "FATAL: could not make a new /srv/handoff" >&2; exit 1
+}
 (
   # Wait for the dev toolchain (nodejs/npm) — the grippable .dev-ready
   # marker, never the shell agent's console echo. Then serve the
@@ -4068,8 +4078,9 @@ fn plan_host_services(spec: &crate::spec::VmSpec) -> HostServicePlan {
 ///   1. discover the guest's address from its DHCP lease
 ///   2. forward 127.0.0.1:<apiPort> → guest:6443 and
 ///      127.0.0.1:<hostPort> → guest:80
-///   3. fetch the admin kubeconfig over the guest's handoff endpoint,
-///      rewrite it to the forwarded port, persist it next to the VM
+///   3. wait for the guest's readiness markers, read the admin kubeconfig
+///      through the engine's own channel, rewrite it to the forwarded
+///      port, persist it next to the VM
 ///
 /// Files written (guest-ip, kubeconfig.yaml) plus the terminal `Ready`
 /// phase are the contract `up` polls on from the calling process —
@@ -4082,6 +4093,8 @@ pub fn host_services(
     // Whether this boot's media embeds the api-server binary (captured
     // at media-build time; see `BootMedia::apiserver_staged`).
     apiserver_staged: bool,
+    // Set when the VM is stopping.
+    stop: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::time::Duration;
@@ -4125,7 +4138,7 @@ pub fn host_services(
                     let _ = crate::net::spawn_proxy_netstack(port, port, ns.clone());
                 }
             }
-            // The kubeconfig/agent-ready handoff has no OS route under the
+            // The readiness markers have no OS route under the
             // netstack — forward it onto a loopback port and fetch from
             // there. RETAINED in agent-only mode (Quinn gap #4b): the
             // agent-ready sentinel is served over it too.
@@ -4154,7 +4167,7 @@ pub fn host_services(
                 }
             }
             // Under NAT the handoff httpd is reachable directly at the guest
-            // IP (k3s.yaml or agent-ready) — no loopback forward needed.
+            // IP (progress or agent-ready) — no loopback forward needed.
             (guest_ip, guest_ip, KUBECONFIG_PORT)
         }
     };
@@ -4215,7 +4228,7 @@ pub fn host_services(
         spec.api_port, spec.host_port, spec.registry_port, REGISTRY_NODEPORT, spec.buildkit_port, BUILDKITD_GUEST_PORT
     ));
 
-    wait_platform_ready(spec, vm_dir, handoff_host, handoff_port, apiserver_staged)
+    wait_platform_ready(spec, vm_dir, handoff_host, handoff_port, apiserver_staged, stop)
 }
 
 /// Drive the honest cluster sub-phases through the long "cluster" window
@@ -4236,6 +4249,7 @@ pub(crate) fn wait_platform_ready(
     handoff_host: std::net::IpAddr,
     handoff_port: u16,
     apiserver_staged: bool,
+    stop: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
     use crate::bringup::{hostlog, set, Phase};
     use std::time::{Duration, Instant};
@@ -4248,7 +4262,6 @@ pub(crate) fn wait_platform_ready(
     // while waiting on the k3s API — same 600s cold budget the plain
     // k3s.yaml wait had (first boot installs packages / imports images).
     let progress_url = format!("http://{handoff_host}:{handoff_port}/progress");
-    let kubeconfig_url = format!("http://{handoff_host}:{handoff_port}/k3s.yaml");
     let deadline = Instant::now() + Duration::from_secs(600);
     let mut node_seen = false;
     let mut images_seen = false;
@@ -4268,21 +4281,14 @@ pub(crate) fn wait_platform_ready(
                 break;
             }
         }
-        // Belt and braces: the kubeconfig answering IS the API being up,
-        // marker or no marker (e.g. a guest predating the marker).
-        if crate::net::http_get_text(&kubeconfig_url).is_some() {
-            break;
-        }
         if Instant::now() >= deadline {
             anyhow::bail!("guest kubeconfig handoff did not answer within 600s");
         }
         std::thread::sleep(Duration::from_secs(1));
     }
     set(vm_dir, Phase::ClusterApi, None);
-    hostlog("kubernetes api up (kubeconfig served)");
-    // The marker can beat a first fetch by a beat — give it patience.
-    crate::net::wait_http(&kubeconfig_url, Duration::from_secs(30))?;
-    let kubeconfig = crate::net::fetch_kubeconfig(handoff_host, handoff_port, spec.api_port)?;
+    hostlog("kubernetes api up (kubeconfig written)");
+    let kubeconfig = crate::kubeconfig::read(&spec.name, spec.api_port, stop)?;
     // Persist the kubeconfig the moment it exists — BEFORE the last-mile
     // waits below, exactly like main always did. A registry/ingress
     // failure then still leaves kubectl usable for debugging (the CLI's
@@ -5414,7 +5420,7 @@ mod tests {
         let start = apkovl_file(&k3s, "etc/local.d/appliance.start").unwrap();
         assert!(!start.contains("__K3S_PROVISION__"), "marker must be substituted");
         assert!(start.contains("k3s server"), "k3s launches on a normal VM");
-        assert!(start.contains("/srv/handoff/k3s.yaml"), "the kubeconfig handoff is served");
+        assert!(start.contains("k3s-api-up >> /srv/handoff/progress"), "the host learns when to read the kubeconfig");
         // No agent-runtime handoff on a normal VM.
         assert!(!start.contains("agent-ready"));
 
@@ -5454,10 +5460,121 @@ mod tests {
         let api_at = start.find("echo k3s-api-up >> /srv/handoff/progress").unwrap();
         assert!(base_at < k3s_at, "base-system-ready precedes the k3s launch");
         assert!(k3s_at < api_at, "k3s-api-up follows the k3s launch");
-        // The kubeconfig is still published for the host fetch, before the
-        // API marker fires (the marker means "the file is fetchable").
-        let copy_at = start.find("cp /etc/rancher/k3s/k3s.yaml /srv/handoff/k3s.yaml").unwrap();
-        assert!(copy_at < api_at, "k3s.yaml is published before k3s-api-up");
+        // The API marker means that the host can read the kubeconfig.
+        let wait_at = start.find("while [ ! -s /etc/rancher/k3s/k3s.yaml ]").unwrap();
+        assert!(wait_at < api_at, "k3s has written the kubeconfig before k3s-api-up");
+    }
+
+    /// The three scripts that serve the handoff folder. The WSL one is Windows
+    /// code, so read it as text elsewhere.
+    fn handoff_scripts() -> [String; 3] {
+        let wsl = include_str!("backend/wsl.rs").replace('\r', "");
+        let wsl = wsl.split_once("const WSL_AGENT_HANDOFF: &str = r#\"").unwrap().1;
+        let wsl = wsl.split_once("\"#;").unwrap().0;
+        [K3S_COMMON.to_string(), AGENT_HANDOFF.to_string(), wsl.to_string()]
+    }
+
+    #[test]
+    fn the_handoff_serves_readiness_markers_only() {
+        for script in handoff_scripts() {
+            for line in script.lines().filter(|line| !line.trim_start().starts_with('#')) {
+                let written = ["/srv/handoff/progress", "/srv/handoff/agent-ready"];
+                if line.contains("/srv/handoff/") {
+                    assert!(written.iter().any(|file| line.ends_with(file)), "{line}");
+                }
+                assert!(!(line.contains("/srv/handoff") && line.contains("k3s.yaml")), "{line}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn test_tempdir(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("appliance-{tag}-{}", crate::login_gate::new_boot()));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+
+    /// `/bin/sh`, with the system's own tools.
+    #[cfg(unix)]
+    fn guest_sh(script: &str) -> std::process::Output {
+        std::process::Command::new("/bin/sh").args(["-c", script]).env("PATH", "/usr/bin:/bin").output().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_start_makes_a_new_handoff_folder_or_ends() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        for script in handoff_scripts() {
+            let at = script.find("rm -rf /srv/handoff").unwrap();
+            assert!(at < script.find("httpd -f").unwrap());
+            let step: String = script[at..].split_inclusive('\n').take(4).collect();
+            assert!(step.ends_with("}\n"), "{step}");
+
+            let root = test_tempdir("handoff");
+            let (srv, folder) = (root.join("srv"), root.join("srv/handoff"));
+            let step = format!("{}\necho made", step.replace("/srv", srv.to_str().unwrap()));
+            let made = || String::from_utf8(guest_sh(&step).stdout).unwrap() == "made\n";
+            let empty = || {
+                let kind = fs::symlink_metadata(&folder).unwrap().file_type();
+                kind.is_dir() && fs::read_dir(&folder).unwrap().next().is_none()
+            };
+
+            assert!(made() && empty(), "a first start has no /srv");
+            fs::create_dir(folder.join("inner")).unwrap();
+            for file in ["k3s.yaml", ".hidden", "inner/file"] {
+                fs::write(folder.join(file), "old").unwrap();
+            }
+            assert!(made() && empty(), "nothing of the last start is left");
+
+            let other = root.join("other");
+            fs::create_dir(&other).unwrap();
+            fs::write(other.join("kept"), "kept").unwrap();
+            fs::remove_dir(&folder).unwrap();
+            symlink(&other, &folder).unwrap();
+            assert!(made() && empty(), "a link is replaced by a folder");
+            assert!(other.join("kept").exists(), "and not followed");
+
+            fs::write(folder.join("k3s.yaml"), "old").unwrap();
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+            assert!(!made(), "the start ends when the folder cannot be emptied");
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_api_marker_waits_for_the_kubeconfig_of_this_start() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = test_tempdir("fresh-kubeconfig");
+        let at = |path: &str| root.join(path).to_str().unwrap().to_string();
+        fs::write(at("k3s.yaml"), "old").unwrap();
+        fs::write(at("progress"), "").unwrap();
+        fs::write(at("k3s"), format!("#!/bin/sh\nsleep 1\necho new > {}\n", at("k3s.yaml"))).unwrap();
+        fs::set_permissions(at("k3s"), fs::Permissions::from_mode(0o755)).unwrap();
+        let script = K3S_COMMON[K3S_COMMON.find("# Single-node dev cluster.").unwrap()..]
+            .replace("/etc/rancher/k3s/k3s.yaml", &at("k3s.yaml"))
+            .replace("/srv/handoff/progress", &at("progress"))
+            .replace("/usr/local/bin/k3s", &at("k3s"))
+            .replace("/var/log/k3s.log", &at("log"));
+        // At the moment of the marker, not some time after it.
+        let seen = format!(
+            "{script}\nfor i in $(seq 200); do grep -q k3s-api-up {} && exec cat {}; sleep 0.05; done; echo no marker",
+            at("progress"),
+            at("k3s.yaml")
+        );
+        assert_eq!(String::from_utf8(guest_sh(&seen).stdout).unwrap(), "new\n");
+
+        // A folder cannot be removed like a file, by root neither.
+        fs::remove_file(at("k3s.yaml")).unwrap();
+        fs::create_dir(at("k3s.yaml")).unwrap();
+        fs::write(at("progress"), "").unwrap();
+        let refused = guest_sh(&seen);
+        assert_eq!((refused.status.code(), refused.stdout.as_slice()), (Some(1), b"".as_slice()));
+        assert_eq!(fs::read_to_string(at("progress")).unwrap(), "");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

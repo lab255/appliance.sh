@@ -316,9 +316,10 @@ verbatim. The vsock channel above already gives it a clean way in.
    formats/mounts the data disk and starts k3s. Host↔guest
    connectivity needs no agent: the VZ NAT subnet is host-reachable,
    the guest's address is discovered from the macOS DHCP lease table
-   via the VM's fixed MAC (the Lima approach), the kubeconfig is
-   served once over a guest-local HTTP handoff, and the resident host
-   process runs plain TCP forwards (`127.0.0.1:6443 → guest:6443`,
+   via the VM's fixed MAC (the Lima approach), the guest serves
+   readiness markers over HTTP, the kubeconfig is read through the
+   engine's own shell channel, and the resident host process runs
+   plain TCP forwards (`127.0.0.1:6443 → guest:6443`,
    `127.0.0.1:8081 → guest:80`). `appliance-vm up` returns a working
    kubeconfig; `kubectl get nodes` is Ready ~30s after a warm boot and
    Traefik serves `<name>.appliance.localhost:8081` exactly like the

@@ -19,6 +19,7 @@ mod guest_exec;
 mod guest;
 #[cfg_attr(windows, allow(dead_code))]
 mod images;
+mod kubeconfig;
 #[cfg(any(windows, test))]
 mod login_gate;
 mod mint;
