@@ -296,9 +296,15 @@ describe('why a rollout is stuck', () => {
     expect(refusal?.byPolicy).toBe(true);
     expect(refusal?.reason).toMatch(/^the cluster refused to create the app's pods: violates PodSecurity/);
     const rule =
-      "pods \"x-\" is forbidden: ValidatingAdmissionPolicy 'no-hostpath' with binding 'b' denied request: no host folders";
+      "pods \"x-\" is forbidden: ValidatingAdmissionPolicy 'appliance-workloads-no-hostpath' with binding 'b' denied request: no host folders";
     expect(podRefusal(refusedBy(rule))?.byPolicy).toBe(true);
-    expect(podRefusal(refusedBy('pods "x-" is forbidden: exceeded quota: small'))?.byPolicy).toBe(false);
+    for (const passing of [
+      'pods "x-" is forbidden: exceeded quota: small',
+      'admission webhook "capacity.example.test" denied the request: no room at the moment',
+      "pods \"x-\" is forbidden: ValidatingAdmissionPolicy 'theirs' with binding 'b' denied request: not now",
+    ]) {
+      expect(podRefusal(refusedBy(passing))?.byPolicy).toBe(false);
+    }
     expect(podRefusal({ status: { conditions: [{ type: 'Available', status: 'True' }] } } as never)).toBeUndefined();
   });
 
@@ -338,6 +344,31 @@ describe('why a rollout is stuck', () => {
     expect(podsProblem([pod('2026-01-02T00:00:00Z', container)])).toBe(reason);
   });
 
+  it('explains an init container, and a container beside one that is still being created', () => {
+    const creating = { name: 'app', ready: false, state: { waiting: { reason: 'ContainerCreating' } } };
+    const starting = { name: 'app', ready: false, state: { waiting: { reason: 'PodInitializing' } } };
+    const ended = { ready: false, state: { terminated: { exitCode: 2 } } };
+    const pulling = { image: 'setup:1', ready: false, state: { waiting: { reason: 'ErrImagePull', message: 'no' } } };
+    const podWith = (status: object) => pod('2026-01-02T00:00:00Z', {}, status);
+    expect(podsProblem([podWith({ initContainerStatuses: [pulling], containerStatuses: [starting] })])).toBe(
+      'the image setup:1 could not be pulled: no'
+    );
+    expect(
+      podsProblem([
+        podWith({
+          initContainerStatuses: [
+            { name: 'first', ready: true, state: { terminated: { exitCode: 0 } } },
+            { name: 'setup', ...ended },
+          ],
+          containerStatuses: [starting],
+        }),
+      ])
+    ).toBe('the init container setup starts and then ends with exit code 2');
+    expect(podsProblem([podWith({ containerStatuses: [creating, { name: 'proxy', ...ended }] })])).toBe(
+      'the container proxy starts and then ends with exit code 2'
+    );
+  });
+
   it('explains a pod that fits nowhere, and looks at the newest pod that is not ready', () => {
     const conditions = [{ type: 'PodScheduled', status: 'False', message: '0/1 nodes: Insufficient memory.' }];
     const old = pod('2026-01-01T00:00:00Z', { state: { terminated: { exitCode: 1 } } });
@@ -354,7 +385,10 @@ describe('waiting for a rollout', () => {
   afterEach(() => void vi.useRealTimers());
 
   /** Waits while the cluster gives these answers, one a second. */
-  async function rollout(answer: (second: number) => object, pods: object[] = []) {
+  async function rollout(
+    answer: (second: number) => object,
+    { pods = [], sets = async () => [] }: { pods?: object[]; sets?: () => Promise<object[]> } = {}
+  ) {
     vi.useFakeTimers();
     const started = Date.now();
     const seconds = () => Math.round((Date.now() - started) / 1000);
@@ -364,7 +398,10 @@ describe('waiting for a rollout', () => {
       local: { dataDir: '/tmp/dev' },
     });
     Object.assign(service, {
-      apps: { readNamespacedDeployment: async () => answer(seconds()) },
+      apps: {
+        readNamespacedDeployment: async () => ({ metadata: { uid: 'd' }, ...answer(seconds()) }),
+        listNamespacedReplicaSet: async () => ({ items: await sets() }),
+      },
       core: { listNamespacedPod: async () => ({ items: pods }) },
     });
     const waiting = (service as unknown as { waitForRollout(name: string): Promise<void> })
@@ -377,22 +414,62 @@ describe('waiting for a rollout', () => {
     await vi.advanceTimersByTimeAsync(130_000);
     return waiting;
   }
-  const READY = { status: { readyReplicas: 1, updatedReplicas: 1, observedGeneration: 1 } };
+  const READY = {
+    status: { replicas: 1, readyReplicas: 1, availableReplicas: 1, updatedReplicas: 1, observedGeneration: 1 },
+  };
+  const set = (revision: number, from: object = {}, owner = 'd') => ({
+    metadata: {
+      annotations: { 'deployment.kubernetes.io/revision': String(revision) },
+      ownerReferences: [{ uid: owner }],
+    },
+    ...from,
+  });
 
-  it('stops early when a policy keeps refusing the pods', async () => {
-    const { outcome, after } = await rollout(() => refusedBy(REFUSED));
+  it('stops early when a policy keeps refusing the new pods', async () => {
+    const { outcome, after } = await rollout(() => refusedBy(REFUSED), {
+      sets: async () => [set(9), set(10, refusedBy(REFUSED)), set(11, {}, 'another deployment')],
+    });
     expect(outcome).toMatch(/^Rollout stopped: the cluster refused to create the app's pods: violates PodSecurity/);
     expect(after).toBeLessThan(15);
   });
 
-  it('goes on when only the refusal of the deploy before is left', async () => {
-    const { outcome } = await rollout((second) => (second < 5 ? refusedBy(REFUSED) : second < 20 ? {} : READY));
+  it('goes on when only an older version is refused, however long that is shown', async () => {
+    const { outcome } = await rollout((second) => (second < 40 ? refusedBy(REFUSED) : READY), {
+      sets: async () => [set(2), set(1, refusedBy(REFUSED))],
+    });
     expect(outcome).toBe('ready');
+  });
+
+  it('waits when it may not see whose refusal it is, and still gives the reason', async () => {
+    const { outcome, after } = await rollout(() => refusedBy(REFUSED), {
+      sets: () => Promise.reject(new Error('replicasets is forbidden')),
+    });
+    expect(outcome).toMatch(/^Rollout did not complete within 120s: the cluster refused .* violates PodSecurity/);
+    expect(after).toBe(120);
+  });
+
+  it('fails an upgrade that cannot start, although the old version is ready', async () => {
+    const pulling = { state: { waiting: { reason: 'ImagePullBackOff', message: 'not found' } } };
+    const pods = [
+      { metadata: { creationTimestamp: new Date(1) }, status: { containerStatuses: [{ ready: true }] } },
+      {
+        metadata: { creationTimestamp: new Date(2) },
+        status: { containerStatuses: [{ image: 'demo:2', ready: false, ...pulling }] },
+      },
+    ];
+    // One old pod and one new pod: ready and updated are both 1, as wanted.
+    const both = { status: { ...READY.status, replicas: 2 } };
+    expect(await rollout(() => both, { pods })).toEqual({
+      outcome: 'Rollout did not complete within 120s: the image demo:2 could not be pulled: not found',
+      after: 120,
+    });
+    const alone = { status: { ...READY.status, readyReplicas: 0, availableReplicas: 0 } };
+    expect((await rollout((second) => (second < 9 ? both : second < 15 ? alone : READY))).after).toBe(15);
   });
 
   it('gives the reason of the cluster after the full wait', async () => {
     const crashed = { status: { containerStatuses: [{ ready: false, state: { terminated: { exitCode: 1 } } }] } };
-    expect(await rollout(() => ({}), [crashed])).toEqual({
+    expect(await rollout(() => ({}), { pods: [crashed] })).toEqual({
       outcome: 'Rollout did not complete within 120s: the app starts and then ends with exit code 1',
       after: 120,
     });
