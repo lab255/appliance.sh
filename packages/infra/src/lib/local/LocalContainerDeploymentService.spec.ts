@@ -86,6 +86,10 @@ describe('renderManifest', () => {
     ingressClassName: 'traefik',
   };
 
+  it('lets a new version run for a moment before it replaces the old one', () => {
+    expect(renderManifest(baseParams)).toMatch(/^ {2}minReadySeconds: 5$/m);
+  });
+
   it('renders a Deployment + Service + Ingress trio under one document stream', () => {
     const yaml = renderManifest(baseParams);
     expect(yaml).toContain('kind: Deployment');

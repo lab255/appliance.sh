@@ -152,6 +152,10 @@ const ROLLOUT_POLL_INTERVAL_MS = 1_000;
 // A refusal has to last this long before the rollout gives up: the rules of a
 // VM can change while it starts.
 const ROLLOUT_REFUSED_MS = 10_000;
+// We do not know how to ask an app whether it is ready, so Kubernetes takes it
+// for ready as soon as its process runs. Without this, a version that ends
+// right after its start counts as deployed and replaces the one that works.
+const MIN_READY_SECONDS = 5;
 
 /**
  * Drives appliance deploys against an arbitrary Kubernetes cluster
@@ -1273,6 +1277,7 @@ metadata:
     appliance.sh/environment-id: ${yamlString(metadata.environmentId)}
 spec:
   replicas: ${replicas}
+  minReadySeconds: ${MIN_READY_SECONDS}
   selector:
     matchLabels:
       app.kubernetes.io/name: ${yamlString(name)}
