@@ -25,8 +25,10 @@ export const DEV_IGNORE_DIRS = [
   '.venv',
 ];
 
-/** Trailing file patterns that are editor/OS noise, not source. */
-const IGNORE_FILES = [/~$/, /\.swp$/, /\.swx$/, /^\.#/, /\.DS_Store$/, /^appliance\.zip$/];
+/** Trailing file patterns that are editor/OS noise, not source. Logs too:
+ *  one can hold the output of `appliance dev` itself, which grows with
+ *  each message. */
+const IGNORE_FILES = [/~$/, /\.swp$/, /\.swx$/, /^\.#/, /\.DS_Store$/, /^appliance\.zip$/, /\.log$/];
 
 /** Whether a watch event path (relative to the member dir) should be
  *  ignored. Pure — exported for tests. */
@@ -48,8 +50,12 @@ const MAX_COMPARED = 16 * 1024 * 1024;
  *  steps of two seconds. */
 const TIME_STEP_MS = 3000;
 
-/** `stamp`: size and times. Once it is `settled`, the same one means the same content. */
+/** `stamp`: size and times. Once it is `settled`, the same one means the same
+ *  content. That includes whether the file can be executed. */
 type Files = Map<string, { stamp: string; settled: boolean; content: string }>;
+
+/** An empty folder counts, but not its times: they change with what is in it. */
+const FOLDER = { stamp: 'folder', settled: true, content: 'folder' };
 
 export interface DevChanges {
   /** Look for changes after an event. Returns the members to build now. */
@@ -154,7 +160,7 @@ export function createDevChanges(dirs: Map<string, string>, onPause: (files: str
   };
 }
 
-/** The files of the project that can start a build. */
+/** The files and folders of the project that can start a build. */
 function readProject(dir: string, before?: Files): Files {
   const files: Files = new Map();
   const walk = (folder: string): void => {
@@ -168,13 +174,15 @@ function readProject(dir: string, before?: Files): Files {
       const file = folder ? `${folder}/${entry.name}` : entry.name;
       if (shouldIgnorePath(file)) continue;
       if (entry.isDirectory()) {
+        files.set(file, FOLDER);
         walk(file);
         continue;
       }
       const full = path.join(dir, file);
       try {
-        const { size, mtimeNs, ctimeNs } = fs.lstatSync(full, { bigint: true });
-        const stamp = `${size} ${mtimeNs} ${ctimeNs}`;
+        const { size, mode, mtimeNs, ctimeNs } = fs.lstatSync(full, { bigint: true });
+        const executable = (Number(mode) & 0o111) !== 0 ? 'executable ' : '';
+        const stamp = `${executable}${size} ${mtimeNs} ${ctimeNs}`;
         const known = before?.get(file);
         if (known?.settled && known.stamp === stamp) {
           files.set(file, known);
@@ -182,7 +190,8 @@ function readProject(dir: string, before?: Files): Files {
         }
         const latest = Math.max(Number(mtimeNs), Number(ctimeNs)) / 1e6;
         const settled = Date.now() - latest > TIME_STEP_MS;
-        files.set(file, { stamp, settled, content: contentOf(full, entry, size) ?? stamp });
+        const content = contentOf(full, entry, size);
+        files.set(file, { stamp, settled, content: content === undefined ? stamp : executable + content });
       } catch {
         // Deleted meanwhile.
       }

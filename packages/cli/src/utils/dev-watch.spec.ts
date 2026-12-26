@@ -21,12 +21,14 @@ describe('shouldIgnorePath', () => {
     expect(shouldIgnorePath('.server.js.swp')).toBe(true);
     expect(shouldIgnorePath('.DS_Store')).toBe(true);
     expect(shouldIgnorePath('appliance.zip')).toBe(true);
+    expect(shouldIgnorePath('dev.log')).toBe(true);
     expect(shouldIgnorePath('.appliance-tmp-a1b2/requirements.txt')).toBe(true);
   });
 
   it('keeps real source, including dotfiles like .env.dev', () => {
     expect(shouldIgnorePath('server.js')).toBe(false);
     expect(shouldIgnorePath('src/routes/index.ts')).toBe(false);
+    expect(shouldIgnorePath('src/log.ts')).toBe(false);
     expect(shouldIgnorePath('Dockerfile')).toBe(false);
     // Env files feed the deploy — a change should redeploy.
     expect(shouldIgnorePath('.env.dev')).toBe(false);
@@ -228,6 +230,28 @@ describe('createDevChanges', () => {
     remove('index.js');
     expect(builds(changes)).toHaveLength(1);
     expect(builds(changes)).toHaveLength(0);
+  });
+
+  it.skipIf(process.platform === 'win32')('builds when a file becomes executable, or no longer is', () => {
+    write('entrypoint.sh', '#!/bin/sh');
+    const changes = deployed();
+    for (const mode of [0o755, 0o644]) {
+      fs.chmodSync(path.join(dir, 'entrypoint.sh'), mode);
+      expect(builds(changes)).toHaveLength(1);
+    }
+    // Who else can read it does not matter.
+    fs.chmodSync(path.join(dir, 'entrypoint.sh'), 0o600);
+    expect(builds(changes)).toHaveLength(0);
+  });
+
+  it('builds when an empty folder comes or goes, but not for its time', () => {
+    const changes = deployed();
+    fs.mkdirSync(path.join(dir, 'uploads'));
+    expect(builds(changes)).toHaveLength(1);
+    fs.utimesSync(path.join(dir, 'uploads'), 1, 1);
+    expect(builds(changes)).toHaveLength(0);
+    fs.rmdirSync(path.join(dir, 'uploads'));
+    expect(builds(changes)).toHaveLength(1);
   });
 
   it('finds a second save of the same length at the same time', () => {

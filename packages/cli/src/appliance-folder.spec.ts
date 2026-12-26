@@ -51,6 +51,17 @@ describe('build', () => {
     expect(fs.existsSync(path.join(root, 'out.zip'))).toBe(true);
   });
 
+  it.each([
+    ['.', ['-f', 'appliance.json']],
+    ['web', ['-f', 'appliance.json', '-d', 'web']],
+  ])('uses an appliance.json that is named, also next to a manifest in code: in %s, %j', (dir, option) => {
+    fs.writeFileSync(path.join(root, dir, 'appliance.js'), 'export default {}');
+    fs.rmSync(path.join(root, dir === '.' ? 'web' : '.', 'appliance.json'));
+    const result = appliance('build', ...option, '-o', 'out.zip');
+    expect(result.status, result.stderr).toBe(0);
+    expect(fs.existsSync(path.join(root, dir, 'built'))).toBe(true);
+  });
+
   it('refuses a folder that does not exist', () => {
     const result = appliance('build', '-d', 'typo');
     expect(result.status).toBe(1);
@@ -68,6 +79,12 @@ describe('deploy', () => {
   it('looks for a stack in the chosen folder', () => {
     expect(appliance('deploy').stdout).toContain('deploying the whole stack');
     const result = appliance('deploy', '-d', 'web');
+    expect(result.stdout).not.toContain('stack');
+    expect(result.stderr).toContain('Not logged in');
+  });
+
+  it('deploys the manifest that --file names, not the stack next to it', () => {
+    const result = appliance('deploy', '--file', 'appliance.json');
     expect(result.stdout).not.toContain('stack');
     expect(result.stderr).toContain('Not logged in');
   });

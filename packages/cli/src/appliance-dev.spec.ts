@@ -58,6 +58,7 @@ async function dev(during: (deploy: number) => void): Promise<void> {
 }
 
 const deployed = () => runDeploy.mock.calls.map(([{ cliProject }]) => cliProject);
+const environments = () => runDeploy.mock.calls.map(([{ cliEnvironment }]) => cliEnvironment);
 const quiet = async () => {
   for (let seen = -1; seen !== deployed().length; ) {
     seen = deployed().length;
@@ -90,4 +91,33 @@ it('pauses when two members keep writing the same file, and goes on with the nex
   write('web/index.json', 'saved');
   await quiet();
   expect(deployed().length).toBeGreaterThan(first);
+}, 30_000);
+
+it('stays paused when its own output goes to a log in the project', async () => {
+  write('appliance.json', manifest('demo'));
+  vi.mocked(console.log).mockImplementation((line = '') => {
+    output.push(stripVTControlCharacters(line));
+    fs.appendFileSync(path.join(root, 'dev.log'), `${line}\n`);
+  });
+  await dev((deploy) => write('version.json', deploy));
+  await quiet();
+  expect(deployed()).toHaveLength(1 + 3);
+  expect(output.filter((line) => line.includes('Rebuilding is paused'))).toHaveLength(1);
+  expect(output.join('\n')).toContain('use a file that ends in .log');
+}, 30_000);
+
+it('deploys every entry of the stack that shares the folder', async () => {
+  write('web/appliance.json', manifest('web'));
+  const apps = ['dev', 'qa'].map((environment) => ({ dir: 'web', environment }));
+  write('appliance.stack.json', { manifest: 'v1', type: 'stack', name: 'demo', apps });
+  // The save during the first deploy must reach the entry that was deployed then.
+  await dev((deploy) => {
+    if (deploy === 1) write('web/index.json', 'during the first');
+  });
+  await quiet();
+  expect(environments()).toEqual(['dev', 'qa', 'dev']);
+
+  write('web/index.json', 'after');
+  await quiet();
+  expect(environments().slice(3).sort()).toEqual(['dev', 'qa']);
 }, 30_000);

@@ -167,8 +167,8 @@ export async function deployStackApps(params: {
   /** Defaults to the active profile. */
   profile?: string;
   /** Called before anything of a member is read, and when its deploy has ended. */
-  onStart?: (relDir: string) => void;
-  onEnd?: (relDir: string, succeeded: boolean) => void;
+  onStart?: (app: ResolvedStackApp) => void;
+  onEnd?: (app: ResolvedStackApp, succeeded: boolean) => void;
 }): Promise<StackDeployResult> {
   const { client, apiUrl, apps, profile, onStart, onEnd } = params;
   const memberInfo = await gatherMemberInfo(apps);
@@ -182,7 +182,7 @@ export async function deployStackApps(params: {
     console.log();
     console.log(chalk.bold(`[${i + 1}/${apps.length}] ${app.relDir}`) + chalk.dim(` → ${app.environment}`));
     let succeeded = false;
-    onStart?.(app.relDir);
+    onStart?.(app);
     try {
       const outcome = await deployStackMember({
         client,
@@ -212,7 +212,7 @@ export async function deployStackApps(params: {
       failed = true;
       break;
     } finally {
-      onEnd?.(app.relDir, succeeded);
+      onEnd?.(app, succeeded);
     }
   }
 

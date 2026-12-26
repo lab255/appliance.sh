@@ -104,6 +104,9 @@ function printPause(files: string[]): void {
   console.log(
     chalk.dim('If the build script writes them: let it write to a folder that is not watched, like dist/ or build/.')
   );
+  console.log(
+    chalk.dim('If the output of `appliance dev` goes there: use a file that ends in .log. Those are not watched.')
+  );
 }
 
 async function runDev(environmentArg: string | undefined, opts: DevOptions): Promise<void> {
@@ -139,13 +142,17 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
   // Watching starts before the initial deploy, so a save during it is
   // built after it.
   const watchers: Array<{ close(): void }> = [];
-  const changes = createDevChanges(new Map(opts.watch ? apps.map((app) => [app.relDir, app.dir]) : []), printPause);
-  const endBuild = (relDir: string, succeeded: boolean): void => {
-    for (const next of changes.end(relDir, succeeded)) queue.notify(next);
+  // By entry, not by folder: two entries can share one, for example to run it
+  // in two environments.
+  const idOf = (app: ResolvedStackApp): string => String(apps.indexOf(app));
+  const changes = createDevChanges(new Map(opts.watch ? apps.map((app) => [idOf(app), app.dir]) : []), printPause);
+  const endBuild = (app: ResolvedStackApp, succeeded: boolean): void => {
+    for (const next of changes.end(idOf(app), succeeded)) queue.notify(next);
   };
-  const rebuild = async (relDir: string): Promise<void> => {
-    const app = apps.find((a) => a.relDir === relDir);
-    if (!app || !changes.start(relDir)) return;
+  const rebuild = async (id: string): Promise<void> => {
+    const app = apps[Number(id)];
+    if (!app || !changes.start(id)) return;
+    const { relDir } = app;
     let succeeded = false;
     console.log();
     console.log(chalk.bold(`${BRAND} rebuilding ${relDir}`) + chalk.dim(' (file change)'));
@@ -163,15 +170,15 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
       if (!isPrintedError(error)) printCliError(error, { apiUrl });
       console.log(chalk.dim(`${relDir} redeploy failed — still watching; save again to retry.`));
     } finally {
-      endBuild(relDir, succeeded);
+      endBuild(app, succeeded);
     }
   };
   const queue = createRebuildQueue(rebuild, undefined, {
     held: true,
-    toBuild: (relDir) => changes.look(relDir),
+    toBuild: (id) => changes.look(id),
   });
   if (opts.watch) {
-    for (const app of apps) watchers.push(watchMember(app.dir, () => queue.notify(app.relDir)));
+    for (const app of apps) watchers.push(watchMember(app.dir, () => queue.notify(idOf(app))));
   }
 
   // Initial deploy — the exact `appliance stack deploy` engine.
@@ -179,7 +186,7 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
     client,
     apiUrl,
     apps,
-    onStart: (relDir) => changes.start(relDir),
+    onStart: (app) => changes.start(idOf(app)),
     onEnd: endBuild,
   });
   printSummary(result.rows);

@@ -41,7 +41,7 @@ async function maybeDeployStack(opts: {
 }): Promise<boolean> {
   const { STACK_FILENAME, loadStack, resolveStackApps } = await import('./utils/stack.js');
   // `file` carries the manifest default ('appliance.json') — only an
-  // explicit override opts out of stack detection.
+  // explicit one, a full path by now, opts out of stack detection.
   if (opts.cliProject || opts.imageUri || opts.envFile || (opts.file && opts.file !== 'appliance.json')) return false;
   if (opts.build) return false;
   if (!fs.existsSync(path.join(process.cwd(), STACK_FILENAME))) return false;

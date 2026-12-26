@@ -174,6 +174,8 @@ export function enterApplianceDir(cmd: Command): void {
   if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Folder not found: ${dir}`);
   const file = cmd.getOptionValue('file') as string | undefined;
   if (file && file !== 'appliance.json') cmd.setOptionValue('file', path.resolve(file));
+  // Named by the user, it is that file, and not the default any more.
+  else if (cmd.getOptionValueSource('file') === 'cli') cmd.setOptionValue('file', path.join(dir, 'appliance.json'));
   cmd.setOptionValue('directory', undefined);
   process.chdir(dir);
 }
