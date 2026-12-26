@@ -48,12 +48,13 @@ function icacls(...args: string[]): void {
   execFileSync('icacls', args, { windowsHide: true });
 }
 
-afterEach(() => {
+afterEach(async () => {
   calls.around = undefined;
   calls.keep = undefined;
   vi.restoreAllMocks();
+  // Not rmSync: on Windows it does not retry when access is denied.
   for (const directory of directories.splice(0))
-    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
 });
 
 describe('owner-only DACL', () => {

@@ -114,7 +114,7 @@ program
 
       const result = await client.destroy(environment.id);
       if (!result.success) {
-        console.error(chalk.red(`Destroy failed: ${result.error.message}`));
+        printCliError(new Error(`Destroy failed: ${result.error.message}`));
         process.exit(1);
       }
 

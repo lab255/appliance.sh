@@ -3,7 +3,7 @@ import chalk from 'chalk';
 import { createApplianceClient, DeploymentStatus } from '@appliance.sh/sdk';
 import { loadCredentials } from './credentials.js';
 import { extractApplianceFile, registerManifestOptions } from './common.js';
-import { DEFAULT_BUILD_OUTPUT, isPrintedError, runDeploy, type DeployOutcome } from './deploy-core.js';
+import { isPrintedError, runDeploy, type DeployOutcome } from './deploy-core.js';
 import { resolveStackAppEnv, type ResolvedStackApp, type StackMemberInfo } from './stack.js';
 import { printCliError } from './errors.js';
 
@@ -140,7 +140,7 @@ export async function deployStackMember(params: {
       program: manifestCommand(),
       cliProject: projectName,
       cliEnvironment: app.environment,
-      opts: { build: DEFAULT_BUILD_OUTPUT, yes: true, extraEnv },
+      opts: { yes: true, extraEnv },
     });
   });
 }
@@ -164,8 +164,13 @@ export async function deployStackApps(params: {
   client: ReturnType<typeof createApplianceClient>;
   apiUrl: string;
   apps: ResolvedStackApp[];
+  /** Defaults to the active profile. */
+  profile?: string;
+  /** Called before anything of a member is read, and when its deploy has ended. */
+  onStart?: (app: ResolvedStackApp) => void;
+  onEnd?: (app: ResolvedStackApp, succeeded: boolean) => void;
 }): Promise<StackDeployResult> {
-  const { client, apiUrl, apps } = params;
+  const { client, apiUrl, apps, profile, onStart, onEnd } = params;
   const memberInfo = await gatherMemberInfo(apps);
 
   const rows: StackRow[] = [];
@@ -176,11 +181,20 @@ export async function deployStackApps(params: {
   for (const [i, app] of apps.entries()) {
     console.log();
     console.log(chalk.bold(`[${i + 1}/${apps.length}] ${app.relDir}`) + chalk.dim(` → ${app.environment}`));
+    let succeeded = false;
+    onStart?.(app);
     try {
-      const outcome = await deployStackMember({ client, apiUrl, app, memberInfo, deployedUrls });
+      const outcome = await deployStackMember({
+        client,
+        apiUrl,
+        app,
+        memberInfo,
+        deployedUrls,
+      });
       outcomes.set(app.relDir, outcome);
       if (outcome.url) deployedUrls.set(app.relDir, outcome.url);
       const ok = outcome.deployment.status === DeploymentStatus.Succeeded;
+      succeeded = ok;
       rows.push({
         app: app.relDir,
         target: `${outcome.projectName}/${outcome.environmentName}`,
@@ -193,10 +207,12 @@ export async function deployStackApps(params: {
         break; // Fail fast: later members may depend on this one.
       }
     } catch (error) {
-      if (!isPrintedError(error)) printCliError(error, { apiUrl });
+      if (!isPrintedError(error)) printCliError(error, { apiUrl, profile });
       rows.push({ app: app.relDir, target: `${app.project ?? '?'}/${app.environment}`, status: 'error', ok: false });
       failed = true;
       break;
+    } finally {
+      onEnd?.(app, succeeded);
     }
   }
 

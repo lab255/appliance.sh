@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { remediationHint } from './errors.js';
+import { describe, expect, it, vi } from 'vitest';
+import { setActiveProfileOverride } from './credentials.js';
+import { printCliError, remediationHint } from './errors.js';
 
 // remediationHint maps a failure message to a one-line, self-healing
 // fix. These guard the routing: each "worst failure" shape must land on
@@ -13,6 +14,25 @@ describe('remediationHint', () => {
 
   it('points forbidden failures at the active profile', () => {
     expect(remediationHint('403 Forbidden')).toMatch(/appliance whoami/);
+  });
+
+  it('says how to clear a deployment that was interrupted', () => {
+    const hint = remediationHint('Deploy failed: HTTP 409: {"error":"Environment busy"}');
+    expect(hint).toMatch(/wait for it/);
+    expect(hint).toMatch(/appliance deployment cancel <project> <environment> --force`/);
+  });
+
+  it('names the profile in use, so that another cluster is not the one that is cleared', () => {
+    const busy = 'Deploy failed: HTTP 409: {"error":"Environment busy"}';
+    expect(remediationHint(busy, undefined, 'staging')).toContain('--force --profile staging`');
+    expect(remediationHint(busy, undefined, 'my cloud')).toContain('--force --profile "my cloud"`');
+    const print = vi.spyOn(console, 'error').mockImplementation(() => {});
+    setActiveProfileOverride('staging');
+    printCliError(new Error(busy));
+    setActiveProfileOverride(undefined);
+    process.exitCode = undefined;
+    expect(String(print.mock.calls.at(-1))).toContain('--force --profile staging`');
+    print.mockRestore();
   });
 
   it('points missing-kubeconfig failures at bringing the runtime up', () => {

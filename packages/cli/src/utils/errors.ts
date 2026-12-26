@@ -1,4 +1,5 @@
 import chalk from 'chalk';
+import { activeProfileName } from './credentials.js';
 
 /** True when the error is @inquirer/prompts' Ctrl-C cancellation —
  *  cosmetically an abort, not a failure worth a red stack trace. */
@@ -10,7 +11,7 @@ export function isPromptCancel(error: unknown): boolean {
  *  shapes, or null when the raw message has to speak for itself. Order
  *  matters: more specific shapes are matched before the broad network
  *  catch-all so each failure points at the exact fix. */
-export function remediationHint(message: string, apiUrl?: string): string | null {
+export function remediationHint(message: string, apiUrl?: string, profile?: string): string | null {
   if (/not logged in|no credentials|no active profile|credentials not found/i.test(message)) {
     return 'Not logged in — run `appliance login` (or `appliance vm up` for the local runtime), then retry.';
   }
@@ -19,6 +20,12 @@ export function remediationHint(message: string, apiUrl?: string): string | null
   }
   if (/\b403\b|forbidden/i.test(message)) {
     return 'This API key is not allowed to do that — check which profile is active with `appliance whoami`.';
+  }
+  if (/environment busy/i.test(message)) {
+    return (
+      'Another deployment here has not finished — wait for it. If it was interrupted (the runtime stopped, say), clear it with ' +
+      `\`appliance deployment cancel <project> <environment> --force${profile ? ` --profile ${quoted(profile)}` : ''}\`, then retry.`
+    );
   }
   if (/kubeconfig/i.test(message)) {
     return 'No kubeconfig for this runtime — bring it up with `appliance vm up`, which writes the kubeconfig.';
@@ -42,10 +49,14 @@ export function remediationHint(message: string, apiUrl?: string): string | null
   return null;
 }
 
+function quoted(name: string): string {
+  return /^[\w.-]+$/.test(name) ? name : `"${name}"`;
+}
+
 /** Print an error in the CLI's standard shape (red message + dim
  *  remediation hint) and set a non-zero exit code. Prompt
  *  cancellations get a quiet "Cancelled." and the conventional 130. */
-export function printCliError(error: unknown, opts?: { apiUrl?: string }): void {
+export function printCliError(error: unknown, opts?: { apiUrl?: string; profile?: string }): void {
   if (isPromptCancel(error)) {
     console.error(chalk.dim('Cancelled.'));
     process.exitCode = 130;
@@ -53,7 +64,7 @@ export function printCliError(error: unknown, opts?: { apiUrl?: string }): void 
   }
   const message = error instanceof Error ? error.message : String(error);
   console.error(chalk.red(message));
-  const hint = remediationHint(message, opts?.apiUrl);
+  const hint = remediationHint(message, opts?.apiUrl, opts?.profile ?? activeProfileName());
   if (hint) console.error(chalk.dim(hint));
   process.exitCode = 1;
 }

@@ -1031,7 +1031,7 @@ export interface LocalLogEvent {
  *  SDK's presigned PUT. */
 export interface LocalDeployToCloudInput {
   /** Project folder — used as the CLI's working directory (it holds the
-   *  manifest and is where `appliance.zip` is written). */
+   *  manifest and the source the CLI builds from). */
   path: string;
   /** CLI profile to authenticate the deploy with. This is the selected
    *  cluster's id, which the desktop already mirrors into

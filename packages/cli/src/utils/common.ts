@@ -158,6 +158,33 @@ export function resolveApplianceDir(cmd: Command): string {
   return dirOpt ? path.resolve(process.cwd(), dirOpt) : process.cwd();
 }
 
+/** Whether the user chose the folder with --directory or --file. */
+export function choosesFolder(cmd: Command): boolean {
+  return ['directory', 'file'].some((option) => cmd.getOptionValueSource(option) === 'cli');
+}
+
+/**
+ * Go to the folder that --directory or --file chooses, as if the command had
+ * been called there: the build script, the source, the stack file, the linked
+ * target and the env files are all looked up in the current folder. Resolve
+ * the command's other relative paths before.
+ */
+export function enterApplianceDir(cmd: Command): void {
+  const dir = resolveApplianceDir(cmd);
+  if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Folder not found: ${dir}`);
+  const file = cmd.getOptionValue('file') as string | undefined;
+  if (file && file !== 'appliance.json') cmd.setOptionValue('file', path.resolve(file));
+  // Named by the user, it is that file, and not the default any more.
+  else if (cmd.getOptionValueSource('file') === 'cli') cmd.setOptionValue('file', path.join(dir, 'appliance.json'));
+  cmd.setOptionValue('directory', undefined);
+  process.chdir(dir);
+}
+
+/** Whether the folder (or the given --file / --directory) has a manifest. */
+export function hasManifest(cmd: Command): boolean {
+  return resolveManifestPath(cmd) !== null;
+}
+
 function resolveManifestPath(cmd: Command): string | null {
   const fileOpt = cmd.getOptionValue('file') as string | undefined;
   const dirOpt = cmd.getOptionValue('directory') as string | undefined;

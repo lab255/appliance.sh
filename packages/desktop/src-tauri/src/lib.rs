@@ -6992,7 +6992,7 @@ async fn package_and_upload_build(
 #[serde(rename_all = "camelCase")]
 struct DeployToCloudInput {
     /// Project folder — the CLI's working directory. It holds the manifest
-    /// the CLI builds `appliance.zip` from, and is where that zip is written.
+    /// the CLI builds the deployed zip from.
     path: String,
     /// CLI profile to authenticate with == the selected cluster's id. The
     /// desktop already mirrors every cluster into ~/.appliance/profiles.json

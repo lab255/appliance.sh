@@ -25,10 +25,11 @@ import { entitlementAnchorFile } from './credential-store';
 
 const roots: string[] = [];
 
-afterEach(() => {
-  // Windows can hold a file for a moment after the process using it exits.
+afterEach(async () => {
+  // Windows can hold a file for a moment after the process using it exits. Not
+  // rmSync: on Windows it does not retry when access is denied.
   for (const root of roots.splice(0))
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
 });
 
 function home(): string {

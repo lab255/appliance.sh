@@ -35,6 +35,11 @@ The two commands from the quickstart are the whole journey. `appliance init` is 
 
 `appliance dev` brings the managed VM (and the control plane inside it) up, deploys the current app — or **every member of a multi-service stack** — streams merged, color-prefixed logs, and rebuilds on save. Builds happen server-side against the in-VM BuildKit, so a save-to-rollout loop is a few seconds and an unchanged rebuild is a no-op. Ctrl+C ends the session; the apps keep running.
 
+What changes during a build is built right after it. If each build changes files again, for example because the build script writes a new file into the project every time, `appliance dev` pauses after three such builds in a row and lists the files that are not deployed yet. The next save goes on. To avoid it, let the script write to a folder that is not watched, like `dist/` or `build/`. Files that end in `.log` are not watched either, so you can save the output of `appliance dev` in the project as `dev.log`. Two other changes can be missed until the next save:
+
+- One that was made and undone while `appliance dev` was building because of an earlier change during a build. After a build that you started yourself, it builds once more to catch this.
+- One to a file over 16 MB that keeps its size and its time. Such files are not compared by content.
+
 Every app needs an `appliance.json` (scaffold one with `appliance configure`):
 
 ```json

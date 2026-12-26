@@ -5,8 +5,8 @@ import { createApplianceClient, DeploymentStatus } from '@appliance.sh/sdk';
 import { loadCredentials } from './utils/credentials.js';
 import { getActiveProfileOverride, setActiveProfileOverride } from './utils/credentials.js';
 import { attachProfileOption } from './utils/profile-flag.js';
-import { registerManifestOptions } from './utils/common.js';
-import { assertSourceBundleForDeploy, DEFAULT_BUILD_OUTPUT, isPrintedError, runDeploy } from './utils/deploy-core.js';
+import { choosesFolder, enterApplianceDir, registerManifestOptions } from './utils/common.js';
+import { assertSourceBundleForDeploy, existingBuildPath, isPrintedError, runDeploy } from './utils/deploy-core.js';
 import { printCliError } from './utils/errors.js';
 import chalk from 'chalk';
 import { ensureLocalRuntime, LEGACY_MICROVM_PROFILE, LOCAL_PROFILE } from './utils/microvm-up.js';
@@ -34,16 +34,16 @@ if (command === 'install') {
  *  Any explicit target/build flag opts back into single-app mode. */
 async function maybeDeployStack(opts: {
   cliProject?: string;
-  build: string;
+  build?: string;
   imageUri?: string;
   envFile?: string;
   file?: string;
 }): Promise<boolean> {
   const { STACK_FILENAME, loadStack, resolveStackApps } = await import('./utils/stack.js');
   // `file` carries the manifest default ('appliance.json') — only an
-  // explicit override opts out of stack detection.
+  // explicit one, a full path by now, opts out of stack detection.
   if (opts.cliProject || opts.imageUri || opts.envFile || (opts.file && opts.file !== 'appliance.json')) return false;
-  if (opts.build !== DEFAULT_BUILD_OUTPUT) return false;
+  if (opts.build) return false;
   if (!fs.existsSync(path.join(process.cwd(), STACK_FILENAME))) return false;
 
   const { deployStackApps, printSummary, requireClient } = await import('./utils/stack-deploy.js');
@@ -67,7 +67,7 @@ registerManifestOptions(program)
   )
   .argument('[project]', 'project name (defaults to the linked project, then to the manifest `name`)')
   .argument('[environment]', 'environment name (defaults to the linked environment)')
-  .option('-a, --build <path>', 'appliance.zip build to deploy', DEFAULT_BUILD_OUTPUT)
+  .option('-a, --build <path>', 'deploy this appliance.zip as is, instead of building from the source')
   .option(
     '--image-uri <uri>',
     'reference an already-published image (e.g. ghcr.io/org/app:tag) instead of uploading a build'
@@ -76,7 +76,7 @@ registerManifestOptions(program)
   .option('-y, --yes', 'skip interactive prompts; fail when input would be needed', false)
   .action(async (cliProject: string | undefined, cliEnvironment: string | undefined) => {
     const opts = program.opts<{
-      build: string;
+      build?: string;
       imageUri?: string;
       envFile?: string;
       file?: string;
@@ -87,8 +87,17 @@ registerManifestOptions(program)
       yes: boolean;
     }>();
 
-    if (opts.imageUri && opts.build !== DEFAULT_BUILD_OUTPUT) {
+    if (opts.imageUri && opts.build) {
       console.error(chalk.red('Provide either --image-uri or --build, not both.'));
+      process.exit(1);
+    }
+    if (opts.build) opts.build = path.resolve(opts.build);
+    if (opts.envFile) opts.envFile = path.resolve(opts.envFile);
+    const ownLinkOnly = choosesFolder(program);
+    try {
+      enterApplianceDir(program);
+    } catch (error) {
+      console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exit(1);
     }
 
@@ -126,9 +135,10 @@ registerManifestOptions(program)
 
     // Stack detection gets first refusal; in single-app mode reject a v2 or
     // malformed archive before credentials, target resolution, or upload.
-    if (!opts.imageUri && fs.existsSync(path.resolve(opts.build))) {
+    if (!opts.imageUri) {
       try {
-        assertSourceBundleForDeploy(path.resolve(opts.build));
+        const existingBuild = existingBuildPath(program, opts.build);
+        if (existingBuild) assertSourceBundleForDeploy(existingBuild);
       } catch (error) {
         console.error(chalk.red(error instanceof Error ? error.message : String(error)));
         process.exit(1);
@@ -176,6 +186,7 @@ registerManifestOptions(program)
         program,
         cliProject,
         cliEnvironment,
+        ownLinkOnly,
         opts: { build: opts.build, imageUri: opts.imageUri, envFile: opts.envFile, yes: opts.yes },
         onDispatched: () => {
           dispatched = true;
