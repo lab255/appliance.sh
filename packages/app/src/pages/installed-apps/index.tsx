@@ -16,6 +16,7 @@ import { Tag } from '@/components/ui/tag';
 import { useCurrentWorkspace } from '@/components/layout/workspace-switcher';
 import {
   errorMessage,
+  openNeedsPublisherAcceptance,
   parseUnknownPublisherError,
   parseEntitlementGrantError,
   unknownPublisherWarningDue,
@@ -393,6 +394,10 @@ export function InstalledAppsPage() {
       toast(message);
       await refresh(true);
     } catch (cause) {
+      if (!accepted && openNeedsPublisherAcceptance(cause)) {
+        setPending({ kind: 'publisher', action: 'open', app: item, prompt: promptForInstalledApp(item) });
+        return;
+      }
       console.error('[installed-apps] open failed', cause);
       const message = errorMessage(cause, `Could not open ${item.app.name}.`);
       setAnnouncement(message);
