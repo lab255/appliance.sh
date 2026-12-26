@@ -2,6 +2,7 @@ import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:cryp
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicaliseJson, type CatalogueEntry, type CatalogueTrustPolicy } from '@appliance.sh/sdk';
 
@@ -9,7 +10,8 @@ import { canonicaliseJson, type CatalogueEntry, type CatalogueTrustPolicy } from
 // default home, the login Keychain. All are replaced: a throwaway key pair, and
 // two temporary directories. The runtime root is not under the home, which is
 // what makes entitlements use files; and nothing here may start a process, so
-// a mistake in that fails the test before it reaches `security`.
+// a mistake in that fails the test before it reaches `security`. Windows needs
+// its own tools to make a file private, and those may run.
 const pin = vi.hoisted(() => ({
   policy: { keys: {} as Record<string, string>, generationFloor: 2 },
   home: '',
@@ -31,6 +33,10 @@ vi.mock('node:child_process', async (importOriginal) => {
   const refuse = (command: string) => {
     throw new Error(`this test must not start ${command}`);
   };
+  const spawnSync = ((command: string, ...rest: [string[]]) =>
+    process.platform === 'win32' && ['whoami', 'icacls'].includes(command)
+      ? original.spawnSync(command, ...rest)
+      : refuse(command)) as typeof original.spawnSync;
   return {
     ...original,
     exec: refuse,
@@ -39,7 +45,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     execFileSync: refuse,
     fork: refuse,
     spawn: refuse,
-    spawnSync: refuse,
+    spawnSync,
   };
 });
 vi.mock('./utils/fs-acl.js', async (importOriginal) => ({
@@ -118,7 +124,7 @@ async function open(at: string, ...args: string[]): Promise<string> {
     throw new Error('exit');
   }) as never);
   await expect(runRuntimeCommand('run', ['journal', '--target', TARGET, '--json', ...args])).rejects.toThrow('exit');
-  return said.join('\n');
+  return stripVTControlCharacters(said.join('\n'));
 }
 
 /** A signed Journal, listed at generation 8 and installed from that listing. */
