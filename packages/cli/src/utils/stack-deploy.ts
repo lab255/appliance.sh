@@ -126,9 +126,8 @@ export async function deployStackMember(params: {
   app: ResolvedStackApp;
   memberInfo: Map<string, StackMemberInfo>;
   deployedUrls: Map<string, string>;
-  onScript?: (running: boolean) => void;
 }): Promise<DeployOutcome> {
-  const { client, apiUrl, app, memberInfo, deployedUrls, onScript } = params;
+  const { client, apiUrl, app, memberInfo, deployedUrls } = params;
   const extraEnv = resolveStackAppEnv(app, memberInfo, deployedUrls);
   if (extraEnv) {
     console.log(chalk.dim(`Stack env: ${Object.keys(extraEnv).join(', ')}`));
@@ -142,7 +141,6 @@ export async function deployStackMember(params: {
       cliProject: projectName,
       cliEnvironment: app.environment,
       opts: { yes: true, extraEnv },
-      onScript,
     });
   });
 }
@@ -168,9 +166,11 @@ export async function deployStackApps(params: {
   apps: ResolvedStackApp[];
   /** Defaults to the active profile. */
   profile?: string;
-  onScript?: (relDir: string, running: boolean) => void;
+  /** Called before anything of a member is read, and when its deploy has ended. */
+  onStart?: (relDir: string) => void;
+  onEnd?: (relDir: string, succeeded: boolean) => void;
 }): Promise<StackDeployResult> {
-  const { client, apiUrl, apps, profile, onScript } = params;
+  const { client, apiUrl, apps, profile, onStart, onEnd } = params;
   const memberInfo = await gatherMemberInfo(apps);
 
   const rows: StackRow[] = [];
@@ -181,6 +181,8 @@ export async function deployStackApps(params: {
   for (const [i, app] of apps.entries()) {
     console.log();
     console.log(chalk.bold(`[${i + 1}/${apps.length}] ${app.relDir}`) + chalk.dim(` → ${app.environment}`));
+    let succeeded = false;
+    onStart?.(app.relDir);
     try {
       const outcome = await deployStackMember({
         client,
@@ -188,11 +190,11 @@ export async function deployStackApps(params: {
         app,
         memberInfo,
         deployedUrls,
-        onScript: (running) => onScript?.(app.relDir, running),
       });
       outcomes.set(app.relDir, outcome);
       if (outcome.url) deployedUrls.set(app.relDir, outcome.url);
       const ok = outcome.deployment.status === DeploymentStatus.Succeeded;
+      succeeded = ok;
       rows.push({
         app: app.relDir,
         target: `${outcome.projectName}/${outcome.environmentName}`,
@@ -209,6 +211,8 @@ export async function deployStackApps(params: {
       rows.push({ app: app.relDir, target: `${app.project ?? '?'}/${app.environment}`, status: 'error', ok: false });
       failed = true;
       break;
+    } finally {
+      onEnd?.(app.relDir, succeeded);
     }
   }
 

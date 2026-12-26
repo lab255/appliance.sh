@@ -276,11 +276,7 @@ function readSourceBundle(buildPath: string): Buffer {
 
 // The zip is only on its way to the server, so it is kept out of the project
 // folder: an appliance.zip the user made there is never overwritten.
-async function buildFromSource(
-  program: Command,
-  lambdaPrep: boolean,
-  onScript?: (running: boolean) => void
-): Promise<Buffer> {
+async function buildFromSource(program: Command, lambdaPrep: boolean): Promise<Buffer> {
   console.log(chalk.dim('Building from source.'));
   if (fs.existsSync(DEFAULT_BUILD_OUTPUT)) {
     console.log(
@@ -293,9 +289,9 @@ async function buildFromSource(
       `Cannot build: ${manifest.error.message}\nTo deploy without building, pass --build <path> or --image-uri <uri>.`
     );
   }
-  return withTempFolder('appliance-deploy-', async (folder) => {
+  return withTempFolder(async (folder) => {
     const outputPath = path.join(folder, DEFAULT_BUILD_OUTPUT);
-    await buildApplianceZip({ appliance: manifest.data, outputPath, lambdaPrep, onScript });
+    await buildApplianceZip({ appliance: manifest.data, outputPath, lambdaPrep });
     return readSourceBundle(outputPath);
   });
 }
@@ -315,8 +311,7 @@ async function resolveBuildId(
   client: ReturnType<typeof createApplianceClient>,
   program: Command,
   opts: { imageUri?: string; existingBuild?: string },
-  lambdaPrep: boolean,
-  onScript?: (running: boolean) => void
+  lambdaPrep: boolean
 ): Promise<string> {
   if (opts.imageUri) {
     console.log(chalk.dim(`Using image: ${opts.imageUri}`));
@@ -328,7 +323,7 @@ async function resolveBuildId(
 
   const buildData = opts.existingBuild
     ? readSourceBundle(opts.existingBuild)
-    : await buildFromSource(program, lambdaPrep, onScript);
+    : await buildFromSource(program, lambdaPrep);
   const sizeMb = (buildData.length / 1024 / 1024).toFixed(1);
   console.log(chalk.dim(`Uploading build (${sizeMb} MB)...`));
   const uploadResult = await client.uploadBuild(buildData);
@@ -439,8 +434,6 @@ export interface RunDeployParams {
    *  this fires, aborting loses nothing — after it, the deploy runs to
    *  completion regardless of this process. SIGINT messaging keys on it. */
   onDispatched?: () => void;
-  /** See BuildOptions. */
-  onScript?: (running: boolean) => void;
 }
 
 // One full deploy: resolve target, find-or-create project + environment,
@@ -495,13 +488,7 @@ export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome>
   }
   const lambdaPrep = !(baseConfig && isKubernetesBase(baseConfig));
 
-  const buildId = await resolveBuildId(
-    client,
-    program,
-    { imageUri: opts.imageUri, existingBuild },
-    lambdaPrep,
-    params.onScript
-  );
+  const buildId = await resolveBuildId(client, program, { imageUri: opts.imageUri, existingBuild }, lambdaPrep);
 
   const manifestRuntime = await renderRuntimeConfig(program, projectName, environmentName);
   const envFileVars = loadEnvFile(opts.envFile, environmentName);

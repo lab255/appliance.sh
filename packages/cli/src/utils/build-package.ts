@@ -50,8 +50,6 @@ export interface BuildOptions {
    * standalone `appliance build` artifact deploys anywhere.
    */
   lambdaPrep?: boolean;
-  /** Called with true before the build script starts, and with false when it has ended. */
-  onScript?: (running: boolean) => void;
 }
 
 export interface RunnablePackageOptions {
@@ -99,15 +97,12 @@ async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promis
 
   if (appliance.scripts?.build) {
     console.error(chalk.dim(`Running build: ${appliance.scripts.build}`));
-    opts.onScript?.(true);
     try {
       // Platform shell (`cmd.exe` on Windows, `/bin/sh` elsewhere) —
       // the script is the user's own contract with their machine.
       execSync(appliance.scripts.build, { stdio: SCRIPT_STDIO });
     } catch {
       throw new Error('Build script failed.');
-    } finally {
-      opts.onScript?.(false);
     }
   }
 

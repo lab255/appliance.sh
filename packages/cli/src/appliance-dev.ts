@@ -22,7 +22,7 @@ import {
   type StackDeployResult,
 } from './utils/stack-deploy.js';
 import { ensureLocalRuntime, LOCAL_PROFILE } from './utils/microvm-up.js';
-import { createProjectChanges, createRebuildQueue, watchMember } from './utils/dev-watch.js';
+import { createDevChanges, createRebuildQueue, watchMember } from './utils/dev-watch.js';
 import { LogMux } from './utils/log-mux.js';
 import { BRAND } from './utils/progress.js';
 import { isPrintedError } from './utils/deploy-core.js';
@@ -91,6 +91,21 @@ function printSessionFooter(result: StackDeployResult, teardownHint: string): vo
   console.log(chalk.dim(`Tear down with \`${teardownHint}\`.`));
 }
 
+/** Say what `appliance dev` does not build by itself any more, and what to do. */
+function printPause(files: string[]): void {
+  const shown = files.slice(0, 10).map((file) => `  ${path.relative(process.cwd(), file)}`);
+  if (files.length > shown.length) shown.push(`  and ${files.length - shown.length} more`);
+  console.log();
+  console.log(
+    chalk.yellow('Rebuilding is paused: each build changed files again. These changes are not deployed yet:')
+  );
+  for (const line of shown) console.log(chalk.yellow(line));
+  console.log(chalk.dim('Save any file to go on.'));
+  console.log(
+    chalk.dim('If the build script writes them: let it write to a folder that is not watched, like dist/ or build/.')
+  );
+}
+
 async function runDev(environmentArg: string | undefined, opts: DevOptions): Promise<void> {
   if (environmentArg !== undefined && !dnsName.safeParse(environmentArg).success) {
     exitWith(`Invalid environment name "${environmentArg}" — lowercase alphanumeric with hyphens, DNS-safe.`);
@@ -124,21 +139,14 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
   // Watching starts before the initial deploy, so a save during it is
   // built after it.
   const watchers: Array<{ close(): void }> = [];
-  const changes = new Map(
-    (opts.watch ? apps : []).map((app) => [
-      app.relDir,
-      createProjectChanges(app.dir, (place) =>
-        console.log(chalk.dim(`${app.relDir}: every build changes ${place}, so that no longer starts the next one.`))
-      ),
-    ])
-  );
-  const onScript = (relDir: string, running: boolean): void => {
-    changes.get(relDir)?.script(running);
-    if (!running && opts.watch) queue.notify(relDir);
+  const changes = createDevChanges(new Map(opts.watch ? apps.map((app) => [app.relDir, app.dir]) : []), printPause);
+  const endBuild = (relDir: string, succeeded: boolean): void => {
+    for (const next of changes.end(relDir, succeeded)) queue.notify(next);
   };
   const rebuild = async (relDir: string): Promise<void> => {
     const app = apps.find((a) => a.relDir === relDir);
-    if (!app) return;
+    if (!app || !changes.start(relDir)) return;
+    let succeeded = false;
     console.log();
     console.log(chalk.bold(`${BRAND} rebuilding ${relDir}`) + chalk.dim(' (file change)'));
     try {
@@ -148,26 +156,32 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
         app,
         memberInfo: result.memberInfo,
         deployedUrls: result.urls,
-        onScript: (running) => onScript(relDir, running),
       });
       if (outcome.url) result.urls.set(relDir, outcome.url);
-      if (outcome.deployment.status !== DeploymentStatus.Succeeded) changes.get(relDir)?.failed();
+      succeeded = outcome.deployment.status === DeploymentStatus.Succeeded;
     } catch (error) {
-      changes.get(relDir)?.failed();
       if (!isPrintedError(error)) printCliError(error, { apiUrl });
       console.log(chalk.dim(`${relDir} redeploy failed — still watching; save again to retry.`));
+    } finally {
+      endBuild(relDir, succeeded);
     }
   };
   const queue = createRebuildQueue(rebuild, undefined, {
     held: true,
-    changed: (relDir) => changes.get(relDir)?.changed() ?? true,
+    toBuild: (relDir) => changes.look(relDir),
   });
   if (opts.watch) {
     for (const app of apps) watchers.push(watchMember(app.dir, () => queue.notify(app.relDir)));
   }
 
   // Initial deploy — the exact `appliance stack deploy` engine.
-  const result = await deployStackApps({ client, apiUrl, apps, onScript });
+  const result = await deployStackApps({
+    client,
+    apiUrl,
+    apps,
+    onStart: (relDir) => changes.start(relDir),
+    onEnd: endBuild,
+  });
   printSummary(result.rows);
   if (result.failed) {
     const remaining = apps.length - result.rows.length;

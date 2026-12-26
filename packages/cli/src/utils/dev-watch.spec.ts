@@ -1,15 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  createProjectChanges,
-  createRebuildQueue,
-  shouldIgnorePath,
-  watchMember,
-  type ProjectChanges,
-} from './dev-watch.js';
+import { createDevChanges, createRebuildQueue, MAX_IN_A_ROW, shouldIgnorePath, type DevChanges } from './dev-watch.js';
 
 describe('shouldIgnorePath', () => {
   it('ignores dependency/VCS/build-output trees anywhere in the path', () => {
@@ -28,6 +21,7 @@ describe('shouldIgnorePath', () => {
     expect(shouldIgnorePath('.server.js.swp')).toBe(true);
     expect(shouldIgnorePath('.DS_Store')).toBe(true);
     expect(shouldIgnorePath('appliance.zip')).toBe(true);
+    expect(shouldIgnorePath('.appliance-tmp-a1b2/requirements.txt')).toBe(true);
   });
 
   it('keeps real source, including dotfiles like .env.dev', () => {
@@ -131,7 +125,7 @@ describe('createRebuildQueue', () => {
     const run = async (m: string) => {
       runs.push(m);
     };
-    const q = createRebuildQueue(run, 10, { held: true, changed: (m) => m !== 'same' });
+    const q = createRebuildQueue(run, 10, { held: true, toBuild: (m) => (m === 'same' ? [] : [m]) });
     q.notify('web');
     q.notify('same');
     await vi.advanceTimersByTimeAsync(50);
@@ -171,16 +165,20 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...original, lstatSync };
 });
 
-describe('createProjectChanges', () => {
+describe('createDevChanges', () => {
   let dir: string;
+  let pauses: string[][];
   const write = (file: string, text: string) => {
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), text);
   };
   const remove = (file: string) => fs.rmSync(path.join(dir, file));
+  /** So that a file written next gets another time. */
+  const later = () => new Promise((resolve) => setTimeout(resolve, 50));
 
   beforeEach(() => {
     dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dev-watch-')));
+    pauses = [];
     write('index.js', 'first');
     write('public/logo.svg', 'logo');
   });
@@ -189,129 +187,195 @@ describe('createProjectChanges', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  /** One build whose script does `work`. */
-  function build(changes: ProjectChanges, work: () => void = () => {}): void {
-    changes.script(true);
-    work();
-    changes.script(false);
-  }
-
-  /** Builds as long as the last one asks for the next. */
-  function buildsUntilQuiet(changes: ProjectChanges, work: (build: number) => void): number {
-    for (let count = 1; count < 30; count++) {
-      build(changes, () => work(count));
-      if (!changes.changed()) return count;
+  /** A stack with these members, by default one, that has been deployed. */
+  function deployed(...folders: string[]): DevChanges {
+    const members = folders.length > 0 ? folders : ['app'];
+    const changes = createDevChanges(
+      new Map(members.map((name) => [name, path.join(dir, name === 'app' ? '' : name)])),
+      (files) => pauses.push(files.map((file) => path.relative(dir, file).replaceAll('\\', '/')))
+    );
+    for (const name of members) {
+      expect(changes.start(name)).toBe(true);
+      changes.end(name, true);
     }
-    return Infinity;
+    return changes;
   }
 
-  it('does not take a file with the same content for a change', () => {
-    const changes = createProjectChanges(dir);
+  /** Builds until nothing is left to build. `during` gets the number of the
+   *  build and its member, and can return false to let it fail. */
+  function builds(
+    changes: DevChanges,
+    during: (build: number, member: string) => boolean | void = () => {},
+    member = 'app'
+  ): string[] {
+    const built: string[] = [];
+    const queue = changes.look(member);
+    for (let next = queue.shift(); next !== undefined && built.length < 30; next = queue.shift()) {
+      if (!changes.start(next)) continue;
+      built.push(next);
+      const succeeded = during(built.length, next) !== false;
+      queue.push(...changes.end(next, succeeded).filter((each) => !queue.includes(each)));
+    }
+    return built;
+  }
+
+  it('builds for another content only', () => {
+    const changes = deployed();
     write('index.js', 'first');
-    expect(changes.changed()).toBe(false);
+    expect(builds(changes)).toHaveLength(0);
     write('index.js', 'second');
-    expect(changes.changed()).toBe(true);
-    expect(changes.changed()).toBe(false);
+    expect(builds(changes)).toHaveLength(1);
+    remove('index.js');
+    expect(builds(changes)).toHaveLength(1);
+    expect(builds(changes)).toHaveLength(0);
   });
 
   it('finds a second save of the same length at the same time', () => {
     clock.coarse = true;
-    const changes = createProjectChanges(dir);
+    const changes = deployed();
     for (const text of ['one', 'two', 'six', 'ten']) {
       write('index.js', text);
-      expect(changes.changed()).toBe(true);
+      expect(builds(changes)).toHaveLength(1);
     }
-    expect(changes.changed()).toBe(false);
   });
 
-  it('builds again for each save while a script runs', () => {
-    const changes = createProjectChanges(dir);
-    for (const text of ['second', 'third']) {
-      build(changes, () => write('index.js', text));
-      expect(changes.changed()).toBe(true);
-    }
-    build(changes);
-    expect(changes.changed()).toBe(false);
-  });
-
-  it('builds again for a deletion, during a script and right after', () => {
-    const changes = createProjectChanges(dir);
-    build(changes, () => remove('index.js'));
-    expect(changes.changed()).toBe(true);
-    build(changes);
-    remove('public/logo.svg');
-    expect(changes.changed()).toBe(true);
-  });
-
-  it('includes a save from before the script in the build', () => {
-    const changes = createProjectChanges(dir);
-    write('index.js', 'second');
-    build(changes);
-    expect(changes.changed()).toBe(false);
-  });
-
-  it('takes an unchanged file for a retry only after a failed build', async () => {
-    const changes = createProjectChanges(dir);
-    // Only the time of the file is different, and Windows counts it in steps.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    build(changes);
-    changes.failed();
-    expect(changes.changed()).toBe(false);
-    write('index.js', 'first');
-    expect(changes.changed()).toBe(true);
-    write('index.js', 'first');
-    expect(changes.changed()).toBe(false);
-  });
-
-  it.each<[string, number, (build: number) => void]>([
-    ['the same bundle', 2, () => write('public/bundle.js', 'bundle')],
-    ['another bundle each time', 3, (n) => write('public/bundle.js', `bundle ${n}`)],
-    [
-      'a file with a new name each time',
-      3,
-      (n) => {
-        if (n > 1) remove(`public/assets-${n - 1}/app.js`);
-        write(`public/assets-${n}/app.js`, 'bundle');
-      },
-    ],
-    ['the source itself', 3, (n) => write('index.js', `formatted ${n}`)],
-    // Neither changes in two builds in a row.
-    ['two files by turns', 5, (n) => write(n % 2 ? 'index.js' : 'public/logo.svg', `build ${n}`)],
-  ])('comes to an end when the script writes %s', (_what, most, work) => {
-    const own: string[] = [];
-    const changes = createProjectChanges(dir, (place) => own.push(place));
-    expect(buildsUntilQuiet(changes, work)).toBeLessThanOrEqual(most);
-    expect(own).toHaveLength(most > 2 ? 1 : 0);
-
-    // The user's next change still counts, also in that place.
-    write('public/bundle.js', 'mine');
-    write('index.js', 'mine');
-    expect(changes.changed()).toBe(true);
-  });
-
-  it('follows real changes of files', async () => {
-    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-    const script = "fs.writeFileSync('public/bundle.js', String(Date.now()))";
-    const changes = createProjectChanges(dir);
-    let builds = 0;
-    const run = async () => {
-      builds++;
-      build(changes, () => execFileSync(process.execPath, ['-e', script], { cwd: dir }));
-      queue.notify('web');
-      await wait(100);
+  it('builds what was saved or deleted during a build, though a script writes files too', () => {
+    const changes = deployed();
+    write('new.js', 'new');
+    let last = '';
+    const during = (build: number) => {
+      last = fs.existsSync(path.join(dir, 'new.js')) ? 'with new.js' : 'without new.js';
+      write('public/bundle.js', 'bundle');
+      if (build === 1) remove('new.js');
     };
-    const queue = createRebuildQueue(run, 50, { changed: () => changes.changed() });
-    const watcher = watchMember(dir, () => queue.notify('web'));
-    await wait(300);
+    expect(builds(changes, during)).toHaveLength(2);
+    expect(last).toBe('without new.js');
+    expect(pauses).toEqual([]);
+  });
+
+  it('builds a change made during the first deploy, also of a member that waits', () => {
+    write('api/index.js', 'first');
+    write('web/index.js', 'first');
+    const names = ['api', 'web'];
+    const changes = createDevChanges(new Map(names.map((name) => [name, path.join(dir, name)])), () => {});
+    changes.start('api');
+    write('api/appliance.json', '{}');
+    write('web/index.js', 'second');
+    changes.end('api', true);
+    changes.start('web');
+    changes.end('web', true);
+    expect(builds(changes, undefined, 'web')).toEqual(['api']);
+  });
+
+  it('builds once more when a file was changed and changed back during the build', async () => {
+    const changes = deployed();
     write('index.js', 'second');
-    await wait(3000);
-    const first = builds;
-    expect(first).toBeGreaterThanOrEqual(1);
-    expect(first).toBeLessThanOrEqual(3);
-    remove('index.js');
-    await wait(1500);
-    watcher.close();
-    queue.close();
-    expect(builds).toBeGreaterThan(first);
-  }, 10_000);
+    await later();
+    const seen: string[] = [];
+    const during = (build: number) => {
+      if (build === 1) write('index.js', 'mistake');
+      seen.push(fs.readFileSync(path.join(dir, 'index.js'), 'utf8'));
+      if (build === 1) write('index.js', 'second');
+    };
+    builds(changes, during);
+    expect(seen).toEqual(['mistake', 'second']);
+  });
+
+  it('builds twice, not for ever, when the script writes the same file each time', async () => {
+    write('public/bundle.js', 'bundle');
+    const changes = deployed();
+    await later();
+    write('index.js', 'second');
+    expect(builds(changes, () => write('public/bundle.js', 'bundle'))).toHaveLength(2);
+    expect(pauses).toEqual([]);
+  });
+
+  it('takes any save for a retry after a failed build, but not after a good one', async () => {
+    const changes = deployed();
+    write('index.js', 'second');
+    expect(builds(changes, () => false)).toHaveLength(1);
+    expect(builds(changes)).toHaveLength(0);
+    await later();
+    write('index.js', 'second');
+    expect(builds(changes)).toHaveLength(1);
+    await later();
+    write('index.js', 'second');
+    expect(builds(changes)).toHaveLength(0);
+  });
+
+  it('finds another content at the same time after a failed build', () => {
+    clock.coarse = true;
+    const changes = deployed();
+    write('index.js', 'one');
+    builds(changes, () => false);
+    write('index.js', 'two');
+    expect(builds(changes, () => false)).toHaveLength(1);
+    write('index.js', 'six');
+    expect(builds(changes)).toHaveLength(1);
+  });
+
+  it('keeps a retry that was asked for while another member is built', async () => {
+    write('api/index.js', 'first');
+    write('web/index.js', 'first');
+    const changes = deployed('api', 'web');
+    write('api/index.js', 'second');
+    expect(builds(changes, () => false, 'api')).toEqual(['api']);
+    await later();
+    write('web/index.js', 'second');
+    const during = (build: number) => {
+      if (build === 1) write('api/index.js', 'second');
+    };
+    expect(builds(changes, during, 'web')).toEqual(['web', 'api']);
+  });
+
+  it.each<[string, (build: number) => void, string[]]>([
+    ['another bundle', (n) => write('public/bundle.js', `bundle ${n}`), ['public/bundle.js']],
+    ['the source itself', (n) => write('index.js', `formatted ${n}`), ['index.js']],
+    [
+      'a file with a new name',
+      (n) => {
+        fs.rmSync(path.join(dir, 'public/assets'), { recursive: true, force: true });
+        write(`public/assets/${n}.js`, 'bundle');
+      },
+      ['public/assets/3.js', 'public/assets/4.js'],
+    ],
+  ])('pauses when the script writes %s each time, and says what is not deployed', (_what, during, waiting) => {
+    const changes = deployed();
+    write('index.js', 'second');
+    // The one the user asked for, and three that only answer the build before.
+    expect(builds(changes, during)).toHaveLength(1 + MAX_IN_A_ROW);
+    expect(pauses).toEqual([waiting]);
+    expect(builds(changes, during)).toHaveLength(0);
+  });
+
+  it('goes on after a pause with the next save, and deploys what was waiting', async () => {
+    const changes = deployed();
+    write('index.js', 'second');
+    const saves = (build: number) => write('index.js', `save ${build}`);
+    builds(changes, saves);
+    expect(pauses).toEqual([['index.js']]);
+    await later();
+    write('public/logo.svg', 'logo');
+    let last = '';
+    const during = () => {
+      last = fs.readFileSync(path.join(dir, 'index.js'), 'utf8');
+    };
+    expect(builds(changes, during)).toHaveLength(1);
+    expect(last).toBe(`save ${1 + MAX_IN_A_ROW}`);
+
+    // And the count starts again.
+    write('index.js', 'third');
+    expect(builds(changes, saves)).toHaveLength(1 + MAX_IN_A_ROW);
+    expect(pauses).toHaveLength(2);
+  });
+
+  it('counts for all members together, so that nested ones cannot start each other for ever', () => {
+    write('app/web/index.js', 'first');
+    const changes = deployed('.', 'app/web');
+    write('app/web/index.js', 'second');
+    const during = (build: number, member: string) =>
+      write('app/web/version.txt', `${member === '.' ? 'outer' : 'inner'} ${build}`);
+    expect(builds(changes, during, 'app/web').length).toBeLessThanOrEqual(2 + MAX_IN_A_ROW);
+    expect(pauses).toEqual([['app/web/version.txt']]);
+  });
 });

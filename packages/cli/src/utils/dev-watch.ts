@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { TEMP_PREFIX } from './temp-folder.js';
 
 // File watching + rebuild scheduling for `appliance dev`. Pure logic
 // (ignore rules, debounce/coalesce queue) is exported for unit tests;
@@ -31,13 +32,14 @@ const IGNORE_FILES = [/~$/, /\.swp$/, /\.swx$/, /^\.#/, /\.DS_Store$/, /^applian
  *  ignored. Pure — exported for tests. */
 export function shouldIgnorePath(relPath: string): boolean {
   const segments = relPath.split(/[\\/]/).filter(Boolean);
-  if (segments.some((s) => DEV_IGNORE_DIRS.includes(s))) return true;
+  if (segments.some((s) => DEV_IGNORE_DIRS.includes(s) || s.startsWith(TEMP_PREFIX))) return true;
   const base = segments.length > 0 ? segments[segments.length - 1] : relPath;
   return IGNORE_FILES.some((re) => re.test(base));
 }
 
-/** How many builds in a row must change a file before it counts as theirs. */
-const OWN_AFTER = 3;
+/** After this many builds in a row that only answer changes made during a
+ *  build, `appliance dev` waits for the user. */
+export const MAX_IN_A_ROW = 3;
 
 /** Larger files are compared by size and time, not by content. */
 const MAX_COMPARED = 16 * 1024 * 1024;
@@ -46,76 +48,108 @@ const MAX_COMPARED = 16 * 1024 * 1024;
  *  steps of two seconds. */
 const TIME_STEP_MS = 3000;
 
-export interface ProjectChanges {
-  /** Whether there is something to build that no build has seen yet. */
-  changed(): boolean;
-  /** Call with true before the build script starts, and with false when it has ended. */
-  script(running: boolean): void;
-  /** Call when a build failed: saving a file again, even unchanged, is then a retry. */
-  failed(): void;
-}
-
 /** `stamp`: size and times. Once it is `settled`, the same one means the same content. */
 type Files = Map<string, { stamp: string; settled: boolean; content: string }>;
 
+export interface DevChanges {
+  /** Look for changes after an event. Returns the members to build now. */
+  look(member: string): string[];
+  /** Call before anything of a build is read. False: there is nothing to build. */
+  start(member: string): boolean;
+  /** Call when the build has ended. Returns the members to build next. */
+  end(member: string, succeeded: boolean): string[];
+}
+
 /**
- * Tells what the user changed in a project from what the build script writes
- * into it (a bundle in `public/`, say), which would otherwise start the next
- * build, for ever.
+ * Tells which members of a stack need a build, by comparing their files with
+ * those that the last build started from. Any difference counts, whoever made
+ * it: during a build that can be the user or the build script, and a save must
+ * not get lost.
  *
- * - A file with the same content as before has not changed.
- * - What changed while no script ran was the user.
- * - What changed while one ran could be either, so it gets another build. Only
- *   when several builds in a row change the same file, or make new files in the
- *   same folder, that is the script's work and starts no more of them.
- *   `onOwn` is told once.
+ * So a script that writes something else each time would start the next build
+ * for ever, also that of a member in the same folder. After MAX_IN_A_ROW builds
+ * that only answer changes made during a build, of all members together,
+ * nothing more is built until something changes while no build runs. `onPause`
+ * is told which files are waiting.
  */
-export function createProjectChanges(dir: string, onOwn: (place: string) => void = () => {}): ProjectChanges {
-  let files = readProject(dir);
-  let due = false;
-  let hasFailed = false;
-  /** Whether the next build is only there for what the last one changed. */
-  let automatic = false;
-  const made = new Set<string>();
-  const inARow = new Map<string, number>();
+export function createDevChanges(dirs: Map<string, string>, onPause: (files: string[]) => void): DevChanges {
+  interface Member {
+    dir: string;
+    /** As of the last look. */
+    files: Files;
+    /** Changed since the last build of the member started. */
+    changed: Set<string>;
+    /** Who made the changes that need a build. */
+    due: 'user' | 'build' | null;
+    failed: boolean;
+  }
+  const members = new Map<string, Member>();
+  for (const [name, dir] of dirs) {
+    members.set(name, { dir, files: readProject(dir), changed: new Set(), due: 'user', failed: false });
+  }
+  let running: { byUser: boolean } | null = null;
+  let inARow = 0;
+  let paused = false;
+
+  const dueMembers = () => (paused ? [] : [...members].filter(([, { due }]) => due).map(([name]) => name));
+
+  /** Whether anything changed since the last look. With `anySave`, a save that
+   *  left the content as it was counts too. */
+  const hasChanged = (member: Member, anySave: boolean): boolean => {
+    const files = readProject(member.dir, member.files);
+    const changed = differences(member.files, files, anySave);
+    member.files = files;
+    for (const file of changed) member.changed.add(path.join(member.dir, file));
+    return changed.length > 0;
+  };
+
+  /** While no build runs, it is the user who changes files. */
+  const lookWhileIdle = (list: Iterable<Member>): void => {
+    const wasPaused = paused;
+    for (const member of list) {
+      if (!hasChanged(member, member.failed || wasPaused)) continue;
+      member.due = 'user';
+      paused = false;
+    }
+  };
 
   return {
-    changed(): boolean {
-      const now = readProject(dir, files);
-      const byUser = differences(files, now, hasFailed).length > 0;
-      if (byUser) automatic = false;
-      const answer = byUser || due;
-      files = now;
-      due = false;
-      if (answer) hasFailed = false;
-      return answer;
+    look(name) {
+      const member = members.get(name);
+      if (running || !member) return []; // the end of the build looks at everything
+      lookWhileIdle([member]);
+      return dueMembers();
     },
 
-    script(running: boolean): void {
-      const now = readProject(dir, files);
-      const changes = differences(files, now);
-      if (running) {
-        if (changes.length > 0) automatic = false;
-        files = now;
-        due = false; // this build sees it all
-        return;
-      }
-      const places = new Set(changes.map(placesIn(files, made)));
-      for (const file of changes) if (!files.has(file)) made.add(file);
-      files = now;
-      // Without this limit, two builds that take turns would never end.
-      if (!automatic) for (const place of inARow.keys()) if (!places.has(place)) inARow.delete(place);
-      for (const place of places) {
-        const count = (inARow.get(place) ?? 0) + 1;
-        inARow.set(place, count);
-        if (count < OWN_AFTER) due = true;
-        if (count === OWN_AFTER) onOwn(place);
-      }
-      automatic = due;
+    start(name) {
+      const member = members.get(name);
+      if (!member) return false;
+      lookWhileIdle(members.values());
+      if (paused || !member.due) return false;
+      running = { byUser: member.due === 'user' };
+      inARow = running.byUser ? 0 : inARow + 1;
+      member.changed.clear();
+      member.due = null;
+      return true;
     },
 
-    failed(): void {
-      hasFailed = true;
+    end(name, succeeded) {
+      const built = members.get(name);
+      for (const member of members.values()) {
+        // A file can also have been changed and changed back, with the build
+        // seeing what was there between. One more build is enough for that.
+        const anySave = member === built ? running?.byUser === true : member.failed;
+        if (hasChanged(member, anySave)) member.due ??= 'build';
+      }
+      if (built) built.failed = !succeeded;
+      running = null;
+
+      const due = [...members.values()].filter((member) => member.due);
+      if (inARow >= MAX_IN_A_ROW && due.length > 0 && due.every((member) => member.due === 'build')) {
+        paused = true;
+        onPause([...new Set(due.flatMap((member) => [...member.changed]))].sort());
+      }
+      return dueMembers();
     },
   };
 }
@@ -168,28 +202,11 @@ function contentOf(full: string, entry: fs.Dirent, size: bigint): string | undef
   }
 }
 
-function differences(before: Files, now: Files, evenIfSame = false): string[] {
-  const key = evenIfSame ? 'stamp' : 'content';
-  return [...new Set([...before.keys(), ...now.keys()])].filter((f) => before.get(f)?.[key] !== now.get(f)?.[key]);
-}
-
-/**
- * What to count a changed file under: itself, or for a file that a build made,
- * the closest folder that was there without it. Such files may have a new name
- * each time.
- */
-function placesIn(before: Files, made: Set<string>): (file: string) => string {
-  const own = new Set(['.']);
-  for (const file of before.keys()) {
-    if (made.has(file)) continue;
-    for (let up = path.posix.dirname(file); !own.has(up); up = path.posix.dirname(up)) own.add(up);
-  }
-  return (file) => {
-    if (before.has(file) && !made.has(file)) return file;
-    let place = path.posix.dirname(file);
-    while (!own.has(place)) place = path.posix.dirname(place);
-    return `${place}/`;
-  };
+function differences(before: Files, now: Files, anySave: boolean): string[] {
+  return [...new Set([...before.keys(), ...now.keys()])].filter((file) => {
+    const [one, other] = [before.get(file), now.get(file)];
+    return one?.content !== other?.content || (anySave && one?.stamp !== other?.stamp);
+  });
 }
 
 /**
@@ -219,13 +236,13 @@ export function watchMember(dir: string, onChange: () => void): { close(): void 
  * one terminal); a member dirtied *while its own build runs* is queued
  * exactly once more, so a save-during-build is never lost and never
  * duplicated. `run` owns its error handling — a rejected build never
- * stops the queue. With `held`, nothing runs before `release()`. `changed`
- * has the last word on whether a dirty member needs a build.
+ * stops the queue. With `held`, nothing runs before `release()`. `toBuild`
+ * tells which members to queue for a dirty one.
  */
 export function createRebuildQueue(
   run: (member: string) => Promise<void>,
   debounceMs = 300,
-  opts: { held?: boolean; changed?: (member: string) => boolean } = {}
+  opts: { held?: boolean; toBuild?: (member: string) => string[] } = {}
 ): { notify(member: string): void; release(): void; close(): void } {
   const timers = new Map<string, NodeJS.Timeout>();
   const queue: string[] = [];
@@ -274,7 +291,7 @@ export function createRebuildQueue(
         member,
         setTimeout(() => {
           timers.delete(member);
-          if (opts.changed?.(member) ?? true) enqueue(member);
+          for (const each of opts.toBuild?.(member) ?? [member]) enqueue(each);
         }, debounceMs)
       );
     },
