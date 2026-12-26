@@ -78,11 +78,13 @@ function fromPins(catalogue: string, pins: CataloguePins): CatalogueTrust {
 /**
  * Reads what `storeCatalogueTrust` made. `stored` is undefined the first time.
  *
- * It starts again from the pins when a release changed them: other catalogue
- * keys, a succession key that did not sign the statement held, or a number
- * higher than that statement's. Whoever had the old keys could have set all of
- * this. Pinning a first succession key changes nothing here, because no
- * statement was accepted without one.
+ * A release may have changed the pins since. A statement that is held goes on
+ * counting, with all that was saved under its keys, if the succession key
+ * pinned now signed it and its number is higher than the one pinned now: then
+ * it is newer than that release. Otherwise, and without a statement if the
+ * catalogue keys changed, this starts again from the pins. Whoever had the old
+ * keys could have set all of the rest. Pinning a first succession key changes
+ * nothing here, because no statement was accepted without one.
  */
 export async function openCatalogueTrust(
   stored: unknown,
@@ -97,11 +99,13 @@ export async function openCatalogueTrust(
   if (state.catalogue !== catalogue) {
     throw new CatalogueTrustError('wrong-catalogue', `the saved catalogue state is for ${state.catalogue}`);
   }
-  if ([...pinnedKeys].sort().join() !== Object.keys(pins.keys).sort().join()) return fresh;
-  if (!succession) return { ...state, keys: pins.keys, succession };
+  if (!succession) {
+    const samePins = [...pinnedKeys].sort().join() === Object.keys(pins.keys).sort().join();
+    return samePins ? { ...state, keys: pins.keys, succession } : fresh;
+  }
   try {
     const { keys, number } = await verifySuccession(catalogue, pins, succession);
-    if (number < pins.successionNumber) return fresh;
+    if (number <= pins.successionNumber) return fresh;
     return { ...state, keys, succession: { ...succession, number } };
   } catch (error) {
     if (error instanceof CatalogueTrustError && error.code === 'unknown-key') return fresh;
@@ -236,7 +240,7 @@ export interface FetchedSuccession {
 
 export type SuccessionCheck =
   | { outcome: 'accepted' | 'nothing-new'; trust: CatalogueTrust }
-  /** Nothing changed. It says that a newer Appliance is needed when `error` has that code. */
+  /** This changed nothing. It says that a newer Appliance is needed when `error` has that code. */
   | { outcome: 'failed'; trust: CatalogueTrust; error: unknown };
 
 const hasCode = (error: unknown, code: CatalogueTrustError['code']) =>
@@ -250,6 +254,9 @@ const hasCode = (error: unknown, code: CatalogueTrustError['code']) =>
  *
  * A failure is returned and not thrown, because it must never stop an install
  * or an open. Whoever can cause one can stop the client anyway.
+ *
+ * `trust` is what the store holds at the end: asking takes a while, and another
+ * process may have taken over a statement meanwhile.
  */
 export async function checkCatalogueSuccession(
   store: CatalogueTrustStore,
@@ -260,13 +267,17 @@ export async function checkCatalogueSuccession(
   try {
     return await tryFiles(store, trust, await fetchFiles());
   } catch (error) {
-    if (!(error instanceof MismatchedFiles)) return { outcome: 'failed', trust, error };
+    if (!(error instanceof MismatchedFiles)) return { outcome: 'failed', trust: await store.read(), error };
   }
   // For a minute after a change, one of the two files can still be the earlier one.
   try {
     return await tryFiles(store, trust, await fetchFiles());
   } catch (error) {
-    return { outcome: 'failed', trust, error: error instanceof MismatchedFiles ? error.cause : error };
+    return {
+      outcome: 'failed',
+      trust: await store.read(),
+      error: error instanceof MismatchedFiles ? error.cause : error,
+    };
   }
 }
 
@@ -278,7 +289,7 @@ async function tryFiles(
   { json, signatureJson }: FetchedSuccession
 ): Promise<SuccessionCheck> {
   if (json === null && signatureJson === null) {
-    if (heldNumber(before, store.pins) === 0) return { outcome: 'nothing-new', trust: before };
+    if (heldNumber(before, store.pins) === 0) return { outcome: 'nothing-new', trust: await store.read() };
     throw new Error('the succession statement is gone from the site');
   }
   if (json === null || signatureJson === null) {
@@ -308,13 +319,15 @@ export async function checkWithSuccession<T>(
   check: (trust: CatalogueTrust) => Promise<T>,
   fetchFiles: () => Promise<FetchedSuccession>
 ): Promise<T> {
+  const before = await store.read();
   try {
-    return await check(await store.read());
+    return await check(before);
   } catch (error) {
     if (!hasCode(error, 'unknown-key') || !store.pins.successionKey) throw error;
     const result = await checkCatalogueSuccession(store, fetchFiles);
-    // Another process may have been first with this same statement, so check also when it is not new.
-    if (result.outcome !== 'failed') return check(result.trust);
+    // Another process may have been first with a statement, so check also when this found none that is new.
+    const moved = heldNumber(result.trust, store.pins) > heldNumber(before, store.pins);
+    if (result.outcome !== 'failed' || moved) return check(result.trust);
     if (hasCode(result.error, 'needs-newer-appliance')) throw result.error;
     (error as Error).cause ??= result.error;
     throw error;

@@ -293,13 +293,45 @@ describe('taking over a succession statement', () => {
 });
 
 describe('a release with other pins', () => {
-  it('starts from its own when a statement was held', async () => {
-    const held = await acceptCatalogueSuccession(await fresh(), pins, await named());
-    const newSuccession = { ...pins, successionKey: pub(thirdKey) };
-    const newCatalogueKey = { ...pins, keys: { [newKey.keyId]: newKey.publicKey } };
-    for (const next of [newSuccession, newCatalogueKey, { ...pins, successionKey: null }]) {
-      expect(await reopen(held, next)).toEqual(await openCatalogueTrust(undefined, 'appliance', next));
+  /** Twice, because the second time the state was written under the new pins. */
+  async function openedBy(next: CataloguePins, held: CatalogueTrust) {
+    const once = await reopen(held, next);
+    const again = JSON.parse(JSON.stringify(storeCatalogueTrust(once, next)));
+    expect(await openCatalogueTrust(again, 'appliance', next)).toEqual(once);
+    return once;
+  }
+  const keysOf = (...keys: Key[]) => Object.fromEntries(keys.map((key) => [key.keyId, key.publicKey]));
+  /** A planned change that got to its end: statement 1 named both keys, and 2 the new one alone. */
+  async function changed() {
+    let trust = await acceptCatalogueSuccession(await fresh(), pins, await named({ keys: [pub(oldKey), pub(newKey)] }));
+    trust = await acceptCatalogueSuccession(trust, pins, await named({ number: 2 }));
+    trust = await save(trust, 'index', await index(600, newKey));
+    return save(trust, 'blacklist', await blacklist(605, newKey));
+  }
+
+  it('keeps a later statement than its own, and all that was saved under it', async () => {
+    const held = await changed();
+    // Built while statement 1 was the latest, and installed after statement 2; and one from before both.
+    const during = { ...pins, keys: keysOf(oldKey, newKey), successionNumber: 1 };
+    for (const next of [during, pins]) {
+      const trust = await openedBy(next, held);
+      expect(trust).toEqual(held);
+      expect(trust.keys).toEqual(keysOf(newKey));
+      expect(trust.saved.blacklist?.keyId).toBe(newKey.keyId);
+      expect(trust.highestGeneration).toEqual({ index: 600, blacklist: 605 });
+      await expect(verify(trust, 'index', await index(9999, oldKey))).rejects.toMatchObject({ code: 'unknown-key' });
     }
+  });
+
+  it.each([
+    ['knows the statement held', () => ({ keys: keysOf(newKey), successionNumber: 2 })],
+    ['knows a later one', () => ({ keys: keysOf(thirdKey), successionNumber: 3 })],
+    ['has another succession key', () => ({ successionKey: pub(thirdKey) })],
+    ['has another succession key and a lower number', () => ({ successionKey: pub(thirdKey), successionNumber: 1 })],
+    ['has none', () => ({ successionKey: null })],
+  ])('starts from its own when it %s', async (_, change) => {
+    const next = { ...pins, ...change() };
+    expect(await openedBy(next, await changed())).toEqual(await openCatalogueTrust(undefined, 'appliance', next));
   });
 
   it('starts from its own when the catalogue key is another, so that a high generation does not stay', async () => {
@@ -319,13 +351,6 @@ describe('a release with other pins', () => {
     // With the number left at 0, it would.
     const forgotten = { ...later, successionNumber: 0 };
     expect((await acceptCatalogueSuccession(start, forgotten, await named())).keys).toHaveProperty([newKey.keyId]);
-  });
-
-  it('starts from its own when it knows a later statement than the one held', async () => {
-    const held = await acceptCatalogueSuccession(await fresh(), pins, await named({ number: 2 }));
-    const at = async (successionNumber: number) => (await reopen(held, { ...pins, successionNumber })).keys;
-    expect(await at(3)).toEqual(pins.keys);
-    expect(await at(2)).toEqual(held.keys);
   });
 
   it('keeps everything when it is the first with a succession key', async () => {
@@ -469,6 +494,26 @@ describe('looking for a statement at each refresh', () => {
     expect(await store.read()).toBe(held);
   });
 
+  it('returns what the store holds by then when another process was faster', async () => {
+    const later = await named({ number: 2 });
+    const mixed = { json: later.json, signatureJson: (await named()).signatureJson };
+    for (const [answer, outcome] of [
+      [() => Promise.reject(new Error('offline')), 'failed'],
+      [async () => mixed, 'failed'],
+      [async () => none, 'nothing-new'],
+    ] as const) {
+      const store = await memory();
+      const files = async () => {
+        await store.update((trust) => (trust.succession ? trust : acceptCatalogueSuccession(trust, pins, later)));
+        return answer();
+      };
+      const result = await checkCatalogueSuccession(store, files);
+      expect(result.outcome).toBe(outcome);
+      expect(result.trust.succession?.number).toBe(2);
+      expect(result.trust).toBe(await store.read());
+    }
+  });
+
   it('does not fail when the new state cannot be written', async () => {
     const store = { ...(await memory()), update: () => Promise.reject(new Error('disk full')) };
     const result = await checkCatalogueSuccession(store, site(await named()));
@@ -520,6 +565,16 @@ describe('meeting a new signer', () => {
     await expect(checkWithSuccession(await memory(), check(await index(501, newKey)), later)).rejects.toMatchObject({
       code: 'needs-newer-appliance',
     });
+  });
+
+  it('takes the document when this look failed and another process had the statement', async () => {
+    const store = await memory();
+    const pair = await named();
+    const fetchStatement = async () => {
+      await store.update((trust) => acceptCatalogueSuccession(trust, pins, pair));
+      throw new Error('offline');
+    };
+    await expect(checkWithSuccession(store, check(await index(501, newKey)), fetchStatement)).resolves.toBeTruthy();
   });
 
   it('goes on when another process took over the same statement first', async () => {
