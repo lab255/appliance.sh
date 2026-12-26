@@ -93,6 +93,30 @@ test('makes the clone when an earlier try left an empty one', async () => {
   assert.deepEqual(await everything(), was);
 });
 
+test('refuses a folder with files in it and no clone, and changes nothing', async () => {
+  const inside = async () => {
+    const all = await readdir(root, { recursive: true });
+    return Promise.all(
+      all.sort().map(async (name) => [name, await readFile(join(root, name), 'utf8').catch(() => null)])
+    );
+  };
+  for (const left of ['no .git', 'an empty .git']) {
+    for (const file of ['README.md', '.hidden']) {
+      await mkdir(join(root, left === 'no .git' ? '' : '.git'), { recursive: true });
+      await writeFile(join(root, file), 'Edited, and nowhere else\n');
+      const before = await inside();
+      assert.throws(get, (error: Error) => error.message.includes(root) && /did not make/.test(error.message));
+      assert.deepEqual(await inside(), before, `${left}, ${file}`);
+      assert.deepEqual(await everything(), was);
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    }
+  }
+  // Nothing in it is as good as not there.
+  await mkdir(root);
+  get();
+  await patched();
+});
+
 test('goes on where a fetch failed', async () => {
   assert.throws(() => getSource({ root, rev, source: join(base, 'nowhere'), patch }), /fetch/);
   assert.deepEqual(await everything(), was);

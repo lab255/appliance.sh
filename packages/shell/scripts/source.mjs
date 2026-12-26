@@ -26,6 +26,11 @@ const kind = (path) => {
   return readdirSync(path).length ? 'folder' : 'empty';
 };
 
+/** There is nothing in `root` that making a clone could change. An empty `.git` is left when that was not allowed. */
+const free = (root) =>
+  ['nothing', 'empty'].includes(kind(root)) ||
+  (kind(root) === 'folder' && readdirSync(root).join() === '.git' && kind(join(root, '.git')) === 'empty');
+
 /** The clone in `root` was made here, and by nobody else. */
 function ours(root) {
   const config = join(root, '.git', 'config');
@@ -45,8 +50,7 @@ export function getSource({ root, rev, source, patch }) {
   };
   const folder = join(root, '.git');
   if (kind(root) === 'other') throw new Error(`${root} is not a folder. Move it away and run this again.`);
-  // An empty one is left when making it was not allowed.
-  if (['nothing', 'empty'].includes(kind(folder))) {
+  if (free(root)) {
     const { status, error } = git(['init', '--template=', '--quiet', root]);
     if (error || status !== 0) throw new Error(`git init ${root} failed${error ? `: ${error.message}` : ''}`);
     const set = (name, value) => run(['config', '--file', join(folder, 'config'), name, value]);
@@ -56,7 +60,7 @@ export function getSource({ root, rev, source, patch }) {
   }
   if (!ours(root)) {
     throw new Error(
-      `${root} holds a clone that this did not make, or did not finish making. Nothing was changed.\n` +
+      `${root} holds something that this did not make, or did not finish making. Nothing was changed.\n` +
         `If there is nothing in it that you want to keep, delete that folder and run this again.`
     );
   }
