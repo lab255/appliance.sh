@@ -79,9 +79,10 @@ function fromPins(catalogue: string, pins: CataloguePins): CatalogueTrust {
  * Reads what `storeCatalogueTrust` made. `stored` is undefined the first time.
  *
  * It starts again from the pins when a release changed them: other catalogue
- * keys, or a succession key that did not sign the statement held. Whoever had
- * the old keys could have set all of this. Pinning a first succession key
- * changes nothing here, because no statement was accepted without one.
+ * keys, a succession key that did not sign the statement held, or a number
+ * higher than that statement's. Whoever had the old keys could have set all of
+ * this. Pinning a first succession key changes nothing here, because no
+ * statement was accepted without one.
  */
 export async function openCatalogueTrust(
   stored: unknown,
@@ -100,6 +101,7 @@ export async function openCatalogueTrust(
   if (!succession) return { ...state, keys: pins.keys, succession };
   try {
     const { keys, number } = await verifySuccession(catalogue, pins, succession);
+    if (number < pins.successionNumber) return fresh;
     return { ...state, keys, succession: { ...succession, number } };
   } catch (error) {
     if (error instanceof CatalogueTrustError && error.code === 'unknown-key') return fresh;
@@ -185,9 +187,12 @@ export function rememberNeedsNewer(trust: CatalogueTrust): CatalogueTrust {
   return trust.needsNewer ? trust : { ...trust, needsNewer: true };
 }
 
+/** The number of the latest statement known: any other has to be higher. */
+const heldNumber = (trust: CatalogueTrust, pins: CataloguePins) => trust.succession?.number ?? pins.successionNumber;
+
 /**
  * Takes over the catalogue keys that a succession statement names, and only
- * those. What other keys signed is dropped. The highest generations are set to
+ * those. Returns `trust` itself for the statement that is already held. What other keys signed is dropped. The highest generations are set to
  * the statement's, not raised to it: a thief with the old key could have
  * signed one so high that the honest site would never reach it.
  */
@@ -197,9 +202,10 @@ export async function acceptCatalogueSuccession(
   pair: CataloguePair
 ): Promise<CatalogueTrust> {
   const { keys, number, generationFloor } = await verifySuccession(trust.catalogue, pins, pair);
-  const held = trust.succession?.number ?? 0;
-  if (number <= held) {
-    throw new CatalogueTrustError('succession-not-newer', `succession statement ${number} is not newer than ${held}`);
+  const held = heldNumber(trust, pins);
+  if (number === held) return trust;
+  if (number < held) {
+    throw new CatalogueTrustError('succession-not-newer', `succession statement ${number} is older than ${held}`);
   }
   const { index, blacklist } = trust.saved;
   return {
@@ -222,34 +228,95 @@ export interface CatalogueTrustStore {
   update(change: (trust: CatalogueTrust) => CatalogueTrust | Promise<CatalogueTrust>): Promise<CatalogueTrust>;
 }
 
+/** The statement and its signature as the site has them now, each null where it answers 404. */
+export interface FetchedSuccession {
+  json: string | null;
+  signatureJson: string | null;
+}
+
+export type SuccessionCheck =
+  | { outcome: 'accepted' | 'nothing-new'; trust: CatalogueTrust }
+  /** Nothing changed. It says that a newer Appliance is needed when `error` has that code. */
+  | { outcome: 'failed'; trust: CatalogueTrust; error: unknown };
+
+const hasCode = (error: unknown, code: CatalogueTrustError['code']) =>
+  error instanceof CatalogueTrustError && error.code === code;
+
+/**
+ * Looks for a newer succession statement, and takes it over if it is good. Call
+ * it each time the block list is fetched. A change of key that was planned ends
+ * with a statement that drops the old key, and by then a client meets only the
+ * new one, which it trusts: nothing else would make it look.
+ *
+ * A failure is returned and not thrown, because it must never stop an install
+ * or an open. Whoever can cause one can stop the client anyway.
+ */
+export async function checkCatalogueSuccession(
+  store: CatalogueTrustStore,
+  fetchFiles: () => Promise<FetchedSuccession>
+): Promise<SuccessionCheck> {
+  const trust = await store.read();
+  if (!store.pins.successionKey) return { outcome: 'nothing-new', trust };
+  try {
+    return await tryFiles(store, trust, await fetchFiles());
+  } catch (error) {
+    if (!(error instanceof MismatchedFiles)) return { outcome: 'failed', trust, error };
+  }
+  // For a minute after a change, one of the two files can still be the earlier one.
+  try {
+    return await tryFiles(store, trust, await fetchFiles());
+  } catch (error) {
+    return { outcome: 'failed', trust, error: error instanceof MismatchedFiles ? error.cause : error };
+  }
+}
+
+class MismatchedFiles extends Error {}
+
+async function tryFiles(
+  store: CatalogueTrustStore,
+  before: CatalogueTrust,
+  { json, signatureJson }: FetchedSuccession
+): Promise<SuccessionCheck> {
+  if (json === null && signatureJson === null) {
+    if (heldNumber(before, store.pins) === 0) return { outcome: 'nothing-new', trust: before };
+    throw new Error('the succession statement is gone from the site');
+  }
+  if (json === null || signatureJson === null) {
+    throw new MismatchedFiles('', { cause: new Error('one file of the succession statement is missing') });
+  }
+  let outcome: 'accepted' | 'nothing-new' = 'nothing-new';
+  try {
+    const trust = await store.update(async (now) => {
+      const next = await acceptCatalogueSuccession(now, store.pins, { json, signatureJson });
+      outcome = next === now ? 'nothing-new' : 'accepted';
+      return next;
+    });
+    return { outcome, trust };
+  } catch (error) {
+    throw hasCode(error, 'bad-signature') ? new MismatchedFiles('', { cause: error }) : error;
+  }
+}
+
 /**
  * Runs `check`, which verifies a document of the catalogue. If a key signed it
- * that is not trusted, the site may have a new one: this then gets the
- * succession statement, takes it over if it is good, and checks once more. If
- * it is not, the first error stands.
+ * that is not trusted, the site may have a new one: this then looks for a
+ * succession statement, and checks once more with the keys it names. If there
+ * is none that is good, the first error stands.
  */
 export async function checkWithSuccession<T>(
   store: CatalogueTrustStore,
   check: (trust: CatalogueTrust) => Promise<T>,
-  fetchStatement: () => Promise<CataloguePair>
+  fetchFiles: () => Promise<FetchedSuccession>
 ): Promise<T> {
   try {
     return await check(await store.read());
   } catch (error) {
-    const unknownSigner = error instanceof CatalogueTrustError && error.code === 'unknown-key';
-    if (!unknownSigner || !store.pins.successionKey) throw error;
-    let next: CatalogueTrust;
-    try {
-      const pair = await fetchStatement();
-      next = await store.update((trust) => acceptCatalogueSuccession(trust, store.pins, pair));
-    } catch (cause) {
-      // Not newer: another process may have been first, with this same statement.
-      if (!(cause instanceof CatalogueTrustError && cause.code === 'succession-not-newer')) {
-        error.cause ??= cause;
-        throw error;
-      }
-      next = await store.read();
-    }
-    return check(next);
+    if (!hasCode(error, 'unknown-key') || !store.pins.successionKey) throw error;
+    const result = await checkCatalogueSuccession(store, fetchFiles);
+    // Another process may have been first with this same statement, so check also when it is not new.
+    if (result.outcome !== 'failed') return check(result.trust);
+    if (hasCode(result.error, 'needs-newer-appliance')) throw result.error;
+    (error as Error).cause ??= result.error;
+    throw error;
   }
 }

@@ -4,16 +4,23 @@ import type { SignatureEnvelope } from './catalogue';
 import {
   acceptCatalogueSuccession,
   catalogueTrustPolicy,
+  checkCatalogueSuccession,
   checkWithSuccession,
   openCatalogueTrust,
   rememberCatalogueDocument,
   rememberNeedsNewer,
   storeCatalogueTrust,
 } from './catalogue-state';
-import type { CataloguePair, CatalogueRole, CatalogueTrust, CatalogueTrustStore } from './catalogue-state';
+import type {
+  CataloguePair,
+  CatalogueRole,
+  CatalogueTrust,
+  CatalogueTrustStore,
+  FetchedSuccession,
+} from './catalogue-state';
 import { ROOT_CATALOGUE_PINS, verifyCatalogueSuccessionPair } from './catalogue-succession';
 import type { CataloguePins } from './catalogue-succession';
-import { catalogueSigningInput, verifyCatalogueBlacklistPair } from './catalogue-trust';
+import { canonicaliseJson, catalogueSigningInput, verifyCatalogueBlacklistPair } from './catalogue-trust';
 import { verifyCatalogueIndexV2Pair } from './catalogue-v2';
 
 const NOW = new Date('2027-09-02T00:00:00Z');
@@ -39,8 +46,11 @@ const pub = ({ publicKey, keyId }: Key) => ({ publicKey, keyId });
 async function signed(payload: object, role: SignatureEnvelope['role'], key: Key): Promise<CataloguePair> {
   const sig = await signAsync(await catalogueSigningInput(payload, role), key.privateKey);
   const envelope = { alg: 'ed25519', keyId: key.keyId, role, sig: Buffer.from(sig).toString('base64url') };
-  return { json: JSON.stringify(payload), signatureJson: JSON.stringify(envelope) };
+  const json = role === 'succession' ? served(payload) : JSON.stringify(payload);
+  return { json, signatureJson: JSON.stringify(envelope) };
 }
+/** The only form a statement has. */
+const served = (payload: object) => `${canonicaliseJson(payload)}\n`;
 
 let oldKey: Key;
 let newKey: Key;
@@ -49,7 +59,12 @@ let successionKey: Key;
 let pins: CataloguePins;
 beforeAll(async () => {
   [oldKey, newKey, thirdKey, successionKey] = await Promise.all([testKey(1), testKey(2), testKey(3), testKey(4)]);
-  pins = { keys: { [oldKey.keyId]: oldKey.publicKey }, generationFloor: 10, successionKey: pub(successionKey) };
+  pins = {
+    keys: { [oldKey.keyId]: oldKey.publicKey },
+    generationFloor: 10,
+    successionKey: pub(successionKey),
+    successionNumber: 0,
+  };
 });
 
 const statement = (overrides: object = {}) => ({
@@ -126,11 +141,7 @@ describe('a succession statement', () => {
 
   it.each([
     ['the catalogue key signed it', () => named({}, oldKey), 'unknown-key'],
-    [
-      'it was changed',
-      async () => ({ ...(await named()), json: JSON.stringify(statement({ number: 2 })) }),
-      'bad-signature',
-    ],
+    ['it was changed', async () => ({ ...(await named()), json: served(statement({ number: 2 })) }), 'bad-signature'],
     ['it was signed in another role', () => signed(statement(), 'index', successionKey), 'wrong-role'],
     ['it is for another catalogue', () => named({ catalogue: 'ada-example' }), 'wrong-catalogue'],
     ['it names no key', () => named({ keys: [] }), 'invalid-schema'],
@@ -143,13 +154,80 @@ describe('a succession statement', () => {
     ['it makes the succession key a catalogue key', () => named({ keys: [pub(successionKey)] }), 'invalid-schema'],
     ['it has no number', () => named({ number: 0 }), 'invalid-schema'],
     ['it has no floor', () => named({ generationFloor: null }), 'invalid-schema'],
+    ['it names one twice', () => named({ keys: [pub(newKey), pub(newKey)] }), 'invalid-schema'],
+    [
+      'a key is written in another form',
+      () => {
+        // The last character has two bits that belong to no byte.
+        const last = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+        const publicKey = newKey.publicKey.replace(/.$/, (c) => last[last.indexOf(c) + 1]!);
+        return named({ keys: [{ ...pub(newKey), publicKey }] });
+      },
+      'invalid-schema',
+    ],
+    [
+      'its schema is a later one',
+      () => named({ schema: 'appliance.catalogue-succession/v2' }),
+      'needs-newer-appliance',
+    ],
+    ['a later field has a fraction', () => named({ later: [{ part: 0.5 }] }), 'invalid-schema'],
+    ['a later field has a large number', () => named({ later: 2 ** 53 }), 'invalid-schema'],
     ['it is too large', () => named({ later: 'x'.repeat(64 * 1024) }), 'oversize'],
   ] as const)('is refused when %s', async (_, make, code) => {
     await expect(read(await make())).rejects.toMatchObject({ code });
   });
 
+  it('ignores what it does not know, also in a key', async () => {
+    const later = { later: { revoked: true }, keys: [{ ...pub(newKey), until: '2020-01-01' }] };
+    await expect(read(await named(later))).resolves.toEqual(statement());
+  });
+
+  it.each(['schema', 'catalogue', 'number', 'issuedAt', 'keys', 'generationFloor'])(
+    'is refused without its %s',
+    async (field) => {
+      const { [field]: _, ...rest } = statement() as Record<string, unknown>;
+      await expect(read(await signed(rest, 'succession', successionKey))).rejects.toMatchObject({
+        code: 'invalid-schema',
+      });
+    }
+  );
+
+  it.each([
+    ['no line break', (text: string) => text.trimEnd()],
+    ['two line breaks', (text: string) => `${text}\n`],
+    ['a space', (text: string) => text.replace(':', ': ')],
+    ['a byte order mark', (text: string) => `\ufeff${text}`],
+    ['its fields in another order', () => `${JSON.stringify(statement())}\n`],
+    // The last one counts when it is read, so the signature is still right.
+    ['a field twice', (text: string) => text.replace('"number":1', '"number":7,"number":1')],
+    ['a number written differently', (text: string) => text.replace('"number":1', '"number":1.0')],
+  ])('is refused with %s, although its signature is right', async (_, change) => {
+    const pair = await named();
+    const json = change(pair.json);
+    expect(json).not.toBe(pair.json);
+    await expect(read({ ...pair, json })).rejects.toMatchObject({
+      code: 'invalid-schema',
+      message: expect.stringContaining('canonical form'),
+    });
+  });
+
+  it('is refused with an error of its own when it cannot be read at all', async () => {
+    const { signatureJson } = await named();
+    for (const json of ['{', 'null', '[]', '{"later":"\\ud800"}', `${'['.repeat(30_000)}${']'.repeat(30_000)}`]) {
+      await expect(read({ json, signatureJson })).rejects.toMatchObject({ name: 'CatalogueTrustError' });
+    }
+    await expect(
+      verifyCatalogueSuccessionPair({
+        catalogue: 'appliance',
+        statementBytes: new Uint8Array([0xff]),
+        envelopeBytes: bytes(signatureJson),
+        successionKey: pub(successionKey),
+      })
+    ).rejects.toMatchObject({ code: 'invalid-json' });
+  });
+
   it('is refused by a version that has no succession key, as this one', async () => {
-    expect(ROOT_CATALOGUE_PINS.successionKey).toBeNull();
+    expect(ROOT_CATALOGUE_PINS).toMatchObject({ successionKey: null, successionNumber: 0 });
     await expect(read(await named(), ROOT_CATALOGUE_PINS.successionKey)).rejects.toMatchObject({ code: 'unknown-key' });
   });
 });
@@ -190,11 +268,13 @@ describe('taking over a succession statement', () => {
 
   it('only goes up in number', async () => {
     const second = await acceptCatalogueSuccession(await fresh(), pins, await named({ number: 2 }));
-    for (const number of [1, 2]) {
-      await expect(
-        acceptCatalogueSuccession(second, pins, await named({ number, keys: [pub(thirdKey)] }))
-      ).rejects.toMatchObject({ code: 'succession-not-newer' });
-    }
+    await expect(
+      acceptCatalogueSuccession(second, pins, await named({ number: 1, keys: [pub(thirdKey)] }))
+    ).rejects.toMatchObject({ code: 'succession-not-newer' });
+    // The one it holds, or another with its number, is nothing new.
+    expect(await acceptCatalogueSuccession(second, pins, await named({ number: 2, keys: [pub(thirdKey)] }))).toBe(
+      second
+    );
     const third = await acceptCatalogueSuccession(second, pins, await named({ number: 3, keys: [pub(thirdKey)] }));
     expect(Object.keys(third.keys)).toEqual([thirdKey.keyId]);
   });
@@ -226,6 +306,26 @@ describe('a release with other pins', () => {
     const trust = await save(await fresh(), 'index', await index(Number.MAX_SAFE_INTEGER, oldKey));
     const next = await reopen(trust, { ...pins, keys: { [newKey.keyId]: newKey.publicKey } });
     expect(next.highestGeneration.index).toBe(0);
+  });
+
+  it('refuses the statement that brings a replaced key back', async () => {
+    // Statement 1 named the new key, statement 2 the third in its place, and a release pins that.
+    const later = { ...pins, keys: { [thirdKey.keyId]: thirdKey.publicKey }, successionNumber: 2 };
+    const start = await openCatalogueTrust(undefined, 'appliance', later);
+    await expect(acceptCatalogueSuccession(start, later, await named())).rejects.toMatchObject({
+      code: 'succession-not-newer',
+    });
+    expect(await acceptCatalogueSuccession(start, later, await named({ number: 2 }))).toBe(start);
+    // With the number left at 0, it would.
+    const forgotten = { ...later, successionNumber: 0 };
+    expect((await acceptCatalogueSuccession(start, forgotten, await named())).keys).toHaveProperty([newKey.keyId]);
+  });
+
+  it('starts from its own when it knows a later statement than the one held', async () => {
+    const held = await acceptCatalogueSuccession(await fresh(), pins, await named({ number: 2 }));
+    const at = async (successionNumber: number) => (await reopen(held, { ...pins, successionNumber })).keys;
+    expect(await at(3)).toEqual(pins.keys);
+    expect(await at(2)).toEqual(held.keys);
   });
 
   it('keeps everything when it is the first with a succession key', async () => {
@@ -284,16 +384,99 @@ describe('what is remembered', () => {
     }
     // A statement that was tampered with is not a reason to trust the old key again.
     const held = storeCatalogueTrust(await acceptCatalogueSuccession(await fresh(), pins, await named()), pins);
-    held.succession!.json = JSON.stringify(statement({ keys: [pub(thirdKey)] }));
+    held.succession!.json = served(statement({ keys: [pub(thirdKey)] }));
     await expect(openCatalogueTrust(held, 'appliance', pins)).rejects.toMatchObject({ code: 'bad-signature' });
   });
 });
 
+async function memory(use = pins): Promise<CatalogueTrustStore> {
+  let state = await openCatalogueTrust(undefined, 'appliance', use);
+  return { pins: use, read: async () => state, update: async (change) => (state = await change(state)) };
+}
+
+describe('looking for a statement at each refresh', () => {
+  const none = { json: null, signatureJson: null };
+  /** Answers with these, one after the other, and counts. */
+  const site = (...answers: FetchedSuccession[]) => vi.fn(async () => answers.shift()!);
+
+  it('completes a planned change, which nothing else would', async () => {
+    const store = await memory();
+    const both = await named({ keys: [pub(oldKey), pub(newKey)] });
+    expect(await checkCatalogueSuccession(store, site(both))).toMatchObject({ outcome: 'accepted' });
+    // The site signs with the new key now, so no signer is unknown and nothing is asked for.
+    const never = site();
+    const see = (key: Key, generation: number, files = never) =>
+      index(generation, key).then((pair) => checkWithSuccession(store, (trust) => verify(trust, 'index', pair), files));
+    await see(newKey, 600);
+    await see(oldKey, 601);
+    expect(never).not.toHaveBeenCalled();
+
+    const alone = await named({ number: 2 });
+    expect(await checkCatalogueSuccession(store, site(alone))).toMatchObject({ outcome: 'accepted' });
+    await see(newKey, 602);
+    await expect(see(oldKey, 603, site(alone))).rejects.toMatchObject({ code: 'unknown-key' });
+  });
+
+  it('has nothing new when there is none yet, or the one it holds', async () => {
+    const store = await memory();
+    const before = await store.read();
+    expect(await checkCatalogueSuccession(store, site(none))).toEqual({ outcome: 'nothing-new', trust: before });
+    await checkCatalogueSuccession(store, site(await named()));
+    const held = await store.read();
+    expect(await checkCatalogueSuccession(store, site(await named()))).toEqual({ outcome: 'nothing-new', trust: held });
+  });
+
+  it('does not ask without a pinned succession key', async () => {
+    const files = site();
+    const store = await memory({ ...pins, successionKey: null });
+    expect(await checkCatalogueSuccession(store, files)).toMatchObject({ outcome: 'nothing-new' });
+    expect(files).not.toHaveBeenCalled();
+  });
+
+  it('fetches both files once more when they do not belong together', async () => {
+    const [first, second] = [await named(), await named({ number: 2 })];
+    const mixed = { json: second.json, signatureJson: first.signatureJson };
+    for (const wrong of [mixed, { ...first, json: null }, { ...first, signatureJson: null }]) {
+      const files = site(wrong, second);
+      expect(await checkCatalogueSuccession(await memory(), files)).toMatchObject({ outcome: 'accepted' });
+      expect(files).toHaveBeenCalledTimes(2);
+
+      const store = await memory();
+      const before = await store.read();
+      const again = site(wrong, wrong, second);
+      const result = await checkCatalogueSuccession(store, again);
+      expect(result).toMatchObject({ outcome: 'failed', error: { message: expect.stringMatching(/./) } });
+      expect(again).toHaveBeenCalledTimes(2);
+      expect(await store.read()).toBe(before);
+    }
+  });
+
+  it.each([
+    ['there is no answer', () => Promise.reject(new Error('offline')), 'offline'],
+    ['it is gone', async () => none, 'gone'],
+    ['it is an older one', () => named(), 'older'],
+    ['its schema is a later one', () => named({ number: 3, schema: 'x/v2' }), 'needs a newer version'],
+    ['it is malformed', () => named({ number: 3, keys: [] }), 'malformed'],
+  ])('says so, without failing and without another try, when %s', async (_, answer, why) => {
+    const store = await memory();
+    await checkCatalogueSuccession(store, site(await named({ number: 2 })));
+    const held = await store.read();
+    const files = vi.fn(answer);
+    const result = await checkCatalogueSuccession(store, files);
+    expect(result).toMatchObject({ outcome: 'failed', trust: held });
+    expect(result).toHaveProperty('error.message', expect.stringContaining(why));
+    expect(files).toHaveBeenCalledTimes(1);
+    expect(await store.read()).toBe(held);
+  });
+
+  it('does not fail when the new state cannot be written', async () => {
+    const store = { ...(await memory()), update: () => Promise.reject(new Error('disk full')) };
+    const result = await checkCatalogueSuccession(store, site(await named()));
+    expect(result).toMatchObject({ outcome: 'failed', trust: { keys: pins.keys }, error: { message: 'disk full' } });
+  });
+});
+
 describe('meeting a new signer', () => {
-  async function memory(use = pins): Promise<CatalogueTrustStore> {
-    let state = await openCatalogueTrust(undefined, 'appliance', use);
-    return { pins: use, read: async () => state, update: async (change) => (state = await change(state)) };
-  }
   const check = (pair: CataloguePair) => (trust: CatalogueTrust) => verify(trust, 'index', pair);
 
   it('fetches the statement once, and then takes the document', async () => {
@@ -329,6 +512,13 @@ describe('meeting a new signer', () => {
       checkWithSuccession(await memory(), check(await index(501, newKey)), fetchStatement)
     ).rejects.toMatchObject({
       code: 'unknown-key',
+    });
+  });
+
+  it('says that a newer Appliance is needed when the statement does', async () => {
+    const later = () => named({ schema: 'appliance.catalogue-succession/v2' });
+    await expect(checkWithSuccession(await memory(), check(await index(501, newKey)), later)).rejects.toMatchObject({
+      code: 'needs-newer-appliance',
     });
   });
 

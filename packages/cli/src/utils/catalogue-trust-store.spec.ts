@@ -38,7 +38,9 @@ function signed(payload: object, role: string, key: Key) {
   const digest = createHash('sha256').update(canonicaliseJson(payload)).digest();
   const sig = sign(null, Buffer.concat([Buffer.from(`appliance/${role}\0`), digest]), key.privateKey);
   const envelope = { alg: 'ed25519', keyId: key.keyId, role, sig: sig.toString('base64url') };
-  return { json: JSON.stringify(payload), signatureJson: JSON.stringify(envelope) };
+  // A statement has only one form.
+  const json = role === 'succession' ? `${canonicaliseJson(payload)}\n` : JSON.stringify(payload);
+  return { json, signatureJson: JSON.stringify(envelope) };
 }
 
 const NOW = new Date('2026-10-03T00:00:00Z');
@@ -64,7 +66,12 @@ beforeEach(() => {
   root = path.join(home, 'runtime');
   key = testKey();
   successionKey = testKey();
-  pins = { keys: { [key.keyId]: key.publicKey }, generationFloor: 2, successionKey: pub(successionKey) };
+  pins = {
+    keys: { [key.keyId]: key.publicKey },
+    generationFloor: 2,
+    successionKey: pub(successionKey),
+    successionNumber: 0,
+  };
 });
 afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
 
