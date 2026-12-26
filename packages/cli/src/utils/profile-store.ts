@@ -259,8 +259,10 @@ export function removeProfile(name: string): boolean {
   return withProfilesLock(() => {
     const file = readProfiles();
     const profile = file.profiles[name];
+    // The engine may have removed the profile already, when it deleted the VM.
+    // Its key in the Credential Manager would clash with that of a new VM.
+    deleteProfileCredential(name, profile ?? {});
     if (!profile) return false;
-    deleteProfileCredential(name, profile);
     delete file.profiles[name];
     if (file.activeProfile === name) {
       const next = Object.keys(file.profiles)[0] ?? null;

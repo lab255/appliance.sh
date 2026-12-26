@@ -11,6 +11,11 @@ on:
       - 'packages/vm/**'
       - 'packages/cli/src/appliance-workspace.ts'
       - 'packages/cli/src/utils/workspace.ts'
+      - 'packages/cli/src/utils/microvm-up.ts'
+      - 'packages/cli/src/utils/profile-store.ts'
+      - 'packages/cli/src/utils/credential-store.ts'
+      - 'packages/infra/src/lib/local/**'
+      - 'packages/api-server/src/**'
       - '.github/workflows/windows-vm.yml'
 
 permissions:
@@ -45,21 +50,28 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
-      - name: Build the CLI
+      - name: Build the CLI and the server
         run: |
-          pnpm install --frozen-lockfile --filter '@appliance.sh/cli...'
-          pnpm --filter '@appliance.sh/cli^...' run build
+          pnpm install --frozen-lockfile --filter '@appliance.sh/cli...' --filter '@appliance.sh/api-server...'
+          pnpm --filter '@appliance.sh/cli^...' --filter '@appliance.sh/api-server^...' run build
           pnpm --filter '@appliance.sh/cli' run build
+          pnpm --filter '@appliance.sh/api-server' run compile:guest-x64
+      # The CLI keeps its keys with this program, next to it.
+      - name: Build the credential helper
+        run: |
+          cargo build --locked --manifest-path packages/credhelper/Cargo.toml
+          copy packages/credhelper/target/debug/appliance-credhelper.exe packages/cli/dist/
       - name: WSL version
         run: wsl.exe --version
         env:
           WSL_UTF8: '1'
-      - name: Start, use, restart and delete five VMs, and open a project in a sixth
+      - name: Start, use, restart and delete five VMs, open a project in a sixth, and deploy to a seventh
         timeout-minutes: 7
         run: >-
           node packages/vm/scripts/windows-lifecycle.mjs
           packages/vm/target/debug/appliance-vm.exe
           packages/cli/dist/appliance.exe
+          packages/api-server/dist/guest/appliance-api-server-linux-x64
       # A machine that stopped reporting never gets here, whatever the step.
       - name: Show that the machine still reports
         id: answer

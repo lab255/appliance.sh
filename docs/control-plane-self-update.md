@@ -413,7 +413,8 @@ Extend `APISERVER_COMMON` into a supervisor: open the candidate without followin
 fd immediately before executing `/proc/self/fd/<fd>`, launch with the candidate console, and poll guest-loopback `/bootstrap/status`
 for two minutes requiring the target version. Success promotes the directory; exit/bad health restores `previous` and respawns. Keep
 the old release until a later successful update. Recovery consumes `previous` as a one-shot pointer and falls back to the legacy seed
-when both persistent targets are unusable. Workload namespaces enforce PSA `restricted`; a default-deny
+when both persistent targets are unusable. Workload namespaces enforce PSA `baseline` and warn about `restricted`,
+which ordinary images that run as root cannot meet; a default-deny
 ValidatingAdmissionPolicy blocks hostPath outside explicitly labelled control-plane namespaces, and a second cluster-wide rule rejects
 every hostPath at, below, or containing `/var/lib/appliance-control-plane` (including `/var/lib` and `/`), even in privileged namespaces. Older Kubernetes versions that do not
 apply ValidatingAdmissionPolicy retain PSA but are reported as a doctor warning rather than being claimed as equivalently protected.
