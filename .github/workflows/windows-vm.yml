@@ -11,6 +11,7 @@ on:
       - 'packages/vm/**'
       - 'packages/cli/src/appliance-workspace.ts'
       - 'packages/cli/src/utils/workspace.ts'
+      - 'packages/cli/src/utils/microvm-up.ts'
       - 'packages/infra/src/lib/local/**'
       - 'packages/api-server/src/**'
       - '.github/workflows/windows-vm.yml'

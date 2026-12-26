@@ -1,5 +1,22 @@
-import { describe, it, expect } from 'vitest';
-import { historyGuaranteesPlatformReady, renderVmStatus, type EngineVmStatus } from './microvm-up.js';
+import { describe, it, expect, vi } from 'vitest';
+import { historyGuaranteesPlatformReady, renderVmStatus, savedKey, type EngineVmStatus } from './microvm-up.js';
+
+// As on Windows, where reading the profiles leaves no secret in them.
+vi.mock('./profile-store.js', async (original) => ({
+  ...(await original<object>()),
+  readProfiles: () => ({ version: 1, activeProfile: null, profiles: { vm: { apiUrl: 'x', keyId: 'k', secret: '' } } }),
+}));
+vi.mock('./credential-store.js', async (original) => ({
+  ...(await original<object>()),
+  resolveProfileSecret: (name: string, { keyId }: { keyId: string }) => ({ keyId, secret: `stored for ${name}` }),
+}));
+
+describe('savedKey', () => {
+  it('takes the secret from the key store of the system, not from the profile', () => {
+    expect(savedKey('vm')).toEqual({ keyId: 'k', secret: 'stored for vm' });
+    expect(savedKey('other')).toBeUndefined();
+  });
+});
 
 // The fast-pass decision that shrinks the CLI's load-bearing registry /
 // api-server waits to quick confirmations. Two independent guards must
