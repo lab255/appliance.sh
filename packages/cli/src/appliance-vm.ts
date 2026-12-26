@@ -19,6 +19,7 @@ import {
 } from './utils/microvm-up.js';
 import { runVmCapture } from './utils/sandbox.js';
 import { wslModeCommandArgs } from './utils/runtime-wsl-egress.js';
+import { recoverKey } from './utils/vm-recover-key.js';
 import { microVmSelfUpdateEnabled, updateMicroVm } from './utils/microvm-update.js';
 
 // `appliance vm` — the microVM runtime engine (appliance-vm), the sole
@@ -179,6 +180,19 @@ program
       return;
     }
     for (const line of renderVmStatus(status)) console.log(line);
+  });
+
+program
+  .command('recover-key [name]')
+  .description('save the key of a VM on this computer again, when the saved one is lost or no longer works')
+  .option('--key <id>', 'which key to save, when the VM has more than one')
+  .action(async (name: string | undefined, opts: { key?: string }) => {
+    try {
+      console.log(await recoverKey(name ?? DEFAULT_VM_NAME, opts.key));
+    } catch (error) {
+      console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+      process.exit(1);
+    }
   });
 
 program

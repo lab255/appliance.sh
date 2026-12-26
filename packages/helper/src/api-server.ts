@@ -42,6 +42,9 @@ export interface MintedApiKey {
   secret: string;
 }
 
+/** The server makes a first key only while it has none. */
+export class ServerHasKeysError extends Error {}
+
 /** Mint an initial API key via `/bootstrap/create-key`. */
 export async function mintApiKey(apiServerUrl: string, token: string, name = 'Local Runtime'): Promise<MintedApiKey> {
   const url = `${apiServerUrl.replace(/\/+$/, '')}/bootstrap/create-key`;
@@ -53,7 +56,8 @@ export async function mintApiKey(apiServerUrl: string, token: string, name = 'Lo
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    throw new Error(`mint api key failed: HTTP ${res.status} ${body.trim()}`);
+    const message = `mint api key failed: HTTP ${res.status} ${body.trim()}`;
+    throw res.status === 409 ? new ServerHasKeysError(message) : new Error(message);
   }
   const parsed = (await res.json()) as Partial<MintedApiKey>;
   if (typeof parsed.id !== 'string' || typeof parsed.secret !== 'string') {

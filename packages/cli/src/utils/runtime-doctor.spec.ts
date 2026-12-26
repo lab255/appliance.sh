@@ -11,6 +11,7 @@ import {
   doctorVmForProfile,
   extractIngressClaims,
   hostnameOfApiUrl,
+  missingKeyRemedy,
   parseEngineListing,
   portOfApiUrl,
   renderBindingFinding,
@@ -300,7 +301,10 @@ describe('triangulateAuth', () => {
     bootstrapReachable: true,
     signed: { kind: 'http', status: 401 },
     clockSkewSeconds: 2,
+    vm: 'appliance',
     bootstrapTokenPresent: true,
+    isVmServer: true,
+    serverHasKeys: true,
   };
 
   it('passes when the signed request is accepted', () => {
@@ -330,12 +334,28 @@ describe('triangulateAuth', () => {
     expect(f.remediation).toContain('--fix');
   });
 
-  it('offers no re-mint when the bootstrap token is missing (no heal path)', () => {
+  it('names the recovery command when the bootstrap token is missing', () => {
     const f = triangulateAuth({ ...base, bootstrapTokenPresent: false });
     expect(f.severity).toBe('fail');
     expect(f.fix).toBeUndefined();
-    expect(f.remediation).toContain('No bootstrap token');
+    expect(f.remediation).toContain('appliance vm recover-key appliance');
   });
+
+  it('names no recovery command for a VM without keys', () => {
+    const f = triangulateAuth({ ...base, bootstrapTokenPresent: false, serverHasKeys: false });
+    expect(f.remediation).toContain('appliance vm up --cluster --name appliance');
+    expect(f.remediation).not.toContain('recover-key');
+  });
+
+  it.each([true, false])(
+    'makes no key for a login to another server (bootstrap token: %s)',
+    (bootstrapTokenPresent) => {
+      const f = triangulateAuth({ ...base, bootstrapTokenPresent, isVmServer: false });
+      expect(f.fix).toBeUndefined();
+      expect(f.remediation).toContain('appliance login');
+      expect(f.remediation).not.toMatch(/recover-key|--fix/);
+    }
+  );
 
   it('reports ambiguity honestly when engine skew data is unavailable — and NEVER attaches the re-mint fix', () => {
     // Without the skew probe the 401 could be clock skew: minting would
@@ -571,6 +591,17 @@ describe('credential migration conflicts', () => {
   });
 });
 
+describe('missingKeyRemedy', () => {
+  it('names the recovery command only when the VM has a key', () => {
+    expect(missingKeyRemedy('dev', true)).toContain('appliance vm recover-key dev');
+    for (const unknownOrEmpty of [false, undefined]) {
+      const remedy = missingKeyRemedy('my dev', unknownOrEmpty);
+      expect(remedy).toContain('`appliance vm up --cluster --name "my dev"`');
+      expect(remedy).not.toContain('recover-key');
+    }
+  });
+});
+
 describe('decideRemintPlan', () => {
   it('verifies first when the stored keyId moved since the failing probe (concurrent rekey)', () => {
     // decide_heal safeguard: another surface re-keyed while doctor ran
@@ -590,6 +621,7 @@ describe('bootstrapTokenFinding', () => {
     expect(bootstrapTokenFinding('appliance', true).severity).toBe('ok');
     const missing = bootstrapTokenFinding('appliance', false);
     expect(missing.severity).toBe('warn');
-    expect(missing.detail).toContain('no heal path');
+    expect(missing.detail).toContain('no new API key can be made');
+    expect(missing.remediation).toContain('appliance vm up --cluster --name appliance');
   });
 });

@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createApplianceClient, PINNED_RELEASE_TRUST, VERSION, type ReleaseTrustPolicy } from '@appliance.sh/sdk';
-import { apiServerUrlForHostPort, IN_CLUSTER_API_SERVER_HOSTNAME, mintApiKey } from '@appliance.sh/helper';
+import { apiServerUrlForHostPort, IN_CLUSTER_API_SERVER_HOSTNAME, ServerHasKeysError } from '@appliance.sh/helper';
 import { readProfiles, removeProfile, upsertProfile, type Profile } from './profile-store.js';
 import {
   type CredentialMigrationConflict,
@@ -11,7 +11,18 @@ import {
   readCredentialMigrationConflicts,
   resolveProfileSecret,
 } from './credential-store.js';
-import { DEFAULT_VM_NAME, LEGACY_MICROVM_PROFILE, profileForVm, resolveVmBinary, vmDir } from './microvm-up.js';
+import {
+  DEFAULT_VM_NAME,
+  LEGACY_MICROVM_PROFILE,
+  mintVmKey,
+  profileForVm,
+  resolveVmBinary,
+  restartAdvice,
+  vmDir,
+  vmNameArg,
+  vmPorts,
+} from './microvm-up.js';
+import { isServerAt } from './vm-recover-key.js';
 import { guestAssetsDir, releaseTrustFromEnvironment } from './api-server-artifact.js';
 
 // Runtime doctor: "why doesn't my ALREADY-SET-UP runtime work?" — the
@@ -243,8 +254,13 @@ export interface AuthProbeInput {
   signed: SignedProbe;
   /** Engine's guest-vs-host skew, when engine checks ran. */
   clockSkewSeconds: number | null;
+  vm: string;
+  /** Whether the profile's address is that of the VM's server. */
+  isVmServer: boolean;
+  /** Whether that server has keys. */
+  serverHasKeys: boolean | undefined;
   /** Whether ~/.appliance/vm/<vm>/bootstrap-token exists (the re-mint
-   *  credential — without it there is no heal path). */
+   *  credential). */
   bootstrapTokenPresent: boolean;
 }
 
@@ -313,10 +329,12 @@ export function triangulateAuth(input: AuthProbeInput): RuntimeFinding {
       severity: 'fail',
       detail:
         'signed request 401s while the server is reachable and the clock is in tolerance — the server does not know this key (dead/rotated key store)',
-      remediation: input.bootstrapTokenPresent
-        ? 'Run `appliance doctor --fix` to re-mint a key with the VM bootstrap token.'
-        : 'No bootstrap token at ~/.appliance/vm/<vm>/bootstrap-token — no automatic heal path. Recreate the VM: `appliance vm delete && appliance vm up`.',
-      ...(input.bootstrapTokenPresent ? { fix: { kind: 'remint-key' } } : {}),
+      remediation: !input.isVmServer
+        ? OTHER_SERVER_REMEDY
+        : input.bootstrapTokenPresent
+          ? 'Run `appliance doctor --fix` to re-mint a key with the VM bootstrap token.'
+          : missingKeyRemedy(input.vm, input.serverHasKeys),
+      ...(input.isVmServer && input.bootstrapTokenPresent ? { fix: { kind: 'remint-key' } } : {}),
     };
   }
   // Ambiguous: without the engine's skew probe this could just as well
@@ -710,7 +728,7 @@ export function bootstrapTokenPath(vm: string): string {
 }
 
 /** Pure verdict for the bootstrap-token file (the only re-mint
- *  credential: without it a dead key has NO heal path). */
+ *  credential; a VM that has keys can still give one back). */
 export function bootstrapTokenFinding(vm: string, present: boolean): RuntimeFinding {
   const id = 'runtime:bootstrap-token';
   const title = 'VM bootstrap token (the key re-mint credential)';
@@ -721,9 +739,20 @@ export function bootstrapTokenFinding(vm: string, present: boolean): RuntimeFind
     id,
     title,
     severity: 'warn',
-    detail: `missing at ~/.appliance/vm/${vm}/bootstrap-token — if the API key is ever lost there is no heal path`,
-    remediation: 'Run `appliance vm up` (the engine generates + persists the token at bring-up).',
+    detail: `missing at ~/.appliance/vm/${vm}/bootstrap-token — without it no new API key can be made`,
+    remediation: `${restartAdvice(vm)} The engine makes a new token at every start.`,
   };
+}
+
+const OTHER_SERVER_REMEDY =
+  'The profile has the address of another server than the VM. If you signed in there, do so again with `appliance login`.';
+
+/** What to do when this computer has no key for the VM. A server that has keys
+ *  makes no more, so `vm up` would only name the other command. */
+export function missingKeyRemedy(vm: string, serverHasKeys: boolean | undefined): string {
+  return serverHasKeys
+    ? `Run \`appliance vm recover-key ${vmNameArg(vm)}\` to get a working key back from the VM.`
+    : `${restartAdvice(vm)} This makes a key when the VM has none.`;
 }
 
 // ---- IO probes ---------------------------------------------------------------
@@ -925,6 +954,9 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
   // 3. Key liveness for the target VM's profile (check b).
   const resolved = resolveVmProfile(vm, profilesFile);
   const tokenPresent = fs.existsSync(bootstrapTokenPath(vm));
+  const isVmServer = resolved
+    ? isServerAt(resolved.profile.apiUrl, apiServerUrlForHostPort(vmPorts(vm).hostPort))
+    : true;
   let serverVersion: string | null = null;
   if (!resolved) {
     findings.push({
@@ -935,7 +967,7 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
         engine?.bootstrapInitialized === false
           ? `no credential profile for VM '${vm}' and the guest key store is empty — the engine mints one automatically at (next) bring-up`
           : `no credential profile for VM '${vm}' on this host`,
-      remediation: 'Run `appliance vm up` — it adopts or mints the VM credential profile.',
+      remediation: missingKeyRemedy(vm, engine?.bootstrapInitialized),
     });
   } else {
     let credential: { keyId: string; secret: string } | null = null;
@@ -959,7 +991,7 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
         title: 'API key accepted by the api-server',
         severity: 'warn',
         detail: `profile '${resolved.name}' has no usable credential (keyId/secret empty or credential store unavailable)`,
-        remediation: 'Run `appliance vm up` to re-adopt or mint credentials.',
+        remediation: isVmServer ? missingKeyRemedy(vm, engine?.bootstrapInitialized) : OTHER_SERVER_REMEDY,
       });
     } else {
       const { keyId, secret } = credential;
@@ -975,6 +1007,9 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
         bootstrapReachable,
         signed,
         clockSkewSeconds,
+        vm,
+        isVmServer,
+        serverHasKeys: engine?.bootstrapInitialized,
         bootstrapTokenPresent: tokenPresent,
       });
       if (opts.fix && authFinding.fix?.kind === 'remint-key') {
@@ -1198,8 +1233,7 @@ async function applyRemintFix(
     }
     const token = fs.readFileSync(bootstrapTokenPath(vm), 'utf8').trim();
     if (!token) throw new Error(`empty bootstrap token at ${bootstrapTokenPath(vm)}`);
-    const keyName = vm === DEFAULT_VM_NAME ? 'Dev Machine' : `Dev Machine (${vm})`;
-    const minted = await mintApiKey(apiUrl, token, keyName);
+    const minted = await mintVmKey(vm, apiUrl, token);
     const creds: Profile = { apiUrl, keyId: minted.id, secret: minted.secret, managed: 'cli' };
     // Persist under the VM's canonical profile ids (persistVmCredentials'
     // dual-write), but WITHOUT makeActive — repairs don't switch clusters.
@@ -1228,8 +1262,9 @@ async function applyRemintFix(
       fix: { kind: 'remint-key', applied: true },
     };
   } catch (err) {
-    fixes.push({ label, status: 'failed', detail: err instanceof Error ? err.message : String(err) });
-    return finding;
+    const detail = err instanceof Error ? err.message : String(err);
+    fixes.push({ label, status: 'failed', detail });
+    return err instanceof ServerHasKeysError ? { ...finding, remediation: detail, fix: undefined } : finding;
   }
 }
 

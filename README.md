@@ -152,7 +152,7 @@ Windows 11 dev-machine and App Runtime scope, pending owner-run certification](d
 - **The Appliance api-server as a guest binary** — the control plane at `http://api.appliance.localhost:8081`, serving the web console at the same URL
 - **The dev/agent sandbox** — your working tree shared over VirtioFS, agents confined by the VM's egress policy (`appliance vm egress …`)
 
-The VM parks with `appliance vm stop` (state persists) and everything — cluster, registry cache, deployed apps — survives a reboot. `appliance vm status` says what state it's in and what to run next; when something is beyond saving, `appliance vm reset` deletes everything and boots a fresh machine in one command. The CLI stages the api-server guest binary automatically (from the repo build or the release download); no image pulls, no registries, no Docker.
+The VM parks with `appliance vm stop` (state persists) and everything — cluster, registry cache, deployed apps — survives a reboot. `appliance vm status` says what state it's in and what to run next; when something is beyond saving, `appliance vm reset` deletes everything and boots a fresh machine in one command. If this computer has lost the key of a VM, `appliance vm recover-key` gets it back from the VM. The CLI stages the api-server guest binary automatically (from the repo build or the release download); no image pulls, no registries, no Docker.
 
 `appliance vm shell` (or **Open shell** in the desktop) drops you into the guest; shells are tmux-backed and reattachable across disconnects — the desktop even reattaches them after an app restart:
 

@@ -24,6 +24,7 @@ export {
 } from './cluster.js';
 export {
   IN_CLUSTER_API_SERVER_HOSTNAME,
+  ServerHasKeysError,
   apiServerUrlForHostPort,
   mintApiKey,
   waitForApiServerUrl,
