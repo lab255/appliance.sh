@@ -93,6 +93,10 @@ export const tauriHost: Omit<ConsoleHost, 'platform'> = {
     return invoke<HostConfig>('get_config');
   },
 
+  async checkCanAddCluster(): Promise<void> {
+    await invoke('check_can_add_cluster');
+  },
+
   async addCluster(input: AddClusterInput): Promise<Cluster> {
     return invoke<Cluster>('add_cluster', { input });
   },

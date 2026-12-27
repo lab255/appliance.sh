@@ -213,7 +213,7 @@ export function RuntimeDetail({ name, clusterId }: { name: string; clusterId: st
     const ok = await confirm({
       title: `Delete the "${name}" Sandbox?`,
       description:
-        'Deletes apps, images, and settings inside this Sandbox. Files in the shared host folder stay on this computer. Saved host credentials are kept.',
+        'Deletes apps, images, and settings inside this Sandbox. Files in the shared host folder stay on this computer. Its saved login is removed; logins to other servers are kept.',
       confirmLabel: 'Delete Sandbox',
     });
     if (!ok) return;

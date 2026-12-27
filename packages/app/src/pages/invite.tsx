@@ -6,6 +6,7 @@ import { Loader2, CheckCircle2, AlertTriangle, Server } from 'lucide-react';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { PageShell } from '@/components/ui/page-shell';
+import type { AddClusterInput } from '@/lib/host';
 import { useHost } from '@/providers/host-provider';
 import { runtimeConfig } from '@/lib/runtime-config';
 
@@ -31,21 +32,16 @@ export function parseInviteHash(hash: string): InviteParams {
   return { token: token || null, server: server || null };
 }
 
-/** Pull the server's human message out of the SDK's `HTTP nnn: {json}` error string. */
+/** What the answer means: the SDK gives only its status, because it could have a key. */
 function friendlyRedeemError(message: string): string {
-  const jsonStart = message.indexOf('{');
-  if (jsonStart !== -1) {
-    try {
-      const body = JSON.parse(message.slice(jsonStart)) as { error?: string };
-      if (body.error) return body.error;
-    } catch {
-      // fall through to the raw message
-    }
-  }
+  if (message === 'HTTP 404') return 'This invite link is not valid. Check that it was copied completely.';
+  if (message === 'HTTP 410') return 'This invite link was already used, or it has expired. Ask for a new one.';
   return message;
 }
 
 type Phase = 'redeeming' | 'done' | 'error';
+
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export function InvitePage() {
   const host = useHost();
@@ -53,12 +49,38 @@ export function InvitePage() {
   const queryClient = useQueryClient();
   const [phase, setPhase] = React.useState<Phase>('redeeming');
   const [error, setError] = React.useState<string | null>(null);
+  /** Set when this device could not save a sign-in: the invite is good. */
+  const [notSaved, setNotSaved] = React.useState<{ signIn?: AddClusterInput } | null>(null);
   const started = React.useRef(false);
   const phaseHeadingRef = React.useRef<HTMLHeadingElement>(null);
 
   React.useEffect(() => {
     phaseHeadingRef.current?.focus();
   }, [phase]);
+
+  const save = React.useCallback(
+    async (signIn: AddClusterInput) => {
+      setPhase('redeeming');
+      try {
+        await host.addCluster(signIn);
+      } catch (err) {
+        setPhase('error');
+        setError(messageOf(err));
+        setNotSaved({ signIn });
+        return;
+      }
+      await queryClient.invalidateQueries({ queryKey: ['host', 'config'] });
+
+      // Drop the token from the address bar so it can't be re-copied
+      // or bookmarked (it's spent anyway, but a dead credential in a
+      // bookmark still invites confusion).
+      window.history.replaceState(null, '', window.location.pathname);
+
+      setPhase('done');
+      window.setTimeout(() => navigate('/', { replace: true }), 600);
+    },
+    [host, navigate, queryClient]
+  );
 
   React.useEffect(() => {
     if (started.current) return;
@@ -74,6 +96,15 @@ export function InvitePage() {
     }
 
     (async () => {
+      // The invite works once, so it stays unused when its key could not be saved.
+      try {
+        await host.checkCanAddCluster();
+      } catch (err) {
+        setPhase('error');
+        setError(messageOf(err));
+        setNotSaved({});
+        return;
+      }
       const client = createApplianceClient({ baseUrl: serverUrl });
       const result = await client.redeemInvite(token);
       if (!result.success) {
@@ -82,25 +113,17 @@ export function InvitePage() {
         return;
       }
 
-      await host.addCluster({
+      await save({
         name: deriveClusterName(serverUrl),
         apiServerUrl: serverUrl,
         apiKey: { id: result.data.id, secret: result.data.secret },
+        isOnlyCopy: true,
       });
-      await queryClient.invalidateQueries({ queryKey: ['host', 'config'] });
-
-      // Drop the token from the address bar so it can't be re-copied
-      // or bookmarked (it's spent anyway, but a dead credential in a
-      // bookmark still invites confusion).
-      window.history.replaceState(null, '', window.location.pathname);
-
-      setPhase('done');
-      window.setTimeout(() => navigate('/', { replace: true }), 600);
     })().catch((err) => {
       setPhase('error');
-      setError(err instanceof Error ? err.message : String(err));
+      setError(messageOf(err));
     });
-  }, [host, navigate, queryClient]);
+  }, [host, save]);
 
   return (
     <div className="flex h-full items-center justify-center p-6">
@@ -134,14 +157,26 @@ export function InvitePage() {
         {phase === 'error' ? (
           <div>
             <h1 ref={phaseHeadingRef} tabIndex={-1} className="text-2xl font-semibold focus:outline-none">
-              This invite didn&apos;t work
+              {notSaved ? <>Your sign-in couldn&apos;t be saved</> : <>This invite didn&apos;t work</>}
             </h1>
-            <Banner tone="error" icon={AlertTriangle} className="mx-auto mt-4 text-left">
+            <Banner tone="error" icon={AlertTriangle} className="mx-auto mt-4 text-left [overflow-wrap:anywhere]">
               {error}
             </Banner>
             <p className="text-sm text-[var(--color-muted-foreground)]">
-              Invite links work once and expire after a while. Ask the person who invited you for a new invite.
+              {!notSaved
+                ? 'Invite links work once and expire after a while. Ask the person who invited you for a new invite.'
+                : notSaved.signIn
+                  ? host.desktop
+                    ? 'The invite is used now, so keep that file.'
+                    : 'The invite is used now. This sign-in is only here, so do not close this page before it is saved.'
+                  : 'The invite was not used. Open the link again when this is solved.'}
             </p>
+            {/* The desktop has put it in a file. */}
+            {notSaved?.signIn && !host.desktop ? (
+              <Button className="mr-2 mt-4" onClick={() => void save(notSaved.signIn!)}>
+                Try again
+              </Button>
+            ) : null}
             <Button
               variant="outline"
               className="mt-4"

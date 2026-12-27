@@ -276,37 +276,37 @@
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "line": 205,
+    "line": 206,
     "source": "onClick={() => setFilter('')}"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "line": 224,
+    "line": 225,
     "source": "<Button variant=\"ghost\" onClick={() => setCreating(true)}>"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "line": 236,
+    "line": 237,
     "source": "<form onSubmit={onCreate} className=\"space-y-3\">"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "line": 264,
+    "line": 265,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "line": 296,
+    "line": 297,
     "source": "onRefetch={() =>"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "line": 416,
+    "line": 417,
     "source": "onClick={() => onDelete(project)}"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "line": 515,
+    "line": 516,
     "source": "<Button size=\"lg\" onClick={() => navigate('/projects/deploy')}>"
   },
   {
@@ -446,22 +446,22 @@
   },
   {
     "file": "packages/app/src/pages/cloud/index.tsx",
-    "line": 174,
+    "line": 178,
     "source": "onClick={() => selectMutation.mutate()}"
   },
   {
     "file": "packages/app/src/pages/cloud/index.tsx",
-    "line": 190,
+    "line": 194,
     "source": "<Button variant=\"ghost\" size=\"icon\" onClick={() => void remove()} disabled={removeMutation.isPending}>"
   },
   {
     "file": "packages/app/src/pages/cloud/index.tsx",
-    "line": 207,
+    "line": 211,
     "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => selectMutation.mutate()}>"
   },
   {
     "file": "packages/app/src/pages/cloud/index.tsx",
-    "line": 220,
+    "line": 224,
     "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => removeMutation.mutate()}>"
   },
   {
@@ -516,32 +516,32 @@
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "line": 335,
+    "line": 336,
     "source": "<Button size=\"sm\" onClick={() => runFrom(failedPhase, true)} disabled={retrying}>"
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "line": 342,
+    "line": 343,
     "source": "<Button onClick={() => navigate('/projects')} disabled={handoff === 'saving'}>"
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "line": 747,
+    "line": 750,
     "source": "<Button size=\"sm\" onClick={() => void start(true)} disabled={retrying}>"
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "line": 753,
+    "line": 756,
     "source": "<Button onClick={() => navigate(clusterRequested ? '/projects/deploy' : '/agents')}>"
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "line": 761,
+    "line": 764,
     "source": "<Button variant=\"outline\" onClick={() => navigate('/agents')}>"
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "line": 765,
+    "line": 768,
     "source": "<Button variant=\"outline\" onClick={openShell}>"
   },
   {
@@ -1021,7 +1021,7 @@
   },
   {
     "file": "packages/app/src/pages/invite.tsx",
-    "line": 148,
+    "line": 183,
     "source": "onClick={() => {"
   },
   {
@@ -1086,47 +1086,47 @@
   },
   {
     "file": "packages/app/src/components/layout/app-shell.tsx",
-    "line": 291,
+    "line": 293,
     "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setHidden(true)}>"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "line": 205,
+    "line": 209,
     "source": "onClick={() => (isSelected ? setOpen(false) : selectMutation.mutate(c.id))}"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "line": 232,
+    "line": 236,
     "source": "onClick={onSetupWorkspace}"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "line": 262,
+    "line": 266,
     "source": "onClick={() => (isSelected ? setOpen(false) : selectMutation.mutate(c.id))}"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "line": 296,
+    "line": 300,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "line": 319,
+    "line": 323,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "line": 361,
+    "line": 365,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "line": 408,
+    "line": 412,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "line": 442,
+    "line": 446,
     "source": "onClick={() => setOpen(false)}"
   },
   {

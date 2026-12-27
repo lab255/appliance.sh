@@ -775,6 +775,8 @@ export function createMockHost(): ConsoleHost {
       };
     },
 
+    async checkCanAddCluster(): Promise<void> {},
+
     async addCluster(input: AddClusterInput): Promise<Cluster> {
       const state = readState();
       const cluster: Cluster & { apiKey: { id: string; secret: string } } = {

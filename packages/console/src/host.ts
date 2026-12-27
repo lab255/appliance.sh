@@ -142,6 +142,13 @@ export const webHost: ConsoleHost = {
     return { clusters, selectedClusterId, apiKey };
   },
 
+  async checkCanAddCluster(): Promise<void> {
+    // Storage can be off, or full.
+    const test = 'appliance:test';
+    localStorage.setItem(test, 'x'.repeat(1024));
+    localStorage.removeItem(test);
+  },
+
   async addCluster(input: AddClusterInput): Promise<Cluster> {
     const { clusters } = readPersisted();
     const cluster: Cluster = {

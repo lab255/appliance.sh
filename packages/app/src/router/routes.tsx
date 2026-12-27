@@ -37,7 +37,7 @@ import { CataloguePage, InstalledAppsPage } from '@/pages/runtime-catalogue';
 // Hold until host config + mode resolve so no wrong destination flashes.
 function LandingRedirect() {
   const host = useHost();
-  const { config, cluster, isLoading } = useSelectedCluster();
+  const { config, cluster, isLoading, unavailable } = useSelectedCluster();
   const devMachine = useDevMachineTargets(config?.clusters ?? []);
   const bootstrapOnly = isBootstrapOnlyConsole();
   const { mode, isLoading: isModeLoading } = useAppMode();
@@ -96,6 +96,8 @@ function LandingRedirect() {
 
   if (isModeLoading || isLoading || (!bootstrapOnly && !cluster && devMachine.isLoading)) return null;
   if (mode === 'user') return <Navigate to="/apps" replace />;
+  // The shell says why there is no list of clusters: that is no first run.
+  if (unavailable) return null;
   // A bootstrap-only console (high-security deployments) never shows
   // the app: once connected, hand off to the hardened console.
   if (bootstrapOnly) {
