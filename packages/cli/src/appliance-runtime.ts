@@ -502,6 +502,8 @@ interface RunningCopy {
   /** Undefined: it cannot be told any more. */
   digest?: string;
   publisherKeyId?: string;
+  /** It counts as running because it was noted so. The engine did not say. */
+  isUnsure: boolean;
 }
 
 /** Both copies of an app that everything is decided about. */
@@ -543,7 +545,7 @@ function checkBeforeOpening(
   try {
     const { loaded, bundlePath } = opened;
     const { name: appId, version, publisher } = loaded.manifest;
-    const copies = request.copies ?? copiesOf(appId, target);
+    const copies = request.copies ?? copiesOnceKnown(appId, target);
     const isOneOfThem = [copies.installed?.digest, copies.running?.digest].includes(loaded.digest);
     const running = request.copies || isOneOfThem ? copies.running : null;
     const refusal = blacklist && refusalIn(blacklist, appId, version, loaded.digest, publisher.keyId);
@@ -661,10 +663,22 @@ function copiesOf(appId: string, target: string): Copies {
   const record = findRecord(appId);
   const state = record ? askEngine(record) : 'down';
   // The engine cannot always be asked.
-  const runs = state === 'up' || (state === 'unknown' && isWarmRuntimeState(record!.state));
-  const running = record && runs ? describeRunning(record, target) : null;
+  const isUnsure = state === 'unknown' && isWarmRuntimeState(record!.state);
+  const running = record && (state === 'up' || isUnsure) ? { ...describeRunning(record, target), isUnsure } : null;
   return { appId, target, installed: findIn(lookAt(target).apps, appId), record, running };
 }
+
+/** A VM that is still starting does not say what runs in it. So this waits until it is up. */
+function copiesOnceKnown(appId: string, target: string): Copies {
+  const copies = copiesOf(appId, target);
+  if (!copies.running?.isUnsure) return copies;
+  bringUpPool();
+  return copiesOf(appId, target);
+}
+
+const notKnown = (copies: Copies) =>
+  `It is not known whether '${nameOf(copies)}' runs, because ${RUNTIME_POOL_VM} does not answer. ` +
+  `It was not started a second time. Try again, or stop it first: appliance runtime stop ${copies.appId}`;
 
 const lookAt = (target: string): CopiesSeen => ({
   apps: readInstalledApps(target, runtimeRoot()),
@@ -686,7 +700,7 @@ function nameOf({ installed, appId }: Copies): string {
 }
 
 /** What was noted when it was started counts. Only an earlier version did not note it. */
-function describeRunning(record: RuntimeRecord, target: string): RunningCopy {
+function describeRunning(record: RuntimeRecord, target: string): Omit<RunningCopy, 'isUnsure'> {
   const { startedFrom, installDir, signatureKeyId } = record;
   if (startedFrom) return { record, isHere: startedFrom.target === target, ...startedFrom };
   const read = (name: string) => {
@@ -816,7 +830,9 @@ async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntim
     if (!descriptor.url || descriptor.hostPort == null) {
       throw new Error(`'${descriptor.name}' did not publish its manifest UI port`);
     }
-    await waitForTcpPort(descriptor.hostPort, 15_000);
+    await waitForTcpPort(descriptor.hostPort, 15_000).catch((error: Error) => {
+      throw kind === 'warm' && copies.running?.isUnsure ? new Error(notKnown(copies)) : error;
+    });
     // The lock was free meanwhile, and the app can also have ended by itself.
     const present = lookAt(target);
     const shown = { apps: installed ? [installed] : [], records: [record] };
@@ -875,7 +891,7 @@ async function startInLock(
       ...request,
       installed,
       source: originalBundlePath,
-      copies: named ? copiesOf(named.appId, target) : null,
+      copies: named ? copiesOnceKnown(named.appId, target) : null,
       isAsSeen: (appId) => startOf(seen, appId) === startOf(present, appId),
       needsPage: opening,
     },
@@ -909,6 +925,8 @@ async function startInLock(
           `'${nameOf(copies)}' ${version} runs in ${poolVm} for another workspace. Stop it first: appliance runtime stop ${copies.appId}`
         );
       }
+    } else if (running?.isUnsure) {
+      throw new Error(notKnown(copies));
     } else if (running && !(running.isHere && running.record.state === 'degraded')) {
       throw new Error(`runtime instance '${copies.appId}' is already running in ${running.record.poolVm}`);
     }
@@ -1056,7 +1074,7 @@ async function prepareRuntimePlan(
     // must attach the reconciled share regardless of payload kind.
     await waitForRuntimePoolStop();
   }
-  if (runEngine(['up', RUNTIME_POOL_VM, '--runtime', '--timeout', '900']) !== 0) {
+  if (bringUpPool() !== 0) {
     throw new Error(`pooled VM '${RUNTIME_POOL_VM}' failed to become core-ready`);
   }
   updateRuntimeRecord(plan.appId, { poolRestartPending: false });
@@ -1094,6 +1112,10 @@ function progress(line: string): void {
 /** What the engine says on the way is progress, too. */
 function runEngine(args: string[]): number {
   return spawnSync(vmBinary(), args, { stdio: ['inherit', showsProgress ? 2 : 'ignore', 'inherit'] }).status ?? 1;
+}
+
+function bringUpPool(): number {
+  return runEngine(['up', RUNTIME_POOL_VM, '--runtime', '--timeout', '900']);
 }
 
 function runtimePs(args: string[]): void {

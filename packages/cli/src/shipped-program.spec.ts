@@ -37,6 +37,8 @@ let runs: Record<string, { version: string; page: http.Server }>;
 let told: string[];
 /** The engine does not answer to this step until `letGo`. */
 let held: { step: string; reached: boolean; answer?: () => void } | null;
+/** The VM runs, but until it is up it does not say what runs in it. */
+let isBooting: boolean;
 let blockList: { json: string; signature: string } | null;
 let downloads: number;
 let site: http.Server;
@@ -57,7 +59,9 @@ function publishBlockList(generation: number, entries: Array<Record<string, stri
 
 async function engine([group, step, , about]: string[]): Promise<unknown> {
   if (group === 'status') return { running: true };
+  if (group === 'up') isBooting = false;
   if (group !== 'runtime') return {};
+  if (step === 'status' && isBooting) return null;
   if (step === 'status') return { state: runs[about!] ? 'running' : 'missing' };
   if (step === 'stop') {
     if (runs[about!]) told.push(`stop ${runs[about!]!.version}`);
@@ -81,7 +85,7 @@ async function answer(request: http.IncomingMessage, response: http.ServerRespon
   const url = new URL(request.url!, 'http://localhost');
   if (url.pathname === '/engine') {
     const args = url.searchParams.getAll('arg');
-    if (held && held.step === args[1]) {
+    if (held && args.slice(0, 2).includes(held.step)) {
       held.reached = true;
       await new Promise<void>((resolve) => (held!.answer = resolve));
     }
@@ -183,7 +187,7 @@ describe.skipIf(isWindows)('the shipped program', { timeout: 60_000 }, () => {
     home = fs.mkdtempSync(inFolder('home-'));
     fs.mkdirSync(inHome('vm/appliance-runtime'), { recursive: true });
     fs.writeFileSync(inHome('vm/appliance-runtime/vm.json'), '{}');
-    [runs, told, held, downloads] = [{}, [], null, 0];
+    [runs, told, held, downloads, isBooting] = [{}, [], null, 0, false];
     publishBlockList(3, []);
     site = http.createServer((request, response) => void answer(request, response));
     await new Promise<void>((done) => site.listen(0, '127.0.0.1', done));
@@ -213,6 +217,35 @@ describe.skipIf(isWindows)('the shipped program', { timeout: 60_000 }, () => {
     expect(told).toEqual(['prepare 1.0.0', 'start 1.0.0']);
     expect(noted()).toEqual({ installed: ['1.0.0'], running: [['1.0.0', 'running']] });
     expect(downloads).toBe(0);
+  });
+
+  it('opens an app whose start was cut off while the VM starts', async () => {
+    isBooting = true;
+    held = { step: 'up', reached: false };
+    const cutOff = command(['open', 'journal', '--print', ACCEPT]);
+    await vi.waitFor(() => expect(held).toMatchObject({ reached: true }), { timeout: 20_000 });
+    expect(noted().running).toEqual([['1.0.0', 'starting']]);
+    cutOff.child.kill('SIGKILL');
+    // The VM goes on, and what it says then is for nobody.
+    const { answer } = held;
+    held = null;
+    const opened = await open();
+    answer!();
+    await cutOff.ended;
+    expect(opened).toMatchObject({ code: 0, out: expect.stringMatching(URL_OF_APP) });
+    expect(await shownBy(opened)).toBe('1.0.0');
+    expect(told).toEqual(['prepare 1.0.0', 'prepare 1.0.0', 'start 1.0.0']);
+    expect(noted().running).toEqual([['1.0.0', 'running']]);
+  });
+
+  it('opens an app that ran before the computer was restarted, while the VM starts', async () => {
+    expect(await open()).toMatchObject({ code: 0 });
+    end('journal');
+    isBooting = true;
+    const opened = await open();
+    expect(opened).toMatchObject({ code: 0, out: expect.stringMatching(URL_OF_APP) });
+    expect(await shownBy(opened)).toBe('1.0.0');
+    expect(told).toEqual(['prepare 1.0.0', 'start 1.0.0', 'prepare 1.0.0', 'start 1.0.0']);
   });
 
   it('opens the update of an app that runs', async () => {

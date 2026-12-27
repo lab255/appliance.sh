@@ -102,6 +102,8 @@ let listeners: net.Server[];
 /** `fails`: it exits with an error and stops nothing. `silent`: from then on it says nothing at all. */
 let stopping: 'works' | 'fails' | 'silent';
 let silent: boolean;
+/** The VM runs, but does not say yet what runs in it. With `never`, also not once it is up. */
+let booting: 'no' | 'until up' | 'never';
 /** It says why, or nothing that can be read, or its pool cannot be restarted. */
 let starting: 'works' | 'fails' | 'breaks' | 'waits';
 let poolRuns: boolean;
@@ -133,12 +135,17 @@ function engine([group, verb, , about, offset]: string[], options: { stdio?: unk
     if (starting === 'waits') return { status: 1, stdout: '' };
     poolRuns = false;
   }
-  if (group === 'up') poolRuns = true;
+  if (group === 'up') {
+    poolRuns = true;
+    if (booting === 'until up') booting = 'no';
+    else if (booting === 'never') told.push('wait for the VM');
+  }
   // Only Windows asks. What it does under WSL has tests of its own.
   if (group === 'egress') return say({ enforcement: { backend: 'stand-in' } });
   if (group !== 'runtime') return say({ running: poolRuns });
   if (verb === 'status') {
     duringStatus();
+    if (booting !== 'no') return { status: 1, stdout: '' };
     return say(running.has(about!) ? { state: 'running' } : ended);
   }
   if (verb === 'stop') {
@@ -208,6 +215,7 @@ beforeEach(() => {
   listeners = [];
   stopping = 'works';
   silent = false;
+  booting = 'no';
   starting = 'works';
   poolRuns = true;
   hasNewShare = false;
@@ -544,6 +552,72 @@ describe('opening an app that runs', () => {
     const { said, ...others } = await open({ accept: true, with: run });
     expect(others).toEqual({ told: [] });
     expect(said).toContain("runtime instance 'journal' is already running");
+  });
+
+  describe('while its VM starts, which does not say yet whether it runs', () => {
+    // It ran before the computer was restarted, or its start was cut off.
+    const cutOff = async (state: 'running' | 'starting') => {
+      running.clear();
+      await unserve();
+      writeRuntimeRegistry(
+        readRuntimeRegistry().map((record) => ({ ...record, state })),
+        path.join(pin.home, 'state', 'registry.json')
+      );
+      booting = 'until up';
+    };
+
+    it.each([
+      ['running', undefined],
+      ['starting', undefined],
+      ['starting', run],
+    ] as const)('starts it, if it does not run (%s)', async (state, command) => {
+      await cutOff(state);
+      const { url, told } = await open({ accept: true, with: command });
+      expect([url, told]).toEqual([expect.any(String), ['prepare 1.0.0', 'start 1.0.0']]);
+      expect(readRuntimeRegistry()).toMatchObject([{ state: 'running' }]);
+    });
+
+    it('shows it, if it runs', async () => {
+      booting = 'until up';
+      expect(await open()).toEqual({ url: expect.stringMatching(PAGE), said: '', told: [] });
+    });
+
+    it('stops a blocked one', async () => {
+      booting = 'until up';
+      blocked = [{ appId: 'journal', reason: 'malware' }];
+      expect(await open()).toEqual({
+        said: expect.stringContaining('was running and has been stopped because of this'),
+        told: ['stop 1.0.0'],
+      });
+    });
+
+    it('does not start it twice if the VM never says, and says so', async () => {
+      await cutOff('running');
+      booting = 'never';
+      const said = expect.stringMatching(
+        /^It is not known whether 'journal' runs, .* It was not started a second time\. Try again, or stop it first: appliance runtime stop journal$/
+      );
+      expect(await open({ accept: true, with: run })).toEqual({ said, told: ['wait for the VM'] });
+      const opening = open();
+      await vi.waitFor(() => expect(told).toEqual(['wait for the VM']));
+      // The page has its time.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      vi.setSystemTime(Date.now() + 20_000);
+      expect(await opening).toEqual({ said, told: ['wait for the VM'] });
+      // It can run, and its page can be there.
+      serve();
+      expect(await open()).toMatchObject({ url: expect.stringMatching(PAGE), told: ['wait for the VM'] });
+    });
+
+    it('does not say that a blocked one is stopped if the VM never says', async () => {
+      booting = 'never';
+      stopping = 'fails';
+      blocked = [{ appId: 'journal', reason: 'malware' }];
+      const { url, said } = await open();
+      expect(url).toBeUndefined();
+      expect(said).toContain('(malware');
+      expect(said).toContain("'journal' may still be running: it could not be stopped.");
+    });
   });
 
   it.each([
