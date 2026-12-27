@@ -498,21 +498,135 @@ struct RuntimeUninstallBundleInput {
 struct RuntimeRunInstalledInput {
     app: String,
     target: String,
+    /// To the question of an earlier try.
     #[serde(default)]
-    accept_unknown_publisher: bool,
-    #[serde(default)]
-    remember_unknown_publisher: bool,
+    answer: Option<RuntimeOpenAnswer>,
+}
+
+/// What a question about an unknown publisher is about. The CLI takes an answer
+/// only with these fields, in this order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeOpenSubject {
+    target: String,
+    app_id: String,
+    name: String,
+    version: String,
+    digest: String,
+    publisher: String,
+    publisher_key_id: Option<String>,
+    signature: String,
+    running: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RuntimeOpenAnswer {
+    subject: RuntimeOpenSubject,
+    /// For 30 days, or for this one time.
+    remember: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct RuntimeOpenQuestion {
+    question: String,
+    subject: RuntimeOpenSubject,
+    shown: serde_json::Value,
+}
+
+/// The arguments, and what the CLI reads from its standard input.
+fn runtime_open_command(
+    input: &RuntimeRunInstalledInput,
+) -> Result<(Vec<String>, Option<String>), String> {
+    let mut args: Vec<String> = vec![
+        "runtime".into(),
+        "open".into(),
+        input.app.clone(),
+        "--target".into(),
+        input.target.clone(),
+        "--print".into(),
+        "--json-question".into(),
+    ];
+    let answer = input
+        .answer
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    if answer.is_some() {
+        args.push("--answer-stdin".into());
+    }
+    Ok((args, answer))
+}
+
+/// Where the page of the app is, or the question to answer first. A question is
+/// all there is on standard output. What an error says is none, as it can quote
+/// any name.
+fn runtime_open_outcome(app: &str, ended: &CliOutput) -> Result<serde_json::Value, String> {
+    if ended.exit_code != Some(0) {
+        return match serde_json::from_str::<RuntimeOpenQuestion>(&ended.stdout) {
+            Ok(asked) if asked.question == "unknown-publisher" => Ok(serde_json::json!({
+                "question": { "subject": asked.subject, "shown": asked.shown },
+            })),
+            _ => Err(ended.failure()),
+        };
+    }
+    let url = ended.stdout.trim_end().lines().last().unwrap_or_default();
+    let is_local = url.parse::<tauri::Url>().is_ok_and(|url| {
+        url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port().is_some()
+    });
+    if !is_local {
+        return Err("appliance CLI did not say where the app is".to_string());
+    }
+    Ok(serde_json::json!({ "appId": app, "urls": [url] }))
+}
+
+struct CliOutput {
+    exit_code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl CliOutput {
+    fn failure(&self) -> String {
+        match self.stderr.trim() {
+            "" => format!(
+                "appliance CLI exited with code {}",
+                self.exit_code.unwrap_or(-1)
+            ),
+            detail => detail.to_string(),
+        }
+    }
 }
 
 async fn run_appliance_capture(app: &AppHandle, args: &[String]) -> Result<String, String> {
+    let ended = run_appliance(app, args, None).await?;
+    if ended.exit_code != Some(0) {
+        let detail = ended.failure();
+        eprintln!("warn: appliance {:?} failed: {}", args, detail);
+        return Err(detail);
+    }
+    Ok(ended.stdout)
+}
+
+/// `input`: what it reads from its standard input, which ends after that.
+async fn run_appliance(
+    app: &AppHandle,
+    args: &[String],
+    input: Option<String>,
+) -> Result<CliOutput, String> {
     let sidecar = app
         .shell()
         .sidecar("appliance")
         .map_err(|error| format!("Bundled appliance CLI is unavailable: {error}"))?
         .args(args);
-    let (mut receiver, _child) = sidecar
+    let (mut receiver, child) = sidecar
         .spawn()
         .map_err(|error| format!("failed to spawn appliance CLI: {error}"))?;
+    let mut child = Some(child);
+    if let Some(input) = input {
+        // If it does not read all of it, it says why when it ends.
+        let _ = child.take().map(|mut child| child.write(input.as_bytes()));
+    }
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut exit_code = None;
@@ -525,17 +639,11 @@ async fn run_appliance_capture(app: &AppHandle, args: &[String]) -> Result<Strin
             _ => {}
         }
     }
-    if exit_code != Some(0) {
-        let detail = String::from_utf8_lossy(&stderr).trim().to_string();
-        let detail = if detail.is_empty() {
-            format!("appliance CLI exited with code {}", exit_code.unwrap_or(-1))
-        } else {
-            detail
-        };
-        eprintln!("warn: appliance {:?} failed: {}", args, detail);
-        return Err(detail);
-    }
-    Ok(String::from_utf8_lossy(&stdout).to_string())
+    Ok(CliOutput {
+        exit_code,
+        stdout: String::from_utf8_lossy(&stdout).to_string(),
+        stderr: String::from_utf8_lossy(&stderr).to_string(),
+    })
 }
 
 async fn run_appliance_json(app: &AppHandle, args: &[String]) -> Result<serde_json::Value, String> {
@@ -740,30 +848,13 @@ async fn runtime_run_installed(
     app: AppHandle,
     input: RuntimeRunInstalledInput,
 ) -> Result<serde_json::Value, String> {
-    if let Ok(descriptor) = runtime_open_descriptor_inner(&app, &input.app, &input.target).await {
-        if matches!(descriptor.state.as_str(), "running" | "starting") {
-            return Ok(serde_json::json!({
-                "appId": descriptor.app_id,
-                "urls": descriptor.url.into_iter().collect::<Vec<_>>(),
-            }));
-        }
-    }
-    let mut args = vec![
-        "runtime".into(),
-        "run".into(),
-        input.app,
-        "--target".into(),
-        input.target,
-        "--detach".into(),
-        "--json".into(),
-    ];
-    if input.accept_unknown_publisher {
-        args.push("--accept-unknown-publisher".into());
-    }
-    if input.remember_unknown_publisher {
-        args.push("--remember-unknown-publisher".into());
-    }
-    run_appliance_json(&app, &args).await
+    // The CLI checks an app that runs already like any other. Nothing here may
+    // decide that it can be shown without that.
+    let (args, answer) = runtime_open_command(&input)?;
+    let ended = run_appliance(&app, &args, answer).await?;
+    runtime_open_outcome(&input.app, &ended).inspect_err(|detail| {
+        eprintln!("warn: appliance {args:?} failed: {detail}");
+    })
 }
 
 #[tauri::command]
@@ -7708,6 +7799,102 @@ mod tests {
         };
         let json = serde_json::to_value(rule).unwrap();
         assert_eq!(json["helper"], serde_json::json!(argv));
+    }
+
+    fn open_input(answer: serde_json::Value) -> RuntimeRunInstalledInput {
+        serde_json::from_value(
+            serde_json::json!({ "app": "journal", "target": "local", "answer": answer }),
+        )
+        .unwrap()
+    }
+
+    fn ended(exit_code: i32, stdout: &str, stderr: &str) -> CliOutput {
+        CliOutput {
+            exit_code: Some(exit_code),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        }
+    }
+
+    const QUESTION: &str = concat!(
+        r#"{"question":"unknown-publisher","subject":{"target":"local","appId":"journal","#,
+        r#""name":"Café \u0001\n\"/","version":"1.0.0","digest":"sha256:1","publisher":"Someone","#,
+        r#""publisherKeyId":null,"signature":"unsigned","running":"sha256:0"},"#,
+        r#""shown":{"license":"MIT","source":"file"}}"#,
+        "\n"
+    );
+
+    #[test]
+    fn opening_an_app_always_goes_through_the_checks_of_the_cli() {
+        let (args, input) = runtime_open_command(&open_input(serde_json::Value::Null)).unwrap();
+        assert_eq!(
+            args,
+            [
+                "runtime",
+                "open",
+                "journal",
+                "--target",
+                "local",
+                "--print",
+                "--json-question"
+            ]
+        );
+        assert_eq!(input, None);
+    }
+
+    #[test]
+    fn an_answer_repeats_the_question_exactly_as_the_cli_wrote_it() {
+        let shown = runtime_open_outcome("journal", &ended(2, QUESTION, "refused")).unwrap();
+        assert_eq!(shown["question"]["shown"]["license"], "MIT");
+        // The fields come back from the window in any order.
+        let answer = serde_json::json!({ "remember": true, "subject": shown["question"]["subject"] });
+        let (args, input) = runtime_open_command(&open_input(answer)).unwrap();
+        assert_eq!(args.last().unwrap(), "--answer-stdin");
+        let subject = QUESTION
+            .strip_prefix(r#"{"question":"unknown-publisher","subject":"#)
+            .and_then(|rest| rest.split_once(r#","shown""#))
+            .unwrap()
+            .0;
+        assert_eq!(
+            input.unwrap(),
+            format!(r#"{{"subject":{subject},"remember":true}}"#)
+        );
+    }
+
+    #[test]
+    fn only_standard_output_alone_can_ask() {
+        // An app can have any name, and an error quotes it.
+        let refusal = format!("'x\n{QUESTION}' is blocked");
+        for output in [
+            ended(2, "", &refusal),
+            ended(2, &format!("starting\n{QUESTION}"), &refusal),
+            ended(2, &QUESTION.replace("unknown-publisher", "other"), &refusal),
+        ] {
+            assert_eq!(runtime_open_outcome("journal", &output), Err(refusal.clone()));
+        }
+        assert_eq!(
+            runtime_open_outcome("journal", &ended(3, "", " ")),
+            Err("appliance CLI exited with code 3".into())
+        );
+    }
+
+    #[test]
+    fn an_app_that_was_opened_has_a_local_page() {
+        assert_eq!(
+            runtime_open_outcome(
+                "journal",
+                &ended(0, "starting\nhttp://127.0.0.1:20421/notes\n", "a warning")
+            ),
+            Ok(serde_json::json!({ "appId": "journal", "urls": ["http://127.0.0.1:20421/notes"] }))
+        );
+        for stdout in [
+            "",
+            QUESTION,
+            "https://example.org/",
+            "http://127.0.0.1.example.org:80/",
+        ] {
+            assert!(runtime_open_outcome("journal", &ended(0, stdout, "")).is_err());
+        }
     }
 
     #[test]

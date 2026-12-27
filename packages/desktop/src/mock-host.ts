@@ -1,6 +1,7 @@
 import { createMockWorkbench } from './mock-workbench';
 // Use the pure host contract without bootstrapping the browser router.
 import { microVmNameFromClusterId } from '../../app/src/lib/host';
+import { descriptorAt } from '../../app/src/lib/app-window';
 import type {
   AddClusterInput,
   AgentInfo,
@@ -940,24 +941,36 @@ export function createMockHost(): ConsoleHost {
       async uninstall(app) {
         installedApps = installedApps.filter((item) => item.app.appId !== app && item.app.name !== app);
       },
-      async run(app, _target, options) {
+      async run(app, target, answer) {
         const item = installedApps.find((candidate) => candidate.app.appId === app || candidate.app.name === app);
         if (!item) throw new Error(`Mock installed app not found: ${app}`);
-        if (item.app.publisher.tier === 'unknown' && !item.app.lastWarnedAt && !options?.acceptUnknownPublisher) {
-          throw new Error('UNKNOWN_PUBLISHER:{}');
+        const { appId, name, version, digest, publisher, verification } = item.app;
+        if (publisher.tier === 'unknown' && !item.app.lastWarnedAt) {
+          const subject = {
+            target,
+            appId,
+            name,
+            version,
+            digest,
+            publisher: publisher.name,
+            publisherKeyId: publisher.keyId ?? null,
+            signature: verification.signature,
+            running: item.state === 'running' ? digest : null,
+          };
+          if (JSON.stringify(answer?.subject) !== JSON.stringify(subject)) {
+            const { license, source, controlsSummary } = item.app;
+            return { question: { subject, shown: { license, source, controlsSummary } } };
+          }
+          if (answer?.remember) item.app.lastWarnedAt = new Date().toISOString();
         }
-        item.app.lastWarnedAt =
-          item.app.publisher.tier === 'unknown' && options?.rememberUnknownPublisher
-            ? new Date().toISOString()
-            : item.app.lastWarnedAt;
         item.state = 'running';
         item.urls = ['http://127.0.0.1:8443'];
         return { appId: item.app.appId, urls: item.urls };
       },
-      async openWindow(app, target) {
+      async openWindow(app, target, url) {
         const item = installedApps.find((candidate) => candidate.app.appId === app);
         if (!item) throw new Error(`Mock installed app not found: ${app}`);
-        const descriptor = mockAppWindowDescriptor(item, target);
+        const descriptor = descriptorAt(mockAppWindowDescriptor(item, target), url);
         window.open(
           `/?mock-host&scenario=${item.state === 'exited' ? 'app-exited' : 'app-window'}&app-window=${encodeMockAppWindowDescriptor(descriptor)}`,
           '_blank',

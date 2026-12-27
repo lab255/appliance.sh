@@ -134,6 +134,63 @@ describe('app window document', () => {
     });
   });
 
+  describe('once its app has ended', () => {
+    const shown = () => document.querySelector('iframe')?.getAttribute('src') ?? null;
+    const open = (options: { status: () => unknown; reopen?: () => unknown }, state: 'running' | 'exited') => {
+      vi.useFakeTimers();
+      const root = document.createElement('div');
+      document.body.append(root);
+      return renderAppWindow(root, { ...running, state }, options as Parameters<typeof renderAppWindow>[2]);
+    };
+    afterEach(() => void vi.useRealTimers());
+
+    it('does not load the page because the app runs again', async () => {
+      const status = vi.fn().mockResolvedValue({ ...running, state: 'exited', exitCode: 0 });
+      const dispose = open({ status }, 'running');
+      expect(shown()).toBe(running.url);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(shown()).toBeNull();
+      status.mockResolvedValue({ ...running, url: 'http://127.0.0.1:20422/', hostPort: 20422 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      status.mockResolvedValue(running);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(shown()).toBeNull();
+      expect(document.querySelector('button')!.textContent).toBe('Reopen');
+      dispose();
+    });
+
+    it('takes a start at another address for the end of this one', async () => {
+      const status = vi.fn().mockResolvedValue({ ...running, url: 'http://127.0.0.1:20422/', hostPort: 20422 });
+      const dispose = open({ status }, 'running');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(shown()).toBeNull();
+      expect(document.querySelector('.appliance-app-exited p')!.textContent).toBe('Journal has stopped.');
+      dispose();
+    });
+
+    it('is not changed by a status from before, and loads what Reopen returned', async () => {
+      const answer: Array<(next: unknown) => void> = [];
+      const status = vi.fn(() => new Promise((resolve) => answer.push(resolve)));
+      const reopen = vi.fn().mockResolvedValue({ ...running, url: 'http://127.0.0.1:20423/', hostPort: 20423 });
+      const dispose = open({ status, reopen }, 'running');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(answer).toHaveLength(3);
+      answer[0]!({ ...running, state: 'exited' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toBeNull();
+      answer[1]!(running);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toBeNull();
+      document.querySelector('button')!.click();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(shown()).toBe('http://127.0.0.1:20423/');
+      answer[2]!({ ...running, state: 'exited' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toBe('http://127.0.0.1:20423/');
+      dispose();
+    });
+  });
+
   it('tags a successful Reopen and focuses the loaded app frame', async () => {
     const metric = vi.fn();
     let now = 1_000;

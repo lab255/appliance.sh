@@ -3,7 +3,13 @@ import { HoverGlide } from '@appliance.sh/ui';
 import * as React from 'react';
 import { FolderOpen, Grid2X2, Loader2, Search } from 'lucide-react';
 import { useNavigate } from 'react-router';
-import { localMachineLabel, type EntitlementGrantPrompt, type InstalledRuntimeApp } from '@/lib/host';
+import {
+  localMachineLabel,
+  type EntitlementGrantPrompt,
+  type InstalledRuntimeApp,
+  type RuntimeOpenAnswer,
+  type RuntimeOpenQuestion,
+} from '@/lib/host';
 import { Banner, BannerPresence } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -16,10 +22,9 @@ import { Tag } from '@/components/ui/tag';
 import { useCurrentWorkspace } from '@/components/layout/workspace-switcher';
 import {
   errorMessage,
-  openNeedsPublisherAcceptance,
   parseUnknownPublisherError,
   parseEntitlementGrantError,
-  unknownPublisherWarningDue,
+  promptForOpening,
   type UnknownPublisherPrompt,
 } from '@/lib/installed-apps';
 import { useHost } from '@/providers/host-provider';
@@ -29,23 +34,8 @@ import { GrantDialog } from './grant-dialog';
 
 type PendingWarning =
   | { kind: 'publisher'; action: 'install'; source: string; prompt: UnknownPublisherPrompt }
-  | { kind: 'publisher'; action: 'open'; app: InstalledRuntimeApp; prompt: UnknownPublisherPrompt }
+  | { kind: 'publisher'; action: 'open'; app: InstalledRuntimeApp; question: RuntimeOpenQuestion; changed: boolean }
   | { kind: 'grant'; source: string; prompt: EntitlementGrantPrompt; acceptedUnknownPublisher: boolean };
-
-function promptForInstalledApp(item: InstalledRuntimeApp): UnknownPublisherPrompt {
-  const app = item.app;
-  return {
-    appId: app.appId,
-    name: app.name,
-    version: app.version,
-    license: app.license,
-    source: app.source,
-    digest: app.digest,
-    signature: app.verification.signature,
-    publisher: app.publisher.name,
-    controlsSummary: app.controlsSummary,
-  };
-}
 
 export function InstalledAppCard({
   item,
@@ -260,6 +250,8 @@ export function InstalledAppsPage() {
   const [pending, setPending] = React.useState<PendingWarning | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);
   const [busyAction, setBusyAction] = React.useState<'opening' | 'stopping' | null>(null);
+  // The newest thing that can end in a question. An earlier one asks nothing any more.
+  const asking = React.useRef(0);
   const [runtimeWslMode, setRuntimeWslMode] = React.useState<'strict' | 'cooperative'>('strict');
 
   React.useEffect(() => {
@@ -342,6 +334,7 @@ export function InstalledAppsPage() {
 
   const pickAndInstall = async () => {
     if (!host.installedApps || busy === 'pick' || busy === 'install') return;
+    asking.current += 1;
     // Acknowledge the picker before awaiting it; installSource carries the busy state onward.
     await paintPending(() => setBusy('pick'));
     try {
@@ -354,7 +347,7 @@ export function InstalledAppsPage() {
     }
   };
 
-  const openApp = async (item: InstalledRuntimeApp, accepted = false, remember = false) => {
+  const openApp = async (item: InstalledRuntimeApp, answer?: RuntimeOpenAnswer) => {
     if (!host.installedApps) return;
     if (item.ui.type !== 'web') {
       setNotice({
@@ -363,10 +356,7 @@ export function InstalledAppsPage() {
       });
       return;
     }
-    if (!accepted && unknownPublisherWarningDue(item.app)) {
-      setPending({ kind: 'publisher', action: 'open', app: item, prompt: promptForInstalledApp(item) });
-      return;
-    }
+    const turn = ++asking.current;
     await paintPending(() => {
       setBusy(item.app.appId);
       setBusyAction('opening');
@@ -379,13 +369,17 @@ export function InstalledAppsPage() {
       startedAtMs: Date.now(),
     };
     try {
-      const result = await host.installedApps.run(item.app.appId, target, {
-        acceptUnknownPublisher: accepted,
-        rememberUnknownPublisher: remember,
-      });
-      setPending(null);
+      const result = await host.installedApps.run(item.app.appId, target, answer);
+      if ('question' in result) {
+        if (turn === asking.current) {
+          const { question } = result;
+          setPending({ kind: 'publisher', action: 'open', app: item, question, changed: Boolean(answer) });
+        }
+        return;
+      }
+      if (turn === asking.current) setPending(null);
       if (result.urls[0]) {
-        await host.installedApps.openWindow(item.app.appId, target, openMetric);
+        await host.installedApps.openWindow(item.app.appId, target, result.urls[0], openMetric);
       }
       const message = result.urls[0]
         ? `${item.app.name} is running.`
@@ -394,18 +388,32 @@ export function InstalledAppsPage() {
       toast(message);
       await refresh(true);
     } catch (cause) {
-      if (!accepted && openNeedsPublisherAcceptance(cause)) {
-        setPending({ kind: 'publisher', action: 'open', app: item, prompt: promptForInstalledApp(item) });
-        return;
-      }
       console.error('[installed-apps] open failed', cause);
       const message = errorMessage(cause, `Could not open ${item.app.name}.`);
+      if (turn === asking.current) setPending(null);
       setAnnouncement(message);
       toast(message, { variant: 'error' });
+      // It can have been stopped because of that.
+      await refresh(true);
     } finally {
-      setBusy(null);
-      setBusyAction(null);
+      if (turn === asking.current) {
+        setBusy(null);
+        setBusyAction(null);
+      }
     }
+  };
+
+  const publisherPrompt =
+    pending?.kind !== 'publisher'
+      ? null
+      : pending.action === 'open'
+        ? promptForOpening(pending.question)
+        : pending.prompt;
+  const agree = (remember: boolean) => {
+    if (pending?.kind !== 'publisher') return;
+    void (pending.action === 'install'
+      ? installSource(pending.source, true)
+      : openApp(pending.app, { subject: pending.question.subject, remember }));
   };
 
   const stopApp = async (item: InstalledRuntimeApp) => {
@@ -526,19 +534,13 @@ export function InstalledAppsPage() {
       )}
 
       <UnknownPublisherDialog
-        prompt={pending?.kind === 'publisher' ? pending.prompt : null}
+        prompt={publisherPrompt}
         action={pending?.kind === 'publisher' ? pending.action : 'install'}
+        changed={pending?.kind === 'publisher' && pending.action === 'open' && pending.changed}
         busy={busy !== null}
         onCancel={() => setPending(null)}
-        onAccept={() =>
-          pending?.kind === 'publisher' &&
-          void (pending.action === 'install' ? installSource(pending.source, true) : openApp(pending.app, true))
-        }
-        onRemember={
-          pending?.kind === 'publisher' && pending.action === 'open'
-            ? () => void openApp(pending.app, true, true)
-            : undefined
-        }
+        onAccept={() => agree(false)}
+        onRemember={pending?.kind === 'publisher' && pending.action === 'open' ? () => agree(true) : undefined}
       />
       <GrantDialog
         prompt={pending?.kind === 'grant' ? pending.prompt : null}

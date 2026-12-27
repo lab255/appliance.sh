@@ -116,17 +116,17 @@
   },
   {
     "file": "packages/app/src/pages/installed-apps/unknown-publisher-dialog.tsx",
-    "line": 146,
+    "line": 150,
     "source": "<Button ref={cancelRef} variant=\"outline\" size=\"sm\" disabled={busy} onClick={onCancel}>"
   },
   {
     "file": "packages/app/src/pages/installed-apps/unknown-publisher-dialog.tsx",
-    "line": 149,
+    "line": 153,
     "source": "<Button size=\"sm\" disabled={busy} onClick={onAccept}>"
   },
   {
     "file": "packages/app/src/pages/installed-apps/unknown-publisher-dialog.tsx",
-    "line": 153,
+    "line": 157,
     "source": "<Button variant=\"outline\" size=\"sm\" disabled={busy} onClick={onRemember}>"
   },
   {
@@ -141,37 +141,37 @@
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 148,
+    "line": 138,
     "source": "onClick={onOpen}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 168,
+    "line": 158,
     "source": "onClick={onStop}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 181,
+    "line": 171,
     "source": "<Button variant=\"ghost\" size=\"sm\" disabled={busy} onClick={onLogs} aria-label={`Logs for ${app.name}`}>"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 195,
+    "line": 185,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 237,
+    "line": 227,
     "source": "action={!filtered && onInstall ? <InstallFromFileButton onClick={onInstall} busy={busy} /> : undefined}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 451,
+    "line": 459,
     "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => navigate('/catalogue')}>"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 454,
+    "line": 462,
     "source": "<InstallFromFileButton onClick={() => void pickAndInstall()} busy={busy} />"
   },
   {
@@ -952,7 +952,7 @@
   {
     "file": "packages/app/src/pages/setup/doctor.tsx",
     "line": 183,
-    "source": "<RefetchButton pendingLabel=\"Refreshing\u2026\" variant=\"ghost\" size=\"sm\" onRefetch={onRefresh} disabled={loading}>"
+    "source": "<RefetchButton pendingLabel=\"Refreshing…\" variant=\"ghost\" size=\"sm\" onRefetch={onRefresh} disabled={loading}>"
   },
   {
     "file": "packages/app/src/pages/setup/doctor.tsx",
@@ -1156,7 +1156,7 @@
   },
   {
     "file": "packages/app/src/lib/app-window.ts",
-    "line": 174,
+    "line": 180,
     "source": "reopen.addEventListener('click', async () => {"
   }
 ]

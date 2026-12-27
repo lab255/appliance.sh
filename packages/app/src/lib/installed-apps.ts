@@ -1,5 +1,5 @@
 import type { InstalledApp } from '@appliance.sh/sdk';
-import type { EntitlementGrantPrompt } from './host';
+import type { EntitlementGrantPrompt, RuntimeOpenQuestion } from './host';
 
 export interface UnknownPublisherPrompt {
   appId: string;
@@ -57,12 +57,7 @@ export function parseEntitlementGrantError(cause: unknown): EntitlementGrantProm
   }
 }
 
-export function unknownPublisherWarningDue(app: InstalledApp, now = Date.now()): boolean {
-  if (app.publisher.tier !== 'unknown') return false;
-  return !app.lastWarnedAt || now - Date.parse(app.lastWarnedAt) >= 30 * 24 * 60 * 60 * 1000;
-}
-
-/** The app has no publisher evidence today, which only the CLI can tell. It opens once that is accepted. */
-export function openNeedsPublisherAcceptance(cause: unknown): boolean {
-  return errorMessage(cause, '').includes('Unknown Publisher acknowledgement required');
+export function promptForOpening({ subject, shown }: RuntimeOpenQuestion): UnknownPublisherPrompt {
+  const { appId, name, version, digest, signature, publisher } = subject;
+  return { appId, name, version, digest, signature, publisher, ...shown };
 }
