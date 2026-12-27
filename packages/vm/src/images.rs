@@ -301,12 +301,11 @@ fn download_signed_apk_material(url: &str, dest: &Path, limit: u64) -> Result<()
         dest.parent()
             .context("Alpine repository destination has no parent")?,
     )?;
-    let partial = dest.with_extension("partial");
     let response = ureq::get(url)
         .call()
         .with_context(|| format!("GET {url}"))?;
     let mut reader = response.into_reader();
-    let mut output = fs::File::create(&partial)?;
+    let (partial, mut output) = Partial::create(dest)?;
     let mut buffer = [0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
@@ -318,18 +317,15 @@ fn download_signed_apk_material(url: &str, dest: &Path, limit: u64) -> Result<()
         }
         total += read as u64;
         if total > limit {
-            let _ = fs::remove_file(&partial);
             bail!("Alpine repository material exceeds {} bytes: {url}", limit);
         }
         output.write_all(&buffer[..read])?;
     }
     output.sync_all()?;
     if total == 0 {
-        let _ = fs::remove_file(&partial);
         bail!("downloaded 0 bytes from {url}");
     }
-    fs::rename(partial, dest)?;
-    Ok(())
+    partial.put(output, dest)
 }
 
 fn parse_apkindex(index: &Path, repository: usize) -> Result<Vec<ApkRecord>> {
@@ -741,10 +737,9 @@ pub fn download_and_verify(url: &str, dest: &Path, expected_hex: &str) -> Result
         });
     }
     eprintln!("downloading {url}");
-    let partial = dest.with_extension("partial");
     let response = ureq::get(url).call().with_context(|| format!("GET {url}"))?;
     let mut reader = response.into_reader();
-    let mut file = fs::File::create(&partial)?;
+    let (partial, mut file) = Partial::create(dest)?;
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
@@ -758,16 +753,65 @@ pub fn download_and_verify(url: &str, dest: &Path, expected_hex: &str) -> Result
         total += n as u64;
     }
     if total == 0 {
-        let _ = fs::remove_file(&partial);
         bail!("downloaded 0 bytes from {url}");
     }
     let got = hex(ctx.finish().as_ref());
     if !got.eq_ignore_ascii_case(expected_hex) {
-        let _ = fs::remove_file(&partial);
         bail!("sha256 mismatch for {url}: expected {expected_hex}, got {got}");
     }
-    fs::rename(&partial, dest)?;
-    Ok(())
+    partial.put(file, dest)
+}
+
+/// A new file next to the one that it becomes when it is complete, so that two
+/// programs never fill the same one. Removed when it is not put in place.
+pub(crate) struct Partial(PathBuf);
+
+/// A crash leaves such a file behind, and they can be large.
+const OLD_PARTIAL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+impl Partial {
+    pub(crate) fn create(dest: &Path) -> Result<(Self, fs::File)> {
+        let name = dest.file_name().context("a file to make has no name")?;
+        let name = name.to_string_lossy();
+        Self::remove_old(dest, &name);
+        let mut number = 0;
+        loop {
+            let partial = format!("{name}.{}-{number}.partial", std::process::id());
+            let path = dest.with_file_name(partial);
+            let mut options = fs::OpenOptions::new();
+            match options.read(true).write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok((Self(path), file)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+                Err(e) => return Err(e).with_context(|| format!("create {}", path.display())),
+            }
+        }
+    }
+
+    pub(crate) fn put(self, file: fs::File, dest: &Path) -> Result<()> {
+        drop(file);
+        fs::rename(&self.0, dest).with_context(|| format!("write {}", dest.display()))
+    }
+
+    fn remove_old(dest: &Path, name: &str) {
+        let siblings = dest.parent().and_then(|dir| fs::read_dir(dir).ok());
+        for sibling in siblings.into_iter().flatten().flatten() {
+            let found = sibling.file_name();
+            let found = found.to_string_lossy();
+            let age = || sibling.metadata().ok()?.modified().ok()?.elapsed().ok();
+            if found.starts_with(&format!("{name}."))
+                && found.ends_with(".partial")
+                && age().is_some_and(|age| age > OLD_PARTIAL)
+            {
+                let _ = fs::remove_file(sibling.path());
+            }
+        }
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// Unwrap distro kernel packaging into the raw image the hypervisor
@@ -810,10 +854,9 @@ fn normalize_kernel(path: &PathBuf) -> Result<()> {
     let mut decoder = flate2::read::GzDecoder::new(&compressed[..]);
     let mut out: Vec<u8> = Vec::new();
     std::io::Read::read_to_end(&mut decoder, &mut out).context("decompress kernel")?;
-    let partial = path.with_extension("partial");
-    fs::write(&partial, &out)?;
-    fs::rename(&partial, path)?;
-    Ok(())
+    let (partial, mut file) = Partial::create(path)?;
+    std::io::Write::write_all(&mut file, &out)?;
+    partial.put(file, path)
 }
 
 #[cfg(test)]
@@ -825,6 +868,33 @@ mod tests {
         let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         enc.write_all(data).unwrap();
         enc.finish().unwrap()
+    }
+
+    #[test]
+    fn two_downloads_of_one_file_do_not_share_a_partial_one() {
+        let dir = std::env::temp_dir().join(format!("appliance-partial-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("kernel.img");
+        // What a crash has left, long ago and just now.
+        let left = |name: &str, age: u64| {
+            let path = dir.join(name);
+            let time = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            fs::File::create(&path).unwrap().set_modified(time).unwrap();
+            path
+        };
+        let old = left("kernel.img.1-0.partial", 2 * 24 * 60 * 60);
+        let new = left(&format!("kernel.img.{}-0.partial", std::process::id()), 60);
+
+        let (first, mut first_file) = Partial::create(&dest).unwrap();
+        let (second, mut second_file) = Partial::create(&dest).unwrap();
+        assert!(!old.exists() && new.exists());
+        first_file.write_all(b"first").unwrap();
+        second_file.write_all(b"not complete").unwrap();
+        first.put(first_file, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"first");
+        drop(second);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     fn write_temp(name: &str, data: &[u8]) -> PathBuf {

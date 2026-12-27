@@ -395,11 +395,8 @@ mod mirror {
     }
 
     fn write_status(file: &Path, forwards: &[Forward]) {
-        let next = file.with_extension("tmp");
         if let Ok(text) = serde_json::to_string(forwards) {
-            if std::fs::write(&next, text).is_ok() {
-                let _ = std::fs::rename(&next, file);
-            }
+            let _ = crate::fs_acl::write_secret_file(file, text.as_bytes());
         }
     }
 

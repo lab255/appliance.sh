@@ -196,14 +196,7 @@ pub fn ensure_k3s_airgap_media() -> Result<PathBuf> {
     // Atomic like download_and_verify: build at .partial, rename into
     // place — a killed build never leaves a truncated image at the
     // canonical name.
-    let partial = image_path.with_extension("partial");
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&partial)
-        .with_context(|| format!("create {}", partial.display()))?;
+    let (partial, file) = crate::images::Partial::create(&image_path)?;
     file.set_len(volume_bytes)?;
     // FAT volume labels are exactly 11 bytes, space-padded.
     let mut label = [b' '; 11];
@@ -223,8 +216,7 @@ pub fn ensure_k3s_airgap_media() -> Result<PathBuf> {
         f.write_all(&tar_data)?;
     }
     fs.unmount().context("unmount platform-images FAT volume")?;
-    drop(file);
-    std::fs::rename(&partial, &image_path)?;
+    partial.put(file, &image_path)?;
     Ok(image_path)
 }
 
