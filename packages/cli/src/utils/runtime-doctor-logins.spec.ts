@@ -1,3 +1,4 @@
+import type * as ChildProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,19 +18,26 @@ const { home, engine } = await vi.hoisted(async () => {
   process.env.APPLIANCE_VM = 'engine';
   return { home, engine: { answers: {} as Record<string, unknown>, secrets: 0, store: '' } };
 });
-vi.mock('node:child_process', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  spawnSync: (program: string, args: string[]) => {
-    const answer = program === 'engine' && (args[0] === '--version' ? {} : engine.answers[args[0]]);
-    return answer ? { status: 0, stdout: JSON.stringify(answer) } : { status: 1, stdout: '', stderr: '' };
-  },
-}));
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof ChildProcess>();
+  return {
+    ...original,
+    spawnSync: (program: string, args: string[], options: ChildProcess.SpawnSyncOptions) => {
+      // What makes a file private on Windows is real.
+      if (['whoami', 'icacls'].includes(program)) return original.spawnSync(program, args, options);
+      const answer = program === 'engine' && (args[0] === '--version' ? {} : engine.answers[args[0]]);
+      return answer ? { status: 0, stdout: JSON.stringify(answer) } : { status: 1, stdout: '', stderr: '' };
+    },
+  };
+});
 vi.mock('./credential-store.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('./credential-store.js')>();
   return {
     ...original,
     probeProfileCredential: () => ({ state: engine.store }),
     savedCredentials: () => [],
+    checkCredentialStoreTakesKeys: () => {},
+    keepProfileCredential: () => () => {},
     persistProfileCredential: (_name: string, profile: Profile) => ({ profile, credentialWriteFailed: false }),
     migrateWindowsCredentialFiles: () => {},
     resolveProfileSecret: (_name: string, profile: Profile) => {

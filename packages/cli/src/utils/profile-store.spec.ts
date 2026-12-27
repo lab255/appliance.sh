@@ -2,14 +2,27 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, expect, it, vi } from 'vitest';
+import type * as CredentialStore from './credential-store.js';
 
 const mocks = vi.hoisted(() => ({ home: '', deleteProfileCredential: vi.fn() }));
 vi.mock('node:os', async (original) => ({ ...(await original<typeof os>()), homedir: () => mocks.home }));
-vi.mock('./credential-store.js', async (original) => ({
-  ...(await original<object>()),
-  migrateWindowsCredentialFiles: vi.fn(),
-  deleteProfileCredential: mocks.deleteProfileCredential,
-}));
+// As on a system without a credential store of its own.
+vi.mock('./credential-store.js', async (original) => {
+  const store = await original<typeof CredentialStore>();
+  const linux = { platform: 'linux' as const };
+  return {
+    ...store,
+    migrateWindowsCredentialFiles: vi.fn(),
+    checkCredentialStoreTakesKeys: () => {},
+    deleteProfileCredential: mocks.deleteProfileCredential,
+    ...Object.fromEntries(
+      (['savedCredentials', 'persistProfileCredential', 'keepProfileCredential'] as const).map((name) => [
+        name,
+        (id: string, profile: never) => store[name](id, profile, linux),
+      ])
+    ),
+  };
+});
 
 mocks.home = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-store-'));
 afterAll(() => fs.rmSync(mocks.home, { recursive: true, force: true }));

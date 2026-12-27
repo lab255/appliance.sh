@@ -75,6 +75,9 @@ const folder = path.join(mocks.home, '.appliance');
 const entries = path.join(mocks.home, 'entries');
 afterAll(() => fs.rmSync(mocks.home, { recursive: true, force: true }));
 
+// On Windows, each private file takes several calls of other programs.
+vi.setConfig({ testTimeout: 60_000 });
+
 const { logInWithBootstrapToken, logInWithKeyFile } = await import('./login.js');
 const { readActiveLogin } = await import('./credentials.js');
 const { rotateKey } = await import('./rotate-key.js');
@@ -692,7 +695,7 @@ async function run(command: 'appliance-keys' | 'appliance-cloud-install', args: 
   process.argv = ['node', command, ...args];
   try {
     await import(`../${command}.ts`);
-    await vi.waitFor(() => expect(end()).toBe(true), { timeout: 5000 });
+    await vi.waitFor(() => expect(end()).toBe(true), { timeout: 20_000 });
   } finally {
     process.argv = argv;
   }

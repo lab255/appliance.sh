@@ -108,7 +108,9 @@ describe.skipIf(process.platform === 'win32')('with an engine', () => {
     const next = path.join(home, '.appliance', 'bin', 'appliance-vm');
     fs.mkdirSync(path.dirname(next));
     fs.writeFileSync(next, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    expect(resolveVmBinary(() => 300)).toBe(next);
+    // Little time for the one that hangs, and enough for the next to start.
+    const limits = [300, 10_000];
+    expect(resolveVmBinary(() => limits.shift() ?? 0)).toBe(next);
     let left = 300;
     const begin = Date.now();
     expect(resolveVmBinary(() => [left, (left = 0)][0])).toBeNull();
