@@ -1283,6 +1283,19 @@ mod tests {
         for s in ["203.0.113.8", "192.0.2.10", "198.51.100.7", "8.8.8.8", "::ffff:192.0.2.10", "2001:db8::1"] {
             assert!(!local(s), "{s}");
         }
+        // A private address is no exception, in each of the three ranges. Any of
+        // them can be this computer's own, so take one that it does not have.
+        for range in ["10.213.87", "172.29.131", "192.168.213"] {
+            let other = (1..255)
+                .map(|last| format!("{range}.{last}"))
+                .find(|s| {
+                    let taken = UdpSocket::bind((s.as_str(), 0));
+                    taken.is_err_and(|e| e.kind() == io::ErrorKind::AddrNotAvailable)
+                })
+                .expect("a private address that is not this computer's");
+            assert!(!local(&other), "{other}");
+            assert!(!local(&format!("::ffff:{other}")), "::ffff:{other}");
+        }
     }
 
     #[test]
