@@ -137,10 +137,28 @@ async function open(version) {
 async function versionsInVm() {
   const script = `for f in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < $f; echo; done 2>/dev/null | grep '^/page ' || true`;
   const { out } = await vm('shell', VM, '--root', '--', script);
-  return out
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => line.trim().split(' ')[1]);
+  // The answer can end with an empty line. One that says no version is shown as it is.
+  const lines = out.split('\n').map((line) => line.trim());
+  return lines.filter(Boolean).map((line) => /^\/page (\S+)$/.exec(line)?.[1] ?? line);
+}
+
+/** Without a word to the app or to the engine, as when the computer is switched off. */
+async function cutOff() {
+  const { status, error } = spawnSync('wsl.exe', ['--terminate', DISTRO], { stdio: 'ignore', timeout: 60_000 });
+  assert.equal(status, 0, `the end of ${DISTRO}: ${error?.message ?? status}`);
+  const isOff = async () => !JSON.parse((await vm('status', VM)).out).running;
+  await until('the engine sees that the VM is off', 60, isOff);
+}
+
+/** With the real tools of the VM: it waits for the lock, and what runs stays. */
+async function cleanUpInVm() {
+  const script =
+    'cd /run/appliance && rm runtime-ready || exit 1; { flock 9 && sleep 3; } 9>clean-up.lock & sleep 1; ' +
+    'read FROM _ </proc/uptime; /usr/local/bin/appliance-runtime-clean-up && [ -f runtime-ready ] || exit 1; ' +
+    'read TO _ </proc/uptime; echo "from $FROM to $TO"; timeout 1 sleep 9 && exit 1; exit 0';
+  const { out } = await vm('shell', VM, '--root', '--', script);
+  const [, from, to] = /from ([\d.]+) to ([\d.]+)/.exec(out) ?? assert.fail(`the clean-up did not work: ${out}`);
+  assert.ok(to - from > 1 && to - from < 20, `the clean-up took ${to - from}s, with the lock taken for 2`);
 }
 
 const list = async () => JSON.parse((await app('ps', '--json')).out);
@@ -179,14 +197,19 @@ async function install(version) {
 async function openCold() {
   await install('1.0.0');
   const first = await open('1.0.0');
+  assert.equal((await ask(first.url, '/write/first')).line, 'first');
   await vm('stop', VM);
   const second = await open('1.0.0');
+  await cutOff();
+  const third = await open('1.0.0');
+  assert.deepEqual([second.line, third.line], ['first', 'first'], 'its data');
   await app('stop', APP);
   assert.deepEqual(await versionsInVm(), []);
-  const third = await open('1.0.0');
-  assert.equal(new Set([first.started, second.started, third.started]).size, 3);
+  const fourth = await open('1.0.0');
+  assert.equal(new Set([first, second, third, fourth].map(({ started }) => started)).size, 4);
   console.log(
-    `opened with no VM in ${first.seconds}s, a stopped VM in ${second.seconds}s, a running VM in ${third.seconds}s`
+    `opened with no VM in ${first.seconds}s, a stopped VM in ${second.seconds}s, ` +
+      `one that was cut off in ${third.seconds}s, a running VM in ${fourth.seconds}s`
   );
 }
 
@@ -195,6 +218,8 @@ async function openWarm() {
   const first = await open('1.0.0');
   const again = await open('1.0.0');
   assert.deepEqual([again.url, again.started], [first.url, first.started], 'the address and the start');
+  await cleanUpInVm();
+  assert.equal((await open('1.0.0')).started, first.started, 'the start, after another clean-up');
   console.log(`opened while it runs in ${again.seconds}s`);
 }
 
