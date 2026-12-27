@@ -9,23 +9,36 @@ import {
   type ApplianceV2,
   type ApplianceV2Service,
   type EntitlementGrant,
+  type InstalledApp,
 } from '@appliance.sh/sdk';
-import { ensurePooledRuntime, runVm, vmBinary, vmDir } from './utils/microvm-up.js';
+import {
+  describeRuntimeApp,
+  runtimeManifestRequestsEgress,
+  runtimeUiPortName,
+  waitForTcpPort,
+  type RuntimeOpenDescriptor,
+} from './appliance-runtime-open.js';
+import { runVm, vmBinary, vmDir } from './utils/microvm-up.js';
 import { runVmCapture } from './utils/sandbox.js';
 import { computeBundleDigest } from './utils/bundle-digest.js';
 import { readBundleManifest, unpackBundle, verifyBundle, type VerifyBundleResult } from './utils/bundle-read.js';
 import {
   controlsSummaryForManifest,
   currentWorkspaceTarget,
+  installedTargetDirectory,
+  listInstalledTargets,
+  readInstalledApps,
   removeImmutableFile,
   resolveInstalledApp,
 } from './utils/installed-apps.js';
 import {
   assertIndexBinding,
   assertNotBlacklisted,
+  BlacklistedBundleError,
   findLocalEvidence,
   loadBlacklist,
   markUnknownPublisherWarned,
+  newerSavedBlacklist,
   promptForUnknownPublisher,
   readCachedIndex,
   runRuntimeInstallCommand,
@@ -38,6 +51,7 @@ import {
   readOpenAnswer,
   writeOpenQuestion,
   type OpenAnswer,
+  type OpenDetails,
   type OpenSubject,
 } from './runtime-open-question.js';
 import {
@@ -49,6 +63,7 @@ import {
   writeRuntimeRegistry,
   type RuntimeHostPort,
   type RuntimeRecord,
+  type RuntimeState,
 } from './utils/runtime-registry.js';
 import {
   applianceHome,
@@ -58,12 +73,9 @@ import {
   requestedGrantsForManifest,
   stampEntitlementUsage,
 } from './utils/entitlements.js';
-import { engineRuntimeStatusBackend, runtimePsRows } from './utils/runtime-reconcile.js';
-import {
-  decideRuntimeWslEgress,
-  runtimeEgressCapability,
-  type RuntimeWslEgressDecision,
-} from './utils/runtime-wsl-egress.js';
+import { askEngine, engineRuntimeStatusBackend, isWarmRuntimeState, runtimePsRows } from './utils/runtime-reconcile.js';
+import { unlessLocked, withInstallLock } from './utils/install-lock.js';
+import { decideRuntimeWslEgress, runtimeEgressCapability } from './utils/runtime-wsl-egress.js';
 
 export { WSL_COOPERATIVE_WARNING } from './utils/settings.js';
 export { decideRuntimeWslEgress } from './utils/runtime-wsl-egress.js';
@@ -409,12 +421,7 @@ export async function runRuntimeCommand(verb: string, args: string[]): Promise<v
       await runRuntimeInstallCommand(args);
       return;
     case 'uninstall':
-      await runRuntimeUninstallCommand(
-        args,
-        (appId) => runtimeStop([appId], false),
-        removeEffectiveRuntimePolicy,
-        deleteRuntimeData
-      );
+      await runRuntimeUninstallCommand(args, stopRegistered, removeEffectiveRuntimePolicy, deleteRuntimeData);
       return;
     case 'list':
       runRuntimeListCommand(args);
@@ -425,13 +432,14 @@ export async function runRuntimeCommand(verb: string, args: string[]): Promise<v
       return;
     }
     case 'run':
-      await runtimeRun(args);
+      if (args.includes('--help') || args.includes('-h')) printRunHelp();
+      else await runtimeRun(args);
       return;
     case 'ps':
       runtimePs(args);
       return;
     case 'stop':
-      runtimeStop(args);
+      await runtimeStop(args);
       return;
     case 'logs':
       await runtimeLogs(args);
@@ -446,59 +454,117 @@ export async function runRuntimeCommand(verb: string, args: string[]): Promise<v
   }
 }
 
+function printRunHelp(): void {
+  console.log('Usage: appliance runtime run <path-to-app.appliance.zip>');
+  console.log(
+    'Runs one container, binary, or compound bundle in the pooled appliance-runtime VM; Ctrl-C stops the app.'
+  );
+  console.log('The argument may also be an installed app name; use --accept-unknown-publisher for headless opens.');
+  console.log('For other programs:');
+  console.log('  --json-question  write the question about an unknown publisher as JSON to standard output');
+  console.log('  --answer-stdin   read the answer to it, written exactly like this, with true for 30 days:');
+  console.log('                   {"subject":<as in the question>,"remember":false}');
+}
+
+/** What does not change with what is installed or what runs, so it is read before the lock is taken. */
+interface Evidence {
+  now: Date;
+  index: Awaited<ReturnType<typeof readCachedIndex>>;
+  blacklist: Awaited<ReturnType<typeof loadBlacklist>>;
+}
+
+interface OpeningRequest {
+  args: string[];
+  target: string;
+  /** Null: `source` is a file that was named. */
+  installed: InstalledApp | null;
+  source: string;
+  /** Also if it is the file of an installed app that was named. */
+  copies: Copies | null;
+  /** Nothing was installed or started since the command began. */
+  isAsSeen: (appId: string) => boolean;
+  /** To the question about an unknown publisher. */
+  answer?: OpenAnswer;
+  /** Its page is to be shown, so it has to have one. */
+  needsPage: boolean;
+}
+
+interface OpenQuestion {
+  subject: OpenSubject;
+  shown: OpenDetails;
+}
+
+/** What runs under the ID of an app. Only one can, whichever workspace it was started in. */
+interface RunningCopy {
+  record: RuntimeRecord;
+  /** It was started in this workspace, so opening an app here may stop it. */
+  isHere: boolean;
+  /** Undefined: it cannot be told any more. */
+  digest?: string;
+  publisherKeyId?: string;
+}
+
+/** Both copies of an app that everything is decided about. */
+interface Copies {
+  appId: string;
+  target: string;
+  installed: InstalledApp | null;
+  record: RuntimeRecord | null;
+  running: RunningCopy | null;
+}
+interface CopiesSeen {
+  apps: InstalledApp[];
+  records: RuntimeRecord[];
+}
+
 /**
- * `answer`: to the question about an unknown publisher. Null: whatever was agreed
- * to was about a bundle that has been replaced since, so it does not count.
+ * All that has to hold before an app is started, and before one that already runs
+ * is shown. Nothing else decides about either. What runs although it is blocked,
+ * or whose installed copy is not what was installed, is stopped.
  */
-async function runtimeRun(args: string[], answer?: OpenAnswer | null): Promise<void> {
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: appliance runtime run <path-to-app.appliance.zip>');
-    console.log(
-      'Runs one container, binary, or compound bundle in the pooled appliance-runtime VM; Ctrl-C stops the app.'
-    );
-    console.log('The argument may also be an installed app name; use --accept-unknown-publisher for headless opens.');
-    console.log('For other programs:');
-    console.log('  --json-question  write the question about an unknown publisher as JSON to standard output');
-    console.log('  --answer-stdin   read the answer to it, written exactly like this, with true for 30 days:');
-    console.log('                   {"subject":<as in the question>,"remember":false}');
-    return;
-  }
-  const input = firstPositional(args, ['--target']);
-  if (!input) fail('Usage: appliance runtime run <path-to-app.appliance.zip>', 2);
-  if (/^https?:\/\//.test(input))
-    fail('runtime run URLs are not yet supported; download the bundle and pass a local path', 2);
-  const target = currentWorkspaceTarget(optionValue(args, '--target'));
-  const inputPath = path.resolve(input);
-  const inputIsFile = fs.existsSync(inputPath) && fs.statSync(inputPath).isFile();
-  const installed = inputIsFile ? null : resolveInstalledApp(input, target);
-  const originalBundlePath = installed?.bundlePath ?? inputPath;
-  let opened: VerifiedRuntimeOpenCopy | null = null;
-  let replaced = false;
+function checkBeforeOpening(
+  { args, target, installed, source, needsPage, ...request }: OpeningRequest,
+  { now, index, blacklist }: Evidence
+):
+  | { question: OpenQuestion }
+  | { opened: VerifiedRuntimeOpenCopy; copies: Copies; effectiveGrants: EntitlementGrant[] } {
+  const publisherKeyFor = (keyId: string) =>
+    index && !index.stale
+      ? index.payload.entries.find((entry) => entry.publisher.keyId === keyId)?.publisher.publicKey
+      : undefined;
+  let opened: VerifiedRuntimeOpenCopy;
   try {
-    if (answer === undefined && args.includes('--answer-stdin')) answer = await readOpenAnswer();
-    const now = new Date();
-    const index = await readCachedIndex(PINNED_CATALOGUE_TRUST, now, runtimeRoot());
-    const publisherKeyFor = (keyId: string) =>
-      index && !index.stale
-        ? index.payload.entries.find((entry) => entry.publisher.keyId === keyId)?.publisher.publicKey
-        : undefined;
-    opened = stageAndVerifyRuntimeOpenCopy(originalBundlePath, installed?.digest, undefined, publisherKeyFor);
+    opened = stageAndVerifyRuntimeOpenCopy(source, request.copies?.installed?.digest, undefined, publisherKeyFor);
+  } catch (cause) {
+    if (!request.copies?.running?.isHere || !isAboutTheBytes(cause)) throw cause;
+    throw new Error(`${(cause as Error).message}\n${tellTakeDown(request.copies).said}`);
+  }
+  let isKept = false;
+  try {
     const { loaded, bundlePath } = opened;
-    const blacklist = await loadBlacklist({
-      fetcher: fetch,
-      policy: PINNED_CATALOGUE_TRUST,
-      now,
-      root: runtimeRoot(),
-      networkInstall: false,
-      preOpen: true,
-    });
-    if (blacklist) {
-      assertNotBlacklisted(
-        blacklist,
-        loaded.manifest.name,
-        loaded.manifest.version,
-        loaded.digest,
-        loaded.manifest.publisher.keyId
+    const { name: appId, version, publisher } = loaded.manifest;
+    const copies = request.copies ?? copiesOf(appId, target);
+    const isOneOfThem = [copies.installed?.digest, copies.running?.digest].includes(loaded.digest);
+    const running = request.copies || isOneOfThem ? copies.running : null;
+    const refusal = blacklist && refusalIn(blacklist, appId, version, loaded.digest, publisher.keyId);
+    // What runs can be an earlier version, with an entry of its own or none.
+    const wrong = running && whatIsWrongWith(running, blacklist);
+    const stopped = running?.isHere && wrong ? tellTakeDown(copies) : null;
+    if (refusal) {
+      const which = running && `'${nameOf(copies)}' ${running.record.version}, which runs`;
+      const runsOn = running && !running.isHere ? `${which} in another workspace, was not stopped.` : '';
+      const isFine = running && !wrong ? `${which}, is not blocked.` : '';
+      throw new Error([refusal.message, stopped?.said ?? (runsOn || isFine)].filter(Boolean).join('\n'));
+    }
+    if (stopped) {
+      const why = `'${nameOf(copies)}' ${running!.record.version}, which ran until now, ${wrong}.`;
+      if (!stopped.isDown) throw new Error(`${why}\n${stopped.said}`);
+      console.error(chalk.yellow(`${why} ${stopped.said}`));
+      copies.running = null;
+    }
+    if (needsPage && !runtimeUiPortName(loaded.manifest)) {
+      throw new Error(
+        `'${installed?.name ?? appId}' has no web UI. View its logs with: appliance runtime logs ${appId}`
       );
     }
 
@@ -509,7 +575,7 @@ async function runtimeRun(args: string[], answer?: OpenAnswer | null): Promise<v
     // refused, also a paid one, which is left out of the evidence above.
     if (installed?.verification.indexBound && index && !index.stale) {
       for (const entry of index.payload.entries) {
-        if (entry.appId !== loaded.manifest.name || entry.bundle.digest !== loaded.digest) continue;
+        if (entry.appId !== appId || entry.bundle.digest !== loaded.digest) continue;
         assertIndexBinding(entry, loaded.digest, loaded.manifest);
       }
     }
@@ -533,106 +599,326 @@ async function runtimeRun(args: string[], answer?: OpenAnswer | null): Promise<v
     if (warningDue) {
       const subject: OpenSubject = {
         target,
-        appId: loaded.manifest.name,
-        name: evidence?.entry.name ?? installed?.name ?? loaded.manifest.name,
-        version: loaded.manifest.version,
+        appId,
+        name: evidence?.entry.name ?? installed?.name ?? appId,
+        version,
         digest: loaded.digest,
-        publisher: loaded.manifest.publisher.name,
-        publisherKeyId: loaded.manifest.publisher.keyId ?? null,
+        publisher: publisher.name,
+        publisherKeyId: publisher.keyId ?? null,
         signature,
+        running: copies.running && (copies.running.digest ?? 'unknown'),
       };
-      // An answer is about one bundle. The options are about whichever is there.
-      const answered = answer && answers(answer, subject) ? answer : undefined;
-      const option = (name: string) => answer === undefined && args.includes(name);
-      const automatedAcceptance = option('--accept-unknown-publisher');
-      const rememberedAcceptance = answered?.remember ?? option('--remember-unknown-publisher');
-      const interactiveAcceptance =
-        !answered &&
-        !automatedAcceptance &&
-        !rememberedAcceptance &&
-        (await promptForUnknownPublisher(
-          {
-            ...subject,
-            license: loaded.manifest.license,
-            source: installed?.source ?? 'file',
-            controlsSummary: installed?.controlsSummary ?? controlsSummaryForManifest(loaded.manifest),
-          },
-          'open'
-        ));
-      if (!answered && !automatedAcceptance && !rememberedAcceptance && !interactiveAcceptance) {
-        if (args.includes('--json-question')) await writeOpenQuestion(subject);
+      const shown = {
+        license: loaded.manifest.license,
+        source: installed?.source ?? 'file',
+        controlsSummary: controlsSummaryForManifest(loaded.manifest),
+      };
+      // An answer is about what its question was about. The options are about
+      // whatever was there when the command began.
+      const answer = request.answer && answers(request.answer, subject) ? request.answer : undefined;
+      const option = (name: string) => !request.answer && args.includes(name) && request.isAsSeen(appId);
+      const forThirtyDays = answer?.remember ?? option('--remember-unknown-publisher');
+      if (!answer && !forThirtyDays && !option('--accept-unknown-publisher')) return { question: { subject, shown } };
+      // Only who asks for it is not asked again for 30 days.
+      if (installed && forThirtyDays) markUnknownPublisherWarned(installed, target);
+    }
+
+    const wslDecision = decideRuntimeWslEgress(
+      appId,
+      runtimeEgressCapability(),
+      runtimeManifestRequestsEgress(loaded.manifest)
+    );
+    if (wslDecision.action === 'refuse') throw new Error(wslDecision.message);
+    if (wslDecision.warning) console.error(chalk.yellow(wslDecision.warning));
+    if (wslDecision.firstRunNotice && !readRuntimeRegistry().some((entry) => entry.appId === appId)) {
+      console.error(chalk.yellow(wslDecision.firstRunNotice));
+    }
+    const effectiveGrants = assertRuntimeRunEntitled(loaded.manifest);
+    isKept = true;
+    return { opened, copies, effectiveGrants };
+  } finally {
+    if (!isKept) removeImmutableFile(opened.bundlePath);
+  }
+}
+
+/** Not that they could not be read or copied now, for example because the disk is full. */
+function isAboutTheBytes(cause: unknown): boolean {
+  const { syscall, code, path: file } = cause as NodeJS.ErrnoException;
+  return !syscall || (code === 'ENOENT' && Boolean(file?.endsWith('.appliance.zip')));
+}
+
+function refusalIn(...check: Parameters<typeof assertNotBlacklisted>): BlacklistedBundleError | null {
+  try {
+    assertNotBlacklisted(...check);
+    return null;
+  } catch (cause) {
+    if (cause instanceof BlacklistedBundleError) return cause;
+    throw cause;
+  }
+}
+
+function copiesOf(appId: string, target: string): Copies {
+  const record = findRecord(appId);
+  const state = record ? askEngine(record) : 'down';
+  // The engine cannot always be asked.
+  const runs = state === 'up' || (state === 'unknown' && isWarmRuntimeState(record!.state));
+  const running = record && runs ? describeRunning(record, target) : null;
+  return { appId, target, installed: findIn(lookAt(target).apps, appId), record, running };
+}
+
+const lookAt = (target: string): CopiesSeen => ({
+  apps: readInstalledApps(target, runtimeRoot()),
+  records: readRuntimeRegistry(),
+});
+const findIn = <T extends { appId: string }>(all: T[], appId: string): T | null =>
+  all.find((one) => one.appId === appId) ?? null;
+/** Tells one installed copy from another, and one start from another. */
+function startOf({ apps, records }: CopiesSeen, appId: string): string {
+  const record = findIn(records, appId);
+  return [findIn(apps, appId)?.digest, record?.startedAt, record?.version].join();
+}
+
+function findRecord(appId: string): RuntimeRecord | null {
+  return findIn(readRuntimeRegistry(), appId);
+}
+function nameOf({ installed, appId }: Copies): string {
+  return installed?.name ?? appId;
+}
+
+/** What was noted when it was started counts. Only an earlier version did not note it. */
+function describeRunning(record: RuntimeRecord, target: string): RunningCopy {
+  const { startedFrom, installDir, signatureKeyId } = record;
+  if (startedFrom) return { record, isHere: startedFrom.target === target, ...startedFrom };
+  const read = (name: string) => {
+    try {
+      return fs.readFileSync(path.join(installDir, name), 'utf8').trim();
+    } catch {
+      return '';
+    }
+  };
+  let publisherKeyId = signatureKeyId;
+  try {
+    publisherKeyId = (JSON.parse(read('appliance.json')) as ApplianceV2).publisher?.keyId ?? publisherKeyId;
+  } catch {
+    // What the registry has is left.
+  }
+  const digest = read('digest');
+  // Nor the workspace. It is this one if no other has the app.
+  const here = path.basename(installedTargetDirectory(target));
+  const isHere = !listInstalledTargets(runtimeRoot()).some(
+    (other) => other.target !== here && findIn(other.apps, record.appId)
+  );
+  return { record, isHere, digest: /^sha256:[0-9a-f]{64}$/.test(digest) ? digest : undefined, publisherKeyId };
+}
+
+function whatIsWrongWith(
+  { record, digest, publisherKeyId }: RunningCopy,
+  blacklist: Awaited<ReturnType<typeof loadBlacklist>>
+): string | null {
+  if (!digest) return 'could not be checked';
+  const refusal = blacklist && refusalIn(blacklist, record.appId, record.version, digest, publisherKeyId);
+  return refusal && `is blocked (${refusal.reason})`;
+}
+
+/** With what another command has saved since it was checked. Nothing is downloaded. */
+async function blockedSince(
+  blacklist: Evidence['blacklist'],
+  { manifest, digest }: LoadedRuntimeBundle
+): Promise<BlacklistedBundleError | null> {
+  const newest = await newerSavedBlacklist(blacklist, PINNED_CATALOGUE_TRUST, runtimeRoot());
+  return newest && refusalIn(newest, manifest.name, manifest.version, digest, manifest.publisher.keyId);
+}
+
+/** Stops what runs as `runtime stop` does, and says how that went. Its data stays. */
+function tellTakeDown(copies: Copies): { isDown: boolean; said: string } {
+  const state = takeDown(copies.running!.record);
+  return state === 'down'
+    ? { isDown: true, said: `'${nameOf(copies)}' was running and has been stopped because of this. Its data was kept.` }
+    : { isDown: false, said: `'${nameOf(copies)}' ${notStopped(state, copies.appId)}` };
+}
+
+function notStopped(state: 'up' | 'unknown', appId: string): string {
+  const now = state === 'up' ? 'is still running' : 'may still be running';
+  return `${now}: it could not be stopped. To try again: appliance runtime stop ${appId}`;
+}
+
+function takeDown(record: RuntimeRecord): ReturnType<typeof askEngine> {
+  const { state: said } = vmJson(['runtime', 'stop', record.poolVm, record.appId]);
+  // An engine that failed reads as if the app were gone. So ask whether it is.
+  const state = askEngine(record);
+  const isDown = state === 'down' || (state === 'unknown' && said === 'stopped');
+  if (isDown) removeRuntimeRecord(record.appId);
+  return isDown ? 'down' : state;
+}
+
+export interface OpenedRuntimeApp {
+  /** Warm: it was running already. */
+  kind: 'warm' | 'cold';
+  descriptor: RuntimeOpenDescriptor;
+}
+
+/** Shows an installed app: starts it, or restarts it if what runs is not what is installed. */
+export async function openInstalledRuntimeApp(
+  app: string,
+  target: string,
+  options: string[]
+): Promise<OpenedRuntimeApp> {
+  return (await runtimeRun([app, '--target', target, '--detach', ...options], true))!;
+}
+
+/** `opening`: its page is to be shown, and it may run already. */
+async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntimeApp | null> {
+  const input = firstPositional(args, ['--target']);
+  if (!input) fail('Usage: appliance runtime run <path-to-app.appliance.zip>', 2);
+  if (/^https?:\/\//.test(input))
+    fail('runtime run URLs are not yet supported; download the bundle and pass a local path', 2);
+  const target = currentWorkspaceTarget(optionValue(args, '--target'));
+  let outcome: Awaited<ReturnType<typeof startInLock>>;
+  showsProgress = !args.includes('--json-question');
+  try {
+    let answer = args.includes('--answer-stdin') ? await readOpenAnswer() : undefined;
+    const seen = lookAt(target);
+    for (;;) {
+      const now = new Date();
+      const evidence = {
+        now,
+        index: await readCachedIndex(PINNED_CATALOGUE_TRUST, now, runtimeRoot()),
+        blacklist: await loadBlacklist({
+          fetcher: fetch,
+          policy: PINNED_CATALOGUE_TRUST,
+          now,
+          root: runtimeRoot(),
+          networkInstall: false,
+          preOpen: true,
+        }),
+      };
+      outcome = await withInstallLock(applianceHome(), `starting ${input}`, async () => {
+        const blacklist = await newerSavedBlacklist(evidence.blacklist, PINNED_CATALOGUE_TRUST, runtimeRoot());
+        return startInLock({ args, input, target, seen, answer, opening }, { ...evidence, blacklist });
+      });
+      if (!('question' in outcome)) break;
+      // Others can go on while a person thinks about it.
+      const { subject, shown } = outcome.question;
+      if (!(await promptForUnknownPublisher({ ...subject, ...shown }, 'open'))) {
+        if (args.includes('--json-question')) await writeOpenQuestion(subject, shown);
         throw new Error('Unknown Publisher acknowledgement required; pass --accept-unknown-publisher for this run');
       }
-      // Headless acceptance is one-shot. Desktop's explicit remember action
-      // and an interactive TTY acknowledgement are time-bounded in the store.
-      if (installed && (rememberedAcceptance || interactiveAcceptance)) {
-        replaced = !markUnknownPublisherWarned(installed, target);
-      } else if (installed && answered) {
-        replaced = resolveInstalledApp(installed.appId, target)?.digest !== installed.digest;
-      }
+      answer = { subject: { ...subject }, remember: false };
     }
   } catch (error) {
-    if (opened) removeImmutableFile(opened.bundlePath);
-    fail(error instanceof Error ? error.message : String(error), 2);
+    fail(error instanceof Error ? error.message : String(error), error instanceof StartError ? 1 : 2);
   }
-  if (!opened) fail('Runtime pre-open verification did not produce an immutable bundle copy.', 2);
-  const { bundlePath, loaded } = opened;
-  if (replaced) {
-    removeImmutableFile(bundlePath);
-    return runtimeRun(args, null);
+  const { record, copies, kind, installed, loaded, blacklist } = outcome;
+  const { appId } = copies;
+  let descriptor: RuntimeOpenDescriptor | null = null;
+  if (opening) {
+    descriptor = describeRuntimeApp(appId, target, { installed: installed!, record, manifest: loaded.manifest });
+    if (!descriptor.url || descriptor.hostPort == null) {
+      throw new Error(`'${descriptor.name}' did not publish its manifest UI port`);
+    }
+    await waitForTcpPort(descriptor.hostPort, 15_000);
+    // The lock was free meanwhile, and the app can also have ended by itself.
+    const present = lookAt(target);
+    const shown = { apps: installed ? [installed] : [], records: [record] };
+    if (!copiesOf(appId, target).running || startOf(present, appId) !== startOf(shown, appId)) {
+      fail(`'${nameOf(copies)}' was stopped or replaced, or has ended, while it was being opened. Try again.`, 1);
+    }
   }
-  if (installed && loaded.digest !== installed.digest) {
-    removeImmutableFile(bundlePath);
-    fail(`installed bundle integrity check failed for '${installed.name}'`, 2);
+  const refusal = await blockedSince(blacklist, loaded);
+  if (refusal) {
+    const said = await withInstallLock(applianceHome(), `stopping ${appId}`, async () => {
+      const present = copiesOf(appId, target);
+      const isSame = present.running?.isHere && present.running.record.startedAt === record.startedAt;
+      return isSame ? tellTakeDown(present).said : '';
+    }).catch((error: Error) => error.message);
+    fail([refusal.message, said].filter(Boolean).join('\n'), 2);
   }
-  const existing = readRuntimeRegistry().find((entry) => entry.appId === loaded.manifest.name);
-  let wslDecision: RuntimeWslEgressDecision;
-  try {
-    wslDecision = decideRuntimeWslEgress(
-      loaded.manifest.name,
-      runtimeEgressCapability(),
-      requestedGrantsForManifest(loaded.manifest).some((grant) => grant.control === 'egress-host')
-    );
-  } catch (error) {
-    removeImmutableFile(bundlePath);
-    fail(error instanceof Error ? error.message : String(error), 2);
-  }
-  if (wslDecision.action === 'refuse') {
-    removeImmutableFile(bundlePath);
-    fail(wslDecision.message, 2);
-  }
-  if (wslDecision.warning) console.error(chalk.yellow(wslDecision.warning));
-  if (!existing && wslDecision.firstRunNotice) console.error(chalk.yellow(wslDecision.firstRunNotice));
-  let effectiveGrants: EntitlementGrant[];
-  try {
-    effectiveGrants = assertRuntimeRunEntitled(loaded.manifest);
-  } catch (error) {
-    removeImmutableFile(bundlePath);
-    fail(error instanceof Error ? error.message : String(error), 2);
-  }
-  if (existing && (existing.state === 'starting' || existing.state === 'running')) {
-    removeImmutableFile(bundlePath);
-    fail(`runtime instance '${existing.appId}' is already running in ${existing.poolVm}`, 2);
-  }
+  if (descriptor) return { kind, descriptor };
+  await followRun(args, record);
+  return null;
+}
 
-  const installDir = path.join(runtimeRoot(), 'apps', loaded.manifest.name, loaded.manifest.version);
-  console.log(chalk.cyan(`» validating and unpacking ${path.basename(bundlePath)}`));
-  let installChanged: boolean;
-  try {
-    // This is the verify-on-open integrity gate. On WSL, Windows can still
-    // mutate drvfs bytes after verification and before/during guest reads; the
-    // read-only bind narrows guest writes but cannot eliminate that TOCTOU.
-    installChanged = installRuntimeBundle(bundlePath, installDir, loaded);
-  } finally {
-    removeImmutableFile(bundlePath);
-  }
-  const records = readRuntimeRegistry().filter((entry) => entry.appId !== loaded.manifest.name);
-  const persisted = persistedRuntimeAllocation(loaded.manifest);
-  const principalIp = persisted?.principalIp ?? allocatePrincipalIp(records);
-  const uid = persisted?.uid ?? allocateUid(records);
-  const hostPorts = persisted?.hostPorts ?? (await allocatePublishedPorts(loaded.manifest, records));
+/** It could not be started, or what runs could not be stopped for it. */
+class StartError extends Error {}
+
+async function startInLock(
+  {
+    input,
+    opening,
+    seen,
+    ...request
+  }: Pick<OpeningRequest, 'args' | 'target' | 'answer'> & { input: string; opening: boolean; seen: CopiesSeen },
+  evidence: Evidence
+): Promise<
+  | { question: OpenQuestion }
+  | {
+      kind: OpenedRuntimeApp['kind'];
+      record: RuntimeRecord;
+      copies: Copies;
+      installed: InstalledApp | null;
+      loaded: LoadedRuntimeBundle;
+      blacklist: Evidence['blacklist'];
+    }
+> {
+  const { target } = request;
+  const present = lookAt(target);
+  const inputPath = path.resolve(input);
+  const inputIsFile = !opening && fs.existsSync(inputPath) && fs.statSync(inputPath).isFile();
+  const installed = inputIsFile ? null : resolveInstalledApp(input, target);
+  if (opening && !installed) throw new Error(`installed app '${input}' was not found in workspace '${target}'`);
+  const originalBundlePath = installed?.bundlePath ?? inputPath;
+  const isInput = ({ bundlePath: file }: InstalledApp) =>
+    fs.existsSync(file) && fs.realpathSync(file) === fs.realpathSync(inputPath);
+  const named = inputIsFile ? present.apps.find(isInput) : installed;
+  const checked = checkBeforeOpening(
+    {
+      ...request,
+      installed,
+      source: originalBundlePath,
+      copies: named ? copiesOf(named.appId, target) : null,
+      isAsSeen: (appId) => startOf(seen, appId) === startOf(present, appId),
+      needsPage: opening,
+    },
+    evidence
+  );
+  if ('question' in checked) return checked;
+  const { copies, effectiveGrants } = checked;
+  const { bundlePath, loaded } = checked.opened;
+  const { blacklist } = evidence;
+  let installDir: string;
+  let staged: string | null = null;
+  let principalIp: string;
+  let uid: number;
+  let hostPorts: RuntimeHostPort[];
   let plan: RuntimePlan;
+  // Also when the process ends in here.
+  const removeCopy = () => {
+    removeImmutableFile(bundlePath);
+    if (staged) fs.rmSync(staged, { recursive: true, force: true });
+  };
+  process.once('exit', removeCopy);
   try {
+    const { running, record: before } = copies;
+    if (opening && running) {
+      if (running.digest === loaded.digest) {
+        return { kind: 'warm', record: running.record, copies, installed, loaded, blacklist };
+      }
+      if (!running.isHere) {
+        const { version, poolVm } = running.record;
+        throw new Error(
+          `'${nameOf(copies)}' ${version} runs in ${poolVm} for another workspace. Stop it first: appliance runtime stop ${copies.appId}`
+        );
+      }
+    } else if (running && !(running.isHere && running.record.state === 'degraded')) {
+      throw new Error(`runtime instance '${copies.appId}' is already running in ${running.record.poolVm}`);
+    }
+
+    installDir = path.join(runtimeRoot(), 'apps', loaded.manifest.name, loaded.manifest.version);
+    const records = readRuntimeRegistry().filter((entry) => entry.appId !== loaded.manifest.name);
+    const persisted = persistedRuntimeAllocation(loaded.manifest);
+    principalIp = persisted?.principalIp ?? allocatePrincipalIp(records);
+    uid = persisted?.uid ?? allocateUid(records);
+    hostPorts = persisted?.hostPorts ?? (await allocatePublishedPorts(loaded.manifest, records));
     plan = manifestToRuntimePlan(
       loaded.manifest,
       installDir,
@@ -642,43 +928,112 @@ async function runtimeRun(args: string[], answer?: OpenAnswer | null): Promise<v
       process.arch,
       effectiveGrants
     );
-  } catch (error) {
-    fail(error instanceof Error ? error.message : String(error), 2);
-  }
-  for (const warning of unattachedMountWarnings(loaded.manifest, effectiveGrants)) {
-    console.error(chalk.yellow(warning));
-  }
+    progress(chalk.cyan(`» validating and unpacking ${path.basename(bundlePath)}`));
+    // This is the verify-on-open integrity gate. On WSL, Windows can still
+    // mutate drvfs bytes after verification and before/during guest reads; the
+    // read-only bind narrows guest writes but cannot eliminate that TOCTOU.
+    staged = stageRuntimeBundle(bundlePath, installDir, loaded);
+    for (const warning of unattachedMountWarnings(loaded.manifest, effectiveGrants)) {
+      console.error(chalk.yellow(warning));
+    }
 
-  const now = new Date().toISOString();
-  const record: RuntimeRecord = {
-    appId: plan.appId,
-    version: plan.version,
-    state: 'starting',
-    principalIp,
-    hostPorts,
-    startedAt: now,
-    updatedAt: now,
-    poolVm: RUNTIME_POOL_VM,
-    poolRestartPending: false,
-    bundlePath: originalBundlePath,
-    installDir,
-    shareTag: plan.share.tag,
-    uid,
-    signatureKeyId: loaded.signature?.keyId,
-    signatureValid: loaded.signature?.valid,
+    // Nothing is left that could speak against this one.
+    if (opening && running) restartFrom(copies);
+    // The pool still has the files from before, also if this start fails.
+    const isPending = Boolean(before?.poolRestartPending) || (staged !== null && plan.kind === 'compound');
+    const now = new Date().toISOString();
+    const record: RuntimeRecord = {
+      appId: plan.appId,
+      version: plan.version,
+      state: 'starting',
+      principalIp,
+      hostPorts,
+      startedAt: now,
+      updatedAt: now,
+      poolVm: RUNTIME_POOL_VM,
+      poolRestartPending: isPending,
+      bundlePath: originalBundlePath,
+      installDir,
+      shareTag: plan.share.tag,
+      uid,
+      signatureKeyId: loaded.signature?.keyId,
+      signatureValid: loaded.signature?.valid,
+      startedFrom: { target, digest: loaded.digest, publisherKeyId: loaded.manifest.publisher.keyId },
+    };
+    upsertRuntimeRecord(record);
+    try {
+      const restartPending = Boolean(before?.poolRestartPending);
+      await prepareRuntimePlan(plan, loaded, staged, record, effectiveGrants, restartPending);
+      // The VM can have taken minutes.
+      const refusal = await blockedSince(blacklist, loaded);
+      if (refusal) throw refusal;
+      startRuntimePlan(plan, effectiveGrants);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      updateRuntimeRecord(plan.appId, { state: 'stopped', reason });
+      throw new StartError(reason);
+    }
+    return { kind: 'cold', record: findRecord(plan.appId) ?? record, copies, installed, loaded, blacklist };
+  } finally {
+    process.removeListener('exit', removeCopy);
+    removeCopy();
+  }
+}
+
+/** Says where it is and, unless it was started with `--detach`, follows its logs and stops it with Ctrl-C. */
+async function followRun(args: string[], record: RuntimeRecord): Promise<void> {
+  const { appId, hostPorts, principalIp } = record;
+  const urls = hostPorts.map((port) => `http://127.0.0.1:${port.host}`);
+  if (args.includes('--json')) console.log(JSON.stringify({ appId, urls }));
+  else {
+    for (const port of hostPorts) {
+      console.log(`${chalk.green('✓')} ${port.name}: http://127.0.0.1:${port.host} → ${principalIp}:${port.guest}/tcp`);
+    }
+  }
+  if (args.includes('--detach')) return;
+  console.log(chalk.dim(`streaming ${appId} logs; Ctrl-C stops the app but leaves ${RUNTIME_POOL_VM} running`));
+
+  let stopping = false;
+  const stopOnSignal = async () => {
+    // It can be waiting for another command.
+    if (stopping) process.exit(130);
+    stopping = true;
+    console.log();
+    try {
+      await withInstallLock(applianceHome(), `stopping ${appId}`, async () => {
+        // Another one can run by now, for example since an update.
+        if (findRecord(appId)?.startedAt === record.startedAt) stopRegistered(appId);
+      });
+    } catch (error) {
+      console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+    }
+    process.exit(130);
   };
-  upsertRuntimeRecord(record);
-
-  console.log(chalk.cyan('» reconciling the pooled appliance-runtime VM (2 vCPU / 4096 MiB)'));
-  const prepared = vmJson(['runtime', 'prepare', RUNTIME_POOL_VM, JSON.stringify(plan)]);
-  // Re-read at the last possible moment so a concurrent revoke between the
-  // pre-open check and policy installation can never widen the live policy.
+  process.on('SIGINT', stopOnSignal);
   try {
-    effectiveGrants = assertRuntimeRunEntitled(loaded.manifest);
-  } catch (error) {
-    updateRuntimeRecord(plan.appId, { state: 'failed' });
-    fail(error instanceof Error ? error.message : String(error), 2);
+    const exitCode = await followLogs(appId, true);
+    if (exitCode !== undefined) process.exitCode = exitCode;
+  } finally {
+    process.removeListener('SIGINT', stopOnSignal);
   }
+}
+
+/**
+ * `staged`: the unpacked copy to put in its place, if it is not there already.
+ * `restartPending`: the pool should have been restarted for an earlier start, which failed.
+ */
+async function prepareRuntimePlan(
+  plan: RuntimePlan,
+  loaded: LoadedRuntimeBundle,
+  staged: string | null,
+  { principalIp }: RuntimeRecord,
+  effectiveGrants: EntitlementGrant[],
+  restartPending: boolean
+): Promise<void> {
+  if (staged) placeRuntimeBundle(staged, plan.share.hostPath);
+  const installChanged = staged !== null;
+  progress(chalk.cyan('» reconciling the pooled appliance-runtime VM (2 vCPU / 4096 MiB)'));
+  const prepared = engineJson(['runtime', 'prepare', RUNTIME_POOL_VM, JSON.stringify(plan)]);
   installEffectiveRuntimePolicy(manifestToRuntimePolicy(loaded.manifest, principalIp, effectiveGrants));
   stampUsageBestEffort(
     loaded.manifest.name,
@@ -687,33 +1042,32 @@ async function runtimeRun(args: string[], answer?: OpenAnswer | null): Promise<v
   const restartRequired = runtimePoolRestartRequired(
     plan.kind,
     installChanged,
-    Boolean(prepared.restartRequired),
+    Boolean(prepared.restartRequired) || restartPending,
     prepared.shareTransport === 'drvfs'
   );
+  updateRuntimeRecord(plan.appId, { poolRestartPending: restartRequired });
   if (restartRequired) {
-    updateRuntimeRecord(plan.appId, { poolRestartPending: true });
-    console.log(
+    progress(
       chalk.yellow("pool restart required to attach the app's boot-time VirtioFS share; running apps will pause")
     );
-    const stop = runVm(['stop', RUNTIME_POOL_VM]);
-    if (stop !== 0) fail(`could not stop ${RUNTIME_POOL_VM} for share reconciliation`, 1);
+    const stop = runEngine(['stop', RUNTIME_POOL_VM]);
+    if (stop !== 0) throw new Error(`could not stop ${RUNTIME_POOL_VM} for share reconciliation`);
     // Workloads must not race the asynchronous VZ shutdown: the next boot
     // must attach the reconciled share regardless of payload kind.
     await waitForRuntimePoolStop();
   }
-  try {
-    ensurePooledRuntime();
-  } catch {
-    updateRuntimeRecord(plan.appId, { state: 'failed', poolRestartPending: restartRequired });
-    fail(`pooled VM '${RUNTIME_POOL_VM}' failed to become core-ready`, 1);
+  if (runEngine(['up', RUNTIME_POOL_VM, '--runtime', '--timeout', '900']) !== 0) {
+    throw new Error(`pooled VM '${RUNTIME_POOL_VM}' failed to become core-ready`);
   }
-  const started = vmJson(['runtime', 'start', RUNTIME_POOL_VM, JSON.stringify(plan)]);
+  updateRuntimeRecord(plan.appId, { poolRestartPending: false });
+}
+
+function startRuntimePlan(plan: RuntimePlan, effectiveGrants: EntitlementGrant[]): void {
+  const started = engineJson(['runtime', 'start', RUNTIME_POOL_VM, JSON.stringify(plan)]);
   if (started.state !== 'running' && started.state !== 'degraded' && started.state !== 'exited') {
-    updateRuntimeRecord(plan.appId, { state: 'failed', exitCode: numberOrUndefined(started.exitCode) });
     const culprit = typeof started.culprit === 'string' ? ` (culprit: ${started.culprit})` : '';
-    fail(
-      `runtime supervisor did not start '${plan.appId}'${culprit}: ${String(started.message ?? 'unknown error')}`,
-      1
+    throw new Error(
+      `runtime supervisor did not start '${plan.appId}'${culprit}: ${String(started.message ?? 'unknown error')}`
     );
   }
   const initialExitCode = started.state === 'exited' ? (numberOrUndefined(started.exitCode) ?? 1) : undefined;
@@ -723,34 +1077,23 @@ async function runtimeRun(args: string[], answer?: OpenAnswer | null): Promise<v
     poolRestartPending: false,
   });
   stampUsageBestEffort(
-    loaded.manifest.name,
+    plan.appId,
     effectiveGrants.filter((grant) => grant.control === 'published-port').map((grant) => grant.id)
   );
-  const urls = hostPorts.map((port) => `http://127.0.0.1:${port.host}`);
-  if (args.includes('--json')) console.log(JSON.stringify({ appId: plan.appId, urls }));
-  else {
-    for (const port of hostPorts) {
-      console.log(`${chalk.green('✓')} ${port.name}: http://127.0.0.1:${port.host} → ${principalIp}:${port.guest}/tcp`);
-    }
-  }
-  if (args.includes('--detach')) return;
-  console.log(chalk.dim(`streaming ${plan.appId} logs; Ctrl-C stops the app but leaves ${RUNTIME_POOL_VM} running`));
+}
 
-  let stopping = false;
-  const stopOnSignal = () => {
-    if (stopping) return;
-    stopping = true;
-    console.log();
-    runtimeStop([plan.appId], false);
-    process.exit(130);
-  };
-  process.once('SIGINT', stopOnSignal);
-  try {
-    const exitCode = await followLogs(plan.appId, true);
-    if (exitCode !== undefined) process.exitCode = exitCode;
-  } finally {
-    process.removeListener('SIGINT', stopOnSignal);
-  }
+/**
+ * Standard output is for the question or the result. A program that reads those
+ * shows all of the other one as the reason of a failure, so it gets no progress.
+ */
+let showsProgress = true;
+function progress(line: string): void {
+  if (showsProgress) console.error(line);
+}
+
+/** What the engine says on the way is progress, too. */
+function runEngine(args: string[]): number {
+  return spawnSync(vmBinary(), args, { stdio: ['inherit', showsProgress ? 2 : 'ignore', 'inherit'] }).status ?? 1;
 }
 
 function runtimePs(args: string[]): void {
@@ -759,15 +1102,18 @@ function runtimePs(args: string[]): void {
     return;
   }
   const json = args.includes('--json');
-  const rows = runtimePsRows(readRuntimeRegistry(), engineRuntimeStatusBackend);
+  const rows = unlessLocked(applianceHome(), (isFree) => {
+    const all = runtimePsRows(readRuntimeRegistry(), engineRuntimeStatusBackend);
+    // A pool restart deliberately does not auto-start apps. Preserve their
+    // allocations and report stopped until `runtime open` restarts one.
+    if (isFree) writeRuntimeRegistry(all.map((row) => row.record));
+    return all;
+  });
   const kept = rows.map((row) => row.record);
   const statuses = new Map<string, RuntimeAppStatus>();
   for (const row of rows) {
     if (row.status) statuses.set(row.record.appId, row.status as RuntimeAppStatus);
   }
-  // A pool restart deliberately does not auto-start apps. Preserve their
-  // allocations and report stopped until `runtime open` restarts one.
-  writeRuntimeRegistry(kept);
   if (json) {
     console.log(
       JSON.stringify(
@@ -816,19 +1162,51 @@ function runtimePs(args: string[]): void {
   }
 }
 
-export function runtimeStop(args: string[], print = true): void {
+/** What runs is another version than the installed one, or an earlier copy of it. */
+function restartFrom(copies: Copies): void {
+  const { name, version } = copies.installed!;
+  const { record } = copies.running!;
+  const was = record.version === version ? `An earlier copy of ${name}` : `${name} ${record.version}`;
+  progress(chalk.cyan(`» ${was} is running; restarting it as the installed ${version}`));
+  const state = takeDown(record);
+  if (state === 'down') return;
+  throw new StartError(`The installed ${version} was not started. ${was} ${notStopped(state, record.appId)}`);
+}
+
+async function runtimeStop(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log('Usage: appliance runtime stop <app>');
     return;
   }
   const appId = args.find((arg) => !arg.startsWith('-'));
   if (!appId) fail('Usage: appliance runtime stop <app>', 2);
-  const record = readRuntimeRegistry().find((entry) => entry.appId === appId);
-  if (!record) fail(`runtime app '${appId}' is not registered`, 2);
-  const result = vmJson(['runtime', 'stop', record.poolVm, appId], true);
-  if (result.state !== 'stopped' && result.state !== 'missing') fail(`failed to stop '${appId}'`, 1);
+  await withInstallLock(
+    applianceHome(),
+    `stopping ${appId}`,
+    async () => {
+      // Not before: it can be about to start.
+      if (!findRecord(appId)) fail(`runtime app '${appId}' is not registered`, 2);
+      stopRegistered(appId);
+    },
+    {
+      // The first start of the VM can take 15.
+      waitMs: 20 * 60_000,
+      tell: (message, theirs) =>
+        console.error(
+          theirs === `starting ${appId}`
+            ? `'${appId}' is still starting; it will be stopped after that. Ctrl+C stops the waiting, and changes nothing.`
+            : message
+        ),
+    }
+  );
+  console.log(`${chalk.green('✓')} stopped ${appId}; pooled VM ${RUNTIME_POOL_VM} remains running`);
+}
+
+/** For the holder of the lock. */
+function stopRegistered(appId: string): void {
+  const record = findRecord(appId);
+  if (record && takeDown(record) === 'up') fail(`failed to stop '${appId}'; it is still running`, 1);
   removeRuntimeRecord(appId);
-  if (print) console.log(`${chalk.green('✓')} stopped ${appId}; pooled VM ${record.poolVm} remains running`);
 }
 
 export interface VerifiedRuntimeOpenCopy {
@@ -895,7 +1273,7 @@ async function followLogs(appId: string, follow: boolean, selectedService?: stri
   for (;;) {
     const record = readRuntimeRegistry().find((entry) => entry.appId === appId);
     if (!record) return undefined;
-    const status = vmJson(['runtime', 'status', record.poolVm, appId], true) as RuntimeAppStatus;
+    const status = vmJson(['runtime', 'status', record.poolVm, appId]) as RuntimeAppStatus;
     const services = status.services ?? [];
     if (selectedService && services.length > 0 && !services.some((service) => service.name === selectedService)) {
       fail(`runtime app '${appId}' has no service '${selectedService}'`, 2);
@@ -933,7 +1311,10 @@ async function followLogs(appId: string, follow: boolean, selectedService?: stri
     if (receivedData) continue;
     if (status.state === 'exited' || status.state === 'failed') {
       const exitCode = numberOrUndefined(status.exitCode) ?? 1;
-      updateRuntimeRecord(appId, { state: status.state, exitCode });
+      unlessLocked(applianceHome(), (isFree) => {
+        const isSame = findRecord(appId)?.startedAt === record.startedAt;
+        if (isFree && isSame) updateRuntimeRecord(appId, { state: status.state as RuntimeState, exitCode });
+      });
       const culprit = typeof status.culprit === 'string' ? `, culprit: ${status.culprit}` : '';
       if (follow) console.log(chalk.yellow(`${appId} ${status.state} (${exitCode}${culprit})`));
       return exitCode;
@@ -986,28 +1367,34 @@ export function sanitizeRuntimeLog(value: string): string {
   return safe.split(String.fromCharCode(0x7f)).join('');
 }
 
-function installRuntimeBundle(bundlePath: string, destination: string, verified: LoadedRuntimeBundle): boolean {
-  const parent = path.dirname(destination);
-  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+/** Unpacks and checks it next to where it belongs. Null: it is there already. */
+function stageRuntimeBundle(bundlePath: string, destination: string, verified: LoadedRuntimeBundle): string | null {
+  fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
   if (runtimeInstallMatches(destination, verified.digest)) {
     removePreviousRuntimeInstalls(destination);
-    return false;
+    return null;
   }
-
   const staging = `${destination}.staging-${process.pid}-${Date.now()}`;
-  const previous = `${destination}.previous-${process.pid}-${Date.now()}`;
   try {
     unpackBundle(bundlePath, staging);
     if (!runtimeInstallMatches(staging, verified.digest)) {
       throw new Error('unpacked Runtime bundle digest does not match verified archive');
     }
+    return staging;
+  } catch (error) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function placeRuntimeBundle(staging: string, destination: string): void {
+  const previous = `${destination}.previous-${process.pid}-${Date.now()}`;
+  try {
     if (fs.existsSync(destination)) fs.renameSync(destination, previous);
     fs.renameSync(staging, destination);
     if (fs.existsSync(previous)) fs.rmSync(previous, { recursive: true, force: true });
     removePreviousRuntimeInstalls(destination);
-    return true;
   } catch (error) {
-    fs.rmSync(staging, { recursive: true, force: true });
     if (!fs.existsSync(destination) && fs.existsSync(previous)) fs.renameSync(previous, destination);
     throw error;
   }
@@ -1106,7 +1493,7 @@ export function installEffectiveRuntimePolicy(policy: EffectiveRuntimePolicy): v
   });
   if (result.status !== 0) {
     const detail = (result.stderr || result.stdout || '').trim();
-    fail(`could not install effective Runtime policy for '${policy.app}'${detail ? `: ${detail}` : ''}`, 1);
+    throw new Error(`could not install effective Runtime policy for '${policy.app}'${detail ? `: ${detail}` : ''}`);
   }
 }
 
@@ -1153,7 +1540,7 @@ export interface RevocationRewriteDependencies {
   readManifest?: (bundlePath: string) => ApplianceV2;
   readCurrentGrants?: (appId: string) => EntitlementGrant[];
   installPolicy?: (policy: EffectiveRuntimePolicy) => void;
-  stopRuntime?: (args: string[], print: boolean) => void;
+  stopRuntime?: (appId: string) => void;
 }
 
 export function rewriteEffectivePolicyAfterRevocation(
@@ -1175,7 +1562,7 @@ export function rewriteEffectivePolicyAfterRevocation(
     manifestToRuntimePolicy(manifest, runtime.principalIp, grants)
   );
   if (grantId.startsWith('port:') || grantId.startsWith('resources:')) {
-    (dependencies.stopRuntime ?? runtimeStop)([appId], false);
+    (dependencies.stopRuntime ?? stopRegistered)(appId);
   }
 }
 
@@ -1245,17 +1632,22 @@ function allocateUid(records: RuntimeRecord[]): number {
   throw new Error('runtime principal UID pool is exhausted');
 }
 
-function vmJson(args: string[], tolerateFailure = false): Record<string, unknown> {
+function engineJson(args: string[]): Record<string, unknown> {
   const result = runVmCapture(args);
-  if (result.status !== 0) {
-    if (tolerateFailure) return { state: 'missing' };
-    fail(`appliance-vm ${args.slice(0, 2).join(' ')} failed`, 1);
-  }
+  if (result.status !== 0) throw new Error(`appliance-vm ${args.slice(0, 2).join(' ')} failed`);
   try {
     return JSON.parse(result.stdout) as Record<string, unknown>;
   } catch {
-    if (tolerateFailure) return { state: 'missing' };
-    fail('runtime engine returned malformed JSON', 1);
+    throw new Error('runtime engine returned malformed JSON');
+  }
+}
+
+/** An engine that fails says the same as one that does not have the app. */
+function vmJson(args: string[]): Record<string, unknown> {
+  try {
+    return engineJson(args);
+  } catch {
+    return { state: 'missing' };
   }
 }
 
@@ -1277,7 +1669,7 @@ async function waitForRuntimePoolStop(timeoutMs = 30_000): Promise<void> {
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  fail(`timed out waiting for ${RUNTIME_POOL_VM} to stop for payload share reconciliation`, 1);
+  throw new Error(`timed out waiting for ${RUNTIME_POOL_VM} to stop for payload share reconciliation`);
 }
 
 function formatUptime(startedAt: string): string {

@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
+import { createInterface } from 'node:readline/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicaliseJson, type CatalogueEntry, type CatalogueTrustPolicy } from '@appliance.sh/sdk';
 
@@ -49,6 +50,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     spawnSync,
   };
 });
+vi.mock('node:readline/promises', () => ({ createInterface: vi.fn() }));
 vi.mock('./utils/fs-acl.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./utils/fs-acl.js')>()),
   restrictWindowsAcl: vi.fn(),
@@ -342,6 +344,41 @@ describe('opening an app that was installed from the catalogue', () => {
     expect(await open('2026-10-04T00:00:00Z')).toContain(WARNING);
   });
 
+  it('takes a yes in the terminal for that one time, and says how to be asked less often', async () => {
+    await installListed();
+    saveIndex(9, []);
+    const at = '2026-10-04T00:00:00Z';
+    const answers = ['y', 'y', 'n'];
+    const asked = vi.fn(async () => answers.shift() ?? '');
+    vi.mocked(createInterface).mockReturnValue({ question: asked, close: () => undefined } as never);
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue({ isTTY: true } as never);
+    const { isTTY } = process.stdout;
+    process.stdout.isTTY = true;
+    try {
+      for (const outcome of [REACHED_START, REACHED_START, WARNING]) {
+        const said = await open(at);
+        expect(said).toContain('Yes is for this time. To open it without this question for 30 days,');
+        expect(said).toContain('use --remember-unknown-publisher');
+        expect(said).toContain(outcome);
+        expect(row().lastWarnedAt).toBeUndefined();
+      }
+      expect(asked).toHaveBeenCalledTimes(3);
+      expect(await open(at, '--remember-unknown-publisher')).toBe(REACHED_START);
+      expect(await open(at)).toBe(REACHED_START);
+      expect(asked).toHaveBeenCalledTimes(3);
+      await replace();
+      asked.mockImplementationOnce(async () => {
+        await replace('A Third');
+        return 'y';
+      });
+      // It has changed during the question, so there is another one.
+      expect(await open(at)).toContain(WARNING);
+      expect(asked).toHaveBeenCalledTimes(5);
+    } finally {
+      process.stdout.isTTY = isTTY;
+    }
+  });
+
   describe('asked by another program', () => {
     const at = '2026-10-04T00:00:00Z';
     /** Late enough for the blacklist to be fetched again. */
@@ -366,7 +403,9 @@ describe('opening an app that was installed from the catalogue', () => {
           publisher: 'Appliance',
           publisherKeyId: publisher.keyId,
           signature: 'valid',
+          running: null,
         },
+        shown: { license: 'MIT', source: 'file', controlsSummary: row().controlsSummary },
       });
       const { subject } = asked!;
       expect(await ask(at, { subject, remember: false })).toEqual({ asked: null, said: REACHED_START });

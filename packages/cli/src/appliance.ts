@@ -3,6 +3,8 @@
 import { ensureHelperBinOnPath, ensureLocalhostFetch } from '@appliance.sh/helper';
 import * as sdk from '@appliance.sh/sdk';
 import { userArgs } from './utils/argv.js';
+import { printCliError } from './utils/errors.js';
+import { mustFinish, runCommandsToTheirEnd } from './utils/run-to-end.js';
 
 // Prepend ~/.appliance/bin to PATH so any downstream spawns (docker,
 // kubectl, crane) resolve helper-installed binaries when the system
@@ -14,6 +16,8 @@ ensureHelperBinOnPath();
 // microVM runtime's URLs (`api.appliance.localhost`, per-deploy
 // hostnames) depend on — teach this process' fetch to resolve them.
 ensureLocalhostFetch();
+
+runCommandsToTheirEnd();
 
 // Dynamic-import dispatcher for the `appliance` umbrella command.
 //
@@ -547,18 +551,16 @@ process.on('unhandledRejection', (err) => {
     console.error('Cancelled.');
     process.exit(130);
   }
-  void import('./utils/errors.js')
-    .then(({ printCliError }) => {
-      printCliError(err);
-      process.exit(process.exitCode ?? 1);
-    })
-    .catch(() => {
-      console.error(err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    });
+  // At once: Bun may not wait for anything any more.
+  try {
+    printCliError(err);
+  } catch {
+    console.error(err instanceof Error ? err.message : String(err));
+  }
+  process.exit(process.exitCode || 1);
 });
 
-main().catch((err) => {
+mustFinish(main()).catch((err) => {
   if (err instanceof Error && err.name === 'ExitPromptError') {
     console.error('Cancelled.');
     process.exit(130);

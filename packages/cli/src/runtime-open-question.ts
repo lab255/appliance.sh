@@ -1,5 +1,6 @@
 /** How another program is asked about an app that nobody vouches for, and how it answers. */
 
+import type { InstalledApp } from '@appliance.sh/sdk';
 import { z } from 'zod';
 import { DEFAULT_BUNDLE_LIMITS } from './utils/bundle-read.js';
 
@@ -13,6 +14,15 @@ export interface OpenSubject {
   publisher: string;
   publisherKeyId: string | null;
   signature: 'valid' | 'unsigned' | 'invalid';
+  /** The digest of what runs of the app, which a yes can stop. Null: nothing does. */
+  running: string | null;
+}
+
+/** What else to show with it. All of it follows from the digest, except where it came from. */
+export interface OpenDetails {
+  license: string;
+  source: string;
+  controlsSummary: InstalledApp['controlsSummary'];
 }
 
 export interface OpenAnswer {
@@ -31,6 +41,7 @@ const answerInput = z.object({
     publisher: z.string(),
     publisherKeyId: z.string().nullable(),
     signature: z.string(),
+    running: z.string().nullable(),
   }),
   remember: z.boolean(),
 });
@@ -41,16 +52,17 @@ const MAX_ANSWER_BYTES = DEFAULT_BUNDLE_LIMITS.maxManifestBytes + 8 * 1024;
  * Written to standard output, where nothing else is written before it. So no
  * name of an app and no error, which go to standard error, can look like one.
  */
-export async function writeOpenQuestion(subject: OpenSubject): Promise<void> {
-  const line = `{"question":"unknown-publisher","subject":${subjectJson({ ...subject })}}\n`;
+export async function writeOpenQuestion(subject: OpenSubject, shown: OpenDetails): Promise<void> {
+  const details = JSON.stringify(shown);
+  const line = `{"question":"unknown-publisher","subject":${subjectJson({ ...subject })},"shown":${details}}\n`;
   // The process ends right after this. On Windows a pipe would not have it all by then.
   await new Promise<void>((resolve) => process.stdout.write(line, () => resolve()));
 }
 
 /** The one way to write a subject: these fields, in this order. */
 function subjectJson(subject: OpenAnswer['subject']): string {
-  const { target, appId, name, version, digest, publisher, publisherKeyId, signature } = subject;
-  return JSON.stringify({ target, appId, name, version, digest, publisher, publisherKeyId, signature });
+  const { target, appId, name, version, digest, publisher, publisherKeyId, signature, running } = subject;
+  return JSON.stringify({ target, appId, name, version, digest, publisher, publisherKeyId, signature, running });
 }
 
 /** There is one way to write an answer, too, so nothing in it can be read in two ways. */
