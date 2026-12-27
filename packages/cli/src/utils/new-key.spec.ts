@@ -478,7 +478,9 @@ describe('a rotation', () => {
     expect(kept()).toEqual([]);
   });
 
-  it('puts the entry in the Credential Manager back when the profiles cannot be written', async () => {
+  // Windows cannot start the script that stands for the credential helper.
+  const itWithHelper = it.skipIf(process.platform === 'win32');
+  itWithHelper('puts the entry in the Credential Manager back when the profiles cannot be written', async () => {
     mocks.store.platform = 'win32';
     const entry = path.join(entries, 'work');
     fs.writeFileSync(entry, JSON.stringify({ id: 'old', secret: old.secret }));
