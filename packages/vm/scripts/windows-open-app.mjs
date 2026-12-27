@@ -278,6 +278,26 @@ async function interrupt() {
   console.log(`opened after a command that was ended during the first start in ${seconds}s`);
 }
 
+/** Why the app does not run, which `open` cannot say. It only reads. */
+function tellAboutApp() {
+  const state = `/persist/runtime/apps/${APP}`;
+  const inVm = [
+    `echo "it ended with: $(cat ${state}/exit-code 2>&1)"`,
+    `tail -c 4000 ${state}/current.log`,
+    `ls -la ${state}`,
+    'cat /sys/fs/cgroup/cgroup.controllers',
+    'ip -4 -o addr',
+  ].join('; ');
+  for (const args of [
+    ['runtime', 'status', VM, APP],
+    ['shell', VM, '--root', '--', inVm],
+  ]) {
+    const { stdout, stderr, status, error } = spawnSync(engine, args, { encoding: 'utf8', timeout: 30_000, env });
+    const said = `${stdout ?? ''}${stderr ?? ''}`.replaceAll('\0', '').trim();
+    console.error(`--- ${args[0]} of ${APP} (${error?.message ?? status})\n${said}`);
+  }
+}
+
 // The helper has its lock in the real home, and makes this folder for it.
 const lockFolder = join(homedir(), '.appliance');
 const hadLockFolder = existsSync(lockFolder);
@@ -288,9 +308,14 @@ try {
   console.log('the app was opened, updated and stopped as it should be');
 } catch (error) {
   console.error(error.stack);
+  if (made.vm) tellAboutApp();
   for (const file of ['host.log', 'console.log']) {
     const path = join(vmFolder, file);
-    if (existsSync(path)) console.error(`--- end of ${file}\n${readFileSync(path, 'utf8').slice(-6000)}`);
+    if (!existsSync(path)) continue;
+    // The console has every command of the start, and most of them wait.
+    const lines = readFileSync(path, 'utf8').split('\n');
+    const said = lines.filter((line) => !/^\+ (sleep|'\[')/.test(line)).join('\n');
+    console.error(`--- end of ${file}\n${said.slice(-6000)}`);
   }
   process.exitCode = 1;
 }

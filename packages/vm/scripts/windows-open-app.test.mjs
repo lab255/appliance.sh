@@ -103,6 +103,8 @@ test('stops before it makes anything: a program that is not there', options, () 
   assertNothingMade(run(), /cmdkey\.exe/);
 });
 
+/** They only read. */
+const asked = [`engine runtime status ci-apps-${ID} ci-page`, `engine shell ci-apps-${ID} --root`];
 const deleted = {
   vm: [`engine stop ci-apps-${ID}`, `engine delete ci-apps-${ID}`],
   keys: ['key', 'anchor'].map((key) => `appliance-credhelper.exe cluster delete --profile ci-${key}-${ID}`),
@@ -110,7 +112,7 @@ const deleted = {
 for (const [failsAt, expected] of [
   ['builder package', []],
   ['runtime install', deleted.keys],
-  ['runtime open', [...deleted.vm, ...deleted.keys]],
+  ['runtime open', [...asked, ...deleted.vm, ...deleted.keys]],
 ]) {
   test(`deletes only what it made if it fails at \`${failsAt}\``, options, () => {
     standIn('appliance.exe', '', { failsAt });
@@ -118,7 +120,7 @@ for (const [failsAt, expected] of [
     assert.equal(status, 1);
     assert.match(stderr, new RegExp(`exit code of .*${failsAt}`));
     assert.deepEqual(
-      calls.filter((call) => !call.startsWith('appliance.exe ')),
+      calls.filter((call) => !call.startsWith('appliance.exe ')).map((call) => call.split(' -- ')[0]),
       expected
     );
     assert.deepEqual(readdirSync(work), []);
