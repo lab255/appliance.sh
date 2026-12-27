@@ -208,11 +208,14 @@ async function stageFromRepo(packagesDir: string): Promise<void> {
   // Console bundle: best-effort — the API serves headless without it.
   const consoleDist = path.join(packagesDir, 'console', 'dist');
   if (fs.existsSync(path.join(consoleDist, 'index.html'))) {
-    const temporaryConsole = `${stagedConsolePath()}.${process.pid}.archive.tmp`;
-    await tarGzDirectory(consoleDist, temporaryConsole);
-    const consoleBytes = fs.readFileSync(temporaryConsole);
-    fs.rmSync(temporaryConsole, { force: true });
-    atomicStageFile(stagedConsolePath(), consoleBytes);
+    const temporary = fs.mkdtempSync(`${stagedConsolePath()}.`);
+    try {
+      const archive = path.join(temporary, 'archive');
+      await tarGzDirectory(consoleDist, archive);
+      atomicStageFile(stagedConsolePath(), fs.readFileSync(archive));
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
     console.log(chalk.dim('staged web console bundle'));
   } else {
     console.log(

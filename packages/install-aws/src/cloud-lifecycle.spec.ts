@@ -72,6 +72,7 @@ function dependencies(stackOverride: StackSnapshot = stack): CloudLifecycleDepen
     getSecret: vi.fn(),
     getBootstrapStatus: vi.fn(async () => ({ initialized: true })),
     mintApiKey: vi.fn(),
+    saveNewKey: vi.fn(),
     writeProfile: vi.fn(),
     sleep: vi.fn(),
     log: vi.fn(),

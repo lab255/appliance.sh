@@ -152,6 +152,18 @@ describe('verified Windows cluster scrub migration', () => {
     expect(fs.statSync(paths.profilesFile).mtimeMs).toBe(oldTime.getTime());
   });
 
+  it('leaves a login to another server in the legacy file', () => {
+    const paths = migrationFixture();
+    const prod = { apiUrl: 'https://prod.test', keyId: 'prod-key', secret: '', managed: 'cli' };
+    fs.writeFileSync(paths.profilesFile, JSON.stringify({ version: 1, activeProfile: 'prod', profiles: { prod } }));
+    const old = JSON.stringify({ apiUrl: 'https://old.test', keyId: 'old-key', secret: 'old-secret' });
+    fs.writeFileSync(paths.legacyCredentialsFile, old);
+    const backend = new MemoryBackend();
+    expect(__testing.migrateWindowsCredentialFilesWithBackend(paths, backend).missing).toEqual(['prod']);
+    expect(backend.writes).toEqual([]);
+    expect(fs.readFileSync(paths.legacyCredentialsFile, 'utf8')).toBe(old);
+  });
+
   it('scrubs byte-equal duplicates but preserves both sides of a conflict', () => {
     const paths = migrationFixture();
     fs.writeFileSync(
@@ -387,12 +399,15 @@ describe('Windows helper fail-closed behavior', () => {
 });
 
 describe('macOS legacy account compatibility', () => {
+  const read = (name: string, backend: MemoryBackend, home = temporaryDirectory('legacy-name')) =>
+    __testing.readClusterCredential(name, 'darwin', backend, true, home);
+
   it('reads the unencoded account first and migrates it to the canonical name', () => {
     const backend = new MemoryBackend();
     const value = Buffer.from('{"id":"key-1","secret":"secret-1"}');
     backend.values.set('cluster:dev profile+', value);
 
-    expect(__testing.readClusterCredential('dev profile+', 'darwin', backend)).toEqual(value);
+    expect(read('dev profile+', backend)).toEqual(value);
     expect(backend.values.get('cluster:dev%20profile%2B')).toEqual(value);
     expect(backend.values.has('cluster:dev profile+')).toBe(false);
   });
@@ -415,7 +430,7 @@ describe('macOS legacy account compatibility', () => {
     expect(backend.values.get('cluster:.hidden cluster')).toEqual(value);
     expect(backend.values.has('cluster:%2Ehidden%20cluster')).toBe(false);
 
-    expect(__testing.readClusterCredential(name, 'darwin', backend)).toEqual(value);
+    expect(read(name, backend)).toEqual(value);
     expect(backend.values.get('cluster:%2Ehidden%20cluster')).toEqual(value);
     expect(backend.values.has('cluster:.hidden cluster')).toBe(false);
   });
@@ -427,8 +442,44 @@ describe('macOS legacy account compatibility', () => {
     backend.values.set('cluster:dev profile+', legacy);
     backend.values.set('cluster:dev%20profile%2B', canonical);
 
-    expect(__testing.readClusterCredential('dev profile+', 'darwin', backend)).toEqual(canonical);
+    expect(read('dev profile+', backend)).toEqual(canonical);
     expect(backend.values.get('cluster:dev profile+')).toEqual(legacy);
     expect(backend.values.get('cluster:dev%20profile%2B')).toEqual(canonical);
+  });
+
+  it('moves the entry under the profiles lock and reads it again there', () => {
+    const home = temporaryDirectory('legacy-name');
+    const lock = path.join(home, 'profiles.json.lock');
+    class LockedBackend extends MemoryBackend {
+      readonly unlocked: string[] = [];
+      override put(...args: Parameters<MemoryBackend['put']>): void {
+        if (!fs.existsSync(lock)) this.unlocked.push('put');
+        super.put(...args);
+      }
+      override delete(...args: Parameters<MemoryBackend['delete']>): void {
+        if (!fs.existsSync(lock)) this.unlocked.push('delete');
+        super.delete(...args);
+      }
+    }
+    const backend = new LockedBackend();
+    const value = Buffer.from('{"id":"key-1","secret":"secret-1"}');
+    backend.values.set('cluster:dev profile+', value);
+    expect(read('dev profile+', backend, home)).toEqual(value);
+    expect([...backend.values.keys()]).toEqual(['cluster:dev%20profile%2B']);
+    expect(backend.unlocked).toEqual([]);
+    expect(fs.existsSync(lock)).toBe(false);
+
+    // Another program removes the login just before we get the lock.
+    class RemovedBackend extends MemoryBackend {
+      override get(...args: Parameters<MemoryBackend['get']>): Buffer | null {
+        const found = super.get(...args);
+        if (!fs.existsSync(lock)) this.values.clear();
+        return found;
+      }
+    }
+    const removed = new RemovedBackend();
+    removed.values.set('cluster:dev profile+', value);
+    expect(read('dev profile+', removed, home)).toBeNull();
+    expect(removed.values.size).toBe(0);
   });
 });

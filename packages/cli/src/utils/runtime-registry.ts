@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -59,9 +60,9 @@ export function readRuntimeRegistry(file = runtimeRegistryFile()): RuntimeRecord
 
 export function writeRuntimeRegistry(apps: RuntimeRecord[], file = runtimeRegistryFile()): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${file}.${randomUUID()}.tmp`;
   const body: RuntimeRegistryFile = { version: 1, apps: [...apps].sort((a, b) => a.appId.localeCompare(b.appId)) };
-  fs.writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
+  fs.writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
   fs.chmodSync(tmp, 0o600);
   fs.renameSync(tmp, file);
 }

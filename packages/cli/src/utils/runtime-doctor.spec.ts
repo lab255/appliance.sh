@@ -7,10 +7,10 @@ import {
   classifyProfileBinding,
   classifyWindowsCaptureRules,
   compareVersionStamp,
-  decideRemintPlan,
   doctorVmForProfile,
   extractIngressClaims,
   hostnameOfApiUrl,
+  missingKeyRemedy,
   parseEngineListing,
   portOfApiUrl,
   renderBindingFinding,
@@ -97,7 +97,7 @@ describe('parseEngineListing', () => {
   });
 
   it('treats malformed JSON and non-arrays as engine-unavailable', () => {
-    // The listing gates DESTRUCTIVE classification (orphan deletion), so
+    // The listing gates the orphan classification, so
     // anything suspect must degrade to "cannot verify", never crash.
     expect(parseEngineListing('not json')).toEqual({ available: false });
     expect(parseEngineListing('{"vms":[]}')).toEqual({ available: false });
@@ -166,7 +166,7 @@ describe('classifyProfileBinding', () => {
   it('treats a VM-ish NAME with a non-Dev-Machine URL as foreign — never orphan/stale', () => {
     // The v1.51 `appliance server` docker flow writes a `local` profile
     // at http://127.0.0.1:<port> with NO VM behind it. Name-only
-    // classification called that an orphan (→ deleted) or stale-port
+    // classification called that an orphan or stale-port
     // (→ rewritten to the VM's URL). Only the in-cluster api hostname
     // proves a profile VM-bound.
     expect(classifyProfileBinding('local', 'http://127.0.0.1:3000', engine)).toEqual({
@@ -215,10 +215,31 @@ describe('classifyProfileBinding', () => {
       vmPort: 8081,
       portOwner: 'staging',
     });
+    // Also when its own VM is gone: it is a login that works.
+    expect(classifyProfileBinding('microvm-ghost', url(8100), engine)).toMatchObject({
+      kind: 'cross-wired',
+      vmPort: null,
+      portOwner: 'staging',
+    });
   });
 
   it('leaves remote profiles out of scope', () => {
     expect(classifyProfileBinding('prod', 'https://prod.example.com', engine)).toEqual({ kind: 'remote' });
+  });
+});
+
+describe("classifyProfileBinding for an address that only resembles a VM's", () => {
+  it.each([
+    'http://other.localhost:8081',
+    'http://127.0.0.2:8081',
+    'https://api.appliance.localhost:8081',
+    'http://api.appliance.localhost:8081/team',
+    'http://user:pw@api.appliance.localhost:8081',
+    '',
+    undefined as unknown as string,
+  ])('is foreign: %s', (apiUrl) => {
+    const engine = { available: true, vms: [{ name: 'appliance', running: true, hostPort: 8081 }] } as const;
+    expect(classifyProfileBinding('local', apiUrl, { ...engine, vms: [...engine.vms] }).kind).toBe('foreign-url');
   });
 });
 
@@ -236,9 +257,18 @@ describe('renderBindingFinding', () => {
       { autoFix: true, fixes }
     );
     expect(finding?.severity).toBe('warn');
-    expect(finding?.detail).toContain('not the Dev Machine hostname');
+    expect(finding?.detail).toContain("(http://127.0.0.1:3000) is not a Dev Machine's");
     expect(finding?.fix).toBeUndefined();
     expect(fixes).toEqual([]);
+  });
+
+  it('says how a name with a login to another server gets back to its VM', async () => {
+    // `vm up` keeps such a login, so running it alone is no remedy.
+    const binding = { kind: 'foreign-url', vmName: 'dev', hostname: '127.0.0.1' } as const;
+    const finding = await renderBindingFinding('microvm-dev', profile, binding, { autoFix: false, fixes: [] });
+    expect(finding?.remediation).toContain(
+      'remove this login with `appliance profile remove microvm-dev` and run `appliance vm up --cluster --name dev`'
+    );
   });
 
   it('reports orphan and stale-port WITHOUT mutating when --fix is off', async () => {
@@ -250,8 +280,8 @@ describe('renderBindingFinding', () => {
       { autoFix: false, fixes }
     );
     expect(orphan?.severity).toBe('warn');
-    expect(orphan?.fix).toEqual({ kind: 'remove-orphan-profile' });
-    expect(orphan?.remediation).toContain('--fix');
+    expect(orphan?.fix).toBeUndefined();
+    expect(orphan?.remediation).toContain('appliance profile remove microvm-ghost');
 
     const stale = await renderBindingFinding(
       'local',
@@ -300,7 +330,9 @@ describe('triangulateAuth', () => {
     bootstrapReachable: true,
     signed: { kind: 'http', status: 401 },
     clockSkewSeconds: 2,
+    vm: 'appliance',
     bootstrapTokenPresent: true,
+    serverHasKeys: true,
   };
 
   it('passes when the signed request is accepted', () => {
@@ -330,24 +362,17 @@ describe('triangulateAuth', () => {
     expect(f.remediation).toContain('--fix');
   });
 
-  it('offers no re-mint when the bootstrap token is missing (no heal path)', () => {
+  it('names the recovery command when the bootstrap token is missing', () => {
     const f = triangulateAuth({ ...base, bootstrapTokenPresent: false });
     expect(f.severity).toBe('fail');
     expect(f.fix).toBeUndefined();
-    expect(f.remediation).toContain('No bootstrap token');
+    expect(f.remediation).toContain('appliance vm recover-key appliance');
   });
 
-  it('reports ambiguity honestly when engine skew data is unavailable — and NEVER attaches the re-mint fix', () => {
-    // Without the skew probe the 401 could be clock skew: minting would
-    // not heal that and only orphans another key. Remediation text only.
-    const f = triangulateAuth({ ...base, clockSkewSeconds: null });
-    expect(f.severity).toBe('fail');
-    expect(f.detail).toContain('ambiguous');
-    expect(f.fix).toBeUndefined();
-    expect(f.remediation).toBeTruthy();
-    // Even with the bootstrap token present — the trigger is the
-    // triangulated dead-key verdict, not token availability.
-    expect(triangulateAuth({ ...base, clockSkewSeconds: null, bootstrapTokenPresent: true }).fix).toBeUndefined();
+  it('names no recovery command for a VM without keys', () => {
+    const f = triangulateAuth({ ...base, bootstrapTokenPresent: false, serverHasKeys: false });
+    expect(f.remediation).toContain('appliance vm up --cluster --name appliance');
+    expect(f.remediation).not.toContain('recover-key');
   });
 
   it('downgrades non-401 statuses to a warning (not an auth diagnosis)', () => {
@@ -554,7 +579,7 @@ describe('classifyKeychainCoherence', () => {
     });
     expect(conflict?.severity).toBe('fail');
     expect(conflict?.detail).toContain('conflict');
-    expect(conflict?.remediation).toContain('Re-login');
+    expect(conflict?.remediation).toContain('re-login');
   });
 });
 
@@ -571,17 +596,14 @@ describe('credential migration conflicts', () => {
   });
 });
 
-describe('decideRemintPlan', () => {
-  it('verifies first when the stored keyId moved since the failing probe (concurrent rekey)', () => {
-    // decide_heal safeguard: another surface re-keyed while doctor ran
-    // — verify + adopt that key instead of minting on top of it.
-    expect(decideRemintPlan('k-old', 'k-new')).toBe('verify-first');
-  });
-
-  it('mints when the stored key is still the failing one (or gone)', () => {
-    expect(decideRemintPlan('k-old', 'k-old')).toBe('mint');
-    expect(decideRemintPlan('k-old', undefined)).toBe('mint');
-    expect(decideRemintPlan('k-old', '')).toBe('mint');
+describe('missingKeyRemedy', () => {
+  it('names the recovery command only when the VM has a key', () => {
+    expect(missingKeyRemedy('dev', true)).toContain('appliance vm recover-key dev');
+    for (const unknownOrEmpty of [false, undefined]) {
+      const remedy = missingKeyRemedy('my dev', unknownOrEmpty);
+      expect(remedy).toContain('`appliance vm up --cluster --name "my dev"`');
+      expect(remedy).not.toContain('recover-key');
+    }
   });
 });
 
@@ -590,6 +612,7 @@ describe('bootstrapTokenFinding', () => {
     expect(bootstrapTokenFinding('appliance', true).severity).toBe('ok');
     const missing = bootstrapTokenFinding('appliance', false);
     expect(missing.severity).toBe('warn');
-    expect(missing.detail).toContain('no heal path');
+    expect(missing.detail).toContain('no new API key can be made');
+    expect(missing.remediation).toContain('appliance vm up --cluster --name appliance');
   });
 });

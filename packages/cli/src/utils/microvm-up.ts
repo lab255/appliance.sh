@@ -4,11 +4,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { mintApiKey, waitForApiServerUrl, apiServerUrlForHostPort } from '@appliance.sh/helper';
+import { mintApiKey, ServerHasKeysError, waitForApiServerUrl, apiServerUrlForHostPort } from '@appliance.sh/helper';
 import { createApplianceClient, PINNED_RELEASE_TRUST, VERSION as SDK_VERSION } from '@appliance.sh/sdk';
-import { saveCredentials } from './credentials.js';
 import { probeProfileCredential, resolveProfileSecret, type KeychainApiKey } from './credential-store.js';
-import { readProfiles, removeProfile } from './profile-store.js';
+import { readProfilesStrict, readVmLogins, removeVmLogins, vmLoginsToRemove, type VmLogins } from './profile-store.js';
+import { checkVmLogins, profilesForVm } from './vm-login.js';
+import { renewVmLogins } from './vm-login-keys.js';
 import { ensureApiServerArtifacts } from './api-server-artifact.js';
 
 // Shared microVM bring-up core.
@@ -99,6 +100,15 @@ function vmPorts(name: string): VmPorts {
   }
 }
 
+/** Whether the VM starts its cluster each time, also without `--cluster`. */
+function hasSavedCluster(name: string): boolean {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(vmDir(name), 'vm.json'), 'utf8')).cluster === true;
+  } catch {
+    return false;
+  }
+}
+
 function appendReleaseTrustPin(args: string[]): void {
   const keyIds = Object.keys(PINNED_RELEASE_TRUST.keys);
   if (keyIds.length > 1) {
@@ -131,8 +141,9 @@ function repoVmBinaryCandidates(): string[] {
  *  ~/.appliance/bin (and the npm distribution ships per-platform
  *  binaries); the repo paths keep `pnpm`-checkout workflows working.
  *  Returns the path without exiting so callers that only want to inspect
- *  the binary (e.g. the dev-signing preflight) can probe it safely. */
-export function resolveVmBinary(): string | null {
+ *  the binary (e.g. the dev-signing preflight) can probe it safely.
+ *  `timeLeft` is asked anew before each candidate. */
+export function resolveVmBinary(timeLeft?: () => number): string | null {
   const candidates = [
     process.env.APPLIANCE_VM,
     path.join(os.homedir(), '.appliance', 'bin', 'appliance-vm'),
@@ -144,7 +155,9 @@ export function resolveVmBinary(): string | null {
     path.resolve('packages/vm/target/debug/appliance-vm'),
   ].filter((c): c is string => Boolean(c));
   for (const candidate of candidates) {
-    const probe = spawnSync(candidate, ['--version'], { stdio: 'ignore' });
+    const timeout = timeLeft?.();
+    if (timeout !== undefined && timeout <= 0) return null;
+    const probe = spawnSync(candidate, ['--version'], { stdio: 'ignore', timeout });
     if (probe.status === 0) return candidate;
   }
   return null;
@@ -319,16 +332,26 @@ function engineGuaranteedPlatformReady(name: string): boolean {
 /** Delete a microVM via the engine, then prune its CLI credential
  *  profile. The profile is only removed once the engine confirms the VM
  *  is gone (exit 0), so a failed delete never strips a usable profile.
- *  Returns the engine's exit code. */
+ *  A login to another server with the same name stays; the engine has
+ *  said so already. Returns the engine's exit code. */
 export function deleteVmAndProfile(name: string): number {
+  let logins: VmLogins | undefined;
+  let problem: unknown;
+  try {
+    logins = vmLoginsToRemove(name);
+  } catch (cause) {
+    problem = cause;
+  }
   const code = runVm(['delete', name]);
-  if (code === 0) {
-    const profiles = name === DEFAULT_VM_NAME ? [profileForVm(name), LEGACY_MICROVM_PROFILE] : [profileForVm(name)];
-    for (const profile of profiles) {
-      if (removeProfile(profile)) {
-        console.log(chalk.dim(`removed credential profile '${profile}'`));
-      }
-    }
+  if (code !== 0) return code;
+  // The VM is gone, whatever happens to its logins.
+  try {
+    if (!logins) throw problem;
+    const { removed, kept } = removeVmLogins(name, logins);
+    for (const profile of removed) console.log(chalk.dim(`removed credential profile '${profile}'`));
+    for (const reason of kept) console.error(chalk.yellow(reason));
+  } catch (cause) {
+    console.error(chalk.yellow(`Its login was not removed: ${cause instanceof Error ? cause.message : cause}`));
   }
   return code;
 }
@@ -402,6 +425,19 @@ export async function ensureVmRuntime(
   return { name, kubeconfigPath, ports };
 }
 
+/** The engine makes the first key of a VM that has a cluster, but not while it
+ *  could not save it: then this says why. */
+function whyNoKeyIsMade(name: string): string | null {
+  if (!hasSavedCluster(name)) return null;
+  try {
+    const next = `run \`${startCommand(name)}\``;
+    checkVmLogins(name, readProfilesStrict(), 'No key was made for it.', profilesForVm(name), next);
+    return null;
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
+
 export async function runUp(
   name: string,
   imageOverride: string | undefined,
@@ -432,8 +468,13 @@ export async function runUp(
     console.log(chalk.green(`MicroVM '${name}' core sandbox is ready.`));
     console.log(`  Shell:       appliance vm shell${name === DEFAULT_VM_NAME ? '' : ` --name ${name}`}`);
     console.log(`  Cluster:     lazy (first appliance deploy, or appliance vm up --cluster)`);
+    const noKey = whyNoKeyIsMade(name);
+    if (noKey) console.log(chalk.yellow(noKey));
     return;
   }
+
+  // Already before the boot, because the engine saves the first key of a VM too.
+  checkVmLogins(name, readProfilesStrict(), 'Nothing was started or changed.');
 
   const profile = profileForVm(name);
   if (imageOverride) {
@@ -479,45 +520,27 @@ export async function runUp(
   const ports = vm.ports;
 
   // 3. Wait for the guest api-server via its ingress route and adopt
-  //    the VM's credential profile. First boot includes traefik's own
-  //    install, so the cold budget is generous; credentials are minted
-  //    with the VM's bootstrap token and kept when they still
-  //    authenticate — no-key-sprawl behavior.
-  // Existing credentials: the VM's own profile first, then (default VM
-  // only) the legacy `microvm` profile from pre-cutover installs — a
-  // verified legacy key is adopted into `local` rather than re-minted.
-  const existing = savedKey(profile) ?? (name === DEFAULT_VM_NAME ? savedKey(LEGACY_MICROVM_PROFILE) : undefined);
+  //    the VM's credential profile. Credentials are kept when they still
+  //    authenticate (no-key-sprawl behavior), and else minted with the
+  //    VM's bootstrap token.
+  const seen = readVmLogins(name);
+  checkVmLogins(name, seen.file, 'The VM runs, but its key was neither checked nor saved.');
   const apiServerUrl = apiServerUrlForHostPort(ports.hostPort);
-  let verified = false;
-  if (existing) {
-    try {
-      await waitForApiServerUrl(apiServerUrl, 60_000);
-      const client = createApplianceClient({
-        baseUrl: apiServerUrl,
-        credentials: { keyId: existing.keyId, secret: existing.secret },
-        product: 'cli',
-      });
-      verified = (await client.listProjects()).success;
-    } catch {
-      verified = false;
-    }
-  }
-  if (verified && existing) {
-    console.log(`${chalk.green('✓')} api-server reachable; profile ${chalk.bold(profile)} already authenticated`);
-    persistVmCredentials(name, profile, { apiUrl: apiServerUrl, keyId: existing.keyId, secret: existing.secret });
-  } else {
-    // Fast-pass against a T2 engine (which already gated `ready` on the
-    // api-server's ingress route); the long cold budget stays for older
-    // engines, whose first boot installs traefik inside this window.
-    const engineReady = engineGuaranteedPlatformReady(name);
-    console.log(chalk.cyan(engineReady ? '» confirming the in-VM api-server' : '» waiting for the in-VM api-server'));
-    await waitForApiServerUrl(apiServerUrl, engineReady ? 60_000 : 600_000);
-    const token = readVmBootstrapToken(name);
-    const keyName = name === DEFAULT_VM_NAME ? 'Dev Machine' : `Dev Machine (${name})`;
-    const apiKey = await mintApiKey(apiServerUrl, token, keyName);
-    persistVmCredentials(name, profile, { apiUrl: apiServerUrl, keyId: apiKey.id, secret: apiKey.secret });
-    console.log(`${chalk.green('✓')} api-server ready; credentials saved to profile ${chalk.bold(profile)}`);
-  }
+  // Fast-pass against a T2 engine (which already gated `ready` on the
+  // api-server's ingress route); the long cold budget stays for older
+  // engines, whose first boot installs traefik inside this window.
+  const engineReady = engineGuaranteedPlatformReady(name);
+  console.log(chalk.cyan(engineReady ? '» confirming the in-VM api-server' : '» waiting for the in-VM api-server'));
+  await waitForApiServerUrl(apiServerUrl, engineReady ? 60_000 : 600_000);
+  const mint = () => mintVmKey(name, apiServerUrl, readVmBootstrapToken(name));
+  const outcome = 'The VM runs, but no login was changed.';
+  const { mintedId, unsettled } = await renewVmLogins(name, apiServerUrl, seen, mint, { outcome, makeActive: true });
+  for (const reason of unsettled) console.log(chalk.yellow(reason));
+  console.log(
+    mintedId
+      ? `${chalk.green('✓')} api-server ready; credentials saved to profile ${chalk.bold(profile)}`
+      : `${chalk.green('✓')} api-server reachable; profile ${chalk.bold(profile)} already authenticated`
+  );
 
   // Version-skew preflight: compare the guest api-server's reported
   // version with this CLI's SDK. Purely advisory (a one-line warn with
@@ -549,13 +572,12 @@ export async function runUp(
   }
 }
 
-/** The key of a profile. On Windows its secret is not in the profile itself:
- *  reading the profiles moves it into the Credential Manager. Undefined when
+/** The key of a profile, which is left where it is. Undefined when
  *  none is saved; throws when there is one that the key store does not give. */
 export function savedKey(profile: string): KeychainApiKey | undefined {
-  const entry = readProfiles().profiles[profile];
+  const entry = readProfilesStrict().profiles[profile];
   if (!entry) return undefined;
-  const key = resolveProfileSecret(profile, entry);
+  const key = resolveProfileSecret(profile, entry, { migrateCredentials: false });
   if (key.secret) return key;
   const { state } = probeProfileCredential(profile, entry);
   if (state === 'missing' || state === 'not-applicable') return undefined;
@@ -617,17 +639,42 @@ async function waitForRegistry(url: string, timeoutMs: number): Promise<void> {
   }
 }
 
-/** Save a VM's credentials to its profile — dual-written to the legacy
- *  `microvm` name for the default VM (one release of back-compat: the
- *  desktop's cluster registry and existing scripts read it). */
-function persistVmCredentials(
-  name: string,
-  profile: string,
-  creds: { apiUrl: string; keyId: string; secret: string }
-): void {
-  saveCredentials(creds, profile);
-  if (name === DEFAULT_VM_NAME) {
-    saveCredentials(creds, LEGACY_MICROVM_PROFILE);
+/** Whether double quotes keep a VM name as it is, in every shell. */
+export function isPlainVmName(name: string): boolean {
+  return /^[\w.][\w. -]*$/.test(name);
+}
+
+/** A VM name as part of a command to copy. */
+export function vmNameArg(name: string): string {
+  if (!isPlainVmName(name)) return '<name>';
+  return name.includes(' ') ? `"${name}"` : name;
+}
+
+export function startCommand(name: string): string {
+  return `appliance vm up --cluster --name ${vmNameArg(name)}`;
+}
+
+/** The engine makes a missing bootstrap token at every start, and puts the VM's
+ *  clock right. */
+export function restartAdvice(name: string): string {
+  return (
+    `Restart the VM, which keeps its apps and data: \`appliance vm stop --name ${vmNameArg(name)}\`, ` +
+    `then \`${startCommand(name)}\`.`
+  );
+}
+
+/** Make the first key of a VM. When its server has one already, this computer
+ *  has lost it: say how to get it back. */
+export async function mintVmKey(name: string, apiUrl: string, token: string): Promise<{ id: string; secret: string }> {
+  const keyName = name === DEFAULT_VM_NAME ? 'Dev Machine' : `Dev Machine (${name})`;
+  try {
+    return await mintApiKey(apiUrl, token, keyName);
+  } catch (cause) {
+    if (!(cause instanceof ServerHasKeysError)) throw cause;
+    throw new ServerHasKeysError(
+      `The VM '${name}' has a key, but this computer has no working copy of it. ` +
+        `Run \`appliance vm recover-key ${vmNameArg(name)}\` to get it back.`
+    );
   }
 }
 
@@ -649,7 +696,7 @@ export async function ensureLocalRuntime(
  * the guest, where the api-server binary verifies create-key calls
  * against it.
  */
-function readVmBootstrapToken(name: string): string {
+export function readVmBootstrapToken(name: string): string {
   const tokenPath = path.join(vmDir(name), 'bootstrap-token');
   try {
     const token = fs.readFileSync(tokenPath, 'utf8').trim();
@@ -658,7 +705,6 @@ function readVmBootstrapToken(name: string): string {
     // fall through to the error below
   }
   throw new Error(
-    `no bootstrap token at ${tokenPath} — the VM booted without the api-server staged. ` +
-      'Re-run `appliance vm up` (the CLI stages the guest binary first), or check `appliance vm console` for boot errors.'
+    `no bootstrap token at ${tokenPath}. ${restartAdvice(name)} If that does not help, check \`appliance vm console --name ${vmNameArg(name)}\` for boot errors.`
   );
 }

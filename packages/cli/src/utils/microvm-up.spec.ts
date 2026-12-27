@@ -5,7 +5,11 @@ import { historyGuaranteesPlatformReady, renderVmStatus, savedKey, type EngineVm
 const store = vi.hoisted(() => ({ secret: '', state: 'missing' }));
 vi.mock('./profile-store.js', async (original) => ({
   ...(await original<object>()),
-  readProfiles: () => ({ version: 1, activeProfile: null, profiles: { vm: { apiUrl: 'x', keyId: 'k', secret: '' } } }),
+  readProfilesStrict: () => ({
+    version: 1,
+    activeProfile: null,
+    profiles: { vm: { apiUrl: 'x', keyId: 'k', secret: '' } },
+  }),
 }));
 vi.mock('./credential-store.js', async (original) => ({
   ...(await original<object>()),

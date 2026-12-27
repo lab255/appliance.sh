@@ -12,7 +12,8 @@ import type { BootstrapInput, BootstrapOptions, BootstrapPhase, BootstrapResult 
  */
 export async function runWorkspaceEngine(
   input: BootstrapInput,
-  opts: Required<Pick<BootstrapOptions, 'cacheDir'>> & Pick<BootstrapOptions, 'onEvent' | 'phases' | 'prior'>
+  opts: Required<Pick<BootstrapOptions, 'cacheDir'>> &
+    Pick<BootstrapOptions, 'onEvent' | 'phases' | 'prior' | 'saveFirstKey'>
 ): Promise<BootstrapResult> {
   const emit = opts.onEvent ?? (() => {});
   const requested: BootstrapPhase[] = opts.phases ?? ['phase1', 'phase2', 'phase3'];
@@ -55,6 +56,7 @@ export async function runWorkspaceEngine(
         cacheDir: opts.cacheDir,
         baseConfig,
         emit,
+        saveFirstKey: opts.saveFirstKey,
       });
       result.apiServerUrl = out.apiServerUrl;
       result.apiKey = out.apiKey;

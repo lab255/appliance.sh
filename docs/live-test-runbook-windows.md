@@ -283,7 +283,8 @@ rows are live mutations. All seven commands still run in this owner session.
 
 Pass: Windows renders a credential-store row for every profile, never
 `not-applicable`; every state and remediation is distinct; conflict repair
-does not choose or delete either value. Use `doctor --fix` only for a safe
+does not choose or delete either value, unless a VM on this computer accepts
+exactly one of them. Use `doctor --fix` only for a safe
 missing/write-back state. The rendering counterpart is
 [`runtime-doctor.spec.ts`](../packages/cli/src/utils/runtime-doctor.spec.ts).
 

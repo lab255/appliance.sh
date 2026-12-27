@@ -138,6 +138,12 @@ function harness(
       mark('mint');
       return { id: 'key-1', secret: 'api-secret' };
     },
+    async saveNewKey(_login, make, save) {
+      mark('can-save');
+      const key = await make();
+      await save(key);
+      return key;
+    },
     async writeProfile(name, profile) {
       profiles.push({ name, profile });
       mark('profile');
@@ -188,6 +194,7 @@ describe('CloudFormation cloud installer', () => {
       'base-config',
       'health',
       'secret',
+      'can-save',
       'mint',
       'profile',
     ]);
@@ -201,7 +208,14 @@ describe('CloudFormation cloud installer', () => {
     expect(JSON.stringify(h.logs)).not.toContain('ssss');
   });
 
-  it.each(['substrate-stack', 'mirror', 'image-stack', 'base-config', 'secret', 'mint', 'profile'])(
+  it('makes no key that cannot be saved', async () => {
+    const h = harness();
+    h.deps.saveNewKey = async () => Promise.reject(new Error('the profiles are damaged'));
+    await expect(runCloudInstall(input, h.deps)).rejects.toThrow('the profiles are damaged');
+    expect(h.calls).not.toContain('mint');
+  });
+
+  it.each(['substrate-stack', 'mirror', 'image-stack', 'base-config', 'secret', 'can-save', 'mint', 'profile'])(
     'resumes safely after interruption at %s',
     async (point) => {
       const h = harness({ interruptAfter: point });

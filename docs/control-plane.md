@@ -254,8 +254,10 @@ Windows checks every profile; it does not return `not-applicable`. macOS checks
 desktop-managed profiles, while Linux has no OS-store coherence row. Doctor
 distinguishes `missing`, `denied`, `malformed`, `migrated`, `conflict`,
 `helper-missing`, and `legacy-name`. `doctor --fix` retries only safe
-write-back/migration cases; conflicts preserve both values for an explicit
-re-login decision. [`runtime-doctor.spec.ts`](../packages/cli/src/utils/runtime-doctor.spec.ts)
+write-back/migration cases, and only for the logins of VMs on this computer.
+For a conflict it asks the VM about both keys: when the VM accepts exactly one,
+both places get that one. Every other conflict preserves both values for an
+explicit re-login decision. [`runtime-doctor.spec.ts`](../packages/cli/src/utils/runtime-doctor.spec.ts)
 asserts each rendered state and [`credential-store.spec.ts`](../packages/cli/src/utils/credential-store.spec.ts)
 asserts the underlying Windows probes.
 

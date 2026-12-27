@@ -30,5 +30,6 @@ export async function runBootstrap(input: BootstrapInput, options: BootstrapOpti
     onEvent: options.onEvent,
     phases: options.phases,
     prior: options.prior,
+    saveFirstKey: options.saveFirstKey,
   });
 }

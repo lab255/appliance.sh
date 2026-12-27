@@ -65,6 +65,12 @@ export interface StackSnapshot {
   outputs: Record<string, string>;
 }
 
+export type SaveNewKey = (
+  login: { apiUrl: string },
+  make: () => Promise<{ id: string; secret: string }>,
+  save: (key: { id: string; secret: string }) => void
+) => Promise<{ id: string; secret: string }>;
+
 export interface CloudInstallDependencies {
   getAccountId(): Promise<string>;
   getStack(stackName: string): Promise<StackSnapshot>;
@@ -88,7 +94,9 @@ export interface CloudInstallDependencies {
   getBootstrapStatus(apiUrl: string): Promise<{ initialized: boolean }>;
   mintApiKey(apiUrl: string, token: string, name: string): Promise<{ id: string; secret: string }>;
   validateExistingProfile?(profile: CloudInstallProfile): Promise<boolean>;
-  writeProfile(name: string, profile: CloudInstallProfile): Promise<void> | void;
+  /** The server gives its first key out once: calls `make` only when a key can be saved. */
+  saveNewKey: SaveNewKey;
+  writeProfile(name: string, profile: CloudInstallProfile): void;
   sleep(ms: number): Promise<void>;
   log(message: string): void;
 }
@@ -290,15 +298,18 @@ export async function runCloudInstall(
 
   const secretJson = await deps.getSecret(outputs.bootstrapTokenSecretArn);
   const token = parseBootstrapToken(secretJson);
-  const key = await deps.mintApiKey(apiUrl, token, `cloud-install:${options.profileName}`);
-  const profile: CloudInstallProfile = {
+  const profileWith = (key: { id: string; secret: string }): CloudInstallProfile => ({
     apiUrl,
     keyId: key.id,
     secret: key.secret,
     ...expectedMetadata,
-  };
-  await deps.writeProfile(options.profileName, profile);
-  return profile;
+  });
+  const key = await deps.saveNewKey(
+    { apiUrl },
+    () => deps.mintApiKey(apiUrl, token, `cloud-install:${options.profileName}`),
+    (made) => deps.writeProfile(options.profileName, profileWith(made))
+  );
+  return profileWith(key);
 }
 
 export function parseBootstrapToken(secretString: string): string {
@@ -343,7 +354,9 @@ export interface AwsCloudInstallAdapterOptions {
   awsProfile?: string;
   fetch?: typeof globalThis.fetch;
   log?: (message: string) => void;
-  writeProfile(name: string, profile: CloudInstallProfile): Promise<void> | void;
+  /** Without it, no key can be made. */
+  saveNewKey?: SaveNewKey;
+  writeProfile(name: string, profile: CloudInstallProfile): void;
   validateExistingProfile?(profile: CloudInstallProfile): Promise<boolean>;
 }
 
@@ -540,13 +553,15 @@ export function createAwsCloudInstallDependencies(options: AwsCloudInstallAdapte
         body: JSON.stringify({ name }),
       });
       if (!response.ok) throw new Error(`/bootstrap/create-key returned HTTP ${response.status}`);
-      const body = (await response.json()) as { id?: unknown; secret?: unknown };
-      if (typeof body.id !== 'string' || typeof body.secret !== 'string') {
+      // The error of JSON.parse would show a part of the answer: a key can be in it.
+      const body = (await response.json().catch(() => null)) as { id?: unknown; secret?: unknown } | null;
+      if (typeof body?.id !== 'string' || typeof body.secret !== 'string') {
         throw new Error('/bootstrap/create-key response omitted id or secret');
       }
       return { id: body.id, secret: body.secret };
     },
     validateExistingProfile: options.validateExistingProfile,
+    saveNewKey: options.saveNewKey ?? (() => Promise.reject(new Error('This command does not make a key.'))),
     writeProfile: options.writeProfile,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     log: options.log ?? (() => undefined),

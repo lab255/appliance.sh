@@ -1,5 +1,5 @@
 import { createApplianceClient, type AuthFailureCause } from '@appliance.sh/sdk';
-import { resolveProfileSecret } from './credential-store.js';
+import { resolveProfileSecret, savedCredentials } from './credential-store.js';
 import type { Profile } from './profile-store.js';
 
 /**
@@ -7,6 +7,12 @@ import type { Profile } from './profile-store.js';
  * Throws when the server did not say so either way: only a refused key may be replaced.
  */
 export async function savedKeyWorks(name: string, profile: Profile): Promise<boolean> {
+  if (savedCredentials(name, profile).some(({ key }) => !key)) {
+    throw new Error(
+      `The saved key of profile "${name}" is damaged, so it was not replaced. ` +
+        `Log in again with \`appliance login --profile ${name}\`, or remove it with \`appliance profile remove ${name}\`.`
+    );
+  }
   const result = await createApplianceClient({
     baseUrl: profile.apiUrl,
     credentials: resolveProfileSecret(name, profile),

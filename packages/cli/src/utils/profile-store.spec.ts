@@ -20,3 +20,43 @@ it('deletes the stored key of a profile that the engine has already removed', as
   expect(removeProfile('microvm-gone')).toBe(false);
   expect(mocks.deleteProfileCredential).toHaveBeenCalledWith('microvm-gone', {});
 });
+
+it('keeps what credentials.json has next to the login, and a file that is damaged', async () => {
+  const { removeProfile, upsertProfile } = await import('./profile-store.js');
+  const file = path.join(mocks.home, '.appliance', 'credentials.json');
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const login = { apiUrl: 'https://api.example.com', keyId: 'k', secret: 's', managed: 'cli' } as const;
+  const able = { refreshToken: 'r' };
+  fs.writeFileSync(file, JSON.stringify({ able }));
+  upsertProfile('prod', login);
+  expect(read()).toEqual({ able, apiUrl: login.apiUrl, keyId: 'k', secret: 's' });
+  removeProfile('prod');
+  expect(read()).toEqual({ able });
+
+  for (const damaged of ['{"able":{"refreshTok', '[]']) {
+    fs.writeFileSync(file, damaged);
+    upsertProfile('prod', login);
+    removeProfile('prod');
+    expect(fs.readFileSync(file, 'utf8')).toBe(damaged);
+  }
+});
+
+it.each(['{"profiles": {"work": {"apiUrl"', '[]', '{"profiles": {"work": "x"}}'])(
+  'does not write over damaged profiles (%s)',
+  async (damaged) => {
+    const { PROFILES_FILE, removeProfile, setActiveProfile, upsertProfile } = await import('./profile-store.js');
+    fs.writeFileSync(PROFILES_FILE, damaged);
+    mocks.deleteProfileCredential.mockClear();
+    const login = { apiUrl: 'https://api.example.com', keyId: 'k', secret: 's', managed: 'cli' } as const;
+    for (const change of [
+      () => upsertProfile('prod', login),
+      () => removeProfile('work'),
+      () => setActiveProfile('work'),
+    ]) {
+      expect(change).toThrow(`Could not read ${PROFILES_FILE}, so nothing was changed`);
+    }
+    expect(fs.readFileSync(PROFILES_FILE, 'utf8')).toBe(damaged);
+    expect(mocks.deleteProfileCredential).not.toHaveBeenCalled();
+    fs.unlinkSync(PROFILES_FILE);
+  }
+);

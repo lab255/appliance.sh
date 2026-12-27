@@ -1,9 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { savedKeyWorks } from './saved-key.js';
 
-const mocks = vi.hoisted(() => ({ createApplianceClient: vi.fn(), resolveProfileSecret: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  createApplianceClient: vi.fn(),
+  resolveProfileSecret: vi.fn(),
+  savedCredentials: vi.fn((): unknown[] => []),
+}));
 vi.mock('@appliance.sh/sdk', () => ({ createApplianceClient: mocks.createApplianceClient }));
-vi.mock('./credential-store.js', () => ({ resolveProfileSecret: mocks.resolveProfileSecret }));
+vi.mock('./credential-store.js', () => ({
+  resolveProfileSecret: mocks.resolveProfileSecret,
+  savedCredentials: mocks.savedCredentials,
+}));
 
 const profile = { apiUrl: 'https://api.example.test', keyId: 'key', secret: '', managed: 'cli' as const };
 
@@ -23,6 +30,13 @@ it('does not call an unreadable key invalid', async () => {
     throw new Error('credential store is locked');
   });
   await expect(savedKeyWorks('cloud', profile)).rejects.toThrow('locked');
+});
+
+it('does not ask the server about a damaged key', async () => {
+  mocks.createApplianceClient.mockClear();
+  mocks.savedCredentials.mockReturnValueOnce([{ place: 'the Keychain', key: null }]);
+  await expect(savedKeyWorks('cloud', profile)).rejects.toThrow('not replaced');
+  expect(mocks.createApplianceClient).not.toHaveBeenCalled();
 });
 
 describe('a key that the server does not accept', () => {
