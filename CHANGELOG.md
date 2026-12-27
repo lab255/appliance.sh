@@ -1,3 +1,25 @@
+## 1.69.0 (2026-12-27)
+
+### Features
+
+- save keys and logins in one checked step ([#235](https://github.com/lab255/appliance.sh/pull/235))
+- **sdk:** read version 2 of the catalogue index ([#229](https://github.com/lab255/appliance.sh/pull/229))
+- **sdk:** keep trust state per catalogue, and read a succession statement ([#230](https://github.com/lab255/appliance.sh/pull/230))
+
+### Bug Fixes
+
+- **cli:** open an installed app after the catalogue has moved on ([#228](https://github.com/lab255/appliance.sh/pull/228))
+- **shell:** keep setup's git commands inside its own clone ([#231](https://github.com/lab255/appliance.sh/pull/231))
+- **shell:** ask before opening an app nobody vouches for now ([#232](https://github.com/lab255/appliance.sh/pull/232))
+
+### Refactoring
+
+- open an app in one way, one command at a time ([#234](https://github.com/lab255/appliance.sh/pull/234))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.68.1 (2026-12-26)
 
 ### Bug Fixes
