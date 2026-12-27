@@ -1,0 +1,22 @@
+{
+  "about": "Whose login an address is, for the CLI (vm-login.ts), the engine (profiles.rs) and the desktop app (lib.rs). `gone` has no vm.json, and `twin` has the port of `dev`: then neither of them owns it.",
+  "names": ["appliance", "dev", "twin", "gone"],
+  "ports": { "appliance": 8081, "dev": 8082, "twin": 8082 },
+  "logins": [
+    { "apiUrl": "http://api.appliance.localhost:8081", "of": ["appliance"] },
+    { "apiUrl": "http://API.appliance.localhost:8081/", "of": ["appliance"] },
+    { "apiUrl": "http://api.appliance.localhost:8082", "of": [] },
+    { "apiUrl": "http://api.appliance.localhost:8090", "of": ["appliance", "dev", "twin", "gone"] },
+    { "apiUrl": "http://api.appliance.localhost", "of": ["appliance", "dev", "twin", "gone"] },
+    { "apiUrl": "https://api.example.com", "of": [] },
+    { "apiUrl": "https://api.appliance.localhost:8081", "of": [] },
+    { "apiUrl": "http://api.appliance.localhost:8081/team", "of": [] },
+    { "apiUrl": "http://api.appliance.localhost:8081/?team", "of": [] },
+    { "apiUrl": "http://api.appliance.localhost.example.com:8081", "of": [] },
+    { "apiUrl": "http://user@api.appliance.localhost:8081", "of": [] },
+    { "apiUrl": "http://127.0.0.1:8081", "of": [] },
+    { "apiUrl": "http://localhost:8081", "of": [] },
+    { "apiUrl": "not an address", "of": [] },
+    { "apiUrl": "", "of": [] }
+  ]
+}

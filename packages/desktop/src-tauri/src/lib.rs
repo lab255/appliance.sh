@@ -60,6 +60,7 @@ fn workbench_forget(
 mod cluster_gc;
 // ---- Inspection (W3): host-only baseline and read-only snapshot API ----
 mod inspection;
+mod new_key;
 mod profiles_lock;
 mod terminal;
 
@@ -70,7 +71,7 @@ use appliance_credential_store::KeyringStore;
 use appliance_credential_store::{
     encode_identifier, write_secret_file, CredentialStore, StoreError, StoreKey,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead as _, Write as _};
 use std::net::TcpListener;
@@ -125,6 +126,24 @@ enum HostError {
     Tauri(#[from] tauri::Error),
     #[error("cluster not found: {0}")]
     ClusterNotFound(String),
+    #[error("the profile '{0}' is a login to another server, and it is kept")]
+    OtherLogin(String),
+    #[error("the VMs '{names}' have the same port {port}, so it is not known which one answers there. Nothing was sent or changed. Stop them, and give one of them another `hostPort` in its vm.json")]
+    SharedPort { names: String, port: u16 },
+    #[error("the credential store already has a key '{0}' that is of no login here, so it was not replaced. If you do not need that key, remove it from the credential store (service '{service}')", service = KEYCHAIN_SERVICE)]
+    KeyOfNoLogin(String),
+    #[error("the stored key '{0}' is damaged, so it was not changed")]
+    DamagedKey(String),
+    #[error("the file '{0}' can't be read: {1}")]
+    UnreadableFile(String, std::io::Error),
+    #[error("the file '{0}' is damaged, so it was not changed")]
+    DamagedFile(String),
+    #[error("the login of '{0}' was changed meanwhile, so it was not replaced")]
+    ChangedLogin(String),
+    #[error("the login of '{0}' does not have the new key after it was saved")]
+    NotSaved(String),
+    #[error("{0}. {1}")]
+    WithNotice(Box<HostError>, String),
 }
 
 impl serde::Serialize for HostError {
@@ -186,6 +205,9 @@ struct HostConfig {
     clusters: Vec<Cluster>,
     selected_cluster_id: Option<String>,
     api_key: Option<ApiKey>,
+    /// Which damaged settings file was set aside, and where it is now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +253,9 @@ struct AddClusterInput {
     aws_account_id: Option<String>,
     #[serde(default)]
     aws_region: Option<String>,
+    /// The server gave this key out once, and nobody else has it.
+    #[serde(default)]
+    is_only_copy: bool,
 }
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, HostError> {
@@ -405,24 +430,7 @@ fn write_catalogue_cache(path: &std::path::Path, cache: &CatalogueCache) -> Resu
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
     }
 
-    let temporary = path.with_extension("json.tmp");
-    let mut options = fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temporary)?;
-    std::io::Write::write_all(&mut file, &serde_json::to_vec(cache)?)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary, path)?;
-    #[cfg(unix)]
-    fs::set_permissions(path, {
-        use std::os::unix::fs::PermissionsExt;
-        fs::Permissions::from_mode(0o600)
-    })?;
+    write_secret_file(path, &serde_json::to_vec(cache)?)?;
     Ok(())
 }
 
@@ -1002,15 +1010,10 @@ fn persist_app_window_size(app: &AppHandle, size_key: &str, width: u32, height: 
     if fs::create_dir_all(parent).is_err() {
         return;
     }
-    let temporary = path.with_extension("json.tmp");
-    if fs::write(
-        &temporary,
-        serde_json::to_vec_pretty(&values).unwrap_or_default(),
-    )
-    .is_ok()
-    {
-        let _ = fs::rename(temporary, path);
-    }
+    let _ = write_secret_file(
+        &path,
+        &serde_json::to_vec_pretty(&values).unwrap_or_default(),
+    );
 }
 
 async fn runtime_open_descriptor_inner(
@@ -1288,13 +1291,30 @@ fn shared_profiles_path() -> Option<PathBuf> {
     home_dir().map(|h| h.join(SHARED_PROFILES_DIR).join(SHARED_PROFILES_FILE))
 }
 
-fn read_shared_profiles() -> Option<SharedProfilesFile> {
-    let path = shared_profiles_path()?;
-    if !path.exists() {
-        return None;
+/// Read the shared profiles. A file that is there but can't be read is an
+/// error: a write would drop every login in it.
+fn read_shared_profiles_to_change() -> Result<SharedProfilesFile, HostError> {
+    match shared_profiles_path() {
+        Some(path) => read_shared_profiles_from(&path),
+        None => Ok(SharedProfilesFile::default()),
     }
-    let raw = fs::read_to_string(&path).ok()?;
-    serde_json::from_str::<SharedProfilesFile>(&raw).ok()
+}
+
+fn read_shared_profiles_from(path: &std::path::Path) -> Result<SharedProfilesFile, HostError> {
+    let name = || path.display().to_string();
+    match fs::read(path) {
+        // The reason of serde can have a part of a secret.
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|_| HostError::DamagedFile(name())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(SharedProfilesFile::default())
+        }
+        Err(error) => Err(HostError::UnreadableFile(name(), error)),
+    }
+}
+
+/// Only to look something up: None when the file can't be read.
+fn read_shared_profiles() -> Option<SharedProfilesFile> {
+    read_shared_profiles_to_change().ok()
 }
 
 fn write_shared_profiles(file: &SharedProfilesFile) -> Result<(), HostError> {
@@ -1401,43 +1421,75 @@ fn effective_vm_profile_managed(managed: Option<String>) -> String {
 /// secret itself on Linux); clusters without an OS-store
 /// secret get the entry left as-is from any prior write (defensive —
 /// partial state is more useful than a missing entry). CLI-managed
-/// entries (managed != "desktop") are preserved untouched.
-fn mirror_to_shared_profiles(cfg: &PersistedConfig) -> Result<(), HostError> {
+/// entries (managed != "desktop") are preserved untouched, and so is every
+/// entry that is not of one of these clusters or of a removed one.
+fn mirror_to_shared_profiles(cfg: &PersistedConfig, removed: &[Cluster]) -> Result<(), HostError> {
     #[cfg(windows)]
     let _migration_lock = CredentialMigrationLock::acquire()?;
-    let mut file = read_shared_profiles().unwrap_or_default();
-    file.profiles
-        .retain(|_, entry| entry.managed.as_deref() != Some("desktop"));
+    let mut file = read_shared_profiles_to_change()?;
+    let stored = |id: &str| read_api_key(&cluster_keychain_account(id));
+    mirror_into(&mut file, cfg, removed, stored);
+    write_shared_profiles(&file)
+}
+
+/// Whether a shared entry is the desktop's own copy of this cluster. One with
+/// the same id can be a login to another server.
+fn is_copy_of_cluster(entry: &SharedProfileEntry, cluster: &Cluster) -> bool {
+    entry.managed.as_deref() == Some("desktop")
+        && (entry.api_url == cluster.api_server_url
+            || (cluster.id == LOCAL_RUNTIME_CLUSTER_ID
+                && is_pre_phase4_local_runtime_url(&entry.api_url)))
+}
+
+fn mirror_into(
+    file: &mut SharedProfilesFile,
+    cfg: &PersistedConfig,
+    removed: &[Cluster],
+    stored: impl Fn(&str) -> Option<ApiKey>,
+) {
+    for cluster in removed {
+        if file
+            .profiles
+            .get(&cluster.id)
+            .is_some_and(|entry| is_copy_of_cluster(entry, cluster))
+        {
+            file.profiles.remove(&cluster.id);
+        }
+    }
     for cluster in &cfg.clusters {
-        // An entry that survived the retain above is CLI-owned (e.g.
+        // Another entry is CLI-owned (e.g.
         // the microVM engine's profile, written by `appliance vm up`).
         // The desktop adopts such clusters via sync, never the other
         // way: writing here would clobber a CLI re-key with whatever
         // stale copy the keychain holds.
-        if file.profiles.contains_key(&cluster.id) {
+        let prev = file.profiles.get(&cluster.id);
+        if prev.is_some_and(|entry| !is_copy_of_cluster(entry, cluster)) {
             continue;
         }
-        let secret = read_api_key(&cluster_keychain_account(&cluster.id));
-        let (key_id, secret_value) = match secret {
-            Some(k) => (k.id, k.secret),
-            None => {
-                // No key on the keychain yet — keep whatever the
-                // shared file already had for this id, or write a
-                // placeholder if absent so the metadata survives.
-                let existing = file.profiles.get(&cluster.id).cloned();
-                let prev = existing.unwrap_or_default();
-                (prev.key_id, prev.secret)
+        let prev = prev.cloned().unwrap_or_default();
+        let (key_id, secret) = match stored(&cluster.id) {
+            Some(key)
+                if prev.secret.is_empty()
+                    || (&key.id, &key.secret) == (&prev.key_id, &prev.secret) =>
+            {
+                (
+                    key.id,
+                    shared_secret_for_platform(
+                        key.secret,
+                        cfg!(any(target_os = "macos", target_os = "windows")),
+                    ),
+                )
             }
+            // No key in the store, or another one: keep what the shared file
+            // has, or write a placeholder so the metadata survives.
+            _ => (prev.key_id, prev.secret),
         };
         file.profiles.insert(
             cluster.id.clone(),
             SharedProfileEntry {
                 api_url: cluster.api_server_url.clone(),
                 key_id,
-                secret: shared_secret_for_platform(
-                    secret_value,
-                    cfg!(any(target_os = "macos", target_os = "windows")),
-                ),
+                secret,
                 created_at: Some(cluster.created_at.clone()),
                 state_backend_url: cluster.state_backend_url.clone(),
                 last_bootstrap_input: cluster.last_bootstrap_input.clone(),
@@ -1451,7 +1503,6 @@ fn mirror_to_shared_profiles(cfg: &PersistedConfig) -> Result<(), HostError> {
         );
     }
     file.active_profile = cfg.selected_cluster_id.clone();
-    write_shared_profiles(&file)
 }
 
 // ============================================================
@@ -1484,7 +1535,7 @@ fn mirror_to_shared_profiles(cfg: &PersistedConfig) -> Result<(), HostError> {
 // Preserve the existing value representation; boxing changes types beyond this sweep.
 #[allow(clippy::large_enum_variant)]
 enum SeedDecision {
-    /// profiles.json already holds a non-empty secret for this id (it
+    /// profiles.json already holds a secret for this id (it
     /// is authoritative) — leave it untouched.
     AlreadySeeded,
     /// No secret anywhere we can see (keychain miss and no shared
@@ -1515,8 +1566,13 @@ fn decide_seed(
     // clobber it from the (now derived) keychain. This is the
     // idempotency guard: once seeded, every later run lands here.
     if let Some(entry) = existing {
-        if !entry.secret.is_empty() && !entry.key_id.is_empty() {
+        if !entry.secret.is_empty() {
             return SeedDecision::AlreadySeeded;
+        }
+        // The key is for the server of the cluster. An entry without an
+        // address does not say which one it is for.
+        if entry.api_url != cluster.api_server_url {
+            return SeedDecision::NothingToSeed;
         }
     }
 
@@ -1525,7 +1581,7 @@ fn decide_seed(
         // empty entry; leave whatever metadata exists alone.
         return SeedDecision::NothingToSeed;
     };
-    if key.secret.is_empty() || key.id.is_empty() {
+    if key.secret.is_empty() || key.id.is_empty() || cluster.api_server_url.is_empty() {
         return SeedDecision::NothingToSeed;
     }
 
@@ -1538,11 +1594,7 @@ fn decide_seed(
     SeedDecision::Seed {
         cluster_id: cluster.id.clone(),
         entry: SharedProfileEntry {
-            api_url: if prev.api_url.is_empty() {
-                cluster.api_server_url.clone()
-            } else {
-                prev.api_url
-            },
+            api_url: cluster.api_server_url.clone(),
             key_id: key.id.clone(),
             secret: key.secret.clone(),
             created_at: prev.created_at.or_else(|| Some(cluster.created_at.clone())),
@@ -1595,7 +1647,7 @@ fn seed_profiles_from_keychain(cfg: &PersistedConfig) -> Result<usize, HostError
         // Windows reverses the old non-macOS seed direction: Credential
         // Manager is canonical for every profile. Import desktop entries,
         // re-read exact logical values, and only then blank profiles.json.
-        let mut file = read_shared_profiles().unwrap_or_default();
+        let mut file = read_shared_profiles_to_change()?;
         let mut scrubbed = 0usize;
         let _ = cfg;
         let mut migration_states = BTreeMap::new();
@@ -1607,8 +1659,11 @@ fn seed_profiles_from_keychain(cfg: &PersistedConfig) -> Result<usize, HostError
                 id: entry.key_id.clone(),
                 secret: entry.secret.clone(),
             };
-            match read_api_key(&cluster_keychain_account(profile_name)) {
-                Some(canonical) if canonical != legacy => {
+            let account = cluster_keychain_account(profile_name);
+            // It replaces no other key, and none that can't be read.
+            match put_key(&desktop_credential_store(), &account, &legacy, false) {
+                Ok(()) => {}
+                Err(HostError::KeyOfNoLogin(_)) => {
                     eprintln!(
                         "warn: credential migration conflict for profile '{}' — re-login required; both copies preserved",
                         profile_name
@@ -1616,18 +1671,17 @@ fn seed_profiles_from_keychain(cfg: &PersistedConfig) -> Result<usize, HostError
                     migration_states.insert(profile_name.clone(), "conflict".to_string());
                     continue;
                 }
-                Some(_) => {}
-                None => {
-                    write_api_key(&cluster_keychain_account(profile_name), &legacy)?;
-                    let verified = read_api_key(&cluster_keychain_account(profile_name));
-                    if verified.as_ref() != Some(&legacy) {
-                        return Err(StoreError::Internal(format!(
-                            "credential migration verification failed for profile {}",
-                            profile_name
-                        ))
-                        .into());
-                    }
+                Err(error) => {
+                    eprintln!("warn: the credential of profile '{profile_name}' was not migrated: {error}");
+                    continue;
                 }
+            }
+            if read_api_key(&account).as_ref() != Some(&legacy) {
+                return Err(StoreError::Internal(format!(
+                    "credential migration verification failed for profile {}",
+                    profile_name
+                ))
+                .into());
             }
             entry.secret.clear();
             migration_states.insert(profile_name.clone(), "migrated".to_string());
@@ -1651,7 +1705,7 @@ fn seed_profiles_from_keychain(cfg: &PersistedConfig) -> Result<usize, HostError
     }
     #[cfg(not(windows))]
     {
-        let mut file = read_shared_profiles().unwrap_or_default();
+        let mut file = read_shared_profiles_to_change()?;
         let mut seeded = 0usize;
         for cluster in &cfg.clusters {
             let keychain_key = read_api_key(&cluster_keychain_account(&cluster.id));
@@ -1688,11 +1742,12 @@ fn seed_desktop_profiles(app: &AppHandle) -> Result<usize, HostError> {
 /// conflict-aware migration above.
 /// Also writes the legacy config.json so the next read short-circuits.
 fn ingest_shared_into_legacy(
-    app: &AppHandle,
-    shared: SharedProfilesFile,
+    store: &impl CredentialStore,
+    config_path: &std::path::Path,
+    mut shared: SharedProfilesFile,
     app_mode: Option<AppMode>,
 ) -> Result<PersistedConfig, HostError> {
-    let cfg = build_ingested_config(&shared, app_mode);
+    let mut refused = Vec::new();
     for (id, entry) in &shared.profiles {
         // Only seed the Keychain when the shared entry actually carries a
         // secret. A macOS desktop-managed entry has an EMPTY secret (the
@@ -1702,21 +1757,24 @@ fn ingest_shared_into_legacy(
         // differing file value as a conflict. Writing here would overwrite
         // that canonical winner before the migration can compare it.
         if !entry.secret.is_empty() && !cfg!(windows) {
-            let _ = write_api_key(
-                &cluster_keychain_account(id),
-                &ApiKey {
-                    id: entry.key_id.clone(),
-                    secret: entry.secret.clone(),
-                },
-            );
+            let key = ApiKey {
+                id: entry.key_id.clone(),
+                secret: entry.secret.clone(),
+            };
+            let account = cluster_keychain_account(id);
+            if let Err(error) = put_key(store, &account, &key, false) {
+                eprintln!("warn: the profile '{id}' was not added: {error}");
+                refused.push(id.clone());
+            }
         }
     }
+    // The desktop would use the key in its store for such a server.
+    shared.profiles.retain(|id, _| !refused.contains(id));
+    let cfg = build_ingested_config(&shared, app_mode);
 
     // Persist to the legacy file so this code path doesn't re-ingest
     // on every read.
-    let legacy_path = config_path(app)?;
-    let raw = serde_json::to_string_pretty(&cfg)?;
-    fs::write(legacy_path, raw)?;
+    write_config_file(config_path, &cfg)?;
     Ok(cfg)
 }
 
@@ -1777,14 +1835,115 @@ fn config_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn read_persisted_config(app: &AppHandle) -> Result<PersistedConfig, HostError> {
-    let path = config_path(app)?;
-    let legacy = if path.exists() {
-        let raw = fs::read_to_string(&path)?;
-        serde_json::from_str::<PersistedConfig>(&raw).unwrap_or_default()
-    } else {
-        PersistedConfig::default()
+/// What to tell the user about a damaged config.json, until the desktop ends.
+static CONFIG_NOTICE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn config_notice() -> Option<String> {
+    let notice = CONFIG_NOTICE.lock();
+    notice.unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// The desktop's own state, without adding what only the shared profiles have.
+/// Take `config_lock` first: a damaged file is moved.
+fn read_config_file(app: &AppHandle) -> Result<PersistedConfig, HostError> {
+    read_config_from(&config_path(app)?)
+}
+
+fn read_config_from(path: &std::path::Path) -> Result<PersistedConfig, HostError> {
+    if let Some(config) = parse_config(path)? {
+        return Ok(config);
+    }
+    let name = path.display().to_string();
+    let not_set_aside = |error: std::io::Error| {
+        eprintln!("warn: the damaged file '{name}' could not be set aside: {error}");
+        HostError::DamagedFile(name.clone())
     };
+    // Another process can have set it aside meanwhile, and written a good one.
+    let _lock = lock_config_file(path).map_err(not_set_aside)?;
+    if let Some(config) = parse_config(path)? {
+        return Ok(config);
+    }
+    let kept = set_aside(path).map_err(not_set_aside)?;
+    let notice = format!(
+        "The settings file '{name}' was damaged. It is kept as '{}'",
+        kept.display()
+    );
+    eprintln!("warn: {notice}");
+    *CONFIG_NOTICE.lock().unwrap_or_else(|p| p.into_inner()) = Some(notice);
+    Ok(PersistedConfig::default())
+}
+
+/// The config, a new one when there is no file, or None when it is damaged.
+fn parse_config(path: &std::path::Path) -> Result<Option<PersistedConfig>, HostError> {
+    match fs::read(path) {
+        Ok(raw) => Ok(serde_json::from_slice(&raw).ok()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Some(PersistedConfig::default()))
+        }
+        Err(error) => Err(HostError::UnreadableFile(path.display().to_string(), error)),
+    }
+}
+
+/// Move a damaged file to a new name next to it. No file is replaced: an empty
+/// one takes the name first, and that one only if there is none.
+fn set_aside(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    let mut number = 1;
+    let kept = loop {
+        let kept = path.with_extension(format!("damaged-{number}.json"));
+        match fs::File::create_new(&kept) {
+            Ok(_) => break kept,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+            Err(error) => return Err(error),
+        }
+    };
+    if let Err(error) = fs::rename(path, &kept) {
+        let _ = fs::remove_file(&kept);
+        return Err(error);
+    }
+    Ok(kept)
+}
+
+/// Through a new file that nobody else has, so that a crash can't leave half a
+/// config and two writers can't mix theirs.
+fn write_config_file(path: &std::path::Path, cfg: &PersistedConfig) -> Result<(), HostError> {
+    let value = serde_json::to_vec_pretty(cfg)?;
+    let _lock = lock_config_file(path)?;
+    Ok(write_secret_file(path, &value)?)
+}
+
+/// `config_lock` for all processes, until the file is dropped or its process
+/// ends. Only around one write, or around the check and the move of a damaged
+/// config: no other program can write between these two.
+fn lock_config_file(path: &std::path::Path) -> std::io::Result<fs::File> {
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    let file = options.open(path.with_extension("json.lock"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn read_persisted_config(app: &AppHandle) -> Result<PersistedConfig, HostError> {
+    read_persisted_config_from(
+        &desktop_credential_store(),
+        &config_path(app)?,
+        read_shared_profiles_to_change,
+    )
+}
+
+fn read_persisted_config_from(
+    store: &impl CredentialStore,
+    path: &std::path::Path,
+    shared: impl FnOnce() -> Result<SharedProfilesFile, HostError>,
+) -> Result<PersistedConfig, HostError> {
+    let legacy = read_config_from(path)?;
 
     // Legacy file already has clusters — use it as the source of truth.
     // The shared file is updated as a mirror on every subsequent write.
@@ -1793,23 +1952,30 @@ fn read_persisted_config(app: &AppHandle) -> Result<PersistedConfig, HostError> 
     }
 
     // Legacy file is empty/missing. Pull from the shared store if the
-    // CLI (or a previous version of this desktop) populated it.
-    if let Some(shared) = read_shared_profiles() {
-        if !shared.profiles.is_empty() {
-            return ingest_shared_into_legacy(app, shared, legacy.app_mode);
-        }
+    // CLI (or a previous version of this desktop) populated it. One that
+    // can't be read is not an empty one.
+    let shared = shared()?;
+    if !shared.profiles.is_empty() {
+        return ingest_shared_into_legacy(store, path, shared, legacy.app_mode);
     }
     Ok(legacy)
 }
 
 fn write_persisted_config(app: &AppHandle, cfg: &PersistedConfig) -> Result<(), HostError> {
-    let path = config_path(app)?;
-    let raw = serde_json::to_string_pretty(cfg)?;
-    fs::write(path, raw)?;
+    write_config_without(app, cfg, &[])
+}
+
+/// Write the config after these clusters were removed from it.
+fn write_config_without(
+    app: &AppHandle,
+    cfg: &PersistedConfig,
+    removed: &[Cluster],
+) -> Result<(), HostError> {
+    write_config_file(&config_path(app)?, cfg)?;
     // Best-effort mirror — if writing the shared file fails (e.g.
     // unwritable home dir), the desktop's own state is still
     // consistent; the CLI just won't see the latest set.
-    if let Err(e) = mirror_to_shared_profiles(cfg) {
+    if let Err(e) = mirror_to_shared_profiles(cfg, removed) {
         eprintln!("warn: shared-profile mirror failed: {e}");
     }
     Ok(())
@@ -1835,25 +2001,49 @@ fn desktop_credential_store() -> impl CredentialStore {
     AclFileStore::new(root)
 }
 
+/// The stored key to use. To change or remove one, see `stored_key`.
 fn read_api_key(account: &str) -> Option<ApiKey> {
-    let key = cluster_store_key(account).ok()?;
-    desktop_credential_store()
-        .get(&key)
+    stored_key(&desktop_credential_store(), account)
         .ok()
         .flatten()
-        .and_then(|raw| serde_json::from_slice::<ApiKey>(&raw).ok())
 }
 
-fn write_api_key(account: &str, key: &ApiKey) -> Result<(), HostError> {
+/// The stored key of a login. One that can't be read is an error, not None.
+fn stored_key(store: &impl CredentialStore, account: &str) -> Result<Option<ApiKey>, HostError> {
+    let raw = store.get(&cluster_store_key(account)?)?;
+    // The reason of serde can have a part of the value.
+    raw.map(|raw| {
+        serde_json::from_slice(&raw).map_err(|_| HostError::DamagedKey(account.to_string()))
+    })
+    .transpose()
+}
+
+/// Save the key of a login: the only way to write one to the store. Another
+/// key is replaced only when it `is_known` that it is of this login, and one
+/// that can't be read never.
+fn put_key(
+    store: &impl CredentialStore,
+    account: &str,
+    key: &ApiKey,
+    is_known: bool,
+) -> Result<(), HostError> {
+    match stored_key(store, account)? {
+        Some(stored) if stored == *key => return Ok(()),
+        Some(_) if !is_known => return Err(HostError::KeyOfNoLogin(account.to_string())),
+        _ => {}
+    }
     let payload = serde_json::to_string(key)?;
-    desktop_credential_store().put(&cluster_store_key(account)?, payload.as_bytes())?;
+    store.put(&cluster_store_key(account)?, payload.as_bytes())?;
     Ok(())
 }
 
-fn delete_api_key(account: &str) {
-    if let Ok(key) = cluster_store_key(account) {
-        let _ = desktop_credential_store().delete(&key);
+/// Remove the key of a login: the only way to remove one from the store. One
+/// that can't be read stays.
+fn remove_key(store: &impl CredentialStore, account: &str) -> Result<(), HostError> {
+    if stored_key(store, account)?.is_some() {
+        store.delete(&cluster_store_key(account)?)?;
     }
+    Ok(())
 }
 
 // The neutral store deliberately has no untyped legacy account. Keep this
@@ -1920,7 +2110,12 @@ fn migrate_legacy_top_level_url(cfg: &mut PersistedConfig) -> Result<bool, HostE
         synced_key_id: None,
     };
 
-    write_api_key(&cluster_keychain_account(&id), &legacy_key)?;
+    put_key(
+        &desktop_credential_store(),
+        &cluster_keychain_account(&id),
+        &legacy_key,
+        false,
+    )?;
     delete_legacy_api_key();
     cfg.clusters.push(cluster);
     cfg.selected_cluster_id = Some(id);
@@ -1972,56 +2167,65 @@ fn derive_name_from_url(url: &str) -> String {
     host.strip_prefix("api.").unwrap_or(host).to_string()
 }
 
+/// Remove the logins of VMs that are gone, from the shared profiles too: the
+/// usual mirror keeps the entries of the CLI. Returns their ids, and those of
+/// which it is not known whether the VM is there.
+fn remove_logins_of_gone_vms(
+    store: &impl CredentialStore,
+    home: &std::path::Path,
+    config: &mut PersistedConfig,
+    ports: &[(String, u16)],
+) -> Result<(Vec<String>, HashSet<String>), HostError> {
+    let path = home.join(SHARED_PROFILES_DIR).join(SHARED_PROFILES_FILE);
+    let mut shared = read_shared_profiles_from(&path)?;
+    let vms = vm_logins(config, &shared, ports);
+    let cluster_gc::GcDecisions { gone, unavailable } = cluster_gc::classify_profiles(home, &vms);
+    let logins = gone
+        .iter()
+        .filter_map(|id| vm_login_to_remove(store, config, &shared, &vms[id], id, ports))
+        .collect();
+    let removed = remove_vm_logins(store, config, &mut shared, logins);
+    if !removed.is_empty() {
+        write_shared_profiles_to(&path, &shared)?;
+    }
+    Ok((removed, unavailable))
+}
+
 #[tauri::command]
 fn get_config(app: AppHandle) -> Result<HostConfig, HostError> {
     let _guard = config_lock();
+    with_config_notice(read_host_config(&app), config_notice())
+}
+
+/// The notice goes with an error too: both files can be damaged.
+fn with_config_notice(
+    config: Result<HostConfig, HostError>,
+    notice: Option<String>,
+) -> Result<HostConfig, HostError> {
+    match (config, notice) {
+        (Ok(config), notice) => Ok(HostConfig { notice, ..config }),
+        (Err(error), Some(notice)) => Err(HostError::WithNotice(Box::new(error), notice)),
+        (Err(error), None) => Err(error),
+    }
+}
+
+fn read_host_config(app: &AppHandle) -> Result<HostConfig, HostError> {
     let home = home_dir().ok_or_else(|| std::io::Error::other("home unavailable"))?;
     // Lock before re-reading either registry. Hold through GC decisions,
     // shared-file replacement, mirroring and keychain cleanup.
     let _profiles_guard = profiles_lock::ProfilesLock::acquire(&home)?;
-    let mut persisted = read_persisted_config(&app)?;
-    migrate_legacy(&app, &mut persisted)?;
+    let mut persisted = read_persisted_config(app)?;
+    migrate_legacy(app, &mut persisted)?;
 
     // Consult the engine registry before exposing any signing credentials.
-    let mut shared = read_shared_profiles();
-    let mut profiles: BTreeMap<String, String> = persisted
-        .clusters
-        .iter()
-        .map(|c| (c.id.clone(), c.api_server_url.clone()))
-        .collect();
-    if let Some(shared) = &shared {
-        // Shared profiles are authoritative, including a remote login named local.
-        profiles.extend(
-            shared.profiles.iter().map(|(id, p)| (id.clone(), p.api_url.clone())),
-        );
-    }
-    cluster_gc::add_default_aliases(&mut profiles);
-    let cluster_gc::GcDecisions { gone, unavailable } = cluster_gc::classify_profiles(&home, &profiles);
-    if !gone.is_empty() {
-        persisted.clusters.retain(|c| !gone.contains(&c.id));
-        if persisted
-            .selected_cluster_id
-            .as_ref()
-            .is_some_and(|id| gone.contains(id))
-        {
-            persisted.selected_cluster_id = None;
-        }
-        // Remove CLI-owned entries too; the usual mirror preserves them.
-        if let Some(ref mut shared) = shared {
-            shared.profiles.retain(|id, _| !gone.contains(id));
-            if shared
-                .active_profile
-                .as_ref()
-                .is_some_and(|id| gone.contains(id))
-            {
-                shared.active_profile = None;
-            }
-            write_shared_profiles(shared)?;
-        }
-        write_persisted_config(&app, &persisted)?;
-        for id in &gone {
-            delete_api_key(&cluster_keychain_account(id));
-        }
+    let (removed, unavailable) = remove_logins_of_gone_vms(
+        &desktop_credential_store(),
+        &home,
+        &mut persisted,
+        &vm_ports(),
+    )?;
+    if !removed.is_empty() {
+        write_persisted_config(app, &persisted)?;
     }
 
     let api_key = persisted
@@ -2034,6 +2238,7 @@ fn get_config(app: AppHandle) -> Result<HostConfig, HostError> {
         clusters: persisted.clusters,
         selected_cluster_id: persisted.selected_cluster_id,
         api_key,
+        notice: None,
     })
 }
 
@@ -2062,11 +2267,51 @@ fn set_app_mode(app: AppHandle, mode: AppMode) -> Result<(), HostError> {
     write_persisted_config(&app, &persisted)
 }
 
+/// Before a server is asked for a key that it gives out once.
 #[tauri::command]
-fn add_cluster(app: AppHandle, input: AddClusterInput) -> Result<Cluster, HostError> {
+fn check_can_add_cluster(app: AppHandle) -> Result<(), HostError> {
     let _guard = config_lock();
     let mut persisted = read_persisted_config(&app)?;
     migrate_legacy(&app, &mut persisted)?;
+    new_key::check_it_can_be_saved(&desktop_credential_store(), &[&config_path(&app)?])
+}
+
+#[tauri::command]
+fn add_cluster(app: AppHandle, input: AddClusterInput) -> Result<Cluster, HostError> {
+    let _guard = config_lock();
+    let kept = input
+        .is_only_copy
+        .then(|| new_key::keep_key(&input.api_server_url, &input.api_key));
+    let name = input.name.clone();
+    match (save_new_cluster(&app, input), kept) {
+        (Err(error), Some(kept)) => {
+            let notice = kept.how_to_save(&unused_profile_name(&name));
+            Err(HostError::WithNotice(Box::new(error), notice))
+        }
+        (saved, kept) => {
+            if let Some(kept) = kept {
+                kept.remove();
+            }
+            saved
+        }
+    }
+}
+
+/// A name that no login of the CLI has yet.
+fn unused_profile_name(name: &str) -> String {
+    let profiles = read_shared_profiles_to_change()
+        .unwrap_or_default()
+        .profiles;
+    let numbered = (2..).map(|number| format!("{name}-{number}"));
+    std::iter::once(name.to_string())
+        .chain(numbered)
+        .find(|name| !profiles.contains_key(name))
+        .expect("there is always one more")
+}
+
+fn save_new_cluster(app: &AppHandle, input: AddClusterInput) -> Result<Cluster, HostError> {
+    let mut persisted = read_persisted_config(app)?;
+    migrate_legacy(app, &mut persisted)?;
 
     let cluster = Cluster {
         id: uuid::Uuid::new_v4().to_string(),
@@ -2082,10 +2327,24 @@ fn add_cluster(app: AppHandle, input: AddClusterInput) -> Result<Cluster, HostEr
         aws_region: input.aws_region,
     };
 
-    write_api_key(&cluster_keychain_account(&cluster.id), &input.api_key)?;
+    let account = cluster_keychain_account(&cluster.id);
+    let store = desktop_credential_store();
+    put_key(&store, &account, &input.api_key, false)?;
     persisted.clusters.push(cluster.clone());
     persisted.selected_cluster_id = Some(cluster.id.clone());
-    write_persisted_config(&app, &persisted)?;
+    if let Err(error) = write_persisted_config(app, &persisted) {
+        // No cluster has this name, so nothing would find the key again.
+        let _ = remove_key(&store, &account);
+        return Err(error);
+    }
+    let is_saved = stored_key(&store, &account)? == Some(input.api_key)
+        && read_config_file(app)?
+            .clusters
+            .iter()
+            .any(|c| c.id == cluster.id && c.api_server_url == cluster.api_server_url);
+    if !is_saved {
+        return Err(HostError::NotSaved(cluster.name));
+    }
     Ok(cluster)
 }
 
@@ -2134,20 +2393,29 @@ fn remove_cluster(app: AppHandle, cluster_id: String) -> Result<(), HostError> {
     let mut persisted = read_persisted_config(&app)?;
     migrate_legacy(&app, &mut persisted)?;
 
-    let before = persisted.clusters.len();
-    persisted.clusters.retain(|c| c.id != cluster_id);
-    if persisted.clusters.len() == before {
+    let Some(index) = persisted.clusters.iter().position(|c| c.id == cluster_id) else {
         return Err(HostError::ClusterNotFound(cluster_id));
-    }
+    };
+    let cluster = persisted.clusters.remove(index);
 
-    delete_api_key(&cluster_keychain_account(&cluster_id));
+    // A shared profile that is not the desktop's copy stays, with its key.
+    let shared = read_shared_profiles_to_change()?;
+    let keeps_key = shared.profiles.get(&cluster_id).is_some_and(|entry| {
+        vm_profile_uses_os_store(entry.managed.as_deref()) && !is_copy_of_cluster(entry, &cluster)
+    });
+    if !keeps_key {
+        remove_key(
+            &desktop_credential_store(),
+            &cluster_keychain_account(&cluster_id),
+        )?;
+    }
 
     // If we removed the selected cluster, fall back to the first
     // remaining one (or null when the list is now empty).
     if persisted.selected_cluster_id.as_deref() == Some(cluster_id.as_str()) {
         persisted.selected_cluster_id = persisted.clusters.first().map(|c| c.id.clone());
     }
-    write_persisted_config(&app, &persisted)
+    write_config_without(&app, &persisted, &[cluster])
 }
 
 #[derive(Serialize)]
@@ -2569,9 +2837,12 @@ fn handle_cli_line(
 /// with `kind: "bootstrap"` so the sidecar dispatches to runBootstrap.
 #[tauri::command]
 async fn run_bootstrap(
+    app: AppHandle,
     input: serde_json::Value,
     on_event: Channel<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
+    // It ends with a key that the new server gives out once.
+    check_can_add_cluster(app).map_err(|error| error.to_string())?;
     let mut payload = match input {
         serde_json::Value::Object(map) => map,
         other => {
@@ -3916,29 +4187,52 @@ async fn mint_api_key_url(
     token: &str,
     key_name: &str,
 ) -> Result<ApiKey, String> {
+    mint_api_key_with("curl", api_server_url, token, key_name).await
+}
+
+async fn mint_api_key_with(
+    curl: &str,
+    api_server_url: &str,
+    token: &str,
+    key_name: &str,
+) -> Result<ApiKey, String> {
     let url = format!(
         "{}/bootstrap/create-key",
         api_server_url.trim_end_matches('/')
     );
     let body = serde_json::json!({ "name": key_name }).to_string();
-    let (ok, stdout, stderr) = run_status_command(&[
-        "curl",
-        "-fsS",
-        "-X",
-        "POST",
-        &url,
-        "-H",
-        &format!("X-Bootstrap-Token: {}", token),
-        "-H",
-        "content-type: application/json",
-        "-d",
-        &body,
-    ])
-    .await?;
-    if !ok {
-        return Err(format!("mint api key failed: {}", stderr));
+    // Other programs can see the arguments of a process, so curl reads the
+    // header with the token from its input.
+    // `-q` comes first: a .curlrc could make curl print the header.
+    let mut child = quiet_command(curl)
+        .args(["-q", "-fsS", "-X", "POST", &url, "-H", "@-"])
+        .args(["-H", "content-type: application/json", "-d", &body])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| map_spawn_error(curl, e))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // When curl has already ended, its own error says more than this one.
+        let _ = stdin
+            .write_all(format!("X-Bootstrap-Token: {token}\n").as_bytes())
+            .await;
     }
-    serde_json::from_str::<ApiKey>(&stdout).map_err(|e| format!("parse api key: {e}"))
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|e| map_spawn_error(curl, e))?;
+    if !output.status.success() {
+        // Without what curl printed: that can have the token in it.
+        return Err(match output.status.code() {
+            Some(22) => "mint api key failed: the server refused the request".to_string(),
+            Some(code) => format!("mint api key failed: curl ended with exit code {code}"),
+            None => "mint api key failed: curl was stopped".to_string(),
+        });
+    }
+    // No reason: a part of the key can be in it.
+    serde_json::from_slice::<ApiKey>(&output.stdout)
+        .map_err(|_| "the server's answer has no key with an id and a secret".to_string())
 }
 
 /// Apply the in-cluster api-server manifests to the running
@@ -3986,7 +4280,14 @@ async fn bootstrap_in_cluster_api_server(
         )
     };
     wait_for_api_server_url(&api_server_url, Duration::from_secs(60)).await?;
+    check_can_add_cluster(app).map_err(|error| error.to_string())?;
     let api_key = mint_api_key_url(&api_server_url, &bootstrap_token, "Local Runtime").await?;
+    // The caller saves it. Until then, only this file has it.
+    let kept = new_key::keep_key(&api_server_url, &api_key);
+    eprintln!(
+        "{}",
+        kept.how_to_save(&unused_profile_name("local-runtime"))
+    );
     Ok(BootstrapInClusterResult {
         api_server_url,
         api_key,
@@ -4212,14 +4513,13 @@ async fn ensure_vm_installed(
 /// cluster. The CLI stays the source of truth for these credentials:
 /// the keychain copy is refreshed from the shared entry (catching CLI
 /// re-keys), and mirror_to_shared_profiles never writes over
-/// CLI-managed entries. Idempotent — no-ops once everything matches.
+/// CLI-managed entries. A login to another server with this name is neither
+/// adopted nor replaced. Idempotent — no-ops once everything matches.
 fn sync_microvm_cluster(app: &AppHandle, name: &str) -> Result<(), HostError> {
     let _guard = config_lock();
     let cluster_id = microvm_cluster_id(name);
     let cluster_label = microvm_cluster_label(name);
-    let Some(shared) = read_shared_profiles() else {
-        return Ok(());
-    };
+    let shared = read_shared_profiles_to_change()?;
     let Some(entry) = shared.profiles.get(&cluster_id) else {
         return Ok(());
     };
@@ -4229,14 +4529,19 @@ fn sync_microvm_cluster(app: &AppHandle, name: &str) -> Result<(), HostError> {
 
     let mut persisted = read_persisted_config(app)?;
     migrate_legacy(app, &mut persisted)?;
+    check_vm_login(&persisted, &shared, name, &cluster_id, &vm_ports())?;
 
     // Freshness is judged by comparing the shared entry against the
     // cluster record (synced_key_id), never by reading the keychain:
     // this runs on every status poll, and a keychain read can block on
     // a macOS access prompt. The keychain is written only when the
     // CLI actually re-keyed.
+    let (store, account) = (
+        desktop_credential_store(),
+        cluster_keychain_account(&cluster_id),
+    );
     let api_key = if cfg!(target_os = "windows") && entry.secret.is_empty() {
-        let Some(key) = read_api_key(&cluster_keychain_account(&cluster_id)) else {
+        let Some(key) = stored_key(&store, &account)? else {
             return Ok(());
         };
         key
@@ -4264,14 +4569,15 @@ fn sync_microvm_cluster(app: &AppHandle, name: &str) -> Result<(), HostError> {
                 changed = true;
             }
             if cluster.synced_key_id.as_deref() != Some(entry.key_id.as_str()) {
-                write_api_key(&cluster_keychain_account(&cluster_id), &api_key)?;
+                put_key(&store, &account, &api_key, true)?;
                 cluster.synced_key_id = Some(entry.key_id.clone());
                 changed = true;
             }
             changed
         }
         None => {
-            write_api_key(&cluster_keychain_account(&cluster_id), &api_key)?;
+            let is_known = vm_profile_uses_os_store(entry.managed.as_deref());
+            put_key(&store, &account, &api_key, is_known)?;
             persisted.clusters.push(Cluster {
                 id: cluster_id.clone(),
                 name: cluster_label,
@@ -4302,34 +4608,209 @@ fn sync_microvm_cluster(app: &AppHandle, name: &str) -> Result<(), HostError> {
     Ok(())
 }
 
-/// Drop the microVM cluster registration (config + keychain + shared
-/// profile) — its credentials live in the VM's data disk, so deleting
-/// the VM invalidates them. Best-effort.
-fn unregister_microvm_cluster(app: &AppHandle, name: &str) -> Result<(), HostError> {
-    let _guard = config_lock();
-    let cluster_id = microvm_cluster_id(name);
-    let mut persisted = read_persisted_config(app)?;
-    migrate_legacy(app, &mut persisted)?;
-    let before = persisted.clusters.len();
-    persisted.clusters.retain(|c| c.id != cluster_id);
-    delete_api_key(&cluster_keychain_account(&cluster_id));
-    if let Some(mut shared) = read_shared_profiles() {
-        if shared.profiles.remove(&cluster_id).is_some() {
-            if shared.active_profile.as_deref() == Some(cluster_id.as_str()) {
-                shared.active_profile = None;
-            }
-            if let Err(error) = write_shared_profiles(&shared) {
-                eprintln!("warn: could not remove the shared profile: {error}");
-            }
+/// A login of a VM, as it is before the VM is deleted.
+struct VmLogin {
+    id: String,
+    record: Option<Cluster>,
+    profile: Option<SharedProfileEntry>,
+    key: Option<ApiKey>,
+}
+
+/// The logins that can be removed with their VM, by id, and the name of the VM:
+/// all that is saved with that id is the VM's own.
+fn vm_logins(
+    config: &PersistedConfig,
+    shared: &SharedProfilesFile,
+    ports: &[(String, u16)],
+) -> BTreeMap<String, String> {
+    let ids = config
+        .clusters
+        .iter()
+        .map(|c| &c.id)
+        .chain(shared.profiles.keys());
+    ids.filter_map(|id| Some((id, cluster_gc::vm_name(id)?)))
+        .filter(|(id, vm)| is_vms_login(config, shared, vm, id, ports))
+        .map(|(id, vm)| (id.clone(), vm.to_string()))
+        .collect()
+}
+
+/// Whether what the desktop's cluster record and the shared profile have with
+/// this id is the VM's own login: they have one stored key together.
+fn is_vms_login(
+    config: &PersistedConfig,
+    shared: &SharedProfilesFile,
+    vm: &str,
+    id: &str,
+    ports: &[(String, u16)],
+) -> bool {
+    let record = config
+        .clusters
+        .iter()
+        .find(|c| c.id == id)
+        .map(|c| &c.api_server_url);
+    let profile = shared.profiles.get(id).map(|p| &p.api_url);
+    let mut urls = record.into_iter().chain(profile);
+    urls.all(|url| is_own_login(url, vm, ports))
+}
+
+/// What to remove when this VM is deleted. None when there is nothing with this
+/// id, when it is a login to another server, or when its key can't be read.
+fn vm_login_to_remove(
+    store: &impl CredentialStore,
+    config: &PersistedConfig,
+    shared: &SharedProfilesFile,
+    vm: &str,
+    id: &str,
+    ports: &[(String, u16)],
+) -> Option<VmLogin> {
+    let record = config.clusters.iter().find(|c| c.id == id).cloned();
+    let profile = shared.profiles.get(id).cloned();
+    if (record.is_none() && profile.is_none()) || !is_vms_login(config, shared, vm, id, ports) {
+        return None;
+    }
+    let uses_store = record.is_some()
+        || profile
+            .as_ref()
+            .is_some_and(|p| vm_profile_uses_os_store(p.managed.as_deref()));
+    let key = if uses_store {
+        stored_key(store, &cluster_keychain_account(id))
+    } else {
+        Ok(None)
+    };
+    match key {
+        Ok(key) => Some(VmLogin {
+            id: id.to_string(),
+            record,
+            profile,
+            key,
+        }),
+        Err(error) => {
+            eprintln!("warn: the login '{id}' is kept: {error}");
+            None
         }
     }
-    if persisted.clusters.len() == before {
-        return Ok(());
+}
+
+/// Remove the logins of a deleted VM: the key first, so that no key is left
+/// without a login. One that was changed since stays. Returns the ids.
+fn remove_vm_logins(
+    store: &impl CredentialStore,
+    config: &mut PersistedConfig,
+    shared: &mut SharedProfilesFile,
+    logins: Vec<VmLogin>,
+) -> Vec<String> {
+    let mut removed = Vec::new();
+    for VmLogin {
+        id,
+        record,
+        profile,
+        key,
+    } in logins
+    {
+        let now = config.clusters.iter().find(|c| c.id == id);
+        let same_record = now.is_none_or(|now| {
+            record.is_some_and(|old| {
+                (&now.api_server_url, &now.synced_key_id)
+                    == (&old.api_server_url, &old.synced_key_id)
+            })
+        });
+        // The engine removes the profile too.
+        let same_profile = shared
+            .profiles
+            .get(&id)
+            .is_none_or(|now| Some(now) == profile.as_ref());
+        if !same_record || !same_profile {
+            eprintln!("warn: the login '{id}' has just been changed, so it was not removed");
+            continue;
+        }
+        if let Some(key) = key {
+            let account = cluster_keychain_account(&id);
+            let gone = match stored_key(store, &account) {
+                Ok(Some(now)) if now != key => Err(HostError::KeyOfNoLogin(account)),
+                _ => remove_key(store, &account),
+            };
+            if let Err(error) = gone {
+                eprintln!("warn: the login '{id}' was not removed: {error}");
+                continue;
+            }
+        }
+        config.clusters.retain(|c| c.id != id);
+        if config.selected_cluster_id.as_ref() == Some(&id) {
+            config.selected_cluster_id = None;
+        }
+        shared.profiles.remove(&id);
+        if shared.active_profile.as_ref() == Some(&id) {
+            shared.active_profile = None;
+        }
+        removed.push(id);
     }
-    if persisted.selected_cluster_id.as_deref() == Some(cluster_id.as_str()) {
-        persisted.selected_cluster_id = persisted.clusters.first().map(|c| c.id.clone());
+    removed
+}
+
+/// The logins of a VM that is about to be deleted, while it has its port.
+fn vm_logins_to_remove(app: &AppHandle, name: &str) -> Result<Vec<VmLogin>, HostError> {
+    let _guard = config_lock();
+    let (config, shared) = (read_config_file(app)?, read_shared_profiles_to_change()?);
+    let (store, ports) = (desktop_credential_store(), vm_ports());
+    let ids = vm_profile_ids(name).into_iter();
+    Ok(ids
+        .filter_map(|id| vm_login_to_remove(&store, &config, &shared, name, &id, &ports))
+        .collect())
+}
+
+/// The status is polled, so say the same about a VM only once.
+fn warn_once_about_sync(name: &str, result: Result<(), HostError>) {
+    static LAST: std::sync::Mutex<BTreeMap<String, String>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let problem = result.err().map(|e| e.to_string()).unwrap_or_default();
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let is_new = last.insert(name.to_string(), problem.clone()).as_ref() != Some(&problem);
+    if is_new && !problem.is_empty() {
+        eprintln!("warn: microvm cluster sync failed: {problem}");
     }
-    write_persisted_config(app, &persisted)
+}
+
+/// Drop the microVM cluster registration (config + keychain + shared
+/// profile) — its credentials live in the VM's data disk, so deleting
+/// the VM invalidates them. `logins` are from before that. Best-effort.
+fn unregister_microvm_cluster(app: &AppHandle, logins: Vec<VmLogin>) -> Result<(), HostError> {
+    let _guard = config_lock();
+    let mut persisted = read_config_file(app)?;
+    let mut shared = read_shared_profiles_to_change()?;
+    let store = desktop_credential_store();
+    let changed = unregister_vm_logins(&store, &mut persisted, &mut shared, logins);
+    if changed.profiles {
+        write_shared_profiles(&shared)?;
+    }
+    if changed.config {
+        write_persisted_config(app, &persisted)?;
+    }
+    Ok(())
+}
+
+struct Changed {
+    profiles: bool,
+    config: bool,
+}
+
+/// A config without this VM is not to be written: its selection goes to the
+/// shared profiles too, and it is empty after a damaged file was set aside.
+fn unregister_vm_logins(
+    store: &impl CredentialStore,
+    config: &mut PersistedConfig,
+    shared: &mut SharedProfilesFile,
+    logins: Vec<VmLogin>,
+) -> Changed {
+    let (clusters, selected) = (config.clusters.len(), config.selected_cluster_id.clone());
+    let removed = remove_vm_logins(store, config, shared, logins);
+    let is_selected = selected == config.selected_cluster_id;
+    if !is_selected {
+        config.selected_cluster_id = config.clusters.first().map(|c| c.id.clone());
+    }
+    Changed {
+        profiles: !removed.is_empty(),
+        config: !is_selected || clusters != config.clusters.len(),
+    }
 }
 
 fn which_path(cmd: &str) -> Option<PathBuf> {
@@ -4679,9 +5160,7 @@ async fn microvm_status(app: AppHandle, name: Option<String>) -> MicroVmStatus {
         // Keep the desktop's cluster registration in step with the
         // CLI-owned profile while the engine is up — this also catches
         // an `appliance vm up` run outside the desktop, and re-keys.
-        if let Err(e) = sync_microvm_cluster(&app, &name) {
-            eprintln!("warn: microvm cluster sync failed: {e}");
-        }
+        warn_once_about_sync(&name, sync_microvm_cluster(&app, &name));
     }
     MicroVmStatus {
         available: true,
@@ -4847,94 +5326,286 @@ fn decide_heal(
     HealDecision::Proceed
 }
 
-/// Resolve the VM's api-server URL: the engine's reported ingress port
-/// is authoritative (ports can be reallocated across recreates), the
-/// registered cluster record is the fallback, the default-VM port the
-/// last resort.
-async fn microvm_api_url(app: &AppHandle, name: &str, cluster_id: &str) -> String {
-    if let Some(bin) = vm_binary() {
-        let bin = bin.to_string_lossy().to_string();
-        if let Ok((true, stdout, _stderr)) = run_status_command(&[&bin, "status", name]).await {
-            let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_default();
-            if let Some(port) = parsed.get("hostPort").and_then(|v| v.as_u64()) {
-                return format!("http://{}:{}", IN_CLUSTER_API_SERVER_HOSTNAME, port);
-            }
-        }
-    }
-    read_persisted_config(app)
-        .ok()
-        .and_then(|cfg| {
-            cfg.clusters
-                .into_iter()
-                .find(|c| c.id == cluster_id)
-                .map(|c| c.api_server_url)
-        })
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| {
-            format!(
-                "http://{}:{}",
-                IN_CLUSTER_API_SERVER_HOSTNAME, MICROVM_HOST_PORT
-            )
-        })
+/// The ingress port that the engine reports for a VM (ports can be reallocated
+/// across recreates). None when the engine does not say it, or does not say
+/// that the VM is running and ready: another program can have the port then.
+async fn ready_vm_port(name: &str) -> Option<u16> {
+    let bin = vm_binary()?.to_string_lossy().to_string();
+    let Ok((true, stdout, _stderr)) = run_status_command(&[&bin, "status", name]).await else {
+        return None;
+    };
+    port_of_ready_vm(&serde_json::from_str(&stdout).ok()?)
 }
 
-/// Write a freshly minted VM credential into profiles.json. The
-/// default VM dual-writes the CLI-canonical `local` profile and the
-/// legacy `microvm` id the desktop's cluster registry reads — mirrors
-/// persistVmCredentials in packages/cli/src/utils/microvm-up.ts.
-/// Non-secret metadata on an existing entry is carried forward.
-fn persist_vm_profile_entry(
-    name: &str,
-    cluster_id: &str,
-    api_url: &str,
-    key: &ApiKey,
-) -> Result<(), HostError> {
-    let _guard = config_lock();
-    let mut file = read_shared_profiles().unwrap_or_default();
-    let ids: Vec<&str> = if name == MICROVM_NAME {
-        vec![LOCAL_CLI_PROFILE, MICROVM_CLUSTER_ID]
-    } else {
-        vec![cluster_id]
+fn port_of_ready_vm(status: &serde_json::Value) -> Option<u16> {
+    let is_ready = status["running"] == true && status["clusterReady"] == true;
+    let port = status["hostPort"].as_u64().filter(|_| is_ready)?;
+    u16::try_from(port).ok()
+}
+
+fn vm_api_url(host_port: u16) -> String {
+    format!("http://{IN_CLUSTER_API_SERVER_HOSTNAME}:{host_port}")
+}
+
+/// Every VM on this computer, with the host port of its api-server.
+fn vm_ports() -> Vec<(String, u16)> {
+    let Some(root) = home_dir().map(|home| home.join(SHARED_PROFILES_DIR).join("vm")) else {
+        return Vec::new();
     };
-    for id in ids {
-        let prev = file.profiles.get(id).cloned().unwrap_or_default();
+    let vms = fs::read_dir(root).into_iter().flatten().flatten();
+    vms.filter_map(|vm| {
+        let raw = fs::read_to_string(vm.path().join("vm.json")).ok()?;
+        let spec: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let port = u16::try_from(spec.get("hostPort")?.as_u64()?).ok()?;
+        Some((vm.file_name().to_string_lossy().into_owned(), port))
+    })
+    .collect()
+}
+
+/// Whether a saved login is this VM's own. A login with the name that a VM's
+/// would have can belong to any server; only its address says whose it is. It
+/// can have a port that the VM had before, but not one that another VM has:
+/// when two VMs have it, it is not known whose it is.
+/// Mirrors isOwnLogin in packages/cli/src/utils/vm-login.ts.
+fn is_own_login(saved_url: &str, vm: &str, ports: &[(String, u16)]) -> bool {
+    let Ok(saved) = tauri::Url::parse(saved_url) else {
+        return false;
+    };
+    let port = saved.port().unwrap_or(80);
+    if !tauri::Url::parse(&vm_api_url(port)).is_ok_and(|own| own == saved) {
+        return false;
+    }
+    ports
+        .iter()
+        .filter(|(_, p)| *p == port)
+        .all(|(name, _)| name == vm)
+}
+
+/// Refuse to go on while another VM has the port of this one: a key could go to
+/// the wrong one, or be saved for it.
+fn check_vm_port(vm: &str, port: u16, ports: &[(String, u16)]) -> Result<(), HostError> {
+    let others = ports.iter().filter(|(name, p)| *p == port && name != vm);
+    let mut names: Vec<_> = others.map(|(name, _)| name.clone()).collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    names.push(vm.to_string());
+    names.sort();
+    Err(HostError::SharedPort {
+        names: names.join("' and '"),
+        port,
+    })
+}
+
+/// The profiles a VM's key is saved to. The default VM has the CLI-canonical
+/// `local` profile and the legacy `microvm` id the desktop's cluster registry
+/// reads. Mirrors profilesForVm in packages/cli/src/utils/vm-login.ts.
+fn vm_profile_ids(name: &str) -> Vec<String> {
+    let id = microvm_cluster_id(name);
+    if name == MICROVM_NAME {
+        vec![LOCAL_CLI_PROFILE.to_string(), id]
+    } else {
+        vec![id]
+    }
+}
+
+/// Refuse to save a key of this VM to a login that is not its own.
+fn check_vm_login(
+    config: &PersistedConfig,
+    shared: &SharedProfilesFile,
+    name: &str,
+    id: &str,
+    ports: &[(String, u16)],
+) -> Result<(), HostError> {
+    if let Some((_, port)) = ports.iter().find(|(vm, _)| vm == name) {
+        check_vm_port(name, *port, ports)?;
+    }
+    if is_vms_login(config, shared, name, id, ports) {
+        Ok(())
+    } else {
+        Err(HostError::OtherLogin(id.to_string()))
+    }
+}
+
+/// Check every place that a key of this VM is saved to, and return the stored
+/// keys that it replaces, by account. It is an error when one of the places has
+/// a login to another server, or a key that can't be read or is of no login.
+fn keys_to_replace(
+    store: &impl CredentialStore,
+    config: &PersistedConfig,
+    shared: &SharedProfilesFile,
+    name: &str,
+    ports: &[(String, u16)],
+) -> Result<Vec<(String, Option<ApiKey>)>, HostError> {
+    let mut keys = Vec::new();
+    for id in vm_profile_ids(name) {
+        check_vm_login(config, shared, name, &id, ports)?;
+        let profile = shared.profiles.get(&id);
+        let managed = effective_vm_profile_managed(profile.and_then(|p| p.managed.clone()));
+        if !vm_profile_uses_os_store(Some(&managed)) {
+            continue;
+        }
+        let is_known = config.clusters.iter().any(|c| c.id == id)
+            || profile.is_some_and(|p| vm_profile_uses_os_store(p.managed.as_deref()));
+        let account = cluster_keychain_account(&id);
+        let key = stored_key(store, &account)?;
+        if key.is_some() && !is_known {
+            return Err(HostError::KeyOfNoLogin(account));
+        }
+        keys.push((account, key));
+    }
+    Ok(keys)
+}
+
+/// Write a freshly minted VM credential to the store and into profiles.json:
+/// the only way to save one here. All places are checked first, and none is
+/// changed when one of them is not this VM's. Mirrors saveVmLogins in
+/// packages/cli/src/utils/profile-store.ts. Non-secret metadata on an existing
+/// entry is carried forward.
+fn save_vm_logins(app: &AppHandle, name: &str, new: &NewVmKey) -> Result<(), HostError> {
+    let _guard = config_lock();
+    let Some(path) = shared_profiles_path() else {
+        return Ok(());
+    };
+    let config = read_config_file(app)?;
+    save_vm_logins_to(
+        &desktop_credential_store(),
+        &path,
+        &config,
+        &vm_ports(),
+        name,
+        new,
+    )
+}
+
+/// Whether the file that was read back has these logins as they were written.
+/// The secret is empty in both when it is in the credential store.
+fn has_same_logins(now: &SharedProfilesFile, saved: &SharedProfilesFile, ids: &[String]) -> bool {
+    let login = |file: &SharedProfilesFile, id: &String| {
+        let entry = file.profiles.get(id)?;
+        Some((
+            entry.api_url.clone(),
+            entry.key_id.clone(),
+            entry.secret.clone(),
+        ))
+    };
+    ids.iter()
+        .all(|id| login(now, id).is_some() && login(now, id) == login(saved, id))
+}
+
+struct NewVmKey<'a> {
+    api_url: &'a str,
+    key: &'a ApiKey,
+    /// What `saved_vm_logins` was before the key was made.
+    seen: serde_json::Value,
+}
+
+/// What is saved for a VM, to compare. `keys` are those of `keys_to_replace`.
+fn saved_vm_logins(
+    shared: &SharedProfilesFile,
+    name: &str,
+    keys: &[(String, Option<ApiKey>)],
+) -> Result<serde_json::Value, HostError> {
+    let ids = vm_profile_ids(name);
+    let entries: Vec<_> = ids.iter().map(|id| shared.profiles.get(id)).collect();
+    Ok(serde_json::to_value((entries, keys))?)
+}
+
+fn save_vm_logins_to(
+    store: &impl CredentialStore,
+    path: &std::path::Path,
+    config: &PersistedConfig,
+    ports: &[(String, u16)],
+    name: &str,
+    NewVmKey { api_url, key, seen }: &NewVmKey,
+) -> Result<(), HostError> {
+    let mut file = read_shared_profiles_from(path)?;
+    let old_keys = keys_to_replace(store, config, &file, name, ports)?;
+    if saved_vm_logins(&file, name, &old_keys)? != *seen {
+        return Err(HostError::ChangedLogin(name.to_string()));
+    }
+    for id in vm_profile_ids(name) {
+        let prev = file.profiles.get(&id).cloned().unwrap_or_default();
         let managed = effective_vm_profile_managed(prev.managed.clone());
         let uses_os_store = vm_profile_uses_os_store(Some(&managed));
-        if uses_os_store {
-            write_api_key(&cluster_keychain_account(id), key)?;
-        }
         file.profiles.insert(
-            id.to_string(),
+            id,
             SharedProfileEntry {
                 api_url: api_url.to_string(),
                 key_id: key.id.clone(),
                 secret: shared_secret_for_platform(key.secret.clone(), uses_os_store),
                 created_at: Some(chrono::Utc::now().to_rfc3339()),
-                state_backend_url: prev.state_backend_url,
-                last_bootstrap_input: prev.last_bootstrap_input,
-                install_generation: prev.install_generation,
-                cloud_formation_stack_name: prev.cloud_formation_stack_name,
-                aws_account_id: prev.aws_account_id,
-                aws_region: prev.aws_region,
                 managed: Some(managed),
-                name: prev.name,
+                ..prev
             },
         );
     }
-    write_shared_profiles(&file)
+    let puts = old_keys
+        .iter()
+        .try_for_each(|(account, _)| put_key(store, account, key, true));
+    let saved = puts.and_then(|()| write_shared_profiles_to(path, &file));
+    if saved.is_err() {
+        // The logins are as before, so their keys must be too.
+        for (account, old) in &old_keys {
+            let undone = match old {
+                Some(old) => put_key(store, account, old, true),
+                None => remove_key(store, account),
+            };
+            if let Err(error) = undone {
+                eprintln!("warn: the stored key '{account}' could not be put back: {error}");
+            }
+        }
+    }
+    saved?;
+    let now = read_shared_profiles_from(path)?;
+    let mut is_saved = has_same_logins(&now, &file, &vm_profile_ids(name));
+    for (account, _) in &old_keys {
+        is_saved &= stored_key(store, account)?.as_ref() == Some(key);
+    }
+    if is_saved {
+        Ok(())
+    } else {
+        Err(HostError::NotSaved(name.to_string()))
+    }
 }
 
-/// Mint + persist + propagate. Returns the new key id.
-async fn heal_mint(
-    app: &AppHandle,
-    name: &str,
-    cluster_id: &str,
-    token: &str,
-) -> Result<String, String> {
-    let api_url = microvm_api_url(app, name, cluster_id).await;
+/// Mint + persist + propagate. Returns the new key id. The token is sent only
+/// to a VM that is running and ready, and no key is made when it could not be
+/// saved.
+async fn heal_mint(app: &AppHandle, name: &str, token: &str) -> Result<String, String> {
+    let port = ready_vm_port(name)
+        .await
+        .ok_or_else(|| format!("the VM '{name}' is not running and ready"))?;
+    let check = || -> Result<serde_json::Value, HostError> {
+        let _guard = config_lock();
+        let (config, shared) = (read_config_file(app)?, read_shared_profiles_to_change()?);
+        let ports = vm_ports();
+        check_vm_port(name, port, &ports)?;
+        let store = desktop_credential_store();
+        let keys = keys_to_replace(&store, &config, &shared, name, &ports)?;
+        let profiles = shared_profiles_path();
+        new_key::check_it_can_be_saved(&store, profiles.as_deref().as_slice())?;
+        saved_vm_logins(&shared, name, &keys)
+    };
+    let seen = check().map_err(|e| format!("check saved credentials: {e}"))?;
+    let api_url = vm_api_url(port);
     let key = mint_api_key_url(&api_url, token, &microvm_cluster_label(name)).await?;
-    persist_vm_profile_entry(name, cluster_id, &api_url, &key)
-        .map_err(|e| format!("persist healed credentials: {e}"))?;
+    let kept = new_key::keep_key(&api_url, &key);
+    let new = NewVmKey {
+        api_url: &api_url,
+        key: &key,
+        seen,
+    };
+    if let Err(error) = save_vm_logins(app, name, &new) {
+        let own = vm_profile_ids(name).remove(0);
+        let profile = match error {
+            HostError::ChangedLogin(_) => unused_profile_name(&own),
+            _ => own,
+        };
+        let notice = kept.how_to_save(&profile);
+        return Err(format!("persist healed credentials: {error}. {notice}"));
+    }
+    kept.remove();
     sync_microvm_cluster(app, name).map_err(|e| format!("sync healed cluster: {e}"))?;
     Ok(key.id)
 }
@@ -5040,7 +5711,7 @@ async fn microvm_heal_credentials(
         HealDecision::Proceed => {}
     }
 
-    let result = heal_mint(&app, &name, &cluster_id, &token).await;
+    let result = heal_mint(&app, &name, &token).await;
 
     {
         let mut st = heal_state().lock().unwrap();
@@ -5258,9 +5929,18 @@ async fn run_microvm_up(
             // Cluster promotion writes/verifies the microVM profile and
             // this adopts it immediately. Core boots intentionally write
             // no profile, so sync_microvm_cluster quietly returns Ok(()).
-            sync_microvm_cluster(&app, &name)
-                .map_err(|e| format!("register microVM cluster: {e}"))?;
-            Ok(())
+            match sync_microvm_cluster(&app, &name) {
+                // The VM is up, and has no key to register.
+                Err(e @ HostError::OtherLogin(_)) => {
+                    let _ = on_event.send(serde_json::json!({
+                        "type": "log",
+                        "level": "warn",
+                        "message": e.to_string(),
+                    }));
+                    Ok(())
+                }
+                synced => synced.map_err(|e| format!("register microVM cluster: {e}")),
+            }
         }
         code => Err(format!(
             "appliance vm up exited with {:?}\n{}",
@@ -5304,13 +5984,15 @@ async fn microvm_delete(app: AppHandle, name: Option<String>) -> Result<(), Stri
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    // While the VM still has its port.
+    let logins = vm_logins_to_remove(&app, &name);
     let (ok, _stdout, stderr) = run_status_command(&[&bin, "delete", &name]).await?;
     if !ok {
         return Err(format!("appliance-vm delete failed: {}", stderr.trim()));
     }
     // The credentials lived in the VM's data disk — drop the now-dead
     // cluster registration (best-effort; the VM itself is gone).
-    if let Err(e) = unregister_microvm_cluster(&app, &name) {
+    if let Err(e) = logins.and_then(|logins| unregister_microvm_cluster(&app, logins)) {
         eprintln!("warn: microvm cluster unregister failed: {e}");
     }
     Ok(())
@@ -7524,6 +8206,7 @@ pub fn run() {
             runtime_open_window,
             runtime_record_app_metric,
             add_cluster,
+            check_can_add_cluster,
             select_cluster,
             remove_cluster,
             set_cluster_state_backend,
@@ -7589,6 +8272,852 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vm_login_examples() -> serde_json::Value {
+        let raw = include_str!("../../../vm/testdata/vm-logins.json");
+        serde_json::from_str(raw).unwrap()
+    }
+
+    #[test]
+    fn a_vm_credential_belongs_to_the_vm_that_the_shared_examples_say() {
+        let examples = vm_login_examples();
+        let ports = examples["ports"].as_object().unwrap().iter();
+        let ports: Vec<(String, u16)> = ports
+            .map(|(name, port)| (name.clone(), port.as_u64().unwrap() as u16))
+            .collect();
+        let names = examples["names"].as_array().unwrap();
+        for login in examples["logins"].as_array().unwrap() {
+            let url = login["apiUrl"].as_str().unwrap();
+            let owners = names
+                .iter()
+                .filter(|name| is_own_login(url, name.as_str().unwrap(), &ports))
+                .cloned()
+                .collect();
+            assert_eq!(serde_json::Value::Array(owners), login["of"], "{url}");
+        }
+    }
+
+    /// A credential store that can refuse to read one key, or to write one.
+    #[derive(Default)]
+    struct TestStore {
+        keys: std::cell::RefCell<BTreeMap<String, Vec<u8>>>,
+        unreadable: std::cell::RefCell<Option<String>>,
+        unwritable: Option<String>,
+        /// Gives nothing back, but has it.
+        forgets: bool,
+        /// Has what was put, but says that it failed.
+        fails_after_put: bool,
+    }
+
+    impl TestStore {
+        fn with(keys: &[(&str, &str)]) -> Self {
+            let store = Self::default();
+            for (id, secret) in keys {
+                let raw = serde_json::to_vec(&key("k", secret)).unwrap();
+                store
+                    .keys
+                    .borrow_mut()
+                    .insert(cluster_keychain_account(id), raw);
+            }
+            store
+        }
+
+        fn secrets(&self) -> BTreeMap<String, String> {
+            let secret = |raw: &Vec<u8>| serde_json::from_slice::<ApiKey>(raw).unwrap().secret;
+            self.keys
+                .borrow()
+                .iter()
+                .map(|(name, raw)| (name.clone(), secret(raw)))
+                .collect()
+        }
+    }
+
+    impl CredentialStore for TestStore {
+        fn get(&self, key: &StoreKey) -> Result<Option<Vec<u8>>, StoreError> {
+            let name = key.canonical_name();
+            if self.unreadable.borrow().as_ref() == Some(&name) {
+                return Err(StoreError::Denied("no".into()));
+            }
+            if self.forgets {
+                return Ok(None);
+            }
+            Ok(self.keys.borrow().get(&name).cloned())
+        }
+
+        fn put(&self, key: &StoreKey, value: &[u8]) -> Result<(), StoreError> {
+            if self.unwritable == Some(key.canonical_name()) {
+                return Err(StoreError::Denied("no".into()));
+            }
+            self.keys
+                .borrow_mut()
+                .insert(key.canonical_name(), value.to_vec());
+            if self.fails_after_put {
+                return Err(StoreError::Internal("no".into()));
+            }
+            Ok(())
+        }
+
+        fn delete(&self, key: &StoreKey) -> Result<(), StoreError> {
+            self.keys.borrow_mut().remove(&key.canonical_name());
+            Ok(())
+        }
+    }
+
+    const VM: &str = "http://api.appliance.localhost:8081";
+    const REMOTE: &str = "https://api.example.com";
+
+    fn vm_key(key: &ApiKey, seen: serde_json::Value) -> NewVmKey<'_> {
+        NewVmKey {
+            api_url: VM,
+            key,
+            seen,
+        }
+    }
+
+    /// What is saved for the default VM before a key is made. Null when that
+    /// can't be read: no key is made then.
+    fn seen_vm_logins(
+        store: &TestStore,
+        path: &std::path::Path,
+        config: &PersistedConfig,
+    ) -> serde_json::Value {
+        let read = || {
+            let shared = read_shared_profiles_from(path)?;
+            let keys = keys_to_replace(store, config, &shared, MICROVM_NAME, &two_vms())?;
+            saved_vm_logins(&shared, MICROVM_NAME, &keys)
+        };
+        read().unwrap_or_default()
+    }
+
+    fn two_vms() -> Vec<(String, u16)> {
+        vec![("appliance".to_string(), 8081), ("dev".to_string(), 8082)]
+    }
+
+    fn config(records: &[(&str, &str)]) -> PersistedConfig {
+        let clusters = records.iter().map(|(id, url)| Cluster {
+            api_server_url: url.to_string(),
+            ..test_cluster(id)
+        });
+        PersistedConfig {
+            clusters: clusters.collect(),
+            ..Default::default()
+        }
+    }
+
+    fn shared(profiles: &[(&str, &str, Option<&str>)]) -> SharedProfilesFile {
+        let entries = profiles.iter().map(|(id, url, managed)| {
+            let entry = SharedProfileEntry {
+                api_url: url.to_string(),
+                key_id: "k".into(),
+                secret: "s".into(),
+                managed: managed.map(String::from),
+                ..Default::default()
+            };
+            (id.to_string(), entry)
+        });
+        SharedProfilesFile {
+            profiles: entries.collect(),
+            ..Default::default()
+        }
+    }
+
+    fn ids<'a>(keys: impl IntoIterator<Item = &'a String>) -> Vec<&'a str> {
+        keys.into_iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn a_stored_credential_is_replaced_only_when_it_is_known_whose_it_is() {
+        let store = TestStore::with(&[("microvm", "old")]);
+        let (account, new) = ("cluster:microvm", key("n", "new"));
+        assert!(matches!(
+            put_key(&store, account, &new, false),
+            Err(HostError::KeyOfNoLogin(_))
+        ));
+        put_key(&store, account, &key("k", "old"), false).unwrap();
+        assert_eq!(store.secrets()[account], "old");
+        put_key(&store, account, &new, true).unwrap();
+        assert_eq!(store.secrets()[account], "new");
+        put_key(&store, "cluster:first", &new, false).unwrap();
+
+        // One that can't be read is neither replaced nor removed.
+        *store.unreadable.borrow_mut() = Some(account.into());
+        assert!(put_key(&store, account, &key("o", "other"), true).is_err());
+        assert!(remove_key(&store, account).is_err());
+        *store.unreadable.borrow_mut() = None;
+        assert_eq!(store.secrets()[account], "new");
+        store
+            .keys
+            .borrow_mut()
+            .insert(account.into(), br#""sk_hidden""#.to_vec());
+        for damaged in [
+            put_key(&store, account, &new, true),
+            remove_key(&store, account),
+        ] {
+            let error = damaged.err().unwrap().to_string();
+            assert!(
+                error.contains("damaged") && !error.contains("sk_hidden"),
+                "{error}"
+            );
+        }
+        assert_eq!(store.keys.borrow()[account], br#""sk_hidden""#);
+    }
+
+    #[test]
+    fn a_deleted_vm_takes_only_its_own_credential_along() {
+        let remove = |records: &[(&str, &str)], profiles: &[(&str, &str, Option<&str>)]| {
+            let store = TestStore::with(&[("microvm", "a"), ("local", "b")]);
+            let (mut config, mut shared) = (config(records), shared(profiles));
+            let before: Vec<_> = vm_profile_ids(MICROVM_NAME)
+                .iter()
+                .filter_map(|id| {
+                    vm_login_to_remove(&store, &config, &shared, MICROVM_NAME, id, &two_vms())
+                })
+                .collect();
+            // The engine removes the profiles that are the VM's own.
+            shared.profiles.retain(|_, entry| entry.api_url != VM);
+            let removed = remove_vm_logins(&store, &mut config, &mut shared, before);
+            let keys = store.secrets().into_keys().collect::<Vec<_>>();
+            assert_eq!(
+                config.clusters.len(),
+                records.len() - removed.len().min(records.len())
+            );
+            (removed, keys)
+        };
+        let desktop = Some("desktop");
+        let both = ["cluster:local".to_string(), "cluster:microvm".to_string()];
+        assert_eq!(
+            remove(&[("microvm", VM)], &[]),
+            (vec!["microvm".into()], both[..1].to_vec())
+        );
+        let (removed, _) = remove(&[("microvm", VM)], &[("microvm", VM, None)]);
+        assert_eq!(removed, ["microvm"]);
+        for (record, profile) in [(VM, REMOTE), (REMOTE, VM), (REMOTE, REMOTE)] {
+            let kept = remove(&[("microvm", record)], &[("microvm", profile, desktop)]);
+            assert_eq!(kept, (vec![], both.to_vec()), "{record} {profile}");
+        }
+        // The other VM's, and a key that is of no login here.
+        assert_eq!(
+            remove(&[("microvm", &vm_api_url(8082))], &[]),
+            (vec![], both.to_vec())
+        );
+        assert_eq!(remove(&[], &[]), (vec![], both.to_vec()));
+    }
+
+    #[test]
+    fn a_credential_that_was_changed_or_cannot_be_read_stays() {
+        let start = || {
+            (
+                TestStore::with(&[("microvm", "a")]),
+                config(&[("microvm", VM)]),
+            )
+        };
+        let find = |store: &TestStore, config: &PersistedConfig| {
+            vm_login_to_remove(
+                store,
+                config,
+                &shared(&[]),
+                MICROVM_NAME,
+                "microvm",
+                &two_vms(),
+            )
+        };
+        let (store, config) = start();
+        *store.unreadable.borrow_mut() = Some("cluster:microvm".into());
+        assert!(find(&store, &config).is_none());
+
+        type Change = dyn Fn(&TestStore, &mut PersistedConfig, &mut SharedProfilesFile);
+        let changes: [&Change; 4] = [
+            &|store, _, _| put_key(store, "cluster:microvm", &key("n", "new"), true).unwrap(),
+            &|store, _, _| *store.unreadable.borrow_mut() = Some("cluster:microvm".into()),
+            &|_, config, _| config.clusters[0].api_server_url = REMOTE.into(),
+            &|_, _, file| *file = shared(&[("microvm", REMOTE, None)]),
+        ];
+        for change in changes {
+            let (store, mut config) = start();
+            let login = find(&store, &config).unwrap();
+            let mut file = shared(&[]);
+            change(&store, &mut config, &mut file);
+            let before = store.keys.borrow().clone();
+            assert!(remove_vm_logins(&store, &mut config, &mut file, vec![login]).is_empty());
+            assert_eq!(*store.keys.borrow(), before);
+            assert_eq!(config.clusters.len(), 1);
+        }
+    }
+
+    #[test]
+    fn the_logins_of_a_gone_vm_are_removed_and_a_damaged_file_is_not_written() {
+        let home = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        let path = home.join(SHARED_PROFILES_DIR).join(SHARED_PROFILES_FILE);
+        fs::create_dir_all(home.join(SHARED_PROFILES_DIR).join("vm")).unwrap();
+        let login = |url: &str| serde_json::json!({ "apiUrl": url, "keyId": "k", "secret": "s" });
+        let clean = |other: serde_json::Value| {
+            let store = TestStore::with(&[("microvm", "a")]);
+            let mut config = config(&[("microvm", VM)]);
+            let file = serde_json::json!({
+                "profiles": { "work": login(REMOTE), "microvm": login(VM), "other": other },
+            });
+            fs::write(&path, file.to_string()).unwrap();
+            let before = fs::read(&path).unwrap();
+            let removed = remove_logins_of_gone_vms(&store, &home, &mut config, &[]);
+            let is_kept = fs::read(&path).unwrap() == before;
+            let keys = store.keys.borrow().len();
+            (removed.map(|r| r.0), is_kept, config.clusters.len(), keys)
+        };
+
+        let (removed, is_kept, records, keys) = clean(login(REMOTE));
+        assert_eq!(removed.unwrap(), ["microvm"]);
+        assert_eq!((is_kept, records, keys), (false, 0, 0));
+        let file = read_shared_profiles_from(&path).unwrap();
+        assert_eq!(ids(file.profiles.keys()), ["other", "work"]);
+
+        let (removed, is_kept, records, keys) =
+            clean(serde_json::json!({ "apiUrl": REMOTE, "keyId": "k" }));
+        assert!(removed.is_err());
+        assert_eq!((is_kept, records, keys), (true, 1, 1));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_config_is_kept_and_the_shared_profiles_are_used() {
+        let dir = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(CONFIG_FILE);
+        let mut profiles = shared(&[("work", REMOTE, None)]);
+        profiles.active_profile = Some("work".into());
+        let store = TestStore::with(&[]);
+        let read = |file: Result<SharedProfilesFile, HostError>| {
+            read_persisted_config_from(&store, &path, || file)
+        };
+
+        // Cut off, not text, and another type.
+        let damaged: [&[u8]; 3] = [b"{\"clusters\": [", b"\xff\xfe", b"{\"clusters\": 1}"];
+        for (index, raw) in damaged.iter().enumerate() {
+            fs::write(&path, raw).unwrap();
+            let config = read(Ok(profiles.clone())).unwrap();
+            assert_eq!(config.selected_cluster_id.as_deref(), Some("work"));
+            // The CLI's active profile stays.
+            let mut file = profiles.clone();
+            mirror_into(&mut file, &config, &[], |_| None);
+            assert_eq!(file.active_profile.as_deref(), Some("work"));
+            for (number, raw) in damaged.iter().enumerate().take(index + 1) {
+                let kept = dir.join(format!("config.damaged-{}.json", number + 1));
+                assert_eq!(fs::read(kept).unwrap(), *raw);
+            }
+        }
+        let notice = config_notice().unwrap();
+        assert!(notice.contains(&path.display().to_string()), "{notice}");
+        assert!(notice.contains("config.damaged-3.json"), "{notice}");
+        assert_eq!(read(Ok(shared(&[]))).unwrap().clusters.len(), 1);
+
+        // Damaged profiles are not empty ones.
+        fs::write(&path, "{}").unwrap();
+        let error = read(Err(HostError::DamagedFile("p".into()))).err().unwrap();
+        assert!(matches!(error, HostError::DamagedFile(_)));
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two processes find the same damaged config, and the other is first.
+    #[test]
+    fn a_config_that_another_process_repaired_is_not_set_aside() {
+        let dir = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(CONFIG_FILE);
+        fs::write(&path, "{").unwrap();
+        let other = lock_config_file(&path).unwrap();
+        let reader = {
+            let path = path.clone();
+            std::thread::spawn(move || read_config_from(&path))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!reader.is_finished());
+        set_aside(&path).unwrap();
+        fs::write(
+            &path,
+            serde_json::to_vec(&config(&[("work", REMOTE)])).unwrap(),
+        )
+        .unwrap();
+        drop(other);
+
+        let read = reader.join().unwrap().unwrap();
+        assert_eq!(read.clusters.len(), 1);
+        assert_eq!(read_config_from(&path).unwrap().clusters.len(), 1);
+        assert!(!dir.join("config.damaged-2.json").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_is_not_written_through_a_link() {
+        let dir = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(CONFIG_FILE);
+        // The temporary name that this file used to have.
+        let guessed = path.with_extension("json.tmp");
+        for link in [std::os::unix::fs::symlink, |from, to| {
+            fs::hard_link(from, to)
+        }] as [fn(PathBuf, PathBuf) -> std::io::Result<()>; 2]
+        {
+            let other = dir.join("other");
+            fs::write(&other, "other").unwrap();
+            link(other.clone(), guessed.clone()).unwrap();
+            write_config_file(&path, &config(&[("work", REMOTE)])).unwrap();
+            assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+            assert_eq!(read_config_from(&path).unwrap().clusters.len(), 1);
+            fs::remove_file(&guessed).unwrap();
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn configs_of_many_writers_do_not_mix() {
+        let dir = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(CONFIG_FILE);
+        std::thread::scope(|scope| {
+            for writer in 1..=4 {
+                let path = &path;
+                scope.spawn(move || {
+                    let ids: Vec<_> = (0..writer * 20).map(|n| n.to_string()).collect();
+                    let clusters: Vec<_> = ids.iter().map(|id| (id.as_str(), REMOTE)).collect();
+                    for _ in 0..10 {
+                        write_config_file(path, &config(&clusters)).unwrap();
+                        assert!(parse_config(path).unwrap().is_some());
+                    }
+                });
+            }
+        });
+        let left = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(left, 2, "only the config and its lock");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_key_is_asked_for_only_when_it_can_be_saved() {
+        let dir = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(CONFIG_FILE);
+        fs::write(&path, "{}").unwrap();
+        let check = |store: &TestStore, path: &std::path::Path| {
+            let checked = new_key::check_it_can_be_saved(store, &[path]);
+            let left = store.keys.borrow().len();
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "only the config");
+            (checked.is_ok(), left)
+        };
+        assert_eq!(check(&TestStore::with(&[("work", "a")]), &path), (true, 1));
+        let forgets = TestStore {
+            forgets: true,
+            ..TestStore::default()
+        };
+        assert_eq!(check(&forgets, &path), (false, 0));
+        let fails = TestStore {
+            fails_after_put: true,
+            ..TestStore::default()
+        };
+        assert_eq!(check(&fails, &path), (false, 0));
+        assert_eq!(
+            check(&TestStore::with(&[]), &dir.join("missing/a")),
+            (false, 0)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_config_that_cannot_be_set_aside_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(CONFIG_FILE);
+        fs::write(&path, "{").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let read = read_config_from(&path);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(read, Err(HostError::DamagedFile(_))));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_reason_names_the_damaged_files_and_no_secret() {
+        let path = std::env::temp_dir().join(format!("profiles-{}.json", uuid::Uuid::new_v4()));
+        fs::write(&path, r#"{"profiles":{"a":"s3cret"}}"#).unwrap();
+        let read = read_shared_profiles_from(&path);
+        fs::remove_file(&path).unwrap();
+        let error = with_config_notice(Err(read.err().unwrap()), Some("Config kept".into()));
+        let text = error.err().unwrap().to_string();
+        assert!(text.contains(&path.display().to_string()), "{text}");
+        assert!(text.ends_with(". Config kept"), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+    }
+
+    #[test]
+    fn a_config_without_the_removed_vm_is_not_written() {
+        let changed = |mut config: PersistedConfig| {
+            let store = TestStore::with(&[]);
+            let mut file = shared(&[("microvm", VM, None), ("work", REMOTE, None)]);
+            let login = VmLogin {
+                id: "microvm".into(),
+                record: config.clusters.first().cloned(),
+                profile: file.profiles.get("microvm").cloned(),
+                key: None,
+            };
+            let changed = unregister_vm_logins(&store, &mut config, &mut file, vec![login]);
+            assert_eq!(ids(file.profiles.keys()), ["work"]);
+            (changed.profiles, changed.config)
+        };
+        assert_eq!(changed(PersistedConfig::default()), (true, false));
+        assert_eq!(changed(config(&[("microvm", VM)])), (true, true));
+    }
+
+    #[test]
+    fn only_a_credential_of_a_vm_is_removed_when_the_vm_is_gone() {
+        let records = config(&[("microvm-gone", VM), ("microvm-far", REMOTE), ("uuid", VM)]);
+        let file = shared(&[
+            ("local", REMOTE, None),
+            ("microvm", VM, None),
+            ("microvm-far", VM, None),
+        ]);
+        let vms = vm_logins(&records, &file, &[]);
+        assert_eq!(ids(vms.keys()), ["microvm", "microvm-gone"]);
+        assert_eq!(ids(vms.values()), ["appliance", "gone"]);
+        // Another VM has that port now.
+        assert!(vm_logins(&config(&[("microvm-gone", VM)]), &shared(&[]), &two_vms()).is_empty());
+    }
+
+    #[test]
+    fn mirroring_never_takes_a_credential_from_the_shared_profiles() {
+        let mirror = |mut file: SharedProfilesFile, stored: Option<ApiKey>, removed: &[Cluster]| {
+            let cfg = config(&[("a", REMOTE)]);
+            mirror_into(&mut file, &cfg, removed, |_| stored.clone());
+            file
+        };
+        let desktop = Some("desktop");
+        // An entry of no cluster here stays, and so does one to another server.
+        let file = mirror(
+            shared(&[("a", VM, desktop), ("local", VM, desktop)]),
+            Some(key("n", "new")),
+            &[],
+        );
+        assert_eq!(ids(file.profiles.keys()), ["a", "local"]);
+        assert_eq!(
+            (&*file.profiles["a"].api_url, &*file.profiles["a"].secret),
+            (VM, "s")
+        );
+        // The secret in the file stays when the store has none, or another one.
+        for stored in [None, Some(key("n", "new"))] {
+            let file = mirror(shared(&[("a", REMOTE, desktop)]), stored, &[]);
+            assert_eq!(
+                (&*file.profiles["a"].key_id, &*file.profiles["a"].secret),
+                ("k", "s")
+            );
+        }
+        let file = mirror(shared(&[]), Some(key("n", "new")), &[]);
+        assert_eq!(file.profiles["a"].key_id, "n");
+
+        // A removed cluster takes its copy along, and only that.
+        let gone = |url: &str| Cluster {
+            api_server_url: url.into(),
+            ..test_cluster("b")
+        };
+        let left = |entry: (&str, &str, Option<&str>), url: &str| {
+            mirror(shared(&[entry]), None, &[gone(url)])
+                .profiles
+                .contains_key("b")
+        };
+        assert!(!left(("b", REMOTE, desktop), REMOTE));
+        assert!(left(("b", VM, desktop), REMOTE));
+        assert!(left(("b", REMOTE, Some("cli")), REMOTE));
+    }
+
+    #[test]
+    fn a_vm_gets_no_credential_while_another_one_has_its_port() {
+        let twins = [("appliance".to_string(), 8081), ("twin".to_string(), 8081)];
+        let error = check_vm_port("twin", 8081, &twins)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.starts_with("the VMs 'appliance' and 'twin' have the same port 8081"),
+            "{error}"
+        );
+        check_vm_port("appliance", 8081, &two_vms()).unwrap();
+        let own = (config(&[("microvm", VM)]), shared(&[("microvm", VM, None)]));
+        check_vm_login(&own.0, &own.1, MICROVM_NAME, "microvm", &two_vms()).unwrap();
+        let shared_port = check_vm_login(&own.0, &own.1, MICROVM_NAME, "microvm", &twins);
+        assert!(matches!(shared_port, Err(HostError::SharedPort { .. })));
+        // Either place can have a login to another server.
+        for (record, profile) in [(VM, REMOTE), (REMOTE, VM)] {
+            let (config, file) = (
+                config(&[("microvm", record)]),
+                shared(&[("microvm", profile, None)]),
+            );
+            let other = check_vm_login(&config, &file, MICROVM_NAME, "microvm", &two_vms());
+            assert!(
+                matches!(other, Err(HostError::OtherLogin(_))),
+                "{record} {profile}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_start_token_goes_only_to_a_vm_that_is_running_and_ready() {
+        let port = |running, ready| {
+            port_of_ready_vm(
+                &serde_json::json!({ "hostPort": 8081, "running": running, "clusterReady": ready }),
+            )
+        };
+        assert_eq!(port(true, true), Some(8081));
+        assert_eq!(port(true, false), None);
+        assert_eq!(port(false, true), None);
+        assert_eq!(
+            port_of_ready_vm(&serde_json::json!({ "hostPort": 8081, "running": true })),
+            None
+        );
+    }
+
+    #[test]
+    fn an_answer_without_a_credential_is_not_shown() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut request = listener.accept().unwrap().0;
+            let _ = request.read(&mut [0; 4096]).unwrap();
+            let answer = "HTTP/1.1 201 Created\r\nContent-Length: 11\r\nConnection: close\r\n\r\n\"sk_hidden\"";
+            request.write_all(answer.as_bytes()).unwrap();
+        });
+        let error = tauri::async_runtime::block_on(mint_api_key_url(&url, "t", "Dev"))
+            .err()
+            .unwrap();
+        server.join().unwrap();
+        assert!(
+            error.contains("no key") && !error.contains("sk_hidden"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn curl_sends_the_first_start_token() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut request = BufReader::new(listener.accept().unwrap().0);
+            let mut head = Vec::new();
+            loop {
+                let mut line = String::new();
+                request.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                head.push(line.trim().to_ascii_lowercase());
+            }
+            let mut body = vec![0; r#"{"name":"Dev"}"#.len()];
+            request.read_exact(&mut body).unwrap();
+            let key = r#"{"id":"k1","secret":"s1"}"#;
+            let answer = format!(
+                "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{key}",
+                key.len()
+            );
+            request.get_mut().write_all(answer.as_bytes()).unwrap();
+            (head, String::from_utf8(body).unwrap())
+        });
+        let key = tauri::async_runtime::block_on(mint_api_key_url(&url, "the-token", "Dev"));
+        assert_eq!(
+            key.map(|key| (key.id, key.secret)),
+            Ok(("k1".into(), "s1".into()))
+        );
+        let (head, body) = server.join().unwrap();
+        assert_eq!(head[0], "post /bootstrap/create-key http/1.1");
+        assert!(
+            head.contains(&"x-bootstrap-token: the-token".to_string()),
+            "{head:?}"
+        );
+        assert!(
+            head.contains(&"content-type: application/json".to_string()),
+            "{head:?}"
+        );
+        assert_eq!(body, r#"{"name":"Dev"}"#);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_first_start_token_is_not_an_argument_of_curl() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let curl = root.join("curl");
+        let script = "#!/bin/sh\necho \"$@\" > \"$0.args\"\ntee \"$0.input\" >&2\nexit 22\n";
+        fs::write(&curl, script).unwrap();
+        fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+        let curl = curl.to_string_lossy();
+        let made = mint_api_key_with(&curl, "http://vm", "the-token", "Dev");
+        let error = tauri::async_runtime::block_on(made).err().unwrap();
+        assert_eq!(error, "mint api key failed: the server refused the request");
+        let args = fs::read_to_string(root.join("curl.args")).unwrap();
+        // Only as the first argument does -q keep curl from reading a .curlrc.
+        assert!(args.starts_with("-q "), "{args}");
+        assert!(args.contains("http://vm/bootstrap/create-key"), "{args}");
+        assert!(!args.contains("the-token"), "{args}");
+        let input = fs::read_to_string(root.join("curl.input")).unwrap();
+        assert_eq!(input, "X-Bootstrap-Token: the-token\n");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_vm_credential_is_saved_only_over_the_vms_own_login() {
+        let root = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("profiles.json");
+        let new = key("new", "new-secret");
+        let save = |store: &TestStore, config: &PersistedConfig| {
+            let seen = seen_vm_logins(store, &path, config);
+            save_vm_logins_to(
+                store,
+                &path,
+                config,
+                &two_vms(),
+                MICROVM_NAME,
+                &vm_key(&new, seen),
+            )
+        };
+        let login = |url: &str| serde_json::json!({ "apiUrl": url, "keyId": "k", "secret": "s", "awsRegion": "r" });
+        let remote = login(REMOTE);
+        let none = config(&[]);
+
+        for kept in [
+            serde_json::json!({ "profiles": { "local": remote } }).to_string(),
+            serde_json::json!({ "profiles": { "microvm": remote } }).to_string(),
+            // A login to the other VM.
+            serde_json::json!({ "profiles": { "local": login(&vm_api_url(8082)) } }).to_string(),
+            r#"{ "profiles": { "prod": "#.to_string(),
+        ] {
+            fs::write(&path, &kept).unwrap();
+            let store = TestStore::default();
+            assert!(save(&store, &none).is_err(), "{kept}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), kept);
+            assert!(store.keys.borrow().is_empty());
+        }
+
+        // The VM's own, with the port that it had before.
+        let own = serde_json::json!({
+            "profiles": { "local": login(&vm_api_url(9999)), "prod": remote },
+        });
+        fs::write(&path, own.to_string()).unwrap();
+        // The desktop's record of it goes to another server.
+        assert!(save(&TestStore::default(), &config(&[("microvm", REMOTE)])).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), own.to_string());
+        save(&TestStore::default(), &config(&[("microvm", VM)])).unwrap();
+        let file = read_shared_profiles_from(&path).unwrap();
+        for id in ["local", "microvm"] {
+            assert_eq!(file.profiles[id].api_url, VM);
+            assert_eq!(file.profiles[id].key_id, "new");
+        }
+        assert_eq!(file.profiles["local"].aws_region.as_deref(), Some("r"));
+        assert_eq!(file.profiles["prod"].api_url, REMOTE);
+
+        // Another program saves a key for the VM while this one is made.
+        let store = TestStore::default();
+        let seen = seen_vm_logins(&store, &path, &none);
+        let mut theirs = own.clone();
+        theirs["profiles"]["local"]["keyId"] = "theirs".into();
+        fs::write(&path, theirs.to_string()).unwrap();
+        let late = save_vm_logins_to(
+            &store,
+            &path,
+            &none,
+            &two_vms(),
+            MICROVM_NAME,
+            &vm_key(&new, seen),
+        );
+        assert!(matches!(late, Err(HostError::ChangedLogin(_))));
+        assert_eq!(fs::read_to_string(&path).unwrap(), theirs.to_string());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Where a login of the desktop has its key in the store of the OS.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_vm_credential_is_saved_to_all_places_or_to_none() {
+        let root = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("profiles.json");
+        let desktop = Some("desktop");
+        let own = shared(&[("local", VM, desktop), ("microvm", VM, desktop)]);
+        write_shared_profiles_to(&path, &own).unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        let save = |store: &TestStore, path: &std::path::Path| {
+            save_vm_logins_to(
+                store,
+                path,
+                &config(&[]),
+                &two_vms(),
+                MICROVM_NAME,
+                &vm_key(&key("n", "new"), seen_vm_logins(store, path, &config(&[]))),
+            )
+        };
+        let both = [("local", "old"), ("microvm", "older")];
+
+        // The second place can't be written, or not even read.
+        let mut store = TestStore::with(&both);
+        store.unwritable = Some("cluster:microvm".into());
+        assert!(save(&store, &path).is_err());
+        assert_eq!(store.secrets(), TestStore::with(&both).secrets());
+        let store = TestStore::with(&both);
+        *store.unreadable.borrow_mut() = Some("cluster:microvm".into());
+        assert!(save(&store, &path).is_err());
+        assert_eq!(store.secrets(), TestStore::with(&both).secrets());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        // Nor can the shared profiles: a file is no folder.
+        let store = TestStore::with(&[]);
+        assert!(save(&store, &path.join("profiles.json")).is_err());
+        assert!(store.keys.borrow().is_empty());
+
+        // A stored key that no login here has.
+        let one = shared(&[("local", VM, desktop)]);
+        write_shared_profiles_to(&path, &one).unwrap();
+        let store = TestStore::with(&both);
+        assert!(
+            matches!(save(&store, &path), Err(HostError::KeyOfNoLogin(id)) if id == "cluster:microvm")
+        );
+        assert_eq!(store.secrets(), TestStore::with(&both).secrets());
+
+        write_shared_profiles_to(&path, &own).unwrap();
+        save(&store, &path).unwrap();
+        assert_eq!(
+            store.secrets().into_values().collect::<Vec<_>>(),
+            ["new", "new"]
+        );
+        let file = read_shared_profiles_from(&path).unwrap();
+        assert!(file
+            .profiles
+            .values()
+            .all(|p| p.secret.is_empty() && p.key_id == "n"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_saved_login_is_read_back_with_all_that_it_has() {
+        let file = |url: &str, id: &str, secret: &str| -> SharedProfilesFile {
+            let login = serde_json::json!({ "apiUrl": url, "keyId": id, "secret": secret });
+            serde_json::from_value(serde_json::json!({ "profiles": { "local": login } })).unwrap()
+        };
+        let ids = ["local".to_string()];
+        let saved = file(VM, "new", "s");
+        assert!(has_same_logins(&file(VM, "new", "s"), &saved, &ids));
+        for other in [
+            file(REMOTE, "new", "s"),
+            file(VM, "old", "s"),
+            file(VM, "new", ""),
+            SharedProfilesFile::default(),
+        ] {
+            assert!(!has_same_logins(&other, &saved, &ids));
+        }
+    }
 
     /// "credential" in the name: the Windows CI job runs only those tests.
     #[test]
@@ -8200,6 +9729,50 @@ mod tests {
             }
             other => panic!("expected Seed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_credential_is_not_seeded_into_a_login_to_another_server() {
+        // One without an address can be to any server.
+        for api_url in ["https://other.example.com", ""] {
+            let existing = SharedProfileEntry {
+                api_url: api_url.to_string(),
+                ..Default::default()
+            };
+            assert_eq!(
+                decide_seed(
+                    &test_cluster("prod"),
+                    Some(&key("key-1", "s3cr3t")),
+                    Some(&existing)
+                ),
+                SeedDecision::NothingToSeed
+            );
+        }
+        let cluster = Cluster {
+            api_server_url: String::new(),
+            ..test_cluster("prod")
+        };
+        assert_eq!(
+            decide_seed(&cluster, Some(&key("key-1", "s3cr3t")), None),
+            SeedDecision::NothingToSeed
+        );
+    }
+
+    #[test]
+    fn a_secret_without_a_key_id_is_not_replaced() {
+        let existing = SharedProfileEntry {
+            api_url: "https://api.example.com".to_string(),
+            secret: "only-copy".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_seed(
+                &test_cluster("prod"),
+                Some(&key("key-1", "s3cr3t")),
+                Some(&existing)
+            ),
+            SeedDecision::AlreadySeeded
+        );
     }
 
     #[test]

@@ -6,11 +6,15 @@
 
 import {
   DEFAULT_PROFILE_NAME,
+  type LoginStates,
   type Profile,
+  readLoginStates,
   readProfiles,
   removeProfile as removeProfileFromStore,
+  type ResolvedProfile,
   resolveProfile,
   upsertProfile,
+  withProfilesLock,
 } from './profile-store.js';
 import { resolveProfileSecret } from './credential-store.js';
 
@@ -36,7 +40,8 @@ export function getActiveProfileOverride(): string | undefined {
 /** The profile that this command uses, if it can be told. */
 export function activeProfileName(): string | undefined {
   try {
-    return activeProfileOverride ?? process.env.APPLIANCE_PROFILE ?? readProfiles().activeProfile ?? undefined;
+    const saved = () => readProfiles({ migrateCredentials: false }).activeProfile;
+    return activeProfileOverride ?? process.env.APPLIANCE_PROFILE ?? saved() ?? undefined;
   } catch {
     return undefined;
   }
@@ -59,11 +64,29 @@ export function activeProfileName(): string | undefined {
 export function loadCredentials(): Credentials | null {
   const file = readProfiles();
   const resolved = resolveProfile(file, { override: activeProfileOverride });
-  if (!resolved) return null;
-  const { name, profile } = resolved;
+  return resolved && credentialsOf(resolved);
+}
+
+function credentialsOf({ name, profile }: ResolvedProfile): Credentials {
   const apiUrl = process.env.APPLIANCE_API_URL ?? profile.apiUrl;
   const { keyId, secret } = resolveProfileSecret(name, profile);
   return { apiUrl, keyId, secret };
+}
+
+/** The profile that a command changes, and all that is saved for it. */
+export interface ActiveLogin extends ResolvedProfile {
+  credentials: Credentials;
+  /** To compare before it is changed. */
+  seen: LoginStates;
+}
+
+/** As `loadCredentials`, with all of it from one moment. */
+export function readActiveLogin(): ActiveLogin | null {
+  return withProfilesLock(() => {
+    const resolved = resolveProfile(readProfiles(), { override: activeProfileOverride });
+    if (!resolved) return null;
+    return { ...resolved, credentials: credentialsOf(resolved), seen: readLoginStates([resolved.name]) };
+  });
 }
 
 /**

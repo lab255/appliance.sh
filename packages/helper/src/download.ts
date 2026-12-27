@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -34,7 +35,7 @@ export async function downloadBinary(opts: DownloadOptions): Promise<string> {
   const { ctx, name, url, sanityCheck } = opts;
   const exe = process.platform === 'win32' && !name.endsWith('.exe') ? `${name}.exe` : name;
   const finalPath = path.join(ctx.binDir, exe);
-  const tmpPath = `${finalPath}.partial.${process.pid}`;
+  const tmpPath = `${finalPath}.partial.${randomUUID()}`;
 
   ctx.onProgress?.({ type: 'progress', tool: name, message: `Downloading from ${url}` });
 
@@ -54,7 +55,7 @@ export async function downloadBinary(opts: DownloadOptions): Promise<string> {
   // of one-per-stream-chunk.
   let lastPercentEmitted = -10;
 
-  const file = fs.createWriteStream(tmpPath, { mode: 0o755 });
+  const file = fs.createWriteStream(tmpPath, { mode: 0o755, flags: 'wx' });
   try {
     const reader = res.body.getReader();
     while (true) {

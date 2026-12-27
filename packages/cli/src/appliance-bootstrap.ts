@@ -11,6 +11,7 @@ import chalk from 'chalk';
 import { runBootstrap, type BootstrapEvent, type BootstrapPhase } from '@appliance.sh/bootstrap';
 import { ApplianceBaseType, type ApplianceBaseConfigInput } from '@appliance.sh/sdk';
 import { getActiveProfileOverride } from './utils/credentials.js';
+import { keepNewKey } from './utils/new-key.js';
 import { readProfiles, resolveProfile } from './utils/profile-store.js';
 
 const COMMON_REGIONS = [
@@ -157,6 +158,7 @@ program
         }
       }
 
+      let keptKey: string | undefined;
       try {
         const result = await runBootstrap(
           {
@@ -168,6 +170,11 @@ program
             phases,
             cacheDir: options.cacheDir,
             onEvent: renderEvent,
+            saveFirstKey: async (make, apiUrl) => {
+              const key = await keepNewKey(apiUrl, name, make);
+              keptKey = key.howToSave;
+              return key;
+            },
           }
         );
 
@@ -178,16 +185,11 @@ program
           console.log(`  API server:     ${result.apiServerUrl}`);
           console.log(`  Web console:    ${chalk.cyan(result.apiServerUrl)}  (open it in a browser)`);
         }
-        if (result.apiKey) {
-          console.log(`  API key id:     ${result.apiKey.id}`);
-          console.log(chalk.yellow(`  API key secret: ${result.apiKey.secret}  (shown once; save it now)`));
-        }
         console.log();
         console.log(chalk.bold('Next steps'));
         if (result.apiServerUrl) {
-          console.log(
-            `  Run ${chalk.cyan('appliance login')} with the API server URL${result.apiKey ? ' and the key above' : ''} to save a profile,`
-          );
+          if (keptKey) console.log(`  ${chalk.yellow(keptKey.replace('\n', '\n  '))}`);
+          else console.log(`  Run ${chalk.cyan('appliance login')} with the API server URL to save a profile,`);
           console.log(
             `  then ${chalk.cyan('appliance setup')} in your app folder and ${chalk.cyan('appliance deploy')}.`
           );
@@ -204,6 +206,7 @@ program
         console.error();
         const msg = e instanceof Error ? e.message : String(e);
         console.error(chalk.red('Bootstrap failed:'), msg);
+        if (keptKey) console.error(keptKey);
         if (/ENOENT.*pulumi|pulumi.*ENOENT|spawn pulumi/i.test(msg)) {
           console.error(
             chalk.yellow('\nThe Pulumi CLI is not on PATH. Install it from https://www.pulumi.com/docs/install/')

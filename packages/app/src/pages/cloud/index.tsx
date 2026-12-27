@@ -26,7 +26,7 @@ import { durationEstimates } from '@/lib/duration-estimates';
 export function CloudPage() {
   const host = useHost();
   const canBootstrap = Boolean(host.bootstrap);
-  const { config, isLoading } = useSelectedCluster();
+  const { config, isLoading, unavailable } = useSelectedCluster();
   const selectedId = config?.selectedClusterId ?? null;
 
   // Cloud clusters only — the Dev Machine's auto-registered entry lives
@@ -59,6 +59,10 @@ export function CloudPage() {
       <section className="space-y-3">
         {isLoading ? (
           <p className="text-xs text-[var(--color-muted-foreground)]">Loading…</p>
+        ) : unavailable ? (
+          <p className="text-sm leading-5 text-[var(--color-muted-foreground)]">
+            Your clouds can&rsquo;t be shown now. The reason is at the top of this page.
+          </p>
         ) : cloudClusters.length === 0 ? (
           <EmptyState
             icon={CloudIcon}

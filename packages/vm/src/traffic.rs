@@ -333,9 +333,7 @@ fn compact_runtime_log(path: &std::path::Path) -> std::io::Result<()> {
         .iter()
         .position(|byte| *byte == b'\n')
         .map_or(raw.len(), |offset| floor + offset + 1);
-    let tmp = path.with_extension("jsonl.tmp");
-    write_log_file(&tmp, &raw[keep_from..])?;
-    std::fs::rename(tmp, path)
+    crate::fs_acl::write_secret_file(path, &raw[keep_from..]).map_err(std::io::Error::other)
 }
 
 #[cfg(unix)]

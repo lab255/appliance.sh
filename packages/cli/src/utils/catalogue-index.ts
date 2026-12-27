@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -88,7 +89,7 @@ export async function loadCatalogueIndex(options: {
     withProfilesLock(`${file}.lock`, () => {
       const current = policyFor(caches(options.root).values, policy, options.now);
       checkTrustGeneration(pair.verified.payload.generation, current);
-      const temporary = `${file}.${process.pid}.tmp`;
+      const temporary = `${file}.${randomUUID()}.tmp`;
       fs.writeFileSync(
         temporary,
         JSON.stringify({
@@ -97,7 +98,7 @@ export async function loadCatalogueIndex(options: {
           highestGeneration: pair.verified.payload.generation,
           maxSeenWallClock: options.now.toISOString(),
         }),
-        { mode: 0o600 }
+        { mode: 0o600, flag: 'wx' }
       );
       fs.renameSync(temporary, file);
     });

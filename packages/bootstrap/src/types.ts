@@ -79,6 +79,12 @@ export interface BootstrapOptions {
   phases?: BootstrapPhase[];
 
   /**
+   * Called for the first key of the server, which gives it out only once: call
+   * `make` when the key can be saved, and save it before the slow rest of phase 2.
+   */
+  saveFirstKey?: SaveFirstKey;
+
+  /**
    * Outputs of phases that have already succeeded in a prior run.
    * When set, the engine seeds its internal state from these instead
    * of requiring the producing phase to be re-executed. Used to
@@ -90,6 +96,11 @@ export interface BootstrapOptions {
    */
   prior?: BootstrapPriorOutputs;
 }
+
+export type SaveFirstKey = (
+  make: () => Promise<{ id: string; secret: string }>,
+  apiServerUrl: string
+) => Promise<{ id: string; secret: string }>;
 
 export interface BootstrapPriorOutputs {
   phase1?: { stateBackendUrl: string; baseConfig: ApplianceBaseConfig };

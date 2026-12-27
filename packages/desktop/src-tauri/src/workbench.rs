@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -105,13 +106,31 @@ fn json(path: &Path) -> Option<serde_json::Value> {
 fn atomic(path: &Path, value: &impl Serialize) -> Result<(), String> {
     fs::create_dir_all(path.parent().ok_or("Missing parent directory")?)
         .map_err(|e| e.to_string())?;
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(
-        &temporary,
-        serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    fs::rename(&temporary, path).map_err(|e| e.to_string())
+    let value = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    let (temporary, mut file) = new_temporary(path).map_err(|e| e.to_string())?;
+    let written = file
+        .write_all(&value)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            fs::rename(&temporary, path)
+        });
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written.map_err(|e| e.to_string())
+}
+/// A new file next to `path`, never one that is there already.
+fn new_temporary(path: &Path) -> std::io::Result<(PathBuf, fs::File)> {
+    let mut number = 0;
+    loop {
+        let temporary = path.with_extension(format!("{}-{number}.tmp", std::process::id()));
+        match fs::File::create_new(&temporary) {
+            Ok(file) => return Ok((temporary, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+            Err(e) => return Err(e),
+        }
+    }
 }
 fn index(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(app
@@ -294,6 +313,23 @@ mod tests {
             fs::read_to_string(directory.join("keep.txt")).unwrap(),
             "keep"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_not_written_through_a_link() {
+        let root = std::env::temp_dir().join(format!("workbench-link-test-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let (path, other) = (root.join("workbench.json"), root.join("other"));
+        fs::write(&other, "other").unwrap();
+        for number in ["", "-0"] {
+            let name = format!("{}{number}.tmp", std::process::id());
+            std::os::unix::fs::symlink(&other, path.with_extension(name)).unwrap();
+        }
+        atomic(&path, &1).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "1");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 4);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

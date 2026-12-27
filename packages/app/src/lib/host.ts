@@ -54,6 +54,9 @@ export interface HostConfig {
   // useApplianceClient can construct an SDK client without a second
   // host round-trip per render. Null when no cluster is selected.
   apiKey: { id: string; secret: string } | null;
+  // Set after a damaged settings file was set aside: which one, and
+  // where the kept copy is.
+  notice?: string;
 }
 
 /** Which audience the desktop shell is currently tailored for. */
@@ -201,6 +204,9 @@ export interface AddClusterInput {
   cloudFormationStackName?: string;
   awsAccountId?: string;
   awsRegion?: string;
+  /** The server gave this key out once. When it can't be saved, the desktop
+   *  puts it in a file, and the error says where. */
+  isOnlyCopy?: boolean;
 }
 
 // Drives a bootstrap run from the UI. Tauri host implements this by
@@ -419,6 +425,9 @@ export interface ConsoleHost extends InspectionHost {
   /** Explicit shell identity; do not infer desktop from an unrelated optional capability. */
   desktop?: boolean;
   getConfig(): Promise<HostConfig>;
+  /** Fails when a new cluster and its key could not be saved now. Call it before
+   *  a server is asked for a key that it gives out once. */
+  checkCanAddCluster(): Promise<void>;
   /** Persist a new cluster + its key, and select it. Returns the stored Cluster. */
   addCluster(input: AddClusterInput): Promise<Cluster>;
   /** Switch the active cluster. Pass null to deselect (UI shows "no cluster"). */

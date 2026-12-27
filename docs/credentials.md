@@ -104,7 +104,8 @@ The scrub is a downgrade boundary: an older Windows build cannot read the
 Credential Manager value and must be upgraded, or the user signs in again with
 `appliance login` (agents: `appliance agent login`). Run `appliance doctor` to
 see affected profiles; `appliance doctor --fix` retries only safe write-back
-cases and never resolves a conflict. No cleartext downgrade copy is retained.
+cases, and resolves a conflict only for a VM on this computer that accepts
+exactly one of the two keys. No cleartext downgrade copy is retained.
 The migration/coherence states are documented in [control-plane.md](control-plane.md),
 backed by
 [`runtime-doctor.spec.ts`](../packages/cli/src/utils/runtime-doctor.spec.ts).

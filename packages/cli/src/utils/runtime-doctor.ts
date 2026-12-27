@@ -2,8 +2,17 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createApplianceClient, PINNED_RELEASE_TRUST, VERSION, type ReleaseTrustPolicy } from '@appliance.sh/sdk';
-import { apiServerUrlForHostPort, IN_CLUSTER_API_SERVER_HOSTNAME, mintApiKey } from '@appliance.sh/helper';
-import { readProfiles, removeProfile, upsertProfile, type Profile } from './profile-store.js';
+import { apiServerUrlForHostPort, IN_CLUSTER_API_SERVER_HOSTNAME, ServerHasKeysError } from '@appliance.sh/helper';
+import {
+  PROFILES_FILE,
+  readProfilesStrict,
+  readVmLogins,
+  saveVmLogins,
+  setVmLoginAddress,
+  type Profile,
+  type ProfilesFile,
+  type VmLogins,
+} from './profile-store.js';
 import {
   type CredentialMigrationConflict,
   type ProfileCredentialProbe,
@@ -11,7 +20,27 @@ import {
   readCredentialMigrationConflicts,
   resolveProfileSecret,
 } from './credential-store.js';
-import { DEFAULT_VM_NAME, LEGACY_MICROVM_PROFILE, profileForVm, resolveVmBinary, vmDir } from './microvm-up.js';
+import {
+  DEFAULT_VM_NAME,
+  LEGACY_MICROVM_PROFILE,
+  mintVmKey,
+  readVmPorts,
+  resolveVmBinary,
+  restartAdvice,
+  vmDir,
+  vmNameArg,
+} from './microvm-up.js';
+import { distinctKeys, renewVmLogins, settleVmLogins } from './vm-login-keys.js';
+import {
+  checkVmLogins,
+  checkVmPort,
+  describeOtherLogins,
+  isOwnLogin,
+  isVmLogin,
+  namesOfVms,
+  profilesForVm,
+  shownAddress,
+} from './vm-login.js';
 import { guestAssetsDir, releaseTrustFromEnvironment } from './api-server-artifact.js';
 
 // Runtime doctor: "why doesn't my ALREADY-SET-UP runtime work?" — the
@@ -190,7 +219,8 @@ export type ProfileBinding =
   | { kind: 'ok'; vmName: string; port: number }
   | { kind: 'orphan'; vmName: string }
   | { kind: 'stale-port'; vmName: string; profilePort: number; vmPort: number }
-  | { kind: 'cross-wired'; vmName: string; profilePort: number; vmPort: number; portOwner: string };
+  | { kind: 'cross-wired'; vmName: string; profilePort: number; vmPort: number | null; portOwner: string }
+  | { kind: 'shared-port'; port: number; vms: string[] };
 
 /**
  * Classify one profile against the engine's VM registry (check d):
@@ -198,35 +228,42 @@ export type ProfileBinding =
  * (vm.json ports via `appliance-vm list`).
  *
  *   - profile maps to no VM               → remote, out of scope;
- *   - apiUrl hostname is not the Dev Machine hostname → foreign-url.
+ *   - apiUrl is not a Dev Machine's, whatever its port → foreign-url.
  *     CRITICAL: a VM-ish NAME alone proves nothing — `appliance server`
  *     (docker flow) writes a `local` profile at http://127.0.0.1:<port>
  *     with no VM behind it, and `appliance login` accepts any profile
- *     name. Only a profile whose URL host is the in-cluster api
- *     hostname (api.appliance.localhost) is treated as VM-bound;
+ *     name. Only a profile whose URL has the form of a VM's
+ *     (http://api.appliance.localhost:<port>) is treated as VM-bound;
  *     everything else is report-only and NEVER fixed;
  *   - engine missing/broken               → engine-unavailable. CRITICAL:
- *     never counted as VM-missing — a missing binary must not trigger
- *     the orphan fix;
- *   - VM absent from a SUCCESSFUL listing → orphan;
- *   - apiUrl port owned by ANOTHER VM     → cross-wired;
+ *     never counted as VM-missing;
+ *   - apiUrl port owned by ANOTHER VM     → cross-wired: a login to that
+ *     VM, so report-only too, also when this VM is gone;
+ *   - two VMs with the port of this login or of its VM → shared-port: it is
+ *     not known which one answers there, so report-only too;
+ *   - VM absent from a SUCCESSFUL listing → orphan, report-only too;
  *   - apiUrl port ≠ the VM's hostPort     → stale-port.
  */
 export function classifyProfileBinding(profileName: string, apiUrl: string, engine: EngineListing): ProfileBinding {
   const vmName = doctorVmForProfile(profileName);
   if (!vmName) return { kind: 'remote' };
-  const hostname = hostnameOfApiUrl(apiUrl);
-  if (hostname !== IN_CLUSTER_API_SERVER_HOSTNAME) return { kind: 'foreign-url', vmName, hostname };
+  const profilePort = portOfApiUrl(apiUrl);
+  if (profilePort === null || !isVmLogin(apiUrl, apiServerUrlForHostPort(profilePort))) {
+    return { kind: 'foreign-url', vmName, hostname: hostnameOfApiUrl(apiUrl) };
+  }
   if (!engine.available) return { kind: 'engine-unavailable', vmName };
   const vm = engine.vms.find((v) => v.name === vmName);
-  if (!vm) return { kind: 'orphan', vmName };
-  const profilePort = portOfApiUrl(apiUrl);
-  if (profilePort === vm.hostPort) return { kind: 'ok', vmName, port: vm.hostPort };
-  const owner = engine.vms.find((v) => v.name !== vmName && v.hostPort === profilePort);
-  if (owner && profilePort !== null) {
-    return { kind: 'cross-wired', vmName, profilePort, vmPort: vm.hostPort, portOwner: owner.name };
+  for (const port of [profilePort, vm?.hostPort]) {
+    const vms = engine.vms.filter((v) => v.hostPort === port).map((v) => v.name);
+    if (port && vms.length > 1) return { kind: 'shared-port', port, vms };
   }
-  return { kind: 'stale-port', vmName, profilePort: profilePort ?? -1, vmPort: vm.hostPort };
+  if (profilePort === vm?.hostPort) return { kind: 'ok', vmName, port: profilePort };
+  const owner = engine.vms.find((v) => v.name !== vmName && v.hostPort === profilePort);
+  if (owner) {
+    return { kind: 'cross-wired', vmName, profilePort, vmPort: vm?.hostPort ?? null, portOwner: owner.name };
+  }
+  if (!vm) return { kind: 'orphan', vmName };
+  return { kind: 'stale-port', vmName, profilePort, vmPort: vm.hostPort };
 }
 
 // ---- (b) key liveness triangulation (pure) --------------------------------
@@ -243,8 +280,11 @@ export interface AuthProbeInput {
   signed: SignedProbe;
   /** Engine's guest-vs-host skew, when engine checks ran. */
   clockSkewSeconds: number | null;
+  vm: string;
+  /** Whether that server has keys. */
+  serverHasKeys: boolean | undefined;
   /** Whether ~/.appliance/vm/<vm>/bootstrap-token exists (the re-mint
-   *  credential — without it there is no heal path). */
+   *  credential). */
   bootstrapTokenPresent: boolean;
 }
 
@@ -315,7 +355,7 @@ export function triangulateAuth(input: AuthProbeInput): RuntimeFinding {
         'signed request 401s while the server is reachable and the clock is in tolerance — the server does not know this key (dead/rotated key store)',
       remediation: input.bootstrapTokenPresent
         ? 'Run `appliance doctor --fix` to re-mint a key with the VM bootstrap token.'
-        : 'No bootstrap token at ~/.appliance/vm/<vm>/bootstrap-token — no automatic heal path. Recreate the VM: `appliance vm delete && appliance vm up`.',
+        : missingKeyRemedy(input.vm, input.serverHasKeys),
       ...(input.bootstrapTokenPresent ? { fix: { kind: 'remint-key' } } : {}),
     };
   }
@@ -564,7 +604,8 @@ export function classifyKeychainCoherence(
       severity: 'fail',
       detail: `conflict: the OS store holds key ${probe.keyId}, but the legacy file holds different bytes`,
       remediation:
-        'Re-login to choose the canonical credential; both copies were preserved and neither was overwritten.',
+        'Run `appliance doctor --fix`: when only one of them works, it keeps that one in both places. Otherwise, re-login to choose the canonical credential; both copies were preserved and neither was overwritten.',
+      fix: { kind: 'keychain-writeback' },
     };
   }
   if (probe.state === 'legacy-name') {
@@ -599,14 +640,14 @@ export function classifyKeychainCoherence(
   // OS credential entry found and structurally valid (`migrated`).
   if (fileSecret) {
     if (probe.keyId !== profile.keyId) {
-      // File fresher (chooseCredential's rule): a CLI rotate that
-      // couldn't reach the Keychain. Writable back.
+      // A CLI rotate that couldn't reach the Keychain, or a key that
+      // the desktop app has replaced. Only the server can tell.
       return {
         id,
         title,
         severity: 'warn',
-        detail: `profiles.json carries a NEWER key (${profile.keyId}) than the Keychain (${probe.keyId}) — a rotate that missed the Keychain`,
-        remediation: 'Run `appliance doctor --fix` to write the fresh key to the Keychain.',
+        detail: `profiles.json carries another key (${profile.keyId}) than the Keychain (${probe.keyId})`,
+        remediation: 'Run `appliance doctor --fix`: when only one of them works, it keeps that one in both places.',
         fix: { kind: 'keychain-writeback' },
       };
     }
@@ -710,7 +751,7 @@ export function bootstrapTokenPath(vm: string): string {
 }
 
 /** Pure verdict for the bootstrap-token file (the only re-mint
- *  credential: without it a dead key has NO heal path). */
+ *  credential; a VM that has keys can still give one back). */
 export function bootstrapTokenFinding(vm: string, present: boolean): RuntimeFinding {
   const id = 'runtime:bootstrap-token';
   const title = 'VM bootstrap token (the key re-mint credential)';
@@ -721,9 +762,17 @@ export function bootstrapTokenFinding(vm: string, present: boolean): RuntimeFind
     id,
     title,
     severity: 'warn',
-    detail: `missing at ~/.appliance/vm/${vm}/bootstrap-token — if the API key is ever lost there is no heal path`,
-    remediation: 'Run `appliance vm up` (the engine generates + persists the token at bring-up).',
+    detail: `missing at ~/.appliance/vm/${vm}/bootstrap-token — without it no new API key can be made`,
+    remediation: `${restartAdvice(vm)} The engine makes a new token at every start.`,
   };
+}
+
+/** What to do when this computer has no key for the VM. A server that has keys
+ *  makes no more, so `vm up` would only name the other command. */
+export function missingKeyRemedy(vm: string, serverHasKeys: boolean | undefined): string {
+  return serverHasKeys
+    ? `Run \`appliance vm recover-key ${vmNameArg(vm)}\` to get a working key back from the VM.`
+    : `${restartAdvice(vm)} This makes a key when the VM has none.`;
 }
 
 // ---- IO probes ---------------------------------------------------------------
@@ -867,16 +916,38 @@ export function softenMissingDefaultVm(
   );
 }
 
-/** Resolve the credential profile the target VM's clients use: the VM's
- *  own profile, falling back (default VM only) to the legacy `microvm`
- *  profile pre-cutover installs still carry. */
-export function resolveVmProfile(vm: string, file = readProfiles()): { name: string; profile: Profile } | null {
-  const primary = profileForVm(vm);
-  if (file.profiles[primary]) return { name: primary, profile: file.profiles[primary] };
-  if (vm === DEFAULT_VM_NAME && file.profiles[LEGACY_MICROVM_PROFILE]) {
-    return { name: LEGACY_MICROVM_PROFILE, profile: file.profiles[LEGACY_MICROVM_PROFILE] };
+/** The address of a VM's server on this computer, or null when there is no such VM. */
+function vmAddress(vm: string, listing: EngineListing): string | null {
+  if (listing.available) {
+    const found = listing.vms.find((v) => v.name === vm);
+    return found ? apiServerUrlForHostPort(found.hostPort) : null;
   }
-  return null;
+  return fs.existsSync(path.join(vmDir(vm), 'vm.json')) ? apiServerUrlForHostPort(readVmPorts(vm).hostPort) : null;
+}
+
+/** Why no key is sent to the VM's address, when another VM has it too. */
+function vmPortProblem(vm: string): string | null {
+  try {
+    checkVmPort(vm, 'Its key was neither checked nor changed.');
+    return null;
+  } catch (cause) {
+    return (cause as Error).message;
+  }
+}
+
+/** Why the VM's key was left alone: saving one would replace the login to
+ *  another server that has the same name. */
+function otherLoginFinding(vm: string, vmUrl: string | null, others: string[], file: ProfilesFile): RuntimeFinding {
+  const row = { id: 'runtime:api-key', title: 'API key accepted by the api-server' };
+  if (!vmUrl) return { ...row, severity: 'info', detail: `not checked: the address of the VM '${vm}' is not known` };
+  const { have, remedy } = describeOtherLogins(others, file);
+  const isStale = others.every((name) => isOwnLogin(file.profiles[name].apiUrl, vm));
+  return {
+    ...row,
+    severity: 'warn',
+    detail: `the key was neither checked nor changed: the VM '${vm}' has the address ${vmUrl}, but ${have}`,
+    remediation: isStale ? 'Run `appliance doctor --fix` to point the profile back at the VM.' : remedy,
+  };
 }
 
 export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise<RuntimeDoctorReport> {
@@ -905,28 +976,56 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
   const clockSkewSeconds = engine?.clockSkewSeconds ?? null;
 
   // 2. Profile ↔ VM bindings for every local profile (check d). The
-  //    fixes (orphan removal, stale-port rewrite) mutate the profile
-  //    store and the Keychain, so they run ONLY under --fix.
+  //    fix (stale-port rewrite) changes the profile store, so it runs
+  //    ONLY under --fix.
   const listing = engineList();
   // A plain doctor is read-only. Keep legacy fields visible so the coherence
   // probe can report missing/conflict/migrated before any scrub occurs.
-  const profilesFile = readProfiles({ migrateCredentials: false });
+  let profilesFile: ProfilesFile = { version: 1, activeProfile: null, profiles: {} };
+  let unreadable: string | null = null;
+  try {
+    profilesFile = readProfilesStrict();
+  } catch (cause) {
+    unreadable = cause instanceof Error ? cause.message : String(cause);
+    findings.push({ id: 'runtime:profiles', title: 'Saved logins', severity: 'fail', detail: unreadable });
+  }
+  const fix = opts.fix === true && !unreadable;
   findings.push(...readCredentialMigrationConflicts().map(classifyCredentialMigrationConflict));
   findings.push(...classifyWindowsCaptureRules(process.platform, readVmCredentialRulesFixtures()));
   for (const [name, profile] of Object.entries(profilesFile.profiles)) {
     const binding = classifyProfileBinding(name, profile.apiUrl, listing);
     const bindingFinding = await renderBindingFinding(name, profile, binding, {
-      autoFix: opts.fix === true,
+      autoFix: fix,
       fixes,
     });
     if (bindingFinding) findings.push(bindingFinding);
   }
 
+  // Before the key check, which else could take the wrong one of two keys.
+  if (fix) await settleSplitLogins(listing, fixes);
+
   // 3. Key liveness for the target VM's profile (check b).
-  const resolved = resolveVmProfile(vm, profilesFile);
+  const seen = fix ? readVmLogins(vm) : null; // with the ports put right
+  if (seen) profilesFile = seen.file;
+  const vmUrl = vmAddress(vm, listing);
+  const others = profilesForVm(vm).filter(
+    (name) => profilesFile.profiles[name] && !isVmLogin(profilesFile.profiles[name].apiUrl, vmUrl)
+  );
+  const ownName = profilesForVm(vm).find((name) => isVmLogin(profilesFile.profiles[name]?.apiUrl, vmUrl));
+  // --fix saves a new key to all of the VM's profiles, so all must be the VM's.
+  const isOther = others.length > 0 && (fix || !ownName);
+  const resolved = ownName && vmUrl ? { name: ownName, profile: profilesFile.profiles[ownName], apiUrl: vmUrl } : null;
   const tokenPresent = fs.existsSync(bootstrapTokenPath(vm));
+  const sharedPort = vmPortProblem(vm);
   let serverVersion: string | null = null;
-  if (!resolved) {
+  if (unreadable) {
+    // Said above: nothing is known of any login.
+  } else if (sharedPort) {
+    const row = { id: 'runtime:api-key', title: 'API key accepted by the api-server' };
+    findings.push({ ...row, severity: 'warn', detail: sharedPort });
+  } else if (isOther) {
+    findings.push(otherLoginFinding(vm, vmUrl, others, profilesFile));
+  } else if (!resolved) {
     findings.push({
       id: 'runtime:api-key',
       title: 'API key accepted by the api-server',
@@ -935,13 +1034,13 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
         engine?.bootstrapInitialized === false
           ? `no credential profile for VM '${vm}' and the guest key store is empty — the engine mints one automatically at (next) bring-up`
           : `no credential profile for VM '${vm}' on this host`,
-      remediation: 'Run `appliance vm up` — it adopts or mints the VM credential profile.',
+      remediation: missingKeyRemedy(vm, engine?.bootstrapInitialized),
     });
   } else {
     let credential: { keyId: string; secret: string } | null = null;
     let credentialError: unknown;
     try {
-      credential = resolveProfileSecret(resolved.name, resolved.profile);
+      credential = resolveProfileSecret(resolved.name, resolved.profile, { migrateCredentials: false });
     } catch (cause) {
       credentialError = cause;
     }
@@ -959,11 +1058,11 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
         title: 'API key accepted by the api-server',
         severity: 'warn',
         detail: `profile '${resolved.name}' has no usable credential (keyId/secret empty or credential store unavailable)`,
-        remediation: 'Run `appliance vm up` to re-adopt or mint credentials.',
+        remediation: missingKeyRemedy(vm, engine?.bootstrapInitialized),
       });
     } else {
       const { keyId, secret } = credential;
-      const apiUrl = resolved.profile.apiUrl;
+      const { apiUrl } = resolved;
       const bootstrapReachable = await probeBootstrapReachable(apiUrl);
       const signed = bootstrapReachable
         ? await probeSigned(apiUrl, keyId, secret)
@@ -975,10 +1074,16 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
         bootstrapReachable,
         signed,
         clockSkewSeconds,
+        vm,
+        serverHasKeys: engine?.bootstrapInitialized,
         bootstrapTokenPresent: tokenPresent,
       });
-      if (opts.fix && authFinding.fix?.kind === 'remint-key') {
-        authFinding = await applyRemintFix(vm, resolved.name, resolved.profile, keyId, authFinding, fixes);
+      if (seen && authFinding.fix?.kind === 'remint-key') {
+        authFinding = await applyRemintFix(vm, apiUrl, seen, authFinding, fixes);
+      } else if (others.length > 0 && authFinding.fix) {
+        // --fix would refuse.
+        const { remediation } = otherLoginFinding(vm, vmUrl, others, profilesFile);
+        authFinding = { ...authFinding, remediation, fix: undefined };
       }
       findings.push(authFinding);
     }
@@ -1010,11 +1115,23 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
   }
 
   // 6. profiles ↔ Keychain coherence for desktop-managed profiles (check f).
-  for (const [name, profile] of Object.entries(profilesFile.profiles)) {
+  if (fix) profilesFile = readProfilesStrict(); // with a new key, not the dead one
+  for (const name of Object.keys(profilesFile.profiles)) {
+    const owner = doctorVmForProfile(name);
+    const isOwn = owner !== null && isOwnLogin(profilesFile.profiles[name].apiUrl, owner);
+    const before = fix && isOwn ? readVmLogins(owner) : null;
+    const profile = (before?.file ?? profilesFile).profiles[name];
+    if (!profile) continue;
     let finding = classifyKeychainCoherence(name, profile, probeKeychain(name, profile));
     if (!finding) continue;
-    if (opts.fix && finding.fix?.kind === 'keychain-writeback') {
-      finding = applyKeychainWriteback(name, profile, finding, fixes);
+    if (finding.fix?.kind === 'keychain-writeback') {
+      if (!isOwn) {
+        // Only the server could say which key is right, and it is not a VM's.
+        const remediation = `Log in again with \`appliance login --profile ${name}\`; doctor changes only the logins of VMs on this computer.`;
+        finding = { ...finding, remediation, fix: undefined };
+      } else if (before && distinctKeys(before.keys[name] ?? []).length === 1) {
+        finding = applyKeychainWriteback(owner, name, before, finding, fixes);
+      }
     }
     findings.push(finding);
   }
@@ -1038,16 +1155,10 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
  *
  *  Fix policy (`ctx.autoFix` is true ONLY under `doctor --fix` — a
  *  plain `appliance doctor` reports and never writes):
- *   - orphan: removeProfile + Keychain-entry delete. Only offered when
- *     the classification required: VM-bound profile (name AND the
- *     in-cluster api hostname) AND a SUCCESSFUL validated engine
- *     listing AND the VM absent from it. The CLI never edits the
- *     desktop's config.json (no shared lock) — the desktop converges
- *     via its own cluster sync.
- *   - stale-port / cross-wired: rewrite apiUrl to the VM's real
- *     hostPort (apiServerUrlForHostPort) via upsertProfile.
- *   - foreign-url: NEVER fixed, even under --fix — the profile's URL
- *     does not prove it belongs to a Dev Machine. */
+ *   - stale-port: rewrite apiUrl to the VM's real hostPort
+ *     (apiServerUrlForHostPort), and nothing else.
+ *   - all others: NEVER fixed, even under --fix. No login is removed:
+ *     it can be one to another server, or to another VM. */
 export async function renderBindingFinding(
   profileName: string,
   profile: Profile,
@@ -1064,11 +1175,10 @@ export async function renderBindingFinding(
         id,
         title,
         severity: 'warn',
-        detail: `profile name looks bound to VM '${binding.vmName}', but its apiUrl host ${
-          binding.hostname ? `'${binding.hostname}'` : '(unparseable)'
-        } is not the Dev Machine hostname (${IN_CLUSTER_API_SERVER_HOSTNAME}) — likely a docker-based local server or a remote cluster reusing the name; doctor leaves it untouched`,
+        detail: `profile name looks bound to VM '${binding.vmName}', but its address (${shownAddress(profile.apiUrl)}) is not a Dev Machine's (http://${IN_CLUSTER_API_SERVER_HOSTNAME}:<port>) — likely a docker-based local server or a remote cluster reusing the name; doctor leaves it untouched`,
         remediation:
-          'If this profile SHOULD point at the microVM, `appliance vm up` rebinds it; otherwise nothing to do.',
+          `If this profile SHOULD point at the microVM, remove this login with \`appliance profile remove ${profileName}\` ` +
+          `and run \`appliance vm up --cluster --name ${binding.vmName}\`; otherwise nothing to do.`,
       };
     case 'engine-unavailable':
       return {
@@ -1085,54 +1195,42 @@ export async function renderBindingFinding(
         severity: 'ok',
         detail: `bound to VM '${binding.vmName}' on port ${binding.port}`,
       };
-    case 'orphan': {
-      if (ctx.autoFix) {
-        const label = `remove orphan profile '${profileName}'`;
-        try {
-          if (removeProfile(profileName)) {
-            ctx.fixes.push({
-              label,
-              status: 'fixed',
-              detail: `VM '${binding.vmName}' no longer exists — pruned the profile and its typed credential entry`,
-            });
-            return {
-              id,
-              title,
-              severity: 'ok',
-              detail: `orphan profile removed (its VM '${binding.vmName}' no longer exists)`,
-              fix: { kind: 'remove-orphan-profile', applied: true },
-            };
-          }
-          ctx.fixes.push({ label, status: 'failed', detail: 'profile store reported nothing to remove' });
-        } catch (err) {
-          ctx.fixes.push({ label, status: 'failed', detail: err instanceof Error ? err.message : String(err) });
-        }
-      }
+    case 'orphan':
       return {
         id,
         title,
         severity: 'warn',
         detail: `profile points at VM '${binding.vmName}', which no longer exists (engine listing succeeded)`,
-        remediation: `Run \`appliance doctor --fix\` to prune it, or remove it yourself: \`appliance cluster rm ${profileName}\`.`,
-        fix: { kind: 'remove-orphan-profile' },
+        remediation: `If you no longer need this login, remove it with \`appliance profile remove ${profileName}\`.`,
       };
-    }
-    case 'stale-port':
-    case 'cross-wired': {
-      const crossWired = binding.kind === 'cross-wired';
+    case 'cross-wired':
+      return {
+        id,
+        title,
+        severity: 'warn',
+        detail: `this is a login to the VM '${binding.portOwner}' (port ${binding.profilePort}), not to '${binding.vmName}' (${binding.vmPort === null ? 'which does not exist' : `port ${binding.vmPort}`}) — doctor leaves it untouched`,
+        remediation: `If this profile SHOULD point at '${binding.vmName}', remove it with \`appliance profile remove ${profileName}\`; otherwise nothing to do.`,
+      };
+    case 'shared-port':
+      return {
+        id,
+        title,
+        severity: 'warn',
+        detail: `${namesOfVms(binding.vms)} have the same port ${binding.port}, so it is not known which one this login is for — doctor leaves it untouched`,
+        remediation: 'Stop them, and give one of them another `hostPort` in its vm.json.',
+      };
+    case 'stale-port': {
+      const newUrl = apiServerUrlForHostPort(binding.vmPort);
       if (ctx.autoFix) {
         const label = `rewrite apiUrl of profile '${profileName}'`;
         try {
-          const newUrl = apiServerUrlForHostPort(binding.vmPort);
-          upsertProfile(profileName, { ...profile, apiUrl: newUrl });
+          setVmLoginAddress(binding.vmName, profileName, profile.apiUrl, newUrl);
           ctx.fixes.push({ label, status: 'fixed', detail: `${profile.apiUrl} → ${newUrl}` });
           return {
             id,
             title,
             severity: 'ok',
-            detail: `apiUrl rewritten from port ${binding.profilePort}${
-              crossWired ? ` (owned by VM '${binding.portOwner}'!)` : ''
-            } to VM '${binding.vmName}' port ${binding.vmPort}`,
+            detail: `apiUrl rewritten from port ${binding.profilePort} to VM '${binding.vmName}' port ${binding.vmPort}`,
             fix: { kind: 'rewrite-stale-port', applied: true },
           };
         } catch (err) {
@@ -1142,113 +1240,116 @@ export async function renderBindingFinding(
       return {
         id,
         title,
-        severity: crossWired ? 'fail' : 'warn',
-        detail: crossWired
-          ? `profile apiUrl points at port ${binding.profilePort}, which belongs to a DIFFERENT VM ('${binding.portOwner}') — requests would hit the wrong cluster`
-          : `profile apiUrl points at port ${binding.profilePort} but VM '${binding.vmName}' owns port ${binding.vmPort}`,
-        remediation: `Run \`appliance doctor --fix\` to point the profile back at its VM (apiUrl ${apiServerUrlForHostPort(binding.vmPort)}).`,
+        severity: 'warn',
+        detail: `profile apiUrl points at port ${binding.profilePort} but VM '${binding.vmName}' owns port ${binding.vmPort}`,
+        remediation: `Run \`appliance doctor --fix\` to point the profile back at its VM (apiUrl ${newUrl}).`,
         fix: { kind: 'rewrite-stale-port' },
       };
     }
   }
 }
 
-/** Pure decide_heal-style safeguard for the re-mint fix: if the stored
- *  keyId moved since the failing probe (another surface re-keyed while
- *  doctor ran), VERIFY that rekey first instead of minting yet another
- *  key on top of it. */
-export function decideRemintPlan(failingKeyId: string, freshKeyId: string | undefined): 'verify-first' | 'mint' {
-  return freshKeyId && freshKeyId !== failingKeyId ? 'verify-first' : 'mint';
+/** `--fix` for logins with different keys in profiles.json and in the
+ *  credential store: ask the VM which one works. */
+async function settleSplitLogins(listing: EngineListing, fixes: RuntimeFixOutcome[]): Promise<void> {
+  for (const [name, profile] of Object.entries(readProfilesStrict().profiles)) {
+    const vm = doctorVmForProfile(name);
+    if (!vm || !isOwnLogin(profile.apiUrl, vm)) continue;
+    const seen = readVmLogins(vm);
+    const [saved, ...others] = distinctKeys(seen.keys[name] ?? []);
+    if (!saved || (others.length === 0 && saved.keyId === profile.keyId)) continue;
+    const label = `choose between the different keys of '${name}'`;
+    try {
+      checkVmPort(vm, 'Nothing was changed.');
+      const vmUrl = vmAddress(vm, listing);
+      if (!vmUrl) throw new Error(`the address of the VM '${vm}' is not known`);
+      const { keys, credentialWriteFailed } = await settleVmLogins(vm, vmUrl, seen, [name]);
+      const key = keys.get(name);
+      if (key?.state === 'unsettled') fixes.push({ label, status: 'skipped', detail: key.reason });
+      else if (key?.state !== 'works') continue;
+      else if (credentialWriteFailed) fixes.push({ label, status: 'failed', detail: STORE_REFUSED });
+      else fixes.push({ label, status: 'fixed', detail: `kept ${key.key.keyId}, the only one that the VM accepts` });
+    } catch (cause) {
+      fixes.push({ label, status: 'failed', detail: cause instanceof Error ? cause.message : String(cause) });
+    }
+  }
 }
 
-/** `--fix` for the dead-key class: adopt a concurrent rekey when one
- *  verifies, else mint a new key with the VM's bootstrap token and
- *  persist it exactly as `vm up` would (primary profile + legacy dual-
- *  write for the default VM). Never steals the active-profile slot —
- *  a doctor repair must not switch the user's selected cluster. */
+/** `--fix` for the dead-key class: use the key of the VM's other profile
+ *  when that one works, else mint a new one with the VM's bootstrap token.
+ *  Never steals the active-profile slot — a doctor repair must not switch
+ *  the user's selected cluster. */
 async function applyRemintFix(
   vm: string,
-  profileName: string,
-  profile: Profile,
-  failingKeyId: string,
+  apiUrl: string,
+  seen: VmLogins,
   finding: RuntimeFinding,
   fixes: RuntimeFixOutcome[]
 ): Promise<RuntimeFinding> {
   const label = 're-mint API key';
-  const apiUrl = profile.apiUrl;
   try {
-    // Safeguard 1: adopt an existing rekey instead of minting over it.
-    const fresh = readProfiles().profiles[profileName];
-    if (fresh && decideRemintPlan(failingKeyId, fresh.keyId) === 'verify-first') {
-      const creds = resolveProfileSecret(profileName, fresh);
-      if (creds.keyId && creds.secret && (await probeSigned(apiUrl, creds.keyId, creds.secret)).kind === 'ok') {
-        fixes.push({
-          label,
-          status: 'fixed',
-          detail: `adopted existing rekey ${creds.keyId} (verified) — no new key minted`,
-        });
-        return {
-          ...finding,
-          severity: 'ok',
-          detail: `a newer key (${creds.keyId}) already existed and verifies — adopted instead of re-minting`,
-          remediation: undefined,
-          fix: { kind: 'remint-key', applied: true },
-        };
-      }
+    // Another program may have changed the logins while the key was checked.
+    const now = readVmLogins(vm);
+    checkVmLogins(vm, now.file, 'Nothing was changed.');
+    if (profilesForVm(vm).some((name) => now.states[name] !== seen.states[name]))
+      throw new Error('Another program has just changed the saved login. Nothing was changed. Run this again.');
+    const mint = () => {
+      const token = fs.readFileSync(bootstrapTokenPath(vm), 'utf8').trim();
+      if (!token) throw new Error(`empty bootstrap token at ${bootstrapTokenPath(vm)}`);
+      return mintVmKey(vm, apiUrl, token);
+    };
+    const renewed = await renewVmLogins(vm, apiUrl, now, mint, { outcome: 'Nothing was changed.' });
+    for (const detail of renewed.unsettled) fixes.push({ label, status: 'skipped', detail });
+    const { keyId, mintedId } = renewed;
+    if (!keyId) return finding;
+    // Prove that this actually heals before reporting it fixed.
+    const name = profilesForVm(vm)[0]!;
+    const key = resolveProfileSecret(name, readProfilesStrict().profiles[name]!, { migrateCredentials: false });
+    if ((await probeSigned(apiUrl, key.keyId, key.secret)).kind !== 'ok') {
+      const detail = `saved ${keyId}, but the signed probe still fails — see the api-server log`;
+      fixes.push({ label, status: 'failed', detail });
+      return { ...finding, detail: `${finding.detail} (key replaced, but still rejected)` };
     }
-    const token = fs.readFileSync(bootstrapTokenPath(vm), 'utf8').trim();
-    if (!token) throw new Error(`empty bootstrap token at ${bootstrapTokenPath(vm)}`);
-    const keyName = vm === DEFAULT_VM_NAME ? 'Dev Machine' : `Dev Machine (${vm})`;
-    const minted = await mintApiKey(apiUrl, token, keyName);
-    const creds: Profile = { apiUrl, keyId: minted.id, secret: minted.secret, managed: 'cli' };
-    // Persist under the VM's canonical profile ids (persistVmCredentials'
-    // dual-write), but WITHOUT makeActive — repairs don't switch clusters.
-    upsertProfile(profileForVm(vm), creds);
-    if (vm === DEFAULT_VM_NAME) upsertProfile(LEGACY_MICROVM_PROFILE, creds);
-    // Safeguard 2: prove the mint actually heals before reporting fixed.
-    const confirm = await probeSigned(apiUrl, minted.id, minted.secret);
-    if (confirm.kind !== 'ok') {
-      fixes.push({
-        label,
-        status: 'failed',
-        detail: `minted ${minted.id} and saved it, but the signed probe still fails — see the api-server log`,
-      });
-      return { ...finding, detail: `${finding.detail} (re-mint attempted: new key saved but still rejected)` };
-    }
-    fixes.push({
-      label,
-      status: 'fixed',
-      detail: `minted ${minted.id} with the VM bootstrap token and saved it to profile '${profileForVm(vm)}'`,
-    });
+    const how = mintedId
+      ? `minted ${keyId} with the VM bootstrap token`
+      : `found ${keyId}, a saved key that the VM accepts,`;
+    fixes.push({ label, status: 'fixed', detail: `${how} and saved it to profile '${name}'` });
     return {
       ...finding,
       severity: 'ok',
-      detail: `dead key replaced: re-minted ${minted.id} with the VM bootstrap token; signed request now accepted`,
+      detail: `${how} and saved it; signed request now accepted`,
       remediation: undefined,
       fix: { kind: 'remint-key', applied: true },
     };
   } catch (err) {
-    fixes.push({ label, status: 'failed', detail: err instanceof Error ? err.message : String(err) });
-    return finding;
+    const detail = err instanceof Error ? err.message : String(err);
+    fixes.push({ label, status: 'failed', detail });
+    return err instanceof ServerHasKeysError ? { ...finding, remediation: detail, fix: undefined } : finding;
   }
 }
 
-/** `--fix` for credential-store desync where profiles.json holds the fresher
- * secret: write, verify, and let the central profile store scrub where the OS
+const STORE_REFUSED = `the OS credential store denied the write, so the secret stays in ${PROFILES_FILE}`;
+
+/** `--fix` for credential-store desync where profiles.json holds the only
+ * key: write, verify, and let the central profile store scrub where the OS
  * credential store is canonical. */
 function applyKeychainWriteback(
+  vm: string,
   profileName: string,
-  profile: Profile,
+  seen: VmLogins,
   finding: RuntimeFinding,
   fixes: RuntimeFixOutcome[]
 ): RuntimeFinding {
   const label = `write '${profileName}' secret back to the credential store`;
+  const profile = seen.file.profiles[profileName];
   if (!profile.keyId || !profile.secret) {
     fixes.push({ label, status: 'skipped', detail: 'no on-disk secret to migrate' });
     return finding;
   }
   try {
-    const result = upsertProfile(profileName, profile, { makeActive: false });
+    const { apiUrl, keyId, secret } = profile;
+    const outcome = 'Nothing was changed.';
+    const result = saveVmLogins(vm, apiUrl, new Map([[profileName, { keyId, secret }]]), seen, { outcome });
     if (!result.credentialWriteFailed) {
       fixes.push({ label, status: 'fixed', detail: `OS credential store now carries key ${profile.keyId}` });
       return {
@@ -1266,7 +1367,7 @@ function applyKeychainWriteback(
   fixes.push({
     label,
     status: 'failed',
-    detail: 'the OS credential store denied the write',
+    detail: STORE_REFUSED,
   });
   return finding;
 }

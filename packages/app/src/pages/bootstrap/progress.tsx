@@ -267,6 +267,7 @@ function AwsProgress({ values }: { values: AwsWizardValues | undefined }) {
           cloudFormationStackName: result.cloudFormationStackName,
           awsAccountId: result.awsAccountId,
           awsRegion: result.awsRegion,
+          isOnlyCopy: true,
         });
         await queryClient.invalidateQueries({ queryKey: ['host', 'config'] });
         setHandoff('saved');
@@ -377,7 +378,9 @@ function AwsProgress({ values }: { values: AwsWizardValues | undefined }) {
         </SectionCard>
       ) : null}
       {handoff === 'failed' && handoffError ? (
-        <Banner tone="error">{handoffError} — connect manually from Cloud → Pair a cloud.</Banner>
+        <Banner tone="error" className="[overflow-wrap:anywhere]">
+          {handoffError}
+        </Banner>
       ) : null}
     </PageShell>
   );

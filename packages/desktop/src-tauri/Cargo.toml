@@ -4,7 +4,7 @@ version = "1.48.0"
 description = "Appliance Desktop — Tauri shell"
 authors = ["Eliot Lim"]
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.89"
 
 [lib]
 name = "appliance_desktop_lib"

@@ -11,7 +11,7 @@ import { CloudClusterDetail } from './panels';
 // the router's /clusters/:id redirect sends those to /machine.
 export function CloudDetailPage() {
   const { id = '' } = useParams();
-  const { config, isLoading } = useSelectedCluster();
+  const { config, isLoading, unavailable } = useSelectedCluster();
   const cluster = config?.clusters.find((c) => c.id === id) ?? null;
 
   return (
@@ -32,6 +32,10 @@ export function CloudDetailPage() {
 
       {isLoading ? (
         <p className="text-sm text-[var(--color-muted-foreground)]">Loading…</p>
+      ) : unavailable ? (
+        <p className="text-sm text-[var(--color-muted-foreground)]">
+          This cloud can&rsquo;t be shown now. The reason is at the top of this page.
+        </p>
       ) : cluster ? (
         <CloudClusterDetail cluster={cluster} />
       ) : (

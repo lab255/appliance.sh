@@ -126,6 +126,8 @@ async function main(): Promise<void> {
         const deps = createAwsCloudInstallDependencies({
           region: config.region,
           awsProfile: parsed.bootstrapInput.aws?.profile,
+          // The desktop app has checked that it can save the key, and saves it.
+          saveNewKey: (_login, make) => make(),
           writeProfile: () => undefined,
           log: (message) => onEvent({ type: 'log', level: 'info', message }),
         });

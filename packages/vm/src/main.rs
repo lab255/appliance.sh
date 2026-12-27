@@ -228,6 +228,11 @@ enum Cmd {
         /// trailing command is given.
         #[arg(long, short = 's')]
         session: Option<String>,
+        /// Print the command's output only once it has ended well, and give
+        /// it up after this many seconds. For the CLI: an error says nothing
+        /// of the output, which can have secrets in it.
+        #[arg(long, hide = true, value_name = "SECONDS", requires_all = ["root", "command"], conflicts_with = "session")]
+        within: Option<u64>,
         /// Command to run instead of an interactive shell.
         #[arg(trailing_var_arg = true)]
         command: Vec<String>,
@@ -1425,7 +1430,16 @@ fn run() -> Result<()> {
             Ok(())
         }
 
-        Cmd::Shell { name, root, command, session } => {
+        Cmd::Shell { name, command, within: Some(seconds), .. } => {
+            let limit = std::time::Duration::from_secs(seconds);
+            match guest_exec::run_wrapped_within(&name, &command.join(" "), limit) {
+                Ok(output) => println!("{output}"),
+                Err(_) => bail!("the command in the VM '{name}' failed or did not finish in time"),
+            }
+            Ok(())
+        }
+
+        Cmd::Shell { name, root, command, session, within: None } => {
             let cmd = (!command.is_empty()).then(|| command.join(" "));
             let code = shell::run_client(&name, cmd.as_deref(), root, session.as_deref())?;
             std::process::exit(code);
@@ -1453,6 +1467,8 @@ fn run() -> Result<()> {
             if let Some(pid) = store::read_live_pid(&name) {
                 bail!("VM '{name}' is running (pid {pid}) — stop it first");
             }
+            // While this VM still has its port.
+            let logins = profiles::vm_logins(&name);
             // Backend-owned state first (e.g. the WSL2 backend's registered
             // distro), then the on-disk VM dir.
             backend.destroy(&name)?;
@@ -1471,12 +1487,9 @@ fn run() -> Result<()> {
             // the CLI and the desktop (they read the same
             // ~/.appliance/profiles.json). Best-effort: a store hiccup
             // must not fail a delete that already happened.
-            for profile in profiles::vm_profile_ids(&name) {
-                match profiles::remove_profile(&profile) {
-                    Ok(true) => println!("removed credential profile '{profile}'"),
-                    Ok(false) => {}
-                    Err(e) => eprintln!("warn: could not remove credential profile '{profile}': {e}"),
-                }
+            match logins.and_then(profiles::remove_vm_logins) {
+                Ok(logins) => logins.iter().for_each(|login| println!("{login}")),
+                Err(e) => eprintln!("warn: could not remove the credential profile: {e}"),
             }
             Ok(())
         }

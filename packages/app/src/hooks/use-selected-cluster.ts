@@ -11,6 +11,10 @@ interface UseSelectedClusterResult {
   cluster: Cluster | null;
   hasClusters: boolean;
   isLoading: boolean;
+  /** Why there is no list of clusters. Not the same as an empty one. */
+  unavailable: unknown;
+  /** Why the list could not be read again: `config` is what was read before. */
+  refreshError: unknown;
 }
 
 // Rebind bookkeeping, module-scoped so the many concurrently mounted
@@ -45,9 +49,18 @@ const rebindFailed = new Set<string>();
 export function useSelectedCluster(): UseSelectedClusterResult {
   const host = useHost();
   const queryClient = useQueryClient();
-  const { data: config, isLoading } = useQuery({
+  const {
+    data: config,
+    isLoading,
+    error,
+  } = useQuery({
     queryKey: ['host', 'config'],
     queryFn: () => host.getConfig(),
+    // It is a local file: do not hold the reason back for several seconds.
+    retry: 1,
+    retryDelay: 200,
+    // Every page has this hook: the reason must not go away when one opens.
+    retryOnMount: false,
   });
 
   const stored = config?.clusters.find((c) => c.id === config.selectedClusterId) ?? null;
@@ -105,5 +118,7 @@ export function useSelectedCluster(): UseSelectedClusterResult {
     cluster,
     hasClusters: (config?.clusters.length ?? 0) > 0,
     isLoading: isLoading || resolving,
+    unavailable: config ? null : error,
+    refreshError: config ? error : null,
   };
 }

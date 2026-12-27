@@ -1,40 +1,14 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { createApplianceClient } from '@appliance.sh/sdk';
-import { loadCredentials, getActiveProfileOverride } from './utils/credentials.js';
+import { readActiveLogin, type ActiveLogin } from './utils/credentials.js';
 import { attachProfileOption } from './utils/profile-flag.js';
-import { type Profile, readProfiles, resolveProfile, upsertProfile } from './utils/profile-store.js';
-
-// Persist a freshly-rotated credential. On macOS a desktop-managed
-// cluster's secret is canonical in the Keychain, so push the new key
-// there and keep the cleartext OUT of profiles.json (metadata-only
-// entry). Everywhere else — and if the Keychain write fails so the user
-// isn't stranded — the secret is written to profiles.json (0600); a
-// failed desktop-managed write leaves a differing keyId, which makes
-// resolveProfileSecret prefer this fresher file copy over the stale
-// Keychain one.
-//
-// Returns `keychainWriteFailed: true` only when the Keychain was the
-// canonical store for this profile (desktop-managed on macOS) AND the
-// write to it failed — e.g. the user declined the ACL prompt. The new
-// key is safe in profiles.json either way, but in that case the desktop
-// keeps reading its stale Keychain copy, so the caller must warn instead
-// of promising automatic pickup.
-function persistRotatedCredential(
-  profileName: string,
-  profile: Profile,
-  next: { id: string; secret: string }
-): { keychainWriteFailed: boolean } {
-  const result = upsertProfile(profileName, { ...profile, keyId: next.id, secret: next.secret }, { makeActive: false });
-  return { keychainWriteFailed: result.credentialWriteFailed };
-}
+import { rotateKey, type RotatedKey } from './utils/rotate-key.js';
 
 // `appliance keys` — lifecycle for the cluster's API credentials.
 //
-// Today this is `rotate`: re-mint the active profile's API key and
-// atomically swap it into ~/.appliance/profiles.json. The old secret
-// is revoked server-side the moment the new one is minted, so a leaked
-// key is neutralised by a single command.
+// Today this is `rotate`: re-mint the active profile's API key, swap it into
+// ~/.appliance/profiles.json and revoke the old one, so a leaked key is
+// neutralised by a single command. See utils/rotate-key.ts for the order.
 //
 // Desktop hand-off: the desktop never holds the authoritative copy of a
 // CLI-managed (microVM) credential. Its `sync_microvm_cluster` step —
@@ -56,84 +30,41 @@ program
   .command('rotate')
   .description("re-mint the active profile's API key and revoke the old one")
   .action(async () => {
-    const file = readProfiles();
-    const resolved = resolveProfile(file, { override: getActiveProfileOverride() });
-    if (!resolved) {
+    let login: ActiveLogin | null;
+    try {
+      login = readActiveLogin();
+    } catch (err) {
+      console.error(chalk.red((err as Error).message));
+      process.exit(1);
+    }
+    if (!login) {
       console.error(chalk.red('Not logged in. Run `appliance login` to authenticate.'));
       console.error(chalk.dim('  (or pass --profile <name> to select a profile)'));
       process.exit(1);
     }
 
-    const credentials = loadCredentials();
-    if (!credentials) {
-      console.error(chalk.red('Could not load credentials for the active profile.'));
-      process.exit(1);
-    }
-
-    const { name: profileName, profile } = resolved;
-    const client = createApplianceClient({
-      baseUrl: credentials.apiUrl,
-      credentials: { keyId: credentials.keyId, secret: credentials.secret },
-      product: 'cli',
-    });
-
+    const { name: profileName, profile, credentials } = login;
     console.log(`Rotating the API key for profile ${chalk.bold(profileName)} (${chalk.dim(credentials.apiUrl)}).`);
     // Never print the secret — only the id, which is safe to surface.
     console.log(chalk.dim(`  Current key: ${credentials.keyId}`));
 
-    const result = await client.rotateKey();
-    if (!result.success) {
-      console.error(chalk.red(`Rotation failed: ${result.error.message}`));
-      console.error(
-        chalk.dim(
-          'The previous key is unchanged and still valid. If the server returned 404, ' +
-            'its api-server may predate `POST /api/v1/keys/rotate` — upgrade the api-server and retry.'
-        )
-      );
+    let rotated: RotatedKey;
+    try {
+      rotated = await rotateKey(login);
+    } catch (err) {
+      console.error(chalk.red(`Rotation failed: ${(err as Error).message}`));
       process.exit(1);
     }
-
-    const next = result.data;
-
-    // Verify the freshly minted credential actually authenticates
-    // *before* we overwrite the stored one. A failed verification here
-    // means we'd be persisting a key we can't use — bail and leave the
-    // old (now server-revoked) key in place so the operator can see the
-    // problem rather than silently locking themselves out. The old key
-    // is already revoked server-side, so re-running rotate is the fix.
-    const verifyClient = createApplianceClient({
-      baseUrl: credentials.apiUrl,
-      credentials: { keyId: next.id, secret: next.secret },
-      product: 'cli',
-    });
-    const verify = await verifyClient.listProjects();
-    if (!verify.success) {
-      console.error(chalk.red(`New key minted but failed verification: ${verify.error.message}`));
-      console.error(
-        chalk.yellow(
-          'The new key was NOT saved. Re-run `appliance keys rotate` — the previous key is already revoked, ' +
-            'so a fresh rotation against the new key will recover access.'
-        )
-      );
-      // Persist the new key anyway so the operator isn't stranded: the
-      // old one is revoked, so the unsaved-but-valid id/secret is the
-      // only working credential. Save it, then exit non-zero so the
-      // failure is visible.
-      persistRotatedCredential(profileName, profile, next);
-      console.error(chalk.dim(`  (saved the new key to profile ${profileName} as a fallback)`));
-      process.exit(1);
-    }
-
-    // Atomic swap: preserve every other field on the profile (apiUrl,
-    // managed, stateBackendUrl, lastBootstrapInput, createdAt) and only
-    // replace the credential material (Keychain-first on macOS).
-    const { keychainWriteFailed } = persistRotatedCredential(profileName, profile, next);
 
     console.log();
-    console.log(`${chalk.green('✓')} Rotated. Profile ${chalk.bold(profileName)} now uses key ${chalk.bold(next.id)}.`);
-    console.log(chalk.dim('  The previous key has been revoked server-side.'));
+    console.log(
+      `${chalk.green('✓')} Rotated. Profile ${chalk.bold(profileName)} now uses key ${chalk.bold(rotated.keyId)}.`
+    );
+    if (!rotated.oldKeyProblem) console.log(chalk.dim('  The previous key has been revoked server-side.'));
+    else console.log(chalk.yellow(rotated.oldKeyProblem.replace(/^/gm, '  ')));
+    if (rotated.oldKeyProblem && rotated.isAdmin) process.exitCode = 1;
     if (profile.managed !== 'cli') {
-      if (keychainWriteFailed) {
+      if (rotated.credentialWriteFailed) {
         // Desktop-managed on macOS, but the canonical Keychain write failed
         // (the new key is only in profiles.json). The desktop reads the
         // Keychain, so it would keep using the old, server-revoked key with

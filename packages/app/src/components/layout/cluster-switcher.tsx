@@ -83,7 +83,7 @@ export function ClusterSwitcher({ presentation = 'developer', onSetupWorkspace }
   const localLabel = localMachineLabel(host.platform);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { config, cluster, isLoading } = useSelectedCluster();
+  const { config, cluster, isLoading, unavailable } = useSelectedCluster();
   const clusters = config?.clusters ?? [];
 
   // Canonical dedupe (see lib/dev-machine-targets.ts): a CLI profile
@@ -134,6 +134,10 @@ export function ClusterSwitcher({ presentation = 'developer', onSetupWorkspace }
   }
   if (clusters.length === 0 && coreMachines.length === 0 && !host.vm && !workspacePresentation) {
     return <div className="flex items-center gap-2 text-xs text-[var(--color-muted-foreground)]">Not connected</div>;
+  }
+
+  if (unavailable) {
+    return <div className="text-xs text-[var(--color-muted-foreground)]">Servers can&rsquo;t be shown</div>;
   }
 
   const currentName = switcherName(presentation, cluster, host.platform, isLoading);

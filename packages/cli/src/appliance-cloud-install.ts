@@ -9,7 +9,8 @@ import {
   type CloudInstallProfile,
   type ImageArchitecture,
 } from '@appliance.sh/install-aws';
-import { readProfiles, upsertProfile } from './utils/profile-store.js';
+import { saveNewKey } from './utils/new-key.js';
+import { checkLoginsCanBeSaved, readProfiles, upsertProfile } from './utils/profile-store.js';
 import { savedKeyWorks } from './utils/saved-key.js';
 
 const program = new Command();
@@ -31,6 +32,9 @@ program
     const architecture: ImageArchitecture = options.arch === 'amd64' ? 'x86_64' : 'arm64';
     const stackName = options.stackName ?? `appliance-${options.name}`;
     const profileName = options.profileName ?? options.name;
+    // Now, because the installation takes minutes, and again before the key is made.
+    const target = { names: [profileName], makeActive: true };
+    const seen = checkLoginsCanBeSaved(target);
     const existing = readProfiles().profiles[profileName];
     if (
       existing &&
@@ -55,6 +59,11 @@ program
       awsProfile: options.awsProfile,
       log: (message) => console.log(chalk.dim(`  ${message}`)),
       validateExistingProfile: (profile) => savedKeyWorks(profileName, profile),
+      saveNewKey: ({ apiUrl }, make, save) =>
+        saveNewKey({ ...target, seen, apiUrl }, make, (key) => {
+          save(key);
+          return target.names;
+        }),
       writeProfile: (name, profile) => {
         upsertProfile(name, { ...profile, managed: 'cli' }, { makeActive: true });
       },

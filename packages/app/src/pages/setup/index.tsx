@@ -29,7 +29,7 @@ export function SetupPage() {
   const host = useHost();
   const caps = localRuntimeCapabilities(host);
   const canBootstrap = Boolean(host.bootstrap);
-  const { config, cluster, isLoading } = useSelectedCluster();
+  const { config, cluster, isLoading, unavailable } = useSelectedCluster();
   const devMachine = useDevMachineTargets(config?.clusters ?? []);
   // "More options" reveals the full first-run menu without dismissing
   // the simple welcome — that's what "Set up later" does (and persists).
@@ -38,7 +38,7 @@ export function SetupPage() {
   if (isLoading || (!cluster && devMachine.isLoading)) return null;
   // First launch on a shell that can run the Dev Machine: a single,
   // friendly setup step (Set up / Set up later) — no menu to parse.
-  if (!cluster && devMachine.state === 'none' && caps.any && !showAll && !onboardingDismissed()) {
+  if (!cluster && !unavailable && devMachine.state === 'none' && caps.any && !showAll && !onboardingDismissed()) {
     return (
       <JourneySwap step="welcome">
         <FirstRunWelcome

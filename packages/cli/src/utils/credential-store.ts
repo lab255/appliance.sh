@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, type KeyObject } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -358,13 +358,25 @@ function clusterUsesOsStore(profile: Pick<Profile, 'managed'>, platform = proces
   return platform === 'win32' || (platform === 'darwin' && profile.managed === 'desktop');
 }
 
-function readClusterCredential(name: string, platform: NodeJS.Platform, backend: CredentialBackend): Buffer | null {
-  const identifier = encodeCredentialIdentifier(name);
+function readClusterCredential(
+  name: string,
+  platform: NodeJS.Platform,
+  backend: CredentialBackend,
+  migrate = true,
+  home = applianceHome()
+): Buffer | null {
+  const [identifier, oldName] = clusterIdentifiers(name, platform);
   const canonicalTarget: StoreTarget = { kind: 'cluster', identifier };
-  if (platform === 'darwin' && identifier !== name) {
-    const legacyTarget: StoreTarget = { kind: 'cluster', identifier: name };
-    const legacy = backend.get(legacyTarget);
-    if (legacy) {
+  if (!migrate) {
+    const canonical = backend.get(canonicalTarget);
+    return canonical || !oldName ? canonical : backend.get({ kind: 'cluster', identifier: oldName });
+  }
+  const legacyTarget: StoreTarget | null = oldName ? { kind: 'cluster', identifier: oldName } : null;
+  if (legacyTarget && backend.get(legacyTarget)) {
+    return withProfilesLock(path.join(home, 'profiles.json.lock'), () => {
+      // Another program can have changed both entries before we had the lock.
+      const legacy = backend.get(legacyTarget);
+      if (!legacy) return backend.get(canonicalTarget);
       const existingCanonical = backend.get(canonicalTarget);
       if (existingCanonical) {
         if (existingCanonical.equals(legacy)) backend.delete(legacyTarget);
@@ -377,7 +389,7 @@ function readClusterCredential(name: string, platform: NodeJS.Platform, backend:
       }
       backend.delete(legacyTarget);
       return migrated;
-    }
+    });
   }
   return backend.get(canonicalTarget);
 }
@@ -386,11 +398,14 @@ function resolveProfileSecretWithBackend(
   name: string,
   profile: Pick<Profile, 'managed' | 'keyId' | 'secret'>,
   platform: NodeJS.Platform,
-  backend: CredentialBackend
+  backend: CredentialBackend,
+  migrate = true,
+  home?: string
 ): KeychainApiKey {
-  const raw = readClusterCredential(name, platform, backend);
+  const raw = readClusterCredential(name, platform, backend, migrate, home);
   if (!raw) {
-    return platform === 'win32'
+    // Before the migration, the only copy is still in the file.
+    return platform === 'win32' && migrate
       ? { keyId: profile.keyId, secret: '' }
       : { keyId: profile.keyId, secret: profile.secret };
   }
@@ -411,16 +426,65 @@ function resolveProfileSecretWithBackend(
 export function resolveProfileSecret(
   name: string,
   profile: Pick<Profile, 'managed' | 'keyId' | 'secret'>,
-  options: BackendOptions = {}
+  options: BackendOptions & { migrateCredentials?: boolean } = {}
 ): KeychainApiKey {
   const platform = options.platform ?? process.platform;
   if (!clusterUsesOsStore(profile, platform)) return { keyId: profile.keyId, secret: profile.secret };
   try {
-    return resolveProfileSecretWithBackend(name, profile, platform, backendFor(options));
+    return resolveProfileSecretWithBackend(
+      name,
+      profile,
+      platform,
+      backendFor(options),
+      options.migrateCredentials,
+      options.home
+    );
   } catch (cause) {
     if (platform === 'darwin') return { keyId: profile.keyId, secret: profile.secret };
     throw cause;
   }
+}
+
+export interface SavedCredential {
+  place: 'profiles.json' | 'the Keychain' | 'the Credential Manager';
+  /** Null when what is there is damaged. */
+  key: KeychainApiKey | null;
+}
+
+/** Every place that has a key of this profile, as it is: nothing is moved or
+ *  changed, and none is preferred. A place that cannot be read is an error. */
+export function savedCredentials(
+  name: string,
+  profile: Pick<Profile, 'managed' | 'keyId' | 'secret'>,
+  options: BackendOptions = {}
+): SavedCredential[] {
+  return savedCredentialsWithBackend(name, profile, options.platform ?? process.platform, () => backendFor(options));
+}
+
+function savedCredentialsWithBackend(
+  name: string,
+  profile: Pick<Profile, 'managed' | 'keyId' | 'secret'>,
+  platform: NodeJS.Platform,
+  openBackend: () => Pick<CredentialBackend, 'get'>
+): SavedCredential[] {
+  const { keyId, secret } = profile;
+  const found: SavedCredential[] = secret
+    ? [{ place: 'profiles.json', key: parseKeychainPayload(JSON.stringify({ id: keyId, secret })) }]
+    : [];
+  if (!clusterUsesOsStore(profile, platform)) return found;
+
+  const place = platform === 'win32' ? 'the Credential Manager' : 'the Keychain';
+  const backend = openBackend();
+  for (const identifier of clusterIdentifiers(name, platform)) {
+    try {
+      const raw = backend.get({ kind: 'cluster', identifier });
+      if (raw) found.push({ place, key: parseKeychainPayload(raw) });
+    } catch (cause) {
+      if (!(cause instanceof CredentialStoreError && cause.state === 'malformed')) throw cause;
+      found.push({ place, key: null });
+    }
+  }
+  return found;
 }
 
 export interface PersistProfileResult {
@@ -446,10 +510,76 @@ export function persistProfileCredential(
     if (!verified || !verified.equals(payload)) {
       throw new CredentialStoreError('internal', `Credential store verification failed for profile '${name}'.`);
     }
+    deleteOldNameEntry(name, platform, backend);
     return { profile: { ...profile, secret: '' }, credentialWriteFailed: false };
   } catch (cause) {
     if (platform === 'darwin') return { profile, credentialWriteFailed: true };
     throw cause;
+  }
+}
+
+/** Throws when the Credential Manager would not keep a key now. On macOS the file
+ *  takes a key that the Keychain refuses. No entry of a profile is touched. */
+export function checkCredentialStoreTakesKeys(options: BackendOptions = {}): void {
+  if ((options.platform ?? process.platform) !== 'win32') return;
+  const backend = backendFor(options);
+  const target = encodedTarget('cluster', `appliance-test-${randomUUID()}`);
+  const payload = encodeClusterCredential({ keyId: 'test', secret: 'test' });
+  try {
+    backend.put(target, payload);
+    if (!backend.get(target)?.equals(payload)) {
+      throw new CredentialStoreError('internal', 'The Credential Manager did not keep a test entry.');
+    }
+  } catch (cause) {
+    // It can be there although the helper reported a failure.
+    try {
+      backend.delete(target);
+    } catch {
+      // The first error is the one that counts.
+    }
+    throw cause;
+  }
+  backend.delete(target);
+}
+
+/** Returns how to put the stored key of a profile back as it is now. Throws
+ *  when it cannot be read: then it must not be replaced. */
+export function keepProfileCredential(
+  name: string,
+  profile: Pick<Profile, 'managed'>,
+  options: BackendOptions = {}
+): () => void {
+  const platform = options.platform ?? process.platform;
+  if (!clusterUsesOsStore(profile, platform)) return () => {};
+  const backend = backendFor(options);
+  const entries = clusterIdentifiers(name, platform).map((identifier) => {
+    const target = { kind: 'cluster', identifier } as const;
+    return { target, before: backend.get(target) };
+  });
+  return () => {
+    for (const { target, before } of entries) {
+      const now = backend.get(target);
+      if (before ? now?.equals(before) : !now) continue;
+      if (before) backend.put(target, before);
+      else backend.delete(target);
+    }
+  };
+}
+
+/** The entries that a profile can have, the one that counts first. An old
+ *  version of the desktop app used the name as it is, for example with a space. */
+function clusterIdentifiers(name: string, platform: NodeJS.Platform): string[] {
+  const encoded = encodeCredentialIdentifier(name);
+  return platform === 'darwin' && encoded !== name && !isEncodedName(name) ? [encoded, name] : [encoded];
+}
+
+/** Whether another profile has its entry under this name: `a%20b` is that of `a b`. */
+function isEncodedName(name: string): boolean {
+  try {
+    const decoded = decodeURIComponent(name);
+    return decoded !== name && encodeCredentialIdentifier(decoded) === name;
+  } catch {
+    return false;
   }
 }
 
@@ -461,9 +591,22 @@ export function deleteProfileCredential(
   const platform = options.platform ?? process.platform;
   if (!clusterUsesOsStore(profile, platform)) return;
   try {
-    backendFor(options).delete(encodedTarget('cluster', name));
+    const backend = backendFor(options);
+    backend.delete(encodedTarget('cluster', name));
+    deleteOldNameEntry(name, platform, backend);
   } catch (cause) {
     if (platform !== 'darwin') throw cause;
+  }
+}
+
+/** The entry under the encoded name is the one that counts, so that this fails is no error. */
+function deleteOldNameEntry(name: string, platform: NodeJS.Platform, backend: CredentialBackend): void {
+  for (const identifier of clusterIdentifiers(name, platform).slice(1)) {
+    try {
+      backend.delete({ kind: 'cluster', identifier });
+    } catch {
+      // It stays.
+    }
   }
 }
 
@@ -500,10 +643,9 @@ function probeProfileCredentialWithBackend(
   backend: CredentialBackend
 ): ProfileCredentialProbe {
   try {
-    const identifier = encodeCredentialIdentifier(name);
+    const [identifier, oldName] = clusterIdentifiers(name, platform);
     const canonical = backend.get({ kind: 'cluster', identifier });
-    const legacy =
-      platform === 'darwin' && identifier !== name ? backend.get({ kind: 'cluster', identifier: name }) : null;
+    const legacy = oldName ? backend.get({ kind: 'cluster', identifier: oldName }) : null;
     const raw = canonical ?? legacy;
     if (!raw) return { state: 'missing' };
     const key = parseKeychainPayload(raw);
@@ -954,6 +1096,8 @@ export interface CredentialMigrationReport {
   migrated: string[];
   conflicts: string[];
   missing: string[];
+  /** Profiles whose entry in the store can't be read. Nothing of them is changed. */
+  damaged: string[];
 }
 
 function readJsonFile<T>(file: string): T | null {
@@ -1011,10 +1155,52 @@ function migrateWindowsCredentialFilesWithBackend(
   paths: CredentialMigrationPaths,
   backend: CredentialBackend
 ): CredentialMigrationReport {
-  return withProfilesLock(`${paths.profilesFile}.lock`, () =>
+  const report = withProfilesLock(`${paths.profilesFile}.lock`, () =>
     migrateWindowsCredentialFilesWithLocksHeld(paths, backend)
   );
+  warnAboutDamaged(report.damaged);
+  return report;
 }
+
+const warned = new Set<string>();
+
+/** Not an error: most commands do not need the key of that profile. */
+function warnAboutDamaged(names: string[]): void {
+  for (const name of names.filter((name) => !warned.has(name))) {
+    warned.add(name);
+    console.warn(
+      `Warning: the key of the profile '${name}' in the Credential Manager is damaged. Log in again with ` +
+        `\`appliance login --profile ${name}\`, or remove it with \`appliance profile remove ${name}\`.`
+    );
+  }
+}
+
+/** The entry of a profile, or 'damaged' when it is there but is no key. */
+function getClusterEntry(name: string, backend: CredentialBackend): Buffer | null | 'damaged' {
+  try {
+    const entry = backend.get(encodedTarget('cluster', name));
+    return entry && !parseKeychainPayload(entry) ? 'damaged' : entry;
+  } catch (cause) {
+    if (cause instanceof CredentialStoreError && cause.state === 'malformed') return 'damaged';
+    throw cause;
+  }
+}
+
+/** What credentials.json has, or null. It is only a copy, so one that cannot be
+ *  read is no reason to stop, and it is not written then. */
+function readOldLogin(file: string): LegacyCredentials | null {
+  try {
+    return readJsonFile<LegacyCredentials>(file);
+  } catch {
+    return null;
+  }
+}
+
+const areProfiles = (value: unknown): value is Record<string, Profile> =>
+  isPlainObject(value) && Object.values(value).every(isPlainObject);
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function migrateWindowsCredentialFilesWithLocksHeld(
   paths: CredentialMigrationPaths,
@@ -1022,8 +1208,8 @@ function migrateWindowsCredentialFilesWithLocksHeld(
 ): CredentialMigrationReport {
   return withCredentialStoreLock(paths.home, () => {
     let profiles = readJsonFile<MigratingProfilesFile>(paths.profilesFile);
-    const legacy = readJsonFile<LegacyCredentials>(paths.legacyCredentialsFile);
-    if (!profiles && legacy?.apiUrl && legacy.keyId && legacy.secret) {
+    const legacy = readOldLogin(paths.legacyCredentialsFile);
+    if (!fs.existsSync(paths.profilesFile) && legacy?.apiUrl && legacy.keyId && legacy.secret) {
       profiles = {
         version: 1,
         activeProfile: 'default',
@@ -1032,11 +1218,13 @@ function migrateWindowsCredentialFilesWithLocksHeld(
         },
       };
     }
-    if (!profiles) return { migrated: [], conflicts: [], missing: [] };
+    // A damaged file is not written: whoever wants to change it names it.
+    if (!profiles || !areProfiles(profiles.profiles)) return { migrated: [], conflicts: [], missing: [], damaged: [] };
 
     const migrated: string[] = [];
     const conflicts: string[] = [];
     const missing: string[] = [];
+    const damaged: string[] = [];
     const states: Record<string, 'migrated' | 'conflict' | 'missing'> = {};
     let profilesChanged = false;
     let legacyChanged = false;
@@ -1047,8 +1235,9 @@ function migrateWindowsCredentialFilesWithLocksHeld(
         candidates.set(name, [{ source: 'profile', value: { keyId: profile.keyId, secret: profile.secret } }]);
       }
     }
-    if (legacy?.keyId && legacy.secret) {
-      const name = profiles.activeProfile ?? 'default';
+    const name = profiles.activeProfile ?? 'default';
+    // A login to another server is not a copy of the active profile, and stays where it is.
+    if (legacy?.keyId && legacy.secret && legacy.apiUrl === profiles.profiles[name]?.apiUrl) {
       candidates.set(name, [
         ...(candidates.get(name) ?? []),
         { source: 'legacy', value: { keyId: legacy.keyId, secret: legacy.secret } },
@@ -1057,7 +1246,11 @@ function migrateWindowsCredentialFilesWithLocksHeld(
 
     for (const [name, legacyValues] of candidates) {
       const target = encodedTarget('cluster', name);
-      let canonical = backend.get(target);
+      let canonical = getClusterEntry(name, backend);
+      if (canonical === 'damaged') {
+        damaged.push(name);
+        continue;
+      }
       if (!canonical) {
         const first = encodeClusterCredential(legacyValues[0].value);
         backend.put(target, first);
@@ -1092,11 +1285,10 @@ function migrateWindowsCredentialFilesWithLocksHeld(
 
     for (const [name, profile] of Object.entries(profiles.profiles)) {
       if (candidates.has(name)) continue;
-      const canonical = backend.get(encodedTarget('cluster', name));
-      if (canonical) {
-        const parsed = parseKeychainPayload(canonical);
-        if (!parsed)
-          throw new CredentialStoreError('malformed', `Credential Manager entry for '${name}' is malformed.`);
+      const canonical = getClusterEntry(name, backend);
+      if (canonical === 'damaged') {
+        damaged.push(name);
+      } else if (canonical) {
         migrated.push(name);
         states[name] = 'migrated';
       } else if (profile.keyId) {
@@ -1110,7 +1302,7 @@ function migrateWindowsCredentialFilesWithLocksHeld(
     profilesChanged ||= JSON.stringify(profiles.credentialStore) !== previousMarkerJson;
     if (profilesChanged) atomicWriteJson(paths.profilesFile, profiles);
     if (legacyChanged && legacy) atomicWriteJson(paths.legacyCredentialsFile, legacy);
-    return { migrated, conflicts, missing };
+    return { migrated, conflicts, missing, damaged };
   });
 }
 
@@ -1118,9 +1310,10 @@ export function migrateWindowsCredentialFiles(
   paths: CredentialMigrationPaths,
   options: BackendOptions = {}
 ): CredentialMigrationReport {
-  if ((options.platform ?? process.platform) !== 'win32') return { migrated: [], conflicts: [], missing: [] };
+  if ((options.platform ?? process.platform) !== 'win32')
+    return { migrated: [], conflicts: [], missing: [], damaged: [] };
   if (!fs.existsSync(paths.profilesFile) && !fs.existsSync(paths.legacyCredentialsFile)) {
-    return { migrated: [], conflicts: [], missing: [] };
+    return { migrated: [], conflicts: [], missing: [], damaged: [] };
   }
   return migrateWindowsCredentialFilesWithBackend(paths, backendFor({ ...options, home: paths.home }));
 }
@@ -1187,4 +1380,5 @@ export const __testing = {
   readClusterCredential,
   resolveProfileSecretWithBackend,
   probeProfileCredentialWithBackend,
+  savedCredentialsWithBackend,
 };

@@ -1,12 +1,12 @@
 import { Command } from 'commander';
-import { confirm, input, password } from '@inquirer/prompts';
+import { confirm, input } from '@inquirer/prompts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createApplianceClient } from '@appliance.sh/sdk';
 import { ensureHelperBinOnPath } from '@appliance.sh/helper';
-import { saveCredentials } from './utils/credentials.js';
+import { logInWithBootstrapToken, logInWithExistingKey } from './utils/login.js';
 import { attachProfileOption } from './utils/profile-flag.js';
 import { DEFAULT_PROFILE_NAME } from './utils/profile-store.js';
 import { runFixes, runPreflight } from './utils/preflight.js';
@@ -339,57 +339,18 @@ async function runRemoteInit(apiUrl: string, profileOverride?: string): Promise<
     process.exit(1);
   }
 
-  let keyId: string;
-  let secret: string;
-
-  if (!statusResult.data.initialized) {
-    // Bootstrap flow — server has no API keys yet
-    console.log(chalk.yellow('Server is not initialized. Starting bootstrap flow.'));
-
-    const token = await password({
-      message: 'Bootstrap token:',
-    });
-
-    const keyName = await input({
-      message: 'API key name:',
-      default: 'cli',
-    });
-
-    const result = await client.bootstrap(token, keyName);
-    if (!result.success) {
-      console.error(chalk.red(`Bootstrap failed: ${result.error.message}`));
-      process.exit(1);
+  try {
+    if (!statusResult.data.initialized) {
+      // Bootstrap flow — server has no API keys yet
+      console.log(chalk.yellow('Server is not initialized. Starting bootstrap flow.'));
+      await logInWithBootstrapToken(apiUrl, profileName);
+    } else {
+      // Existing key flow — server already initialized
+      console.log(chalk.dim('Server is initialized. Enter your existing API key.'));
+      await logInWithExistingKey(apiUrl, profileName);
     }
-
-    keyId = result.data.id;
-    secret = result.data.secret;
-    console.log(chalk.green(`API key created: ${keyId}`));
-  } else {
-    // Existing key flow — server already initialized
-    console.log(chalk.dim('Server is initialized. Enter your existing API key.'));
-
-    keyId = await input({
-      message: 'API key ID (ak_...):',
-    });
-
-    secret = await password({
-      message: 'API key secret (sk_...):',
-    });
-  }
-
-  // Verify credentials with a signed request
-  const verifyClient = createApplianceClient({
-    baseUrl: apiUrl,
-    credentials: { keyId, secret },
-    product: 'cli',
-  });
-
-  const testResult = await verifyClient.listProjects();
-  if (!testResult.success) {
-    console.error(chalk.red(`Credential verification failed: ${testResult.error.message}`));
+  } catch (err) {
+    console.error(chalk.red((err as Error).message));
     process.exit(1);
   }
-
-  saveCredentials({ apiUrl, keyId, secret }, profileName);
-  console.log(chalk.green(`Credentials saved to profile "${profileName}". You are now logged in.`));
 }

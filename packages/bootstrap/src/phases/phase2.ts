@@ -8,7 +8,7 @@ import {
   type ApplianceBaseConfig,
   type Deployment,
 } from '@appliance.sh/sdk';
-import type { BootstrapEvent, BootstrapInput } from '../types';
+import type { BootstrapEvent, BootstrapInput, SaveFirstKey } from '../types';
 import { inspectImageArch, runDetached, type ContainerHandle } from '../runtime/container';
 import { mirrorImageToEcr } from '../runtime/ecr-mirror';
 import { sleep } from './helpers';
@@ -51,6 +51,7 @@ export interface Phase2Options {
   cacheDir: string;
   baseConfig: ApplianceBaseConfig;
   emit: (event: BootstrapEvent) => void;
+  saveFirstKey?: SaveFirstKey;
 }
 
 export interface Phase2Output {
@@ -183,14 +184,6 @@ export async function runPhase2(input: BootstrapInput, opts: Phase2Options): Pro
     const localBaseUrl = `http://127.0.0.1:${container.hostPort}`;
     await waitForBootstrapStatus(localBaseUrl, LOCAL_HEALTH_TIMEOUT_MS, LOCAL_HEALTH_POLL_MS, emit);
 
-    emit({ type: 'log', level: 'info', message: 'minting operator API key on local api-server…' });
-    const operatorKey = await createFirstApiKey(localBaseUrl, bootstrapToken);
-
-    const localClient = createApplianceClient({
-      baseUrl: localBaseUrl,
-      credentials: { keyId: operatorKey.id, secret: operatorKey.secret },
-    });
-
     // Compute the cloud URLs up front. ApplianceStack creates a
     // CNAME at `<dnsLabel>.<domain>` per stack, where stack name is
     // `${projectName}-${envName}`. The api-server's CloudFront-fronted
@@ -198,6 +191,15 @@ export async function runPhase2(input: BootstrapInput, opts: Phase2Options): Pro
     // the matching worker record.
     const apiServerUrl = `https://${SYSTEM_PROJECT}-${API_SERVER_ENV}.${baseConfig.domainName}`;
     const workerUrl = `https://${SYSTEM_PROJECT}-${WORKER_ENV}.${baseConfig.domainName}`;
+
+    emit({ type: 'log', level: 'info', message: 'minting operator API key on local api-server…' });
+    const makeKey = () => createFirstApiKey(localBaseUrl, bootstrapToken);
+    const operatorKey = await (opts.saveFirstKey?.(makeKey, apiServerUrl) ?? makeKey());
+
+    const localClient = createApplianceClient({
+      baseUrl: localBaseUrl,
+      credentials: { keyId: operatorKey.id, secret: operatorKey.secret },
+    });
 
     emit({
       type: 'log',
@@ -411,12 +413,10 @@ async function createFirstApiKey(baseUrl: string, token: string): Promise<{ id: 
     },
     body: JSON.stringify({ name: 'bootstrap' }),
   });
-  if (!r.ok) {
-    const body = await r.text().catch(() => '');
-    throw new Error(`/bootstrap/create-key returned ${r.status}: ${body}`);
-  }
-  const body = (await r.json()) as { id?: string; secret?: string };
-  if (!body.id || !body.secret) {
+  // No error shows the answer, not even the one of JSON.parse: a key can be in it.
+  if (!r.ok) throw new Error(`/bootstrap/create-key returned ${r.status}`);
+  const body = (await r.json().catch(() => null)) as { id?: string; secret?: string } | null;
+  if (!body?.id || !body.secret) {
     throw new Error('/bootstrap/create-key returned unexpected shape (missing id/secret)');
   }
   return { id: body.id, secret: body.secret };

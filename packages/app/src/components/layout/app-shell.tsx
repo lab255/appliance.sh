@@ -9,6 +9,7 @@ import { useSelectedCluster } from '@/hooks/use-selected-cluster';
 import { useKeyRole } from '@/hooks/use-key-role';
 import { useAuthExpired } from '@/lib/auth-signal';
 import { ClusterCompatBanner } from '@/components/cluster-compat-banner';
+import { HostConfigBanner } from '@/components/host-config-banner';
 import { TerminalLayer } from '@/pages/local-runtime/terminal-drawer';
 import { ClusterSwitcher } from './cluster-switcher';
 import { WorkspaceSwitcher } from './workspace-switcher';
@@ -50,7 +51,7 @@ export function AppShell() {
   // cluster is selected (its recurring children — add-cluster, doctor —
   // surface from ② Clusters). "Unconfigured" = no selected cluster, the
   // same predicate the `/` landing resolver uses.
-  const { cluster, isLoading } = useSelectedCluster();
+  const { config, cluster, isLoading, unavailable, refreshError } = useSelectedCluster();
   const configured = Boolean(cluster);
 
   // Agents and Machine are desktop-only — both need the local VM engine
@@ -227,6 +228,7 @@ export function AppShell() {
         tabIndex={-1}
         className="col-start-2 min-h-0 overflow-auto p-6 focus:outline-none"
       >
+        <HostConfigBanner unavailable={unavailable} refreshError={refreshError} notice={config?.notice} />
         {isModeLoading ? null : mode === null ? (
           <ModeChoicePage
             platform={host.platform}

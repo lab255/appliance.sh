@@ -37,8 +37,9 @@ import type { Environment, Project } from '@appliance.sh/sdk/models';
 // unconfigured shell landing here is bounced there instead of rendering a
 // broken empty grid.
 export function AppsPage() {
-  const { cluster, isLoading } = useSelectedCluster();
-  if (isLoading) return null;
+  const { cluster, isLoading, unavailable } = useSelectedCluster();
+  // The shell says why there is no list: that is no first run.
+  if (isLoading || unavailable) return null;
   if (!cluster) return <Navigate to="/setup" replace />;
   return <Overview clusterName={cluster.name} clusterId={cluster.id} serverUrl={cluster.apiServerUrl} />;
 }
