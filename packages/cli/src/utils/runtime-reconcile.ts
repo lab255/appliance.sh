@@ -94,6 +94,16 @@ export const engineRuntimeStatusBackend: RuntimeStatusBackend = {
   },
 };
 
+/** Whether it runs, or `unknown` if the engine does not say. */
+export function askEngine({ poolVm, appId }: Pick<RuntimeRecord, 'poolVm' | 'appId'>): 'up' | 'down' | 'unknown' {
+  const pool = runEngineJson(['status', poolVm]);
+  if (typeof pool?.running !== 'boolean') return 'unknown';
+  if (!pool.running) return 'down';
+  const state = runtimeState(runEngineJson(['runtime', 'status', poolVm, appId])?.state);
+  if (!state) return 'unknown';
+  return state !== 'missing' && isWarmRuntimeState(state) ? 'up' : 'down';
+}
+
 function stoppedRecord(record: RuntimeRecord, now: string): RuntimeRecord {
   return { ...record, state: 'stopped', exitCode: undefined, updatedAt: now };
 }

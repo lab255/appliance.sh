@@ -114,6 +114,11 @@ export function decodeAppWindowDescriptor(encoded: string): RuntimeAppWindowDesc
   return JSON.parse(new TextDecoder().decode(bytes)) as RuntimeAppWindowDescriptor;
 }
 
+/** With the address that was returned when it was opened. A status can be about a later start. */
+export function descriptorAt(descriptor: RuntimeAppWindowDescriptor, url: string): RuntimeAppWindowDescriptor {
+  return { ...descriptor, url, hostPort: Number(new URL(url).port) };
+}
+
 export function appWindowStatusText(descriptor: RuntimeAppWindowDescriptor): string {
   const hosts = descriptor.egressHostCount;
   const port = descriptor.hostPort == null ? 'port unavailable' : `port ${descriptor.hostPort}`;
@@ -140,6 +145,7 @@ export function renderAppWindow(
 ): () => void {
   let descriptor = initial;
   let stopped = false;
+  let reopened = 0;
   let stripLeft: HTMLSpanElement | null = null;
   let stripRight: HTMLSpanElement | null = null;
   const emittedOpenMetrics = new Set<number>();
@@ -183,6 +189,8 @@ export function renderAppWindow(
         void options
           .reopen()
           .then((next) => {
+            if (stopped) return;
+            reopened += 1;
             descriptor = { ...next, openMetric: { kind: 'reopen', startedAtMs } };
             draw();
             window.requestAnimationFrame(() => {
@@ -236,11 +244,15 @@ export function renderAppWindow(
 
   const timer = options.status
     ? window.setInterval(() => {
+        // Once it has ended, only Reopen shows its page again, as that checks it.
+        if (isTerminal(descriptor)) return;
+        const asked = reopened;
         void options.status!().then((next) => {
-          if (stopped) return;
-          const redraw = isTerminal(descriptor) !== isTerminal(next) || descriptor.url !== next.url;
-          descriptor = next;
-          if (redraw) draw();
+          if (stopped || isTerminal(descriptor) || asked !== reopened) return;
+          // At another address it is another start, so the one shown here has ended.
+          const hasEnded = isTerminal(next) || next.url !== descriptor.url;
+          descriptor = hasEnded && !isTerminal(next) ? { ...next, state: 'stopped' } : next;
+          if (hasEnded) draw();
           else updateStatusStrip();
         });
       }, options.pollMs ?? 1_000)

@@ -13,6 +13,7 @@ import {
   suggestedRevocations,
   type EntitlementOptions,
 } from './utils/entitlements.js';
+import { withInstallLock } from './utils/install-lock.js';
 import { configuredWslMode, WSL_COOPERATIVE_WARNING } from './utils/settings.js';
 
 export interface EntitlementGrantPromptDetails {
@@ -120,8 +121,11 @@ export async function runRuntimeEntitlementsCommand(
     const grantId = positionals[2];
     if (!appId || !grantId) throw new Error('Usage: appliance runtime entitlements revoke <app> <grant-id>');
     if (!args.includes('--yes') && !(await confirmRevoke(appId, grantId))) throw new Error('Revocation cancelled.');
-    const record = revokeEntitlementGrant(appId, grantId, { home });
-    await onRevoked?.(appId, grantId);
+    const record = await withInstallLock(home, `withdrawing a permission of ${appId}`, async () => {
+      const revoked = revokeEntitlementGrant(appId, grantId, { home });
+      await onRevoked?.(appId, grantId);
+      return revoked;
+    });
     if (json) console.log(JSON.stringify(record));
     else console.log(`${chalk.green('✓')} revoked ${grantId} from ${appId}`);
     return;

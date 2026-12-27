@@ -32,6 +32,7 @@ import {
   upsertInstalledApp,
   writeInstalledApps,
 } from './utils/installed-apps.js';
+import { withInstallLock } from './utils/install-lock.js';
 import { readRuntimeRegistry, runtimeRoot } from './utils/runtime-registry.js';
 import {
   entitlementHomeForRuntimeRoot,
@@ -197,45 +198,48 @@ export async function installBundle(source: string, options: InstallBundleOption
       approvedGrantIds = approved;
     }
 
-    const destination = immutableBundlePath(verified.digest, root);
-    fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
-    if (fs.existsSync(destination)) {
-      const existing = verifyBundle(destination);
-      if (existing.digest !== verified.digest) throw new Error('Existing immutable bundle copy has the wrong digest.');
-    } else {
-      fs.renameSync(staging, destination);
-      keepStaging = true;
-      fs.chmodSync(destination, 0o400);
-    }
-    const immutable = verifyBundle(destination);
-    if (immutable.digest !== verified.digest) throw new Error('Immutable bundle copy changed during installation.');
+    return await withInstallLock(entitlementHome, `installing ${verified.manifest.name}`, async () => {
+      const destination = immutableBundlePath(verified.digest, root);
+      fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
+      if (fs.existsSync(destination)) {
+        const existing = verifyBundle(destination);
+        if (existing.digest !== verified.digest)
+          throw new Error('Existing immutable bundle copy has the wrong digest.');
+      } else {
+        fs.renameSync(staging, destination);
+        keepStaging = true;
+        fs.chmodSync(destination, 0o400);
+      }
+      const immutable = verifyBundle(destination);
+      if (immutable.digest !== verified.digest) throw new Error('Immutable bundle copy changed during installation.');
 
-    const installed: InstalledApp = {
-      appId: verified.manifest.name,
-      version: verified.manifest.version,
-      name: expectedEntry?.entry.name ?? verified.manifest.name,
-      license: verified.manifest.license,
-      publisher: {
-        name: verified.manifest.publisher.name,
-        ...(verified.manifest.publisher.keyId ? { keyId: verified.manifest.publisher.keyId } : {}),
-        tier,
-      },
-      digest: verified.digest,
-      bundlePath: destination,
-      installedAt: now.toISOString(),
-      source: sourceUrl?.toString() ?? 'file',
-      verification: {
-        signature,
-        ...(expectedEntry ? { indexBound: { generation: expectedEntry.generation } } : {}),
-      },
-      controlsSummary,
-    };
-    grantManifestEntitlements(verified.manifest, options.installer ?? 'cli', approvedGrantIds, {
-      home: entitlementHome,
-      now,
+      const installed: InstalledApp = {
+        appId: verified.manifest.name,
+        version: verified.manifest.version,
+        name: expectedEntry?.entry.name ?? verified.manifest.name,
+        license: verified.manifest.license,
+        publisher: {
+          name: verified.manifest.publisher.name,
+          ...(verified.manifest.publisher.keyId ? { keyId: verified.manifest.publisher.keyId } : {}),
+          tier,
+        },
+        digest: verified.digest,
+        bundlePath: destination,
+        installedAt: now.toISOString(),
+        source: sourceUrl?.toString() ?? 'file',
+        verification: {
+          signature,
+          ...(expectedEntry ? { indexBound: { generation: expectedEntry.generation } } : {}),
+        },
+        controlsSummary,
+      };
+      grantManifestEntitlements(verified.manifest, options.installer ?? 'cli', approvedGrantIds, {
+        home: entitlementHome,
+        now,
+      });
+      upsertInstalledApp(target, installed, root);
+      return installed;
     });
-    upsertInstalledApp(target, installed, root);
-    return installed;
   } finally {
     if (!keepStaging) removeImmutableFile(staging);
   }
@@ -494,6 +498,18 @@ export async function loadBlacklist(options: {
   }
 }
 
+/** What another command may have saved since. Nothing is downloaded, and an older one never counts. */
+export async function newerSavedBlacklist(
+  than: VerifiedCatalogue<CatalogueBlacklist> | null,
+  policy: CatalogueTrustPolicy,
+  root: string
+): Promise<VerifiedCatalogue<CatalogueBlacklist> | null> {
+  const cacheFile = path.join(catalogueCacheDirectory(root), 'verified-blacklist.json');
+  const now = new Date();
+  const saved = await readCachedBlacklist(cacheFile, blacklistPolicy(cacheFile, policy, now), now);
+  return saved && saved.payload.generation > (than?.payload.generation ?? 0) ? saved : than;
+}
+
 function atomicJson(file: string, value: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
@@ -537,6 +553,12 @@ export interface UninstallOptions {
 
 export async function uninstallInstalledApp(input: string, options: UninstallOptions = {}): Promise<InstalledApp> {
   const root = options.root ?? runtimeRoot();
+  return withInstallLock(entitlementHomeForRuntimeRoot(root), `uninstalling ${input}`, () =>
+    uninstallInLock(input, options, root)
+  );
+}
+
+async function uninstallInLock(input: string, options: UninstallOptions, root: string): Promise<InstalledApp> {
   const target = currentWorkspaceTarget(options.target, entitlementHomeForRuntimeRoot(root));
   const app = resolveInstalledApp(input, target, root);
   if (!app) throw new Error(`Installed app '${input}' was not found for target '${target}'.`);
@@ -644,6 +666,11 @@ export async function promptForUnknownPublisher(
   );
   console.error('Publisher identity and code origin could not be verified. Requested controls are shown separately.');
   printControlsSummary(details.controlsSummary, console.error);
+  if (action === 'open') {
+    console.error(
+      'Yes is for this time. To open it without this question for 30 days, use --remember-unknown-publisher.'
+    );
+  }
   const prompt = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     const answer = await prompt.question(`${action === 'open' ? 'Open' : 'Install'} this exact bundle? [y/N] `);

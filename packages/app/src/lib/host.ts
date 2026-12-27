@@ -124,6 +124,31 @@ export interface RuntimeOpenResult {
   urls: string[];
 }
 
+/** Nobody vouches for who made the app now, so it does not open before a yes. */
+export interface RuntimeOpenQuestion {
+  /** What it is about. An answer repeats it, and counts for nothing else. */
+  subject: {
+    target: string;
+    appId: string;
+    name: string;
+    version: string;
+    digest: string;
+    publisher: string;
+    publisherKeyId: string | null;
+    signature: 'valid' | 'unsigned' | 'invalid';
+    /** The digest of what runs of the app, if anything does. */
+    running: string | null;
+  };
+  /** What else to show with it. */
+  shown: Pick<InstalledApp, 'license' | 'source' | 'controlsSummary'>;
+}
+
+export interface RuntimeOpenAnswer {
+  subject: RuntimeOpenQuestion['subject'];
+  /** For 30 days, or for this one time. */
+  remember: boolean;
+}
+
 /** Per-workspace installed-app surface owned by the desktop host. */
 export interface InstalledAppsHost {
   list(target: string): Promise<InstalledRuntimeApp[]>;
@@ -133,14 +158,17 @@ export interface InstalledAppsHost {
     options?: { acceptUnknownPublisher?: boolean; grantIds?: string[] }
   ): Promise<InstalledApp>;
   uninstall(app: string, target: string, options?: { keepData?: boolean }): Promise<void>;
+  /** Start it, if it does not run. An app that runs is checked, and asked about, all the same. */
   run(
     app: string,
     target: string,
-    options?: { acceptUnknownPublisher?: boolean; rememberUnknownPublisher?: boolean }
-  ): Promise<RuntimeOpenResult>;
+    answer?: RuntimeOpenAnswer
+  ): Promise<RuntimeOpenResult | { question: RuntimeOpenQuestion }>;
+  /** `url`: what `run` returned. */
   openWindow(
     app: string,
     target: string,
+    url: string,
     options?: import('./app-window').AppOpenMetricContext
   ): Promise<import('./app-window').RuntimeAppWindowDescriptor>;
   windowStatus(app: string, target: string): Promise<import('./app-window').RuntimeAppWindowDescriptor>;

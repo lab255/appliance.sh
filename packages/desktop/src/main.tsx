@@ -5,7 +5,7 @@ import type { AppWindowMetric, ConsoleHost } from '@appliance.sh/app';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import '@appliance.sh/app/styles.css';
-import { createTauriHost, tauriHost } from './host';
+import { createTauriHost, reopenApp, tauriHost } from './host';
 
 const container = document.getElementById('root');
 if (!container) throw new Error('#root element not found');
@@ -18,10 +18,7 @@ if (appWindow) {
     cleanup();
     cleanup = renderAppWindow(container, descriptor, {
       status: () => tauriHost.installedApps!.windowStatus(descriptor.appId, descriptor.target),
-      reopen: async () => {
-        await tauriHost.installedApps!.run(descriptor.appId, descriptor.target);
-        return tauriHost.installedApps!.windowStatus(descriptor.appId, descriptor.target);
-      },
+      reopen: () => reopenApp(tauriHost.installedApps!, descriptor.appId, descriptor.target),
       metric: (metric: AppWindowMetric) => invoke('runtime_record_app_metric', { metric }),
     });
   };

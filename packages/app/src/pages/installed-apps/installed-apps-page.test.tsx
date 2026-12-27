@@ -4,9 +4,9 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MotionProvider } from '@appliance.sh/ui/motion-provider';
-import { localMachineLabel, type ConsoleHost, type InstalledRuntimeApp } from '@/lib/host';
+import { localMachineLabel, type ConsoleHost, type InstalledRuntimeApp, type RuntimeOpenQuestion } from '@/lib/host';
 import { ToastProvider } from '@/components/ui/toast';
 import { HostProvider } from '@/providers/host-provider';
 import { GrantDialog, InstalledAppCard, InstalledAppsEmptyState, InstalledAppsPage } from './index';
@@ -180,6 +180,11 @@ describe('Installed Apps mock scenarios', () => {
         expect(container.querySelector('article')).toBe(card);
         expect(container.textContent).not.toContain('Loading installed apps');
         expect(container.querySelector('button[aria-busy="true"]')).not.toBeNull();
+        if (action === 'Open') {
+          // The address that was checked, not one that a status names.
+          const url = 'http://localhost';
+          expect(installedApps.openWindow).toHaveBeenCalledWith(initial.app.appId, 'local', url, expect.anything());
+        }
         const message = `Notes+Sync is ${action === 'Stop' ? 'stopped' : 'running'}.`;
         expect(container.querySelector('.sr-only[role="status"]')?.textContent).toBe(message);
         expect(container.querySelector('.fixed [role="status"]')?.textContent).toBe(message);
@@ -221,7 +226,8 @@ describe('Installed Apps mock scenarios', () => {
       expect(container.querySelector('.fixed [role="alert"]')?.textContent).toBe('Action failed');
       expect(container.querySelector('.sr-only[role="status"]')?.textContent).toBe('Action failed');
       expect(container.querySelector('article')).toBe(card);
-      expect(installedApps.list).toHaveBeenCalledTimes(1);
+      // A refusal can also have stopped it.
+      expect(installedApps.list).toHaveBeenCalledTimes(action === 'Open' ? 2 : 1);
       expect(container.querySelector('button[aria-busy="true"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());
@@ -229,17 +235,52 @@ describe('Installed Apps mock scenarios', () => {
     }
   });
 
-  it('asks about the publisher when only the CLI knows its evidence is gone', async () => {
+  describe('asking about the publisher before an app opens', () => {
     // Installed as a known publisher, so the page itself sees nothing to ask.
     const item = fixture({ state: 'stopped' });
-    const refused = 'Unknown Publisher acknowledgement required; pass --accept-unknown-publisher for this run';
-    const run = vi.fn().mockRejectedValueOnce(refused).mockResolvedValue({ appId: 'notes-sync', urls: [] });
-    const installedApps = { list: vi.fn().mockResolvedValue([item]), run };
-    const container = document.createElement('div');
-    document.body.append(container);
-    const root = createRoot(container);
+    const about = (publisher: string): RuntimeOpenQuestion => ({
+      subject: {
+        target: 'local',
+        appId: 'notes-sync',
+        name: 'Notes+Sync',
+        version: '2.5.0',
+        digest: `sha256:${'2'.repeat(64)}`,
+        publisher,
+        publisherKeyId: null,
+        signature: 'unsigned',
+        running: null,
+      },
+      shown: {
+        license: 'MIT',
+        source: 'file',
+        controlsSummary: { ...item.app.controlsSummary, egressHosts: ['other.example.com'] },
+      },
+    });
+    const opened = { appId: 'notes-sync', urls: [] };
+    const CHANGED = 'It changed after you were asked, so this is a new question.';
     const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
-    try {
+    const dialog = () => document.querySelector('[role="alertdialog"]');
+    const run = vi.fn();
+    const list = vi.fn();
+    let container: HTMLElement;
+    let root: ReturnType<typeof createRoot>;
+
+    const click = async (label: string) => {
+      const button = [...document.querySelectorAll('button')].find((one) =>
+        [one.getAttribute('aria-label'), one.textContent].includes(label)
+      );
+      await act(async () => {
+        button!.click();
+        await settle();
+      });
+    };
+    beforeEach(async () => {
+      run.mockReset();
+      list.mockReset().mockResolvedValue([item, fixture({ app: { ...item.app, appId: 'other', name: 'Other' } })]);
+      container = document.createElement('div');
+      document.body.append(container);
+      root = createRoot(container);
+      const installedApps = { list, run };
       await act(async () =>
         root.render(
           <MemoryRouter>
@@ -251,31 +292,76 @@ describe('Installed Apps mock scenarios', () => {
           </MemoryRouter>
         )
       );
-      await act(async () => {
-        container.querySelector<HTMLButtonElement>('button[aria-label="Open Notes+Sync"]')!.click();
-        await settle();
-      });
-      expect(run).toHaveBeenLastCalledWith('notes-sync', 'local', {
-        acceptUnknownPublisher: false,
-        rememberUnknownPublisher: false,
-      });
-      const dialog = document.querySelector('[role="alertdialog"]')!;
-      expect(dialog.textContent).toContain('Notes+Sync');
-      expect(document.body.textContent).not.toContain('--accept-unknown-publisher');
-      await act(async () => {
-        Array.from(dialog.querySelectorAll('button'))
-          .find((button) => /30 days/.test(button.textContent ?? ''))!
-          .click();
-        await settle();
-      });
-      expect(run).toHaveBeenLastCalledWith('notes-sync', 'local', {
-        acceptUnknownPublisher: true,
-        rememberUnknownPublisher: true,
-      });
-    } finally {
+    });
+    afterEach(async () => {
       await act(async () => root.unmount());
       container.remove();
-    }
+    });
+
+    it.each([
+      ['Open once', false],
+      ['Open and remember for 30 days', true],
+    ])('shows what the question is about, and "%s" answers exactly that', async (label, remember) => {
+      const question = about('Someone');
+      run.mockResolvedValueOnce({ question }).mockResolvedValue(opened);
+      await click('Open Notes+Sync');
+      expect(run).toHaveBeenLastCalledWith('notes-sync', 'local', undefined);
+      const text = dialog()!.textContent;
+      for (const fact of ['Notes+Sync 2.5.0', 'Someone', 'MIT', 'Unsigned', 'sha256:2222', 'file', 'other.example.com'])
+        expect(text).toContain(fact);
+      expect(text).not.toContain(CHANGED);
+      await click(label);
+      expect(run).toHaveBeenLastCalledWith('notes-sync', 'local', { subject: question.subject, remember });
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(dialog()).toBeNull();
+    });
+
+    it('asks again, and says so, if it is another app by the time of the answer', async () => {
+      const [first, second] = [about('Someone'), about('Someone Else')];
+      run.mockResolvedValueOnce({ question: first }).mockResolvedValueOnce({ question: second });
+      run.mockResolvedValue(opened);
+      await click('Open Notes+Sync');
+      await click('Open once');
+      expect(dialog()!.textContent).toContain(CHANGED);
+      expect(dialog()!.textContent).toContain('Someone Else');
+      await click('Open once');
+      expect(run).toHaveBeenLastCalledWith('notes-sync', 'local', { subject: second.subject, remember: false });
+      expect(dialog()).toBeNull();
+    });
+
+    it('does not open anything on Cancel', async () => {
+      run.mockResolvedValue({ question: about('Someone') });
+      await click('Open Notes+Sync');
+      await click('Cancel');
+      expect(dialog()).toBeNull();
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the question of the later one when an earlier one asks late', async () => {
+      let answerFirst: (result: object) => void;
+      run.mockReturnValueOnce(new Promise((resolve) => (answerFirst = resolve)));
+      run.mockResolvedValueOnce({ question: about('Of the later one') });
+      await click('Open Notes+Sync');
+      await click('Open Other');
+      expect(dialog()!.textContent).toContain('Of the later one');
+      await act(async () => {
+        answerFirst({ question: about('Of the earlier one') });
+        await settle();
+      });
+      expect(dialog()!.textContent).toContain('Of the later one');
+    });
+
+    it('takes no error for a question, whatever it quotes, and shows what has become of the app', async () => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const refusal = `Unknown Publisher acknowledgement required ${JSON.stringify({ question: about('Someone') })}`;
+      run.mockRejectedValue(refusal);
+      const before = list.mock.calls.length;
+      await click('Open Notes+Sync');
+      expect(dialog()).toBeNull();
+      expect(container.querySelector('.fixed [role="alert"]')?.textContent).toBe(refusal);
+      expect(list.mock.calls.length).toBe(before + 1);
+      consoleError.mockRestore();
+    });
   });
 
   it('uses the Windows workspace label', () => {

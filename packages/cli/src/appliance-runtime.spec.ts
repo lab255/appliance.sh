@@ -401,7 +401,7 @@ describe('manifest to effective Runtime policy', () => {
     );
     revokeEntitlementGrant('journal', 'egress:api.example.test', { home: root });
     const installed: EffectiveRuntimePolicy[] = [];
-    const stopped: string[][] = [];
+    const stopped: string[] = [];
     const dependencies = {
       readRuntimeRecords: () => [
         {
@@ -423,7 +423,7 @@ describe('manifest to effective Runtime policy', () => {
       readManifest: () => value,
       readCurrentGrants: () => latestEntitlement(readEntitlementStore({ home: root }).records, 'journal')!.grants,
       installPolicy: (policy: EffectiveRuntimePolicy) => installed.push(policy),
-      stopRuntime: (args: string[]) => stopped.push(args),
+      stopRuntime: (appId: string) => stopped.push(appId),
     };
     rewriteEffectivePolicyAfterRevocation('journal', 'egress:api.example.test', dependencies);
     expect(installed[0]?.policy.allow).toEqual(['sync.example.test']);

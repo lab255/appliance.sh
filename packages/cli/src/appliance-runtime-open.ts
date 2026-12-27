@@ -7,16 +7,9 @@ import * as path from 'node:path';
 import { applianceV2Input, type ApplianceV2, type InstalledApp } from '@appliance.sh/sdk';
 import { currentWorkspaceTarget, resolveInstalledApp } from './utils/installed-apps.js';
 import { readBundleManifest } from './utils/bundle-read.js';
-import { readRuntimeRegistry, updateRuntimeRecord, type RuntimeRecord } from './utils/runtime-registry.js';
-import {
-  engineRuntimeStatusBackend,
-  isWarmRuntimeState,
-  reconcileRuntimeRecord,
-  type RuntimeStatusBackend,
-} from './utils/runtime-reconcile.js';
+import { readRuntimeRegistry, type RuntimeRecord } from './utils/runtime-registry.js';
 import { resolveVmBinary } from './utils/microvm-up.js';
 import { openExternalUrl } from './utils/open-external-url.js';
-import { decideRuntimeWslEgress, runtimeEgressCapability } from './utils/runtime-wsl-egress.js';
 import { requestedGrantsForManifest } from './utils/entitlements.js';
 
 export interface RuntimeOpenDescriptor {
@@ -51,17 +44,6 @@ export interface RuntimeOpenRoute {
   openBrowser(url: string): void;
 }
 
-export interface RuntimeOpenBackend extends RuntimeStatusBackend {
-  runDetached(selector: string, target: string, publisherAcceptance: string[]): Promise<void>;
-}
-
-export interface RuntimeOpenDependencies {
-  backend: RuntimeOpenBackend;
-  readRecords(): RuntimeRecord[];
-  updateRecord(appId: string, update: Partial<Omit<RuntimeRecord, 'appId'>>): RuntimeRecord | null;
-  describe(selector: string, target: string): RuntimeOpenDescriptor;
-}
-
 const RUNTIME_POOL_VM = 'appliance-runtime';
 
 export function desktopIpcFile(home = os.homedir()): string {
@@ -74,13 +56,12 @@ export function describeRuntimeApp(
   options: {
     installed?: InstalledApp;
     record?: RuntimeRecord;
+    manifest?: ApplianceV2;
   } = {}
 ): RuntimeOpenDescriptor {
   const installed = options.installed ?? resolveInstalledApp(selector, target);
   if (!installed) throw new Error(`installed app '${selector}' was not found in workspace '${target}'`);
-  const opened = readBundleManifest(installed.bundlePath);
-  if (opened.classification !== 'runnable') throw new Error(`installed app '${installed.name}' is not runnable`);
-  const manifest = applianceV2Input.parse(opened.manifest);
+  const manifest = options.manifest ?? readInstalledManifest(installed);
   const record = options.record ?? readRuntimeRegistry().find((candidate) => candidate.appId === installed.appId);
   const state = record?.state ?? 'stopped';
   const ui = runtimeUi(manifest);
@@ -107,6 +88,12 @@ export function describeRuntimeApp(
     ...(hostPort == null ? {} : { hostPort }),
     egressHostCount: effectiveEgressHostCount(installed),
   };
+}
+
+function readInstalledManifest({ bundlePath, name }: InstalledApp): ApplianceV2 {
+  const opened = readBundleManifest(bundlePath);
+  if (opened.classification !== 'runnable') throw new Error(`installed app '${name}' is not runnable`);
+  return applianceV2Input.parse(opened.manifest);
 }
 
 export async function routeRuntimeOpen(
@@ -182,40 +169,20 @@ export async function runRuntimeOpen(args: string[]): Promise<void> {
   if (!selector) throw new Error('Usage: appliance runtime open <app>');
   const target = currentWorkspaceTarget(optionValue(args, '--target'));
   const startedAtMs = Date.now();
-  let descriptor = describeRuntimeApp(selector, target);
-
   if (args.includes('--describe')) {
-    console.log(JSON.stringify(descriptor));
+    console.log(JSON.stringify(describeRuntimeApp(selector, target)));
     return;
   }
-  if (descriptor.ui.type !== 'web') {
-    throw new Error(
-      `'${descriptor.name}' has no web UI. View its logs with: appliance runtime logs ${descriptor.appId}`
-    );
-  }
-  const installed = resolveInstalledApp(selector, target);
-  if (!installed) throw new Error(`installed app '${selector}' was not found in workspace '${target}'`);
-  const opened = readBundleManifest(installed.bundlePath);
-  if (opened.classification !== 'runnable') throw new Error(`installed app '${installed.name}' is not runnable`);
-  const manifest = applianceV2Input.parse(opened.manifest);
-  const wslDecision = decideRuntimeWslEgress(
-    descriptor.appId,
-    runtimeEgressCapability(),
-    runtimeManifestRequestsEgress(manifest)
-  );
-  if (wslDecision.action === 'refuse') throw new Error(wslDecision.message);
-  if (wslDecision.warning) console.error(chalk.yellow(wslDecision.warning));
-  const prepared = await reconcileAndStartRuntimeOpen(selector, target, descriptor, publisherAcceptanceIn(args));
-  descriptor = prepared.descriptor;
-  if (!descriptor.url || descriptor.hostPort == null) {
-    throw new Error(`'${descriptor.name}' did not publish its manifest UI port`);
-  }
-  await waitForTcpPort(descriptor.hostPort, 15_000);
+  // Whether it runs already or not, all checks are in there. Nothing is read
+  // from the bundle before, as that could end this without them, or after, as
+  // that could be another one.
+  const { openInstalledRuntimeApp } = await import('./appliance-runtime.js');
+  const opened = await openInstalledRuntimeApp(selector, target, publisherAcceptanceIn(args));
   if (args.includes('--print')) {
-    console.log(descriptor.url);
+    console.log(opened.descriptor.url);
     return;
   }
-  descriptor = { ...descriptor, openMetric: { kind: prepared.kind, startedAtMs } };
+  const descriptor = { ...opened.descriptor, openMetric: { kind: opened.kind, startedAtMs } };
   const routed = await routeRuntimeOpen(descriptor, {
     sendDesktop: sendRuntimeOpenToDesktop,
     openBrowser: openExternalUrl,
@@ -243,51 +210,6 @@ const PUBLISHER_OPTIONS = [
 export function publisherAcceptanceIn(args: string[]): string[] {
   return PUBLISHER_OPTIONS.filter((option) => args.includes(option));
 }
-
-export async function reconcileAndStartRuntimeOpen(
-  selector: string,
-  target: string,
-  initial: RuntimeOpenDescriptor,
-  publisherAcceptance: string[],
-  dependencies: RuntimeOpenDependencies = defaultRuntimeOpenDependencies
-): Promise<{ descriptor: RuntimeOpenDescriptor; kind: RuntimeOpenMetricContext['kind'] }> {
-  let descriptor = initial;
-  if (isWarmRuntimeState(descriptor.state)) {
-    const record = dependencies.readRecords().find((candidate) => candidate.appId === descriptor.appId);
-    if (record) {
-      const reconciled = reconcileRuntimeRecord(record, dependencies.backend);
-      if (reconciled.record.state !== record.state || reconciled.record.exitCode !== record.exitCode) {
-        dependencies.updateRecord(record.appId, {
-          state: reconciled.record.state,
-          exitCode: reconciled.record.exitCode,
-        });
-      }
-      descriptor = dependencies.describe(selector, target);
-    } else {
-      descriptor = { ...descriptor, state: 'stopped', exitCode: undefined };
-    }
-  }
-
-  const warm = isWarmRuntimeState(descriptor.state);
-  if (!warm) {
-    await dependencies.backend.runDetached(selector, target, publisherAcceptance);
-    descriptor = dependencies.describe(selector, target);
-  }
-  return { descriptor, kind: warm ? 'warm' : 'cold' };
-}
-
-const defaultRuntimeOpenDependencies: RuntimeOpenDependencies = {
-  backend: {
-    ...engineRuntimeStatusBackend,
-    async runDetached(selector, target, publisherAcceptance) {
-      const { runRuntimeCommand } = await import('./appliance-runtime.js');
-      await runRuntimeCommand('run', [selector, '--target', target, '--detach', '--json', ...publisherAcceptance]);
-    },
-  },
-  readRecords: readRuntimeRegistry,
-  updateRecord: updateRuntimeRecord,
-  describe: describeRuntimeApp,
-};
 
 export function runtimeUiPortName(manifest: ApplianceV2): string | undefined {
   const ui = runtimeUi(manifest);

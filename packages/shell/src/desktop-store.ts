@@ -109,7 +109,9 @@ export class DesktopStore implements Store {
   /** `input`: what it reads. */
   private tell(input: string, ...args: string[]): Promise<string> {
     const [command, ...rest] = this.cli;
-    const options = { maxBuffer: 32 << 20, timeout: 600_000, env: { ...process.env, NO_COLOR: '1' } };
+    // A stop waits up to 20 minutes for a start.
+    const timeout = args[0] === 'stop' ? 1_260_000 : 600_000;
+    const options = { maxBuffer: 32 << 20, timeout, env: { ...process.env, NO_COLOR: '1' } };
     return new Promise((resolve, reject) => {
       const child = execFile(command, [...rest, 'runtime', ...args], options, (error, out, err) => {
         if (!error) return resolve(out);

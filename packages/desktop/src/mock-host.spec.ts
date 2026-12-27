@@ -227,6 +227,27 @@ describe('mock host installed-app scenarios', () => {
     ).resolves.toMatchObject({ appId: 'journal-import' });
   });
 
+  it('asks about an unknown publisher before it opens an app, and takes an answer to that only', async () => {
+    const host = await hostFor('unknown-publisher');
+    const apps = host.installedApps!;
+    const { app } = (await apps.list('microvm')).find((item) => item.app.publisher.tier === 'unknown')!;
+    const asked = await apps.run(app.appId, 'microvm');
+    if (!('question' in asked)) throw new Error('it did not ask');
+    const { subject, shown } = asked.question;
+    expect(subject).toMatchObject({ target: 'microvm', appId: app.appId, digest: app.digest });
+    expect(shown).toMatchObject({ license: app.license });
+    const other = { subject: { ...subject, digest: 'sha256:other' }, remember: true };
+    expect(await apps.run(app.appId, 'microvm', other)).toEqual(asked);
+    expect(await apps.run(app.appId, 'microvm', { subject, remember: false })).toMatchObject({ appId: app.appId });
+    // It runs now, so this is another question.
+    const running = { ...subject, running: app.digest };
+    for (const answer of [undefined, { subject, remember: true }]) {
+      expect(await apps.run(app.appId, 'microvm', answer)).toEqual({ question: { subject: running, shown } });
+    }
+    await apps.run(app.appId, 'microvm', { subject: running, remember: true });
+    expect(await apps.run(app.appId, 'microvm')).toMatchObject({ appId: app.appId });
+  });
+
   it('rejects install failures with the same plain string shape as Tauri invoke', async () => {
     const host = await hostFor('install-error');
     await expect(host.installedApps?.installBundle('C:\\x.zip', 'microvm')).rejects.toBe(

@@ -44,6 +44,7 @@ function UnknownPublisherDialogContent({
   open,
   prompt,
   action,
+  changed = false,
   busy = false,
   onCancel,
   onAccept,
@@ -52,6 +53,8 @@ function UnknownPublisherDialogContent({
   open: boolean;
   prompt: UnknownPublisherPrompt;
   action: 'install' | 'open';
+  /** It is not what the last yes was about. */
+  changed?: boolean;
   busy?: boolean;
   onCancel: () => void;
   onAccept: () => void;
@@ -99,6 +102,7 @@ function UnknownPublisherDialogContent({
               id="unknown-publisher-description"
               className="mt-1 text-sm text-[var(--color-muted-foreground)]"
             >
+              {changed ? 'It changed after you were asked, so this is a new question. ' : ''}
               Publisher identity and code origin could not be verified. This does not mean the app is malicious.
             </DialogDescription>
           </div>

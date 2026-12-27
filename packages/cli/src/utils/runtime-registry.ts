@@ -28,6 +28,10 @@ export interface RuntimeRecord {
   uid: number;
   signatureKeyId?: string;
   signatureValid?: boolean;
+  /** What it was started from, and in which workspace. An older version does not say. */
+  startedFrom?: { target: string; digest: string; publisherKeyId?: string };
+  /** Why it was not started. */
+  reason?: string;
 }
 
 interface RuntimeRegistryFile {

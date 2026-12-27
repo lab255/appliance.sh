@@ -7,7 +7,7 @@ import { sendNotification } from '@tauri-apps/plugin-notification';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { check as checkForUpdate, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch as relaunchApp } from '@tauri-apps/plugin-process';
-import { waitForPublishedPort, type RuntimeAppWindowDescriptor } from '@appliance.sh/app';
+import { descriptorAt, waitForPublishedPort, type RuntimeAppWindowDescriptor } from '@appliance.sh/app';
 import type {
   AvailableUpdate,
   UpdateProgress,
@@ -34,6 +34,7 @@ import type {
   HostConfig,
   HostPlatform,
   InstalledRuntimeApp,
+  RuntimeOpenQuestion,
   RuntimeOpenResult,
   LatestGhcrTagInput,
   LocalApplianceManifest,
@@ -165,28 +166,21 @@ export const tauriHost: Omit<ConsoleHost, 'platform'> = {
         input: { app, target, keepData: options?.keepData ?? false },
       });
     },
-    run(app: string, target: string, options) {
-      return invoke<RuntimeOpenResult>('runtime_run_installed', {
-        input: {
-          app,
-          target,
-          acceptUnknownPublisher: options?.acceptUnknownPublisher ?? false,
-          rememberUnknownPublisher: options?.rememberUnknownPublisher ?? false,
-        },
+    run(app: string, target: string, answer) {
+      return invoke<RuntimeOpenResult | { question: RuntimeOpenQuestion }>('runtime_run_installed', {
+        input: { app, target, answer },
       });
     },
-    async openWindow(app: string, target: string, openMetric) {
-      const resolved = await invoke<RuntimeAppWindowDescriptor>('runtime_open_descriptor', {
-        selector: app,
-        target,
-      });
+    async openWindow(app: string, target: string, url: string, openMetric) {
+      const status = await invoke<RuntimeAppWindowDescriptor>('runtime_open_descriptor', { selector: app, target });
+      const resolved = descriptorAt(status, url);
       const descriptor = openMetric ? { ...resolved, openMetric } : resolved;
-      if (descriptor.ui.type !== 'web' || !descriptor.url) return descriptor;
+      if (descriptor.ui.type !== 'web') return descriptor;
       await waitForPublishedPort(async () => {
         const controller = new AbortController();
         const timeout = window.setTimeout(() => controller.abort(), 500);
         try {
-          await fetch(descriptor.url!, { mode: 'no-cors', signal: controller.signal });
+          await fetch(url, { mode: 'no-cors', signal: controller.signal });
           return true;
         } catch {
           return false;
@@ -630,6 +624,20 @@ export const tauriHost: Omit<ConsoleHost, 'platform'> = {
     },
   },
 };
+
+/** Opens an app again from its own window, with the same checks as from Installed Apps. */
+export async function reopenApp(
+  apps: Pick<NonNullable<ConsoleHost['installedApps']>, 'run' | 'windowStatus'>,
+  app: string,
+  target: string
+): Promise<RuntimeAppWindowDescriptor> {
+  const result = await apps.run(app, target);
+  // Only the main window can ask.
+  if ('question' in result) {
+    throw new Error('The publisher of this app is unknown now. Open it from Installed Apps to decide.');
+  }
+  return descriptorAt(await apps.windowStatus(app, target), result.urls[0]);
+}
 
 /** Resolve immutable OS copy before the shared React tree is mounted. */
 export async function createTauriHost(): Promise<ConsoleHost> {

@@ -96,9 +96,14 @@ appliance runtime logs my-app --service api
 appliance runtime stop my-app
 ```
 
-`ps` shows app state and published host ports. Compound apps also show their
+`ps` shows app state and published host ports. It only reports them, and does
+not check or open an app. Compound apps also show their
 services, health, and restart counts. `stop` removes the running instance while
 keeping the installed bundle and pooled VM.
+
+Commands that install, start, stop, or remove an app take turns. One that has to
+wait says for which, and gives up after five minutes. So `stop` first waits for a
+start that is under way, for up to 20 minutes.
 
 ## Open an app
 
@@ -111,6 +116,14 @@ appliance runtime open my-app --json
 `open` starts a stopped installed app when necessary, then opens its declared
 web UI. `--print` prints the URL instead; `--json` prints the resolved app and
 route details.
+
+Every `open` makes the same checks, whether the app is running or not. If an
+older version is running, `open` restarts the app as the installed one. An app
+that is blocked, or whose installed bundle was changed, is not opened, and is
+stopped if it is running. Its data is kept.
+
+When nobody vouches for the publisher, a yes counts for that one time. Use
+`--remember-unknown-publisher` to not be asked again for 30 days.
 
 ## The pooled sandbox VM
 

@@ -28,6 +28,9 @@ step "handler audit anchor drift guard"
 node --test scripts/check-handler-anchors.test.mjs
 node scripts/check-handler-anchors.mjs
 
+step "the Windows test only deletes what it made"
+node --test packages/vm/scripts/windows-open-app.test.mjs
+
 # --- TypeScript / Nx green bar -------------------------------------------------
 
 step "1/5 build (nx run-many --target=build --all)"
