@@ -173,6 +173,43 @@ test('a question shows what it was asked about, whatever a late list says', asyn
   await rm(join(home, 'lapsed'));
 });
 
+test('a late list does not bring back what an app was called before', async () => {
+  const slow = join(home, 'slow-list');
+  const file = join(home, 'apps.json');
+  const listed = () => readFileSync(join(home, 'listed'), 'utf8').length;
+  const rename = async (name: string) => {
+    const all = JSON.parse(await readFile(file, 'utf8'));
+    const id = 'org.example.journal';
+    await writeFile(file, JSON.stringify({ ...all, [id]: { ...all[id], name } }));
+  };
+  const called = (name: string) => widgets().filter((w) => w.kind === 'Label' && w.text === name).length;
+  for (let seen = -1; seen !== listed(); await new Promise((r) => setTimeout(r, 400))) seen = listed();
+  await writeFile(slow, '');
+  await click('Open Journal');
+  await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
+  await until('its list is on its way', () => existsSync(`${slow}-now`));
+  const before = listed();
+  await rename('Diary');
+  await click('Done');
+  await until('its new name', () => has('Open Diary'));
+  await click('Open Diary');
+  await until('its page, under its new name', () => widgets().some((w) => w.kind === 'WebView') && called('Diary') > 0);
+  await until('the lists of both pages', () => listed() === before + 2);
+  await ui.settle();
+  const shown = called('Diary');
+  // Now the first list arrives, with the name before.
+  await rm(`${slow}-now`);
+  await until('it was sent', () => listed() === before + 3);
+  await new Promise((r) => setTimeout(r, 1000));
+  await ui.settle();
+  assert.deepEqual([called('Diary'), called('Journal')], [shown, 0]);
+  await rename('Journal');
+  await click('Done');
+  await until('it is running', () => has('Running') && has('Stop Journal'));
+  await click('Stop Journal');
+  await until('it stopped', () => has('Not running'));
+});
+
 /** As the sidebar's row for it does. */
 const rows = new BroadcastChannel('shell-go');
 after(() => rows.close());

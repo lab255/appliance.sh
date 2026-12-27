@@ -459,7 +459,8 @@ async function runtimeRun(args: string[], answer?: OpenAnswer | null): Promise<v
     console.log('The argument may also be an installed app name; use --accept-unknown-publisher for headless opens.');
     console.log('For other programs:');
     console.log('  --json-question  write the question about an unknown publisher as JSON to standard output');
-    console.log('  --answer-stdin   read the answer to it, {"subject": <as in the question>, "remember": false}');
+    console.log('  --answer-stdin   read the answer to it, written exactly like this, with true for 30 days:');
+    console.log('                   {"subject":<as in the question>,"remember":false}');
     return;
   }
   const input = firstPositional(args, ['--target']);

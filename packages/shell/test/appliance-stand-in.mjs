@@ -117,8 +117,13 @@ function runtime([command, id, ...rest]) {
     // As in the real one, an app can have any name, and an error quotes it.
     if (all[id].unseen) refuse(`'${name}' has no web UI`);
     const subject = { appId: id, name, version, digest, publisher: publisher.name };
-    const answer = rest.includes('--answer-stdin') ? JSON.parse(readFileSync(0, 'utf8')) : null;
-    const accepted = isDeepStrictEqual(answer?.subject, subject);
+    const text = rest.includes('--answer-stdin') ? readFileSync(0, 'utf8') : '{}';
+    const answer = JSON.parse(text);
+    const { subject: about, remember } = answer;
+    // As the real one, it takes an answer in one form only.
+    if (about && text !== JSON.stringify({ subject: about, remember }))
+      refuse('The answer is not one that it can read.');
+    const accepted = isDeepStrictEqual(about, subject);
     // These are about whatever is there.
     const once = rest.includes('--accept-unknown-publisher');
     const always = rest.includes('--remember-unknown-publisher');

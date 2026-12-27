@@ -174,8 +174,10 @@ export class DesktopStore implements Store {
   async open(id: string, accepted?: Accepted): Promise<string | Unvouched> {
     let said: string;
     try {
-      const answer = accepted ? ['--answer-stdin'] : [];
-      said = await this.tell(JSON.stringify(accepted) ?? '', 'open', id, '--print', '--json-question', ...answer);
+      // Read only if it is written like this, with the subject as it came.
+      const answer = accepted ? JSON.stringify({ subject: accepted.subject, remember: accepted.remember }) : '';
+      const reads = accepted ? ['--answer-stdin'] : [];
+      said = await this.tell(answer, 'open', id, '--print', '--json-question', ...reads);
     } catch (error) {
       const unvouched = error instanceof CommandError ? unvouchedIn(error.out) : null;
       if (unvouched) return unvouched;

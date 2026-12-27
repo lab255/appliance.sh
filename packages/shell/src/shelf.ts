@@ -100,6 +100,7 @@ export class Shelf {
   /** What is being opened waits for a yes. `again`: it is not what the last yes was about. */
   readonly unvouched = signal<(Unvouched & { again: boolean }) | null>(null);
   private opening = 0;
+  private listing = 0;
   private readonly store: Store;
 
   constructor(store: Store) {
@@ -133,14 +134,17 @@ export class Shelf {
   }
 
   async list(): Promise<void> {
+    // Whatever an earlier one says, late or not, is no longer so.
+    const turn = ++this.listing;
     try {
       const owned = await this.store.installed();
+      if (turn !== this.listing) return;
       batch(() => {
         this.owned.set(owned);
         this.ownTrouble.set(null);
       });
     } catch (error) {
-      this.ownTrouble.set((error as Error).message);
+      if (turn === this.listing) this.ownTrouble.set((error as Error).message);
     }
   }
 
