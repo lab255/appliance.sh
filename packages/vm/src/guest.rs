@@ -20,6 +20,7 @@
 //! FAT image, tar+flate2 write the overlay. No host-side mount
 //! privileges, no docker, no external tools.
 
+use crate::backend::runtime_guest::RuntimeGuestBackend;
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::io::Write;
@@ -2368,6 +2369,11 @@ case "$ACTION" in
   *) echo '{"state":"failed","message":"unknown runtime action"}'; exit 2;;
 esac
 
+# Waits until boot has removed what the last stop of the VM cut off, or tries it again.
+if ! /usr/local/bin/appliance-runtime-clean-up >/var/log/appliance-runtime-clean-up.log 2>&1; then
+  echo '{"state":"failed","message":"The VM is not ready for apps, because what its last stop left behind could not be removed. Try again. If that does not help, stop the VM first: appliance vm stop --name appliance-runtime"}'
+  exit 0
+fi
 if [ -n "$(task_pid)" ]; then
   echo '{"state":"failed","message":"instance already running"}'
   exit 2
@@ -2524,8 +2530,6 @@ nft add rule inet appliance_runtime principal_spoof iifname "$ROOT_IF" ip saddr 
 ETH0_IP=$(ip -4 -o addr show dev eth0 | awk '{ split($4, address, "/"); print address[1]; exit }')
 [ -n "$ETH0_IP" ] || { echo '{"state":"failed","message":"guest eth0 has no IPv4 address"}'; exit 2; }
 
-# Boot attaches the image storage before it starts containerd.
-for _ in $(seq 1 600); do [ -f /run/appliance/runtime-ready ] && break; sleep 0.1; done
 rc-service containerd start >/dev/null 2>&1 || true
 for _ in $(seq 1 50); do [ -S /run/containerd/containerd.sock ] && break; sleep 0.1; done
 # Another version's images make room before this one's are unpacked. So do
@@ -2939,6 +2943,11 @@ case "$ACTION" in
   *) echo '{"state":"failed","message":"unknown runtime action"}'; exit 2;;
 esac
 
+# Waits until boot has removed what the last stop of the VM cut off, or tries it again.
+if ! /usr/local/bin/appliance-runtime-clean-up >/var/log/appliance-runtime-clean-up.log 2>&1; then
+  echo '{"state":"failed","message":"The VM is not ready for apps, because what its last stop left behind could not be removed. Try again. If that does not help, stop the VM first: appliance vm stop --name appliance-runtime"}'
+  exit 0
+fi
 mkdir -p "$STATE" "$SERVICES" /run/appliance/shares /sys/fs/cgroup/appliance
 if [ -f "$STATE/request.json" ]; then
   RUNNING=0
@@ -3023,8 +3032,6 @@ nft add rule inet appliance_runtime principal_spoof iifname "$ROOT_IF" ip saddr 
 
 ETH0_IP=$(ip -4 -o addr show dev eth0 | awk '{ split($4, address, "/"); print address[1]; exit }')
 [ -n "$ETH0_IP" ] || { echo '{"state":"failed","message":"guest eth0 has no IPv4 address"}'; exit 2; }
-# Boot attaches the image storage before it starts containerd.
-for _ in $(seq 1 600); do [ -f /run/appliance/runtime-ready ] && break; sleep 0.1; done
 rc-service containerd start >/dev/null 2>&1 || true
 for _ in $(seq 1 50); do [ -S /run/containerd/containerd.sock ] && break; sleep 0.1; done
 # Another version's images make room before this one's are unpacked. So do
@@ -3386,6 +3393,10 @@ status
 
 pub(crate) const RUNTIME_PROVISION: &str = r#"# Runtime pool: containerd is the only workload engine. No dockerd,
 # k3s, registry, BuildKit, Node, or development toolchain is installed.
+if ! rm -f /run/appliance/runtime-ready /run/appliance/runtime-booted; then
+  echo "appliance-runtime: what an earlier boot noted could not be removed"
+  exit 1
+fi
 if ! SOCAT_SELF_CHECK=$(socat -V 2>&1); then
   echo "appliance-runtime: socat self-check failed; offline Runtime APK set is ABI-inconsistent"
   printf '%s\n' "$SOCAT_SELF_CHECK"
@@ -3404,19 +3415,88 @@ for CONTROL in cpu memory pids; do
   grep -qw "$CONTROL" /sys/fs/cgroup/cgroup.controllers && echo "+$CONTROL" > /sys/fs/cgroup/cgroup.subtree_control
   grep -qw "$CONTROL" /sys/fs/cgroup/appliance/cgroup.controllers && echo "+$CONTROL" > /sys/fs/cgroup/appliance/cgroup.subtree_control
 done
-# Nothing runs yet, so any container here was cut off by the last shutdown and
-# would block its app's next start. Images go with the app they belong to.
-for _ in $(seq 1 100); do [ -S /run/containerd/containerd.sock ] && break; sleep 0.1; done
-for CTR_NS in $(ctr namespaces ls -q 2>/dev/null | grep '^appliance-'); do
-  [ -z "$(ctr -n "$CTR_NS" tasks ls -q 2>/dev/null)" ] || continue
-  ctr -n "$CTR_NS" containers ls -q | while read -r CID; do ctr -n "$CTR_NS" containers rm "$CID" || true; done
-  TAG=$(jq -r '.plan.share.tag // empty' "/persist/runtime/apps/${CTR_NS#appliance-}/request.json" 2>/dev/null || true)
-  if [ -d /sys/fs/virtiofs ] && ! cat /sys/fs/virtiofs/*/tag 2>/dev/null | grep -qxF "$TAG"; then
-    ctr -n "$CTR_NS" images ls -q | while read -r IMAGE; do ctr -n "$CTR_NS" images rm "$IMAGE" || true; done
+"#;
+
+/// All of it, where OpenRC starts containerd.
+fn runtime_provision() -> String {
+    format!("{RUNTIME_PROVISION}{RUNTIME_CLEAN_UP_PROGRAM} boot || true\n")
+}
+
+pub(crate) const RUNTIME_CLEAN_UP_PROGRAM: &str = "/usr/local/bin/appliance-runtime-clean-up";
+
+/// The program above. Boot runs it after whatever starts containerd on this
+/// backend. Each app start runs it too, and goes on only if it succeeds.
+pub(crate) fn runtime_clean_up(backend: RuntimeGuestBackend) -> String {
+    RUNTIME_CLEAN_UP.replace(
+        "__OLD_IMAGES__\n",
+        match backend {
+            RuntimeGuestBackend::VirtioFs => RUNTIME_OLD_IMAGES,
+            // Its shares have no tags in the guest, so all images would look old.
+            RuntimeGuestBackend::WslDrvFs => "",
+        },
+    )
+}
+
+const RUNTIME_CLEAN_UP: &str = r#"#!/bin/sh
+# Any container that is there before the first app starts was cut off by the last
+# stop of the VM, and would block its app's next start. Only this makes
+# `runtime-ready`, and only when all of them are gone.
+set -u
+READY=/run/appliance/runtime-ready
+LIST=/run/appliance/clean-up.list
+fail() { echo "appliance-runtime: WARNING: old containers were not removed: $1"; exit 1; }
+# What hangs may not keep the lock.
+ctr_within() { timeout 30 ctr "$@" 9>&-; }
+# Through a file: in `$(…)`, BusyBox's `timeout` can take a second longer than `ctr`.
+find_all() { ctr_within "$@" >"$LIST" && FOUND=$(cat "$LIST"); }
+
+mkdir -p /run/appliance
+exec 9>/run/appliance/clean-up.lock
+if [ "${1:-}" = boot ]; then
+  flock 9 || fail "the lock is not to be had"
+  touch /run/appliance/runtime-booted || fail "it cannot be noted that the VM has started"
+  # The first start of containerd on a slow computer.
+  LIMIT=180
+else
+  [ ! -f "$READY" ] || exit 0
+  timeout 180 sh -c 'until [ -f /run/appliance/runtime-booted ]; do sleep 0.1; done' 9>&- ||
+    fail "the VM has not finished its start"
+  flock 9 || fail "the lock is not to be had"
+  [ ! -f "$READY" ] || exit 0
+  if pidof containerd >/dev/null; then
+    # It has had that time by now.
+    LIMIT=30
+  else
+    LIMIT=180
+    rc-service containerd start >/dev/null 2>&1 9>&- || true
   fi
+fi
+# One try of `ctr` can take 10 seconds, so there is a limit for all of them.
+timeout "$LIMIT" sh -c 'until [ -S /run/containerd/containerd.sock ] && ctr version; do sleep 0.1; done' >/dev/null 2>&1 9>&- ||
+  fail "containerd does not answer"
+find_all namespaces ls -q || fail "containerd does not list its namespaces"
+for CTR_NS in $FOUND; do
+  case "$CTR_NS" in appliance-*) ;; *) continue;; esac
+  find_all -n "$CTR_NS" tasks ls -q || fail "containerd does not say what runs in $CTR_NS"
+  [ -z "$FOUND" ] || continue
+  find_all -n "$CTR_NS" containers ls -q || fail "containerd does not list those of $CTR_NS"
+  for CID in $FOUND; do
+    ctr_within -n "$CTR_NS" containers rm "$CID" || fail "$CID is still there"
+  done
+__OLD_IMAGES__
 done
-touch /run/appliance/runtime-ready
+touch "$READY" || fail "it cannot be noted that they are"
 echo "appliance-runtime: supervisor ready"
+"#;
+
+/// Images go with the app they belong to.
+const RUNTIME_OLD_IMAGES: &str = r#"  TAG=$(jq -r '.plan.share.tag // empty' "/persist/runtime/apps/${CTR_NS#appliance-}/request.json" 2>/dev/null || true)
+  if [ -d /sys/fs/virtiofs ] && ! cat /sys/fs/virtiofs/*/tag 2>/dev/null | grep -qxF "$TAG"; then
+    # They only take up space, and the next clean-up finds them again.
+    if find_all -n "$CTR_NS" images ls -q; then
+      for IMAGE in $FOUND; do ctr_within -n "$CTR_NS" images rm "$IMAGE" || true; done
+    fi
+  fi
 "#;
 
 /// Build the apkovl (Alpine "local backup" overlay tarball): openrc
@@ -3642,7 +3722,7 @@ fn build_apkovl_for_readiness(
             .replace("__AGENT_IMAGE_DEVICE__", VZ_AGENT_IMAGE_DEVICE)
             .replace("__APP_USER_PROVISION__", &app_user_provision)
             .replace("__DEV_PROVISION__", if dev { DEV_PROVISION } else { "" })
-            .replace("__RUNTIME_PROVISION__", if runtime { RUNTIME_PROVISION } else { "" })
+            .replace("__RUNTIME_PROVISION__", &if runtime { runtime_provision() } else { String::new() })
             .replace("__DEV_MOUNT__", if dev && mount { DEV_MOUNT } else { "" })
             .replace("__DOCKER_PROVISION__", if docker { DOCKER_PROVISION } else { "" })
             .replace("__EGRESS_PORT__", &egress_port.to_string())
@@ -3696,12 +3776,17 @@ fn build_apkovl_for_readiness(
         0o755,
         RUNTIME_COMPOUND_SUPERVISOR.as_bytes(),
     )?;
+    file(
+        RUNTIME_CLEAN_UP_PROGRAM.trim_start_matches('/'),
+        0o755,
+        runtime_clean_up(RuntimeGuestBackend::VirtioFs).as_bytes(),
+    )?;
     file("usr/local/bin/runtime-volumes", 0o755, RUNTIME_VOLUMES.as_bytes())?;
     file(
         "usr/local/bin/runtime-share-mount",
         0o755,
         crate::backend::runtime_guest::runtime_share_mount_script(
-            crate::backend::runtime_guest::RuntimeGuestBackend::VirtioFs,
+            RuntimeGuestBackend::VirtioFs,
         )
         .as_bytes(),
     )?;
@@ -3714,7 +3799,7 @@ fn build_apkovl_for_readiness(
         "usr/local/bin/runtime-principal-snat",
         0o755,
         crate::backend::runtime_guest::runtime_principal_snat_script(
-            crate::backend::runtime_guest::RuntimeGuestBackend::VirtioFs,
+            RuntimeGuestBackend::VirtioFs,
             None,
             egress_port,
         )
@@ -5819,7 +5904,9 @@ mod tests {
         let start = apkovl_file(&overlay, "etc/local.d/appliance.start").unwrap();
         assert!(start.contains("cgroup.subtree_control"));
         let self_check = start.find("socat -V").unwrap();
-        let ready = start.find("appliance-runtime: supervisor ready").unwrap();
+        let ready = start.find("/usr/local/bin/appliance-runtime-clean-up boot").unwrap();
+        let clean_up = apkovl_file(&overlay, "usr/local/bin/appliance-runtime-clean-up").unwrap();
+        assert_eq!(clean_up, runtime_clean_up(RuntimeGuestBackend::VirtioFs));
         assert!(self_check < ready, "socat ABI self-check must gate Runtime readiness");
         assert!(start.contains("offline Runtime APK set is ABI-inconsistent"));
     }
@@ -6653,15 +6740,280 @@ printf %s "$label" > "$STATE/${dev##*/}""#),
     }
 
     #[test]
+    fn nothing_of_an_earlier_boot_counts_and_openrc_starts_containerd_first() {
+        let script = runtime_provision();
+        let at = |text: &str| script.find(text).unwrap_or_else(|| panic!("{text}"));
+        assert!(at("if ! rm -f /run/appliance/runtime-ready /run/appliance/runtime-booted; then") < at("rc-service"));
+        // It finds what boot has made and changed, and nothing of boot comes after it.
+        assert!(script.ends_with("appliance-runtime-clean-up boot || true\n"));
+        assert!(!script.contains("touch /run/appliance/runtime"));
+    }
+
+    #[test]
     fn app_images_live_on_the_data_disk_when_the_guest_runs_from_memory() {
         let mount = RUNTIME_PROVISION.find("mount --bind /persist/runtime/containerd").expect("bind mount");
         assert!(mount < RUNTIME_PROVISION.find("rc-service containerd start").expect("containerd start"));
         assert!(RUNTIME_PROVISION.contains("\"$(stat -f -c %T /)\" = tmpfs"));
         // An app start can arrive while the guest is still booting.
         for supervisor in [RUNTIME_SUPERVISOR, RUNTIME_COMPOUND_SUPERVISOR] {
-            let wait = supervisor.find("[ -f /run/appliance/runtime-ready ] && break").expect("wait for storage");
+            let wait = supervisor.find("if ! /usr/local/bin/appliance-runtime-clean-up").expect("wait for storage");
             assert!(wait < supervisor.find("rc-service containerd start").expect("containerd start"));
             assert!(supervisor.contains("!= \"$VERSION\" ]"));
+        }
+    }
+
+    /// A guest in a folder: the clean-up and what it calls, with a stand-in for
+    /// `ctr`. App `one` was cut off, `two` still runs, and `cluster` is no app.
+    #[cfg(all(test, unix))]
+    struct CleanUp {
+        root: PathBuf,
+        _socket: std::os::unix::net::UnixListener,
+    }
+
+    #[cfg(all(test, unix))]
+    impl CleanUp {
+        fn new(backend: RuntimeGuestBackend) -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static MADE: AtomicUsize = AtomicUsize::new(0);
+            // The name of a socket may not be long.
+            let root = PathBuf::from("/tmp").join(format!(
+                "ap-clean-up-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)
+            ));
+            for folder in ["bin", "run/appliance", "run/containerd", "virtiofs/0", "apps"] {
+                fs::create_dir_all(root.join(folder)).unwrap();
+            }
+            let socket = std::os::unix::net::UnixListener::bind(root.join("run/containerd/containerd.sock")).unwrap();
+            let guest = CleanUp { root, _socket: socket };
+            // Only `two` is attached.
+            fs::write(guest.root.join("virtiofs/0/tag"), "tag-two\n").unwrap();
+            guest.program("jq", "echo tag-one\n");
+            // macOS does not have these two. A wait ends when `gives-up` is there.
+            guest.program("flock", "exec perl -e 'open(F, \"<&=\", $ARGV[0]) && flock(F, 2) or die' \"$1\"\n");
+            guest.program("timeout", r#"echo "$1" >> "$T/limits"; shift
+"$@" & N=0; while kill -0 $! 2>/dev/null; do
+  N=$((N + 1)); [ ! -e "$T/gives-up" ] && [ "$N" -lt 1000 ] || { kill $!; exit 143; }
+  /bin/sleep 0.02
+done; wait $!
+"#);
+            guest.program("pidof", "[ ! -e \"$T/no-daemon\" ]\n");
+            guest.program("rc-service", r#"echo "$*" >> "$T/services"
+if { : >&9; } 2>/dev/null; then echo "the daemon would keep the lock" >> "$T/did"; fi
+rm "$T/no-daemon"; : > "$T/broken"
+"#);
+            guest.program("ctr", r#"case " $(cat "$T/broken" 2>/dev/null) " in *" $* "*|*" all "*) echo "broken: $*" >&2; exit 1;; esac
+echo "a warning" >&2
+case "$*" in
+  version) ;;
+  "namespaces ls -q") printf 'appliance-one\nappliance-two\ncluster\n' ;;
+  "-n appliance-one tasks ls -q") ;;
+  "-n appliance-two tasks ls -q") echo running ;;
+  "-n appliance-one containers ls -q") [ -e "$T/removed" ] || echo old ;;
+  *" images ls -q") echo image ;;
+  *" rm "*)
+    [ ! -e "$T/run/appliance/runtime-ready" ] || echo "an app could start already" >> "$T/did"
+    echo "$*" >> "$T/did"
+    case "$*" in *containers*) touch "$T/removed";; esac ;;
+  *) echo "unexpected: $*" >> "$T/did" ;;
+esac
+"#);
+            guest.program("appliance-runtime-clean-up", &runtime_clean_up(backend));
+            guest
+        }
+
+        fn program(&self, name: &str, text: &str) {
+            use std::os::unix::fs::PermissionsExt;
+            let file = self.root.join("bin").join(name);
+            fs::write(&file, format!("#!/bin/sh\n{}", self.here(text))).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        /// What a script calls in the guest is in the folder.
+        fn here(&self, script: &str) -> String {
+            let root = self.root.display();
+            script
+                .replace("/run/", &format!("{root}/run/"))
+                .replace("/usr/local/bin/", &format!("{root}/bin/"))
+                .replace("/var/log/", &format!("{root}/"))
+                .replace("/persist/runtime/apps", &format!("{root}/apps"))
+                .replace("/sys/fs/virtiofs", &format!("{root}/virtiofs"))
+        }
+
+        fn start(&self, script: &str) -> std::process::Child {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &self.here(script)])
+                .env("PATH", format!("{}:/usr/bin:/bin", self.root.join("bin").display()))
+                .env("T", &self.root)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        }
+
+        fn run(&self, script: &str) -> (bool, String) {
+            let out = self.start(script).wait_with_output().unwrap();
+            (out.status.success(), String::from_utf8(out.stdout).unwrap())
+        }
+
+        fn boot(&self) -> (bool, String) {
+            self.run("/usr/local/bin/appliance-runtime-clean-up boot")
+        }
+
+        fn has(&self, name: &str) -> bool {
+            self.root.join(name).exists()
+        }
+
+        fn is_ready(&self) -> bool {
+            self.has("run/appliance/runtime-ready")
+        }
+
+        fn did(&self) -> String {
+            fs::read_to_string(self.root.join("did")).unwrap_or_default()
+        }
+
+        fn breaks(&self, calls: &str) {
+            fs::write(self.root.join("broken"), calls).unwrap();
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    impl Drop for CleanUp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// What each supervisor does before it starts an app.
+    #[cfg(all(test, unix))]
+    fn before_an_app_starts() -> [String; 2] {
+        [RUNTIME_SUPERVISOR, RUNTIME_COMPOUND_SUPERVISOR].map(|supervisor| {
+            let from = supervisor.find("if ! /usr/local/bin/appliance-runtime-clean-up").expect("it needs the clean-up");
+            let to = from + supervisor[from..].find("\nfi\n").unwrap() + 4;
+            // Nothing of the app has been touched by then.
+            assert!(to < supervisor.find("cleanup_resources\nrm -f").or(supervisor.find("cleanup_app_resources\nrm -rf")).unwrap());
+            format!("set -eu\n{}echo starts\n", &supervisor[from..to])
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn containers_of_the_last_stop_are_removed_whatever_containerd_warns_of() {
+        for (backend, did) in [
+            (RuntimeGuestBackend::WslDrvFs, "-n appliance-one containers rm old\n"),
+            // Where shares have tags, images go with the app that is not attached.
+            (RuntimeGuestBackend::VirtioFs, "-n appliance-one containers rm old\n-n appliance-one images rm image\n"),
+        ] {
+            let guest = CleanUp::new(backend);
+            assert_eq!(guest.boot(), (true, "appliance-runtime: supervisor ready\n".to_string()));
+            assert_eq!(guest.did(), did);
+            assert!(guest.is_ready());
+            assert!(!runtime_clean_up(backend).contains("$(ctr"), "BusyBox's `timeout` would hold it up");
+            for start in before_an_app_starts() {
+                assert_eq!(guest.run(&start), (true, "starts\n".to_string()));
+            }
+            assert_eq!(guest.did(), did, "once is enough");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_app_starts_after_a_clean_up_that_failed_and_the_next_start_tries_again() {
+        for start in before_an_app_starts() {
+            for (broken, reason) in [
+                ("all", "containerd does not answer"),
+                ("namespaces ls -q", "containerd does not list its namespaces"),
+                ("-n appliance-one tasks ls -q", "containerd does not say what runs in appliance-one"),
+                ("-n appliance-one containers ls -q", "containerd does not list those of appliance-one"),
+                ("-n appliance-one containers rm old", "old is still there"),
+            ] {
+                let guest = CleanUp::new(RuntimeGuestBackend::VirtioFs);
+                guest.breaks(broken);
+                let gives_up = guest.root.join("gives-up");
+                if broken == "all" {
+                    fs::write(&gives_up, "").unwrap();
+                }
+                let said = format!("appliance-runtime: WARNING: old containers were not removed: {reason}\n");
+                assert_eq!(guest.boot(), (false, said));
+                let _ = fs::remove_file(&gives_up);
+                assert!(!guest.is_ready());
+
+                // It works by itself, so only `ctr` is still broken.
+                if broken != "all" {
+                    let (_, said) = guest.run(&start);
+                    let answer: serde_json::Value = serde_json::from_str(&said).expect(&said);
+                    assert_eq!(answer["state"], "failed");
+                    assert!(answer["message"].as_str().unwrap().contains("could not be removed. Try again."));
+                    assert!(!guest.is_ready());
+                }
+
+                guest.breaks("");
+                assert_eq!(guest.run(&start), (true, "starts\n".to_string()), "{broken}");
+                assert!(!guest.has("services"), "containerd runs");
+                assert!(guest.is_ready() && guest.did().contains("containers rm old\n"));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_start_starts_containerd_if_boot_could_not() {
+        for start in before_an_app_starts() {
+            let guest = CleanUp::new(RuntimeGuestBackend::VirtioFs);
+            for name in ["no-daemon", "gives-up"] {
+                fs::write(guest.root.join(name), "").unwrap();
+            }
+            guest.breaks("all");
+            assert!(!guest.boot().0 && !guest.is_ready());
+            fs::remove_file(guest.root.join("gives-up")).unwrap();
+            assert_eq!(guest.run(&start), (true, "starts\n".to_string()));
+            assert_eq!(fs::read_to_string(guest.root.join("services")).unwrap(), "containerd start\n");
+            assert_eq!(guest.did(), "-n appliance-one containers rm old\n-n appliance-one images rm image\n");
+            let limits = fs::read_to_string(guest.root.join("limits")).unwrap();
+            assert!(limits.starts_with("180\n180\n180\n30\n"), "a first start has its time: {limits}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_clean_up_without_its_lock_or_its_mark_fails() {
+        for start in before_an_app_starts() {
+            let guest = CleanUp::new(RuntimeGuestBackend::VirtioFs);
+            let flock = fs::read_to_string(guest.root.join("bin/flock")).unwrap();
+            guest.program("flock", "exit 1\n");
+            assert!(!guest.boot().0);
+            fs::write(guest.root.join("run/appliance/runtime-booted"), "").unwrap();
+            assert!(guest.run(&start).1.contains("\"failed\""));
+            assert!(guest.did().is_empty() && !guest.is_ready());
+
+            fs::write(guest.root.join("bin/flock"), flock).unwrap();
+            guest.program("touch", "case $1 in *runtime-ready) exit 1;; esac; exec /usr/bin/touch \"$@\"\n");
+            let (worked, said) = guest.boot();
+            assert!(!worked && !said.contains("supervisor ready"), "{said}");
+            assert!(guest.run(&start).1.contains("\"failed\""));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_start_waits_for_boot_and_its_clean_up_however_long_they_take() {
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+        for start in before_an_app_starts() {
+            let guest = CleanUp::new(RuntimeGuestBackend::VirtioFs);
+            let mut starting = guest.start(&start);
+            pause();
+            assert!(starting.try_wait().unwrap().is_none(), "boot has not come to it yet");
+            assert!(guest.did().is_empty());
+            // containerd does not answer for now.
+            guest.breaks("all");
+            let booting = guest.start("/usr/local/bin/appliance-runtime-clean-up boot");
+            pause();
+            assert!(starting.try_wait().unwrap().is_none(), "containerd does not answer yet");
+            guest.breaks("");
+            assert!(booting.wait_with_output().unwrap().status.success());
+            let out = starting.wait_with_output().unwrap();
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), "starts\n");
+            assert_eq!(guest.did().matches("containers rm").count(), 1);
+            let limits = fs::read_to_string(guest.root.join("limits")).unwrap();
+            assert!(limits.starts_with("180\n180\n"), "for boot, and for containerd: {limits}");
         }
     }
 

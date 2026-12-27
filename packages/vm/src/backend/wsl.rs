@@ -943,6 +943,9 @@ APPLIANCE_RUNTIME_SUPERVISOR
 cat > /usr/local/bin/appliance-runtime-compound-supervisor <<'APPLIANCE_RUNTIME_COMPOUND_SUPERVISOR'
 __RUNTIME_COMPOUND_SUPERVISOR__
 APPLIANCE_RUNTIME_COMPOUND_SUPERVISOR
+cat > /usr/local/bin/appliance-runtime-clean-up <<'APPLIANCE_RUNTIME_CLEAN_UP'
+__RUNTIME_CLEAN_UP__
+APPLIANCE_RUNTIME_CLEAN_UP
 cat > /usr/local/bin/runtime-volumes <<'APPLIANCE_RUNTIME_VOLUMES'
 __RUNTIME_VOLUMES__
 APPLIANCE_RUNTIME_VOLUMES
@@ -964,6 +967,7 @@ APPLIANCE_CONTROL_PLANE_UPDATE
 chmod 0755 \
   /usr/local/bin/appliance-runtime-supervisor \
   /usr/local/bin/appliance-runtime-compound-supervisor \
+  /usr/local/bin/appliance-runtime-clean-up \
   /usr/local/bin/runtime-volumes \
   /usr/local/bin/runtime-share-mount \
   /usr/local/bin/runtime-share-unmount \
@@ -1011,6 +1015,7 @@ const WSL_RUNTIME_BOOTSTRAP_GATE: &str = r#"RUNTIME_READY=0
 for _ in $(seq 1 900); do
   if [ -x /usr/local/bin/appliance-runtime-supervisor ] && \
      [ -x /usr/local/bin/appliance-runtime-compound-supervisor ] && \
+     [ -f /run/appliance/runtime-ready ] && \
      [ -S /run/containerd/containerd.sock ] && \
      ctr version >/dev/null 2>&1 && socat -V >/dev/null 2>&1 && \
      nft --version >/dev/null 2>&1 && jq --version >/dev/null 2>&1 && \
@@ -1028,6 +1033,7 @@ fi
 
 const WSL_RUNTIME_READINESS_PROBE: &str = "test -x /usr/local/bin/appliance-runtime-supervisor \
 && test -x /usr/local/bin/appliance-runtime-compound-supervisor \
+&& test -f /run/appliance/runtime-ready \
 && test -S /run/containerd/containerd.sock \
 && ctr version >/dev/null 2>&1 \
 && socat -V >/dev/null 2>&1 \
@@ -1044,17 +1050,19 @@ const USER_LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 /// leaves no containerd socket, launch the daemon directly like dockerd.
 const WSL_RUNTIME_OPENRC_STANDALONE: &str = r#"# No init runs in an imported WSL minirootfs. This is OpenRC's standalone
 # service-manager state, created before the shared Runtime provision calls
-# rc-service. The shared fragment stays byte-identical with VZ.
+# rc-service. That fragment stays byte-identical with VZ.
 mkdir -p /run/openrc
 touch /run/openrc/softlevel
 "#;
 
 const WSL_RUNTIME_CONTAINERD_FALLBACK: &str = r#"# rc-service may be unavailable or ineffective without an OpenRC init process.
-for _ in $(seq 1 20); do
+# If it has started one, that one gets more time: a second would only wait for it.
+for N in $(seq 1 120); do
   [ -S /run/containerd/containerd.sock ] && break
+  [ "$N" -lt 20 ] || pidof containerd >/dev/null || break
   sleep 0.1
 done
-if [ ! -S /run/containerd/containerd.sock ]; then
+if ! pidof containerd >/dev/null; then
   echo "appliance-runtime: launching containerd directly (WSL has no init)"
   nohup setsid containerd </dev/null >>/var/log/appliance-runtime-containerd.log 2>&1 &
 fi
@@ -1283,8 +1291,10 @@ fn build_bootstrap_with_inputs(spec: &VmSpec, inputs: BootstrapInputs<'_>) -> Re
     };
     let runtime_provision = if spec.runtime {
         format!(
-            "{WSL_RUNTIME_OPENRC_STANDALONE}{}{WSL_RUNTIME_CONTAINERD_FALLBACK}",
-            crate::guest::RUNTIME_PROVISION
+            "{WSL_RUNTIME_OPENRC_STANDALONE}{}{WSL_RUNTIME_CONTAINERD_FALLBACK}\
+             {} boot || {{ echo 'FATAL: old containers were not removed' >&2; exit 1; }}\n",
+            crate::guest::RUNTIME_PROVISION,
+            crate::guest::RUNTIME_CLEAN_UP_PROGRAM,
         )
     } else {
         String::new()
@@ -1348,6 +1358,10 @@ fn build_bootstrap_with_inputs(spec: &VmSpec, inputs: BootstrapInputs<'_>) -> Re
             if spec.runtime { WSL_RUNTIME_BOOTSTRAP_GATE } else { "" },
         )
         .replace("__RUNTIME_SUPERVISOR__", crate::guest::RUNTIME_SUPERVISOR)
+        .replace(
+            "__RUNTIME_CLEAN_UP__",
+            &crate::guest::runtime_clean_up(crate::backend::runtime_guest::RuntimeGuestBackend::WslDrvFs),
+        )
         .replace(
             "__RUNTIME_COMPOUND_SUPERVISOR__",
             crate::guest::RUNTIME_COMPOUND_SUPERVISOR,
@@ -1492,16 +1506,18 @@ fn host_services(
         ("waiting for WSL core shell", "true")
     };
     crate::bringup::hostlog(core_message);
-    let core_deadline = Instant::now() + Duration::from_secs(120);
+    // The clean-up in the Runtime provision has 180s for containerd alone.
+    let core_limit = if readiness == WslHostReadiness::Runtime { 300 } else { 120 };
+    let core_deadline = Instant::now() + Duration::from_secs(core_limit);
     loop {
         if crate::guest_exec::run_wrapped(&spec.name, core_probe).is_ok() {
             break;
         }
         if Instant::now() >= core_deadline {
             if readiness == WslHostReadiness::Runtime {
-                bail!("WSL Runtime provision did not become ready within 120s");
+                bail!("WSL Runtime provision did not become ready within {core_limit}s");
             }
-            bail!("guest core shell did not answer within 120s");
+            bail!("guest core shell did not answer within {core_limit}s");
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -1961,6 +1977,16 @@ mod tests {
             .find("nohup setsid containerd </dev/null")
             .unwrap();
         assert!(openrc < shared && shared < fallback);
+        // The clean-up needs containerd, and nothing is ready without it.
+        let clean_up = script.find("/usr/local/bin/appliance-runtime-clean-up boot || { echo 'FATAL").unwrap();
+        let gate = script.find("RUNTIME_READY=0").unwrap();
+        assert!(fallback < clean_up && clean_up < gate);
+        let program = crate::guest::runtime_clean_up(crate::backend::runtime_guest::RuntimeGuestBackend::WslDrvFs);
+        assert!(script.contains(&program));
+        assert!(!program.contains("images rm"), "its shares have no virtiofs tags");
+        for check in [WSL_RUNTIME_BOOTSTRAP_GATE, WSL_RUNTIME_READINESS_PROBE] {
+            assert!(check.contains("-f /run/appliance/runtime-ready"));
+        }
         assert!(script.contains("for _ in $(seq 1 900)"));
         for tool_probe in ["nft --version", "jq --version", "ip -V"] {
             assert!(WSL_RUNTIME_BOOTSTRAP_GATE.contains(tool_probe));
