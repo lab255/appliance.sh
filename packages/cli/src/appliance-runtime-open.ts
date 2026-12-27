@@ -175,6 +175,7 @@ export async function runRuntimeOpen(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log('Usage: appliance runtime open <app> [--target <workspace>] [--print] [--json]');
     console.log('Opens the dedicated Appliance app window when Desktop is running, otherwise the default browser.');
+    console.log('For other programs: --json-question and --answer-stdin, as in `appliance runtime run --help`.');
     return;
   }
   const selector = firstPositional(args, ['--target']);
@@ -232,9 +233,15 @@ export function runtimeManifestRequestsEgress(manifest: ApplianceV2): boolean {
   return requestedGrantsForManifest(manifest).some((grant) => grant.control === 'egress-host');
 }
 
-/** What was said about an unknown publisher, for `runtime run`, which acts on it. */
+/** Asking about an unknown publisher is up to `runtime run`. These options are for that. */
+const PUBLISHER_OPTIONS = [
+  '--accept-unknown-publisher',
+  '--remember-unknown-publisher',
+  '--json-question',
+  '--answer-stdin',
+];
 export function publisherAcceptanceIn(args: string[]): string[] {
-  return ['--accept-unknown-publisher', '--remember-unknown-publisher'].filter((flag) => args.includes(flag));
+  return PUBLISHER_OPTIONS.filter((option) => args.includes(option));
 }
 
 export async function reconcileAndStartRuntimeOpen(

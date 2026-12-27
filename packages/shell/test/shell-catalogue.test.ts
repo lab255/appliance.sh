@@ -1,7 +1,7 @@
 // Someone who only uses appliances, until they want to build one.
 
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -112,6 +112,65 @@ test('what an earlier try answers is not shown in place of a later one', async (
   await until('it is running', () => has('Running'));
   await click('Stop Journal');
   await until('it stopped', () => has('Not running'));
+});
+
+/** Another publisher's takes the place of the installed Journal. */
+const replaceBy = async (publisher: string, digest: string) => {
+  const file = join(home, 'apps.json');
+  const all = JSON.parse(await readFile(file, 'utf8'));
+  const id = 'org.example.journal';
+  await writeFile(file, JSON.stringify({ ...all, [id]: { ...all[id], digest, publisher: { name: publisher } } }));
+};
+const byline = (publisher: string) => widgets().some((w) => w.text.startsWith(`It says it is by “${publisher}”`));
+
+test('a yes is only about what the question was about', async () => {
+  await writeFile(join(home, 'lapsed'), '');
+  for (const [label, one, next] of [
+    ['Open Once', 'Example', 'Second'],
+    ['Open and Remember for 30 Days', 'Second', 'Third'],
+  ]) {
+    await click('Open Journal');
+    await until(`the question about ${one}`, () => !!button(label) && byline(one));
+    assert.ok(!widgets().some((w) => w.text.startsWith('It changed after you were asked')));
+    await replaceBy(next, `sha256:${next}`);
+    await click(label);
+    await until(`a question about ${next}`, () => !!button(label) && byline(next));
+    assert.ok(widgets().some((w) => w.text.startsWith('It changed after you were asked')));
+    assert.ok(!existsSync(join(home, 'remembered')));
+    await click('Cancel');
+    await until('what is installed', () => has('Not running'));
+  }
+});
+
+test('a question shows what it was asked about, whatever a late list says', async () => {
+  const slow = join(home, 'slow-list');
+  const listed = () => readFileSync(join(home, 'listed'), 'utf8').length;
+  // A list from the test before may still be on its way.
+  for (let seen = -1; seen !== listed(); await new Promise((r) => setTimeout(r, 400))) seen = listed();
+  await writeFile(join(home, 'lapsed'), '');
+  await replaceBy('Third', 'sha256:3');
+  await writeFile(slow, '');
+  await click('Open Journal');
+  await until('the first question', () => !!button('Open Once'));
+  await until('its list is on its way', () => existsSync(`${slow}-now`));
+  const before = listed();
+  await click('Cancel');
+  await until('what is installed', () => has('Not running'));
+  await replaceBy('Fourth', 'sha256:4');
+  await click('Open Journal');
+  await until('the question about the other', () => !!button('Open Once') && byline('Fourth'));
+  await until('the lists of the page and of the other', () => listed() === before + 2);
+  await ui.settle();
+  // Now the first list arrives, with the publisher before.
+  await rm(`${slow}-now`);
+  await until('it was sent', () => listed() === before + 3);
+  await new Promise((r) => setTimeout(r, 1000));
+  await ui.settle();
+  assert.ok(byline('Fourth') && !byline('Third'));
+  await click('Cancel');
+  await until('what is installed', () => has('Not running'));
+  await replaceBy('Example', 'sha256:1');
+  await rm(join(home, 'lapsed'));
 });
 
 /** As the sidebar's row for it does. */

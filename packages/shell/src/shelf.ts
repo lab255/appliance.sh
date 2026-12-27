@@ -52,8 +52,18 @@ export interface Consent {
   needs?: string[];
 }
 
-/** To open one that nobody vouches for: this time, or without asking again for 30 days. */
-export type Unknown = 'once' | 'remember';
+/** One that is to be opened, and that nobody vouches for now. `subject`: what exactly this is about. */
+export interface Unvouched {
+  name: string;
+  publisher: string;
+  subject: object;
+}
+
+/** To open it all the same: this time, or without asking again for 30 days. */
+export interface Accepted {
+  subject: object;
+  remember: boolean;
+}
 
 /** What installs and runs appliances. It has nothing to do with building them. */
 export interface Store {
@@ -63,10 +73,10 @@ export interface Store {
   /** Install it, or return what has to be agreed to first. */
   install(source: string, consent: Consent): Promise<Question | null>;
   /**
-   * Start it if it is not running, and return where its page is, or null if
-   * nobody vouches for who made it now. `unknown`: open it all the same.
+   * Start it if it is not running, and return where its page is. If nobody
+   * vouches for who made it, return that instead, unless exactly that is `accepted`.
    */
-  open(id: string, unknown?: Unknown): Promise<string | null>;
+  open(id: string, accepted?: Accepted): Promise<string | Unvouched>;
   stop(id: string): Promise<void>;
   /** Remove it and its data. */
   uninstall(id: string): Promise<void>;
@@ -87,8 +97,8 @@ export class Shelf {
   /** The page of the appliance that is open. */
   readonly page = signal<string | null>(null);
   readonly pageTrouble = signal<string | null>(null);
-  /** Nobody vouches for who made the one being opened: it waits for a yes. */
-  readonly unvouched = signal(false);
+  /** What is being opened waits for a yes. `again`: it is not what the last yes was about. */
+  readonly unvouched = signal<(Unvouched & { again: boolean }) | null>(null);
   private opening = 0;
   private readonly store: Store;
 
@@ -167,22 +177,19 @@ export class Shelf {
     void this.install(now.source, { ...now.consent, ...more });
   }
 
-  /** `unknown`: although nobody vouches for who made it. */
-  async open(id: string, unknown?: Unknown): Promise<void> {
+  async open(id: string, accepted?: Accepted): Promise<void> {
     // What an earlier one answers is not about the one that is shown now.
     const turn = ++this.opening;
     batch(() => {
       this.page.set(null);
       this.pageTrouble.set(null);
-      this.unvouched.set(false);
+      this.unvouched.set(null);
     });
     try {
-      const page = await this.store.open(id, unknown);
+      const now = await this.store.open(id, accepted);
       if (turn === this.opening) {
-        batch(() => {
-          this.page.set(page);
-          this.unvouched.set(page === null);
-        });
+        if (typeof now === 'string') this.page.set(now);
+        else this.unvouched.set({ ...now, again: Boolean(accepted) });
       }
       await this.list();
     } catch (error) {

@@ -617,16 +617,19 @@ export function unknownPublisherWarningDue(app: InstalledApp, now = new Date()):
   return now.getTime() - Date.parse(app.lastWarnedAt) >= UNKNOWN_WARNING_MS;
 }
 
+/** False, and nothing is written, if another bundle is installed under its id by now. */
 export function markUnknownPublisherWarned(
   app: InstalledApp,
   target: string,
   root = runtimeRoot(),
   now = new Date()
-): void {
-  const apps = readInstalledApps(target, root).map((entry) =>
-    entry.appId === app.appId ? { ...entry, lastWarnedAt: now.toISOString() } : entry
-  );
+): boolean {
+  const apps = readInstalledApps(target, root);
+  const present = apps.find((entry) => entry.appId === app.appId && entry.digest === app.digest);
+  if (!present) return false;
+  present.lastWarnedAt = now.toISOString();
   writeInstalledApps(target, apps, root);
+  return true;
 }
 
 export async function promptForUnknownPublisher(

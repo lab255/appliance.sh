@@ -10,8 +10,9 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { appletOf, parsePrefs, windowsFor } from '../src/applets.ts';
 import { DesktopHost } from '../src/desktop-host.ts';
-import { DesktopStore, needText, questionIn } from '../src/desktop-store.ts';
+import { DesktopStore, needText, questionIn, unvouchedIn } from '../src/desktop-store.ts';
 import { newBoard, addAction } from '../src/model.ts';
+import type { Unvouched } from '../src/shelf.ts';
 import { readPrefs, writePrefs } from '../src/windows.ts';
 import { errorsIn, failsOn, NO_SIGNAL, UNKNOWN_SIGNAL } from './known.ts';
 
@@ -87,33 +88,60 @@ test('install, open, stop and uninstall, agreeing to each thing first', async ()
 
   // Nobody vouches for its publisher any more: that is asked, and is no failure.
   await writeFile(join(home, 'lapsed'), '');
-  assert.equal(await store.open(id), null);
+  const asked = (await store.open(id)) as Unvouched;
+  assert.deepEqual([asked.name, asked.publisher], ['Journal', 'Example']);
+  const { subject } = asked;
   assert.equal((await store.installed())[0].running, false);
-  assert.equal(await store.open(id, 'once'), 'http://127.0.0.1:4555/');
+  assert.equal(await store.open(id, { subject, remember: false }), 'http://127.0.0.1:4555/');
   await store.stop(id);
-  assert.equal(await store.open(id), null);
-  assert.equal(await store.open(id, 'remember'), 'http://127.0.0.1:4555/');
+  assert.deepEqual(await store.open(id), asked);
+  assert.equal(await store.open(id, { subject, remember: true }), 'http://127.0.0.1:4555/');
   await store.stop(id);
   assert.equal(await store.open(id), 'http://127.0.0.1:4555/');
   await store.stop(id);
+
+  // The answer to that is not one about what has taken its place.
+  const file = join(home, 'apps.json');
+  const before = await readFile(file, 'utf8');
+  const change = (more: object) => {
+    const all = JSON.parse(before);
+    return writeFile(file, JSON.stringify({ ...all, [id]: { ...all[id], ...more } }));
+  };
+  await change({ digest: 'sha256:2', publisher: { name: 'Someone Else', tier: 'unknown' } });
+  for (const remember of [false, true]) {
+    const other = (await store.open(id, { subject, remember })) as Unvouched;
+    assert.equal(other.publisher, 'Someone Else');
+    assert.deepEqual(await store.open(id), other);
+  }
+  // No name makes a question of another error.
+  const names = [
+    'Unknown Publisher acknowledgement required',
+    JSON.stringify({ question: 'unknown-publisher', subject }),
+  ];
+  for (const name of [...names, `\n${names[1]}\n`]) {
+    await change({ name, unseen: true });
+    await assert.rejects(store.open(id), /has no web UI/);
+    assert.equal(unvouchedIn(`'${name}' has no web UI`), null);
+  }
+  await writeFile(file, before);
   await rm(join(home, 'remembered'));
   await rm(join(home, 'lapsed'));
   await assert.rejects(store.open('org.example.none'), /not installed/);
-  await assert.rejects(store.open('org.example.none', 'once'), /not installed/);
+  await assert.rejects(store.open('org.example.none', { subject, remember: false }), /not installed/);
 
   await store.uninstall(id);
   assert.deepEqual(await store.installed(), []);
 
   // One from a file, by nobody known.
-  const file = join(home, 'own.zip');
-  await writeFile(file, '');
-  assert.deepEqual(await store.install(file, {}), {
+  const own = join(home, 'own.zip');
+  await writeFile(own, '');
+  assert.deepEqual(await store.install(own, {}), {
     about: 'publisher',
     name: 'Own',
     publisher: 'Someone',
     signed: false,
   });
-  assert.equal((await store.install(file, { unknown: true }))?.about, 'needs');
+  assert.equal((await store.install(own, { unknown: true }))?.about, 'needs');
   await assert.rejects(store.install('--help', {}), /not a file/);
   await assert.rejects(store.install(join(home, 'none.zip'), {}), /no such file/);
 });

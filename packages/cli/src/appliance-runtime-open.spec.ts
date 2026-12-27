@@ -136,6 +136,10 @@ describe('runtime open reconciliation', () => {
     [['journal', '--print'], []],
     [['journal', '--accept-unknown-publisher'], ['--accept-unknown-publisher']],
     [['journal', '--remember-unknown-publisher', '--print'], ['--remember-unknown-publisher']],
+    [
+      ['journal', '--print', '--json-question', '--answer-stdin'],
+      ['--json-question', '--answer-stdin'],
+    ],
   ])('passes on what %j says about an unknown publisher, and nothing else', async (args, passedOn) => {
     const fake = fakeRuntime(false, null);
     const acceptance = publisherAcceptanceIn(args);

@@ -34,6 +34,13 @@ import {
   unknownPublisherWarningDue,
 } from './appliance-runtime-install.js';
 import {
+  answers,
+  readOpenAnswer,
+  writeOpenQuestion,
+  type OpenAnswer,
+  type OpenSubject,
+} from './runtime-open-question.js';
+import {
   readRuntimeRegistry,
   removeRuntimeRecord,
   runtimeRoot,
@@ -439,13 +446,20 @@ export async function runRuntimeCommand(verb: string, args: string[]): Promise<v
   }
 }
 
-async function runtimeRun(args: string[]): Promise<void> {
+/**
+ * `answer`: to the question about an unknown publisher. Null: whatever was agreed
+ * to was about a bundle that has been replaced since, so it does not count.
+ */
+async function runtimeRun(args: string[], answer?: OpenAnswer | null): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log('Usage: appliance runtime run <path-to-app.appliance.zip>');
     console.log(
       'Runs one container, binary, or compound bundle in the pooled appliance-runtime VM; Ctrl-C stops the app.'
     );
     console.log('The argument may also be an installed app name; use --accept-unknown-publisher for headless opens.');
+    console.log('For other programs:');
+    console.log('  --json-question  write the question about an unknown publisher as JSON to standard output');
+    console.log('  --answer-stdin   read the answer to it, {"subject": <as in the question>, "remember": false}');
     return;
   }
   const input = firstPositional(args, ['--target']);
@@ -458,7 +472,9 @@ async function runtimeRun(args: string[]): Promise<void> {
   const installed = inputIsFile ? null : resolveInstalledApp(input, target);
   const originalBundlePath = installed?.bundlePath ?? inputPath;
   let opened: VerifiedRuntimeOpenCopy | null = null;
+  let replaced = false;
   try {
+    if (answer === undefined && args.includes('--answer-stdin')) answer = await readOpenAnswer();
     const now = new Date();
     const index = await readCachedIndex(PINNED_CATALOGUE_TRUST, now, runtimeRoot());
     const publisherKeyFor = (keyId: string) =>
@@ -514,32 +530,44 @@ async function runtimeRun(args: string[]): Promise<void> {
         unknownPublisherWarningDue({ ...installed, publisher: { ...installed.publisher, tier: 'unknown' } }, now) ||
         installed.verification.signature !== signature);
     if (warningDue) {
-      const automatedAcceptance = args.includes('--accept-unknown-publisher');
-      const rememberedAcceptance = args.includes('--remember-unknown-publisher');
+      const subject: OpenSubject = {
+        target,
+        appId: loaded.manifest.name,
+        name: evidence?.entry.name ?? installed?.name ?? loaded.manifest.name,
+        version: loaded.manifest.version,
+        digest: loaded.digest,
+        publisher: loaded.manifest.publisher.name,
+        publisherKeyId: loaded.manifest.publisher.keyId ?? null,
+        signature,
+      };
+      // An answer is about one bundle. The options are about whichever is there.
+      const answered = answer && answers(answer, subject) ? answer : undefined;
+      const option = (name: string) => answer === undefined && args.includes(name);
+      const automatedAcceptance = option('--accept-unknown-publisher');
+      const rememberedAcceptance = answered?.remember ?? option('--remember-unknown-publisher');
       const interactiveAcceptance =
+        !answered &&
         !automatedAcceptance &&
         !rememberedAcceptance &&
         (await promptForUnknownPublisher(
           {
-            appId: loaded.manifest.name,
-            name: evidence?.entry.name ?? installed?.name ?? loaded.manifest.name,
-            version: loaded.manifest.version,
+            ...subject,
             license: loaded.manifest.license,
             source: installed?.source ?? 'file',
-            digest: loaded.digest,
-            signature,
-            publisher: loaded.manifest.publisher.name,
             controlsSummary: installed?.controlsSummary ?? controlsSummaryForManifest(loaded.manifest),
           },
           'open'
         ));
-      if (!automatedAcceptance && !rememberedAcceptance && !interactiveAcceptance) {
+      if (!answered && !automatedAcceptance && !rememberedAcceptance && !interactiveAcceptance) {
+        if (args.includes('--json-question')) await writeOpenQuestion(subject);
         throw new Error('Unknown Publisher acknowledgement required; pass --accept-unknown-publisher for this run');
       }
       // Headless acceptance is one-shot. Desktop's explicit remember action
       // and an interactive TTY acknowledgement are time-bounded in the store.
       if (installed && (rememberedAcceptance || interactiveAcceptance)) {
-        markUnknownPublisherWarned(installed, target);
+        replaced = !markUnknownPublisherWarned(installed, target);
+      } else if (installed && answered) {
+        replaced = resolveInstalledApp(installed.appId, target)?.digest !== installed.digest;
       }
     }
   } catch (error) {
@@ -548,6 +576,10 @@ async function runtimeRun(args: string[]): Promise<void> {
   }
   if (!opened) fail('Runtime pre-open verification did not produce an immutable bundle copy.', 2);
   const { bundlePath, loaded } = opened;
+  if (replaced) {
+    removeImmutableFile(bundlePath);
+    return runtimeRun(args, null);
+  }
   if (installed && loaded.digest !== installed.digest) {
     removeImmutableFile(bundlePath);
     fail(`installed bundle integrity check failed for '${installed.name}'`, 2);

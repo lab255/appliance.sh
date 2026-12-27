@@ -1,4 +1,4 @@
-import type { Consent, Listing, Owned, Question, Store, Tier, Unknown } from './shelf.ts';
+import type { Accepted, Consent, Listing, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
 
 const listing = (name: string, about: string, publisher: string, tier: Tier, category: string): Listing => {
   const id = name.toLowerCase().replaceAll(' ', '-');
@@ -52,11 +52,13 @@ export class DemoStore implements Store {
     this.add(item);
     return null;
   }
-  async open(id: string, unknown?: Unknown): Promise<string | null> {
+  async open(id: string, accepted?: Accepted): Promise<string | Unvouched> {
     const owned = this.have.get(id);
     if (!owned) throw new Error('it is not installed');
-    if (unknown === 'remember') this.remembered.add(id);
-    if (owned.tier === 'unknown' && !owned.running && !unknown && !this.remembered.has(id)) return null;
+    if (accepted?.remember) this.remembered.add(id);
+    if (owned.tier === 'unknown' && !owned.running && !accepted && !this.remembered.has(id)) {
+      return { name: owned.name, publisher: owned.publisher, subject: { id } };
+    }
     await new Promise((resolve) => setTimeout(resolve, 400));
     owned.running = true;
     if (this.page) return this.page(owned.name);

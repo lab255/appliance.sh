@@ -2,7 +2,7 @@
 
 import { execFile } from 'node:child_process';
 import { spawnProblem } from './session.ts';
-import type { Consent, Listing, Need, Owned, Question, Store, Tier, Unknown } from './shelf.ts';
+import type { Accepted, Consent, Listing, Need, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
 
 interface Entry {
   appId: string;
@@ -73,12 +73,29 @@ export function questionIn(said: string): Question | null {
   return { about: 'needs', name: appId, needs };
 }
 
-/** How `appliance runtime open` says that one of `ACCEPT` is needed. */
-const UNVOUCHED = 'Unknown Publisher acknowledgement required';
-const ACCEPT: Record<Unknown, string> = {
-  once: '--accept-unknown-publisher',
-  remember: '--remember-unknown-publisher',
-};
+/** `out`: what it wrote besides its error, to standard output. */
+class CommandError extends Error {
+  readonly out: string;
+  constructor(message: string, out: string) {
+    super(message);
+    this.out = out;
+  }
+}
+
+/**
+ * The question of `appliance runtime open --json-question` is all there is on
+ * standard output. What an error says is no question, as it can quote any name.
+ */
+export function unvouchedIn(out: string): Unvouched | null {
+  try {
+    const { question, subject } = JSON.parse(out);
+    if (question !== 'unknown-publisher') return null;
+    const { name, publisher } = subject;
+    return typeof name === 'string' && typeof publisher === 'string' ? { name, publisher, subject } : null;
+  } catch {
+    return null;
+  }
+}
 
 export class DesktopStore implements Store {
   private readonly cli: string[];
@@ -87,6 +104,10 @@ export class DesktopStore implements Store {
   }
 
   private run(...args: string[]): Promise<string> {
+    return this.tell('', ...args);
+  }
+  /** `input`: what it reads. */
+  private tell(input: string, ...args: string[]): Promise<string> {
     const [command, ...rest] = this.cli;
     const options = { maxBuffer: 32 << 20, timeout: 600_000, env: { ...process.env, NO_COLOR: '1' } };
     return new Promise((resolve, reject) => {
@@ -94,9 +115,9 @@ export class DesktopStore implements Store {
         if (!error) return resolve(out);
         if ((error as NodeJS.ErrnoException).code === 'ENOENT')
           return reject(new Error(spawnProblem(error as NodeJS.ErrnoException)));
-        reject(new Error(err.trim() || out.trim() || 'it did not say why'));
+        reject(new CommandError(err.trim() || out.trim() || 'it did not say why', out));
       });
-      child.stdin?.on('error', () => undefined).end();
+      child.stdin?.on('error', () => undefined).end(input);
     });
   }
 
@@ -150,12 +171,14 @@ export class DesktopStore implements Store {
     }
   }
 
-  async open(id: string, unknown?: Unknown): Promise<string | null> {
+  async open(id: string, accepted?: Accepted): Promise<string | Unvouched> {
     let said: string;
     try {
-      said = await this.run('open', id, '--print', ...(unknown ? [ACCEPT[unknown]] : []));
+      const answer = accepted ? ['--answer-stdin'] : [];
+      said = await this.tell(JSON.stringify(accepted) ?? '', 'open', id, '--print', '--json-question', ...answer);
     } catch (error) {
-      if (!unknown && (error as Error).message.includes(UNVOUCHED)) return null;
+      const unvouched = error instanceof CommandError ? unvouchedIn(error.out) : null;
+      if (unvouched) return unvouched;
       throw error;
     }
     const url = said.trim().split('\n').pop() ?? '';

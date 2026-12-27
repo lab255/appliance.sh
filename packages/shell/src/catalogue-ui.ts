@@ -291,8 +291,7 @@ function consent(desk: Desk, question: Question) {
 /** An installed appliance, in use. */
 function player(desk: Desk, id: string) {
   const { shelf } = desk;
-  const item = () => shelf.owned.get()?.find((o) => o.id === id);
-  const name = () => item()?.name ?? id;
+  const name = () => shelf.owned.get()?.find((o) => o.id === id)?.name ?? id;
   return Column(
     Row(
       heading(name).truncation('end').grow().minWidth(0),
@@ -315,12 +314,15 @@ function player(desk: Desk, id: string) {
             .gap(12)
             .padding(20);
         }
-        if (shelf.unvouched.get()) {
-          const publisher = item()?.publisher;
+        const unvouched = shelf.unvouched.get();
+        if (unvouched) {
+          // All of this is what the question came with. What is installed may have changed by now.
+          const { name, publisher, subject, again } = unvouched;
           return scroll(
-            title(`Open ${name()} from an unknown publisher?`),
+            title(`Open ${name} from an unknown publisher?`),
+            ...(again ? [Text('It changed after you were asked, so this is a new question.').wrap()] : []),
             Text(
-              `${publisher ? `It says it is by “${publisher}”, but nobody vouches for them now` : 'Nobody vouches for who made it now'}. It runs apart from this computer’s own files. Open it only if you know where it came from.`
+              `It says it is by “${publisher}”, but nobody vouches for them now. It runs apart from this computer’s own files. Open it only if you know where it came from.`
             )
               .wrap()
               .testId('player.unvouched'),
@@ -331,13 +333,13 @@ function player(desk: Desk, id: string) {
                 .onClick(() => desk.go(INSTALLED)),
               Button('Open Once')
                 .testId('player.once')
-                .onClick(() => void shelf.open(id, 'once'))
+                .onClick(() => void shelf.open(id, { subject, remember: false }))
             ).gap(8),
             // Beside the others it does not fit in a narrow window.
             Row(
               Button('Open and Remember for 30 Days')
                 .testId('player.remember')
-                .onClick(() => void shelf.open(id, 'remember'))
+                .onClick(() => void shelf.open(id, { subject, remember: true }))
             )
           );
         }
