@@ -106,6 +106,7 @@ export const signatureEnvelopeSchema = z.strictObject({
     'entitlement',
     'sync',
     'control-plane-release',
+    'succession',
   ]),
   sig: base64url,
 });
