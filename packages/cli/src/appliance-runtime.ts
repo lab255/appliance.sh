@@ -461,11 +461,11 @@ async function runtimeRun(args: string[]): Promise<void> {
   try {
     const now = new Date();
     const index = await readCachedIndex(PINNED_CATALOGUE_TRUST, now, runtimeRoot());
-    opened = stageAndVerifyRuntimeOpenCopy(originalBundlePath, installed?.digest, undefined, (keyId) =>
+    const publisherKeyFor = (keyId: string) =>
       index && !index.stale
         ? index.payload.entries.find((entry) => entry.publisher.keyId === keyId)?.publisher.publicKey
-        : undefined
-    );
+        : undefined;
+    opened = stageAndVerifyRuntimeOpenCopy(originalBundlePath, installed?.digest, undefined, publisherKeyFor);
     const { loaded, bundlePath } = opened;
     const blacklist = await loadBlacklist({
       fetcher: fetch,
@@ -486,24 +486,33 @@ async function runtimeRun(args: string[]): Promise<void> {
     }
 
     const evidence = findLocalEvidence(index, bundlePath);
-    if (installed?.verification.indexBound) {
-      const expectedGeneration = installed.verification.indexBound.generation;
-      if (!index || index.stale || index.payload.generation !== expectedGeneration) {
-        throw new Error(
-          `Installed publisher evidence for '${installed.name}' is not bound to the current verified index generation.`
-        );
+    // The index moves on after an install: every renewal raises its generation,
+    // and an app can leave it. Without evidence today the publisher is unknown,
+    // which is a warning. An entry for these bytes that contradicts them is
+    // refused, also a paid one, which is left out of the evidence above.
+    if (installed?.verification.indexBound && index && !index.stale) {
+      for (const entry of index.payload.entries) {
+        if (entry.appId !== loaded.manifest.name || entry.bundle.digest !== loaded.digest) continue;
+        assertIndexBinding(entry, loaded.digest, loaded.manifest);
       }
-      if (!evidence || evidence.generation !== expectedGeneration) {
-        throw new Error(`The current verified index no longer binds '${installed.name}' to this exact bundle.`);
-      }
-      assertIndexBinding(evidence.entry, loaded.digest, loaded.manifest);
     }
 
-    const signature = loaded.signature ? (loaded.signature.valid ? 'valid' : 'invalid') : 'unsigned';
-    const knownPublisher = Boolean(evidence && evidence.entry.publisher.tier !== 'unknown' && signature === 'valid');
+    const knownPublisher = Boolean(
+      evidence && evidence.entry.publisher.tier !== 'unknown' && loaded.signature?.valid === true
+    );
+    // With no key to check the signature against, what the install found still
+    // holds: the digest was compared above, so these are the same bytes.
+    const signatureHolds =
+      loaded.signature &&
+      (loaded.signature.valid ||
+        (installed?.verification.signature === 'valid' && !publisherKeyFor(loaded.signature.keyId)));
+    const signature = loaded.signature ? (signatureHolds ? 'valid' : 'invalid') : 'unsigned';
     const warningDue =
       !knownPublisher &&
-      (!installed || unknownPublisherWarningDue(installed, now) || installed.verification.signature !== signature);
+      (!installed ||
+        // Whoever vouched for the publisher at install does not do so now.
+        unknownPublisherWarningDue({ ...installed, publisher: { ...installed.publisher, tier: 'unknown' } }, now) ||
+        installed.verification.signature !== signature);
     if (warningDue) {
       const automatedAcceptance = args.includes('--accept-unknown-publisher');
       const rememberedAcceptance = args.includes('--remember-unknown-publisher');

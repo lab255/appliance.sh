@@ -61,3 +61,8 @@ export function unknownPublisherWarningDue(app: InstalledApp, now = Date.now()):
   if (app.publisher.tier !== 'unknown') return false;
   return !app.lastWarnedAt || now - Date.parse(app.lastWarnedAt) >= 30 * 24 * 60 * 60 * 1000;
 }
+
+/** The app has no publisher evidence today, which only the CLI can tell. It opens once that is accepted. */
+export function openNeedsPublisherAcceptance(cause: unknown): boolean {
+  return errorMessage(cause, '').includes('Unknown Publisher acknowledgement required');
+}
