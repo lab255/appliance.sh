@@ -14,6 +14,14 @@ on:
       - 'packages/cli/src/utils/microvm-up.ts'
       - 'packages/cli/src/utils/profile-store.ts'
       - 'packages/cli/src/utils/credential-store.ts'
+      - 'packages/cli/src/appliance-runtime*.ts'
+      - 'packages/cli/src/utils/runtime-*.ts'
+      - 'packages/cli/src/utils/installed-apps.ts'
+      - 'packages/cli/src/utils/install-lock.ts'
+      - 'packages/cli/src/utils/entitlement*.ts'
+      - 'packages/cli/src/utils/run-to-end.ts'
+      - 'packages/credhelper/**'
+      - 'packages/credential-store/**'
       - 'packages/infra/src/lib/local/**'
       - 'packages/api-server/src/**'
       - '.github/workflows/windows-vm.yml'
@@ -29,7 +37,7 @@ jobs:
   lifecycle:
     name: Windows VM lifecycle
     runs-on: windows-2025
-    timeout-minutes: 14
+    timeout-minutes: 30
     outputs:
       answered: ${{ steps.answer.outputs.answered }}
     steps:
@@ -37,9 +45,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # For the app that the last test runs in the VM.
+          targets: x86_64-unknown-linux-musl
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: packages/vm
+          workspaces: |
+            packages/vm
+            packages/credhelper
       - name: Build the engine and the console test
         run: cargo build --locked --manifest-path packages/vm/Cargo.toml --bins --example windows-console
       - uses: pnpm/action-setup@v4
@@ -72,6 +85,14 @@ jobs:
           packages/vm/target/debug/appliance-vm.exe
           packages/cli/dist/appliance.exe
           packages/api-server/dist/guest/appliance-api-server-linux-x64
+      - name: Build the CLI with names of its own for the next test
+        run: bun packages/vm/scripts/windows-open-app/build.mjs ${{ runner.temp }}/open-app
+      - name: Open, update and stop an app
+        timeout-minutes: 14
+        run: >-
+          node packages/vm/scripts/windows-open-app.mjs
+          packages/vm/target/debug/appliance-vm.exe
+          ${{ runner.temp }}/open-app
       # A machine that stopped reporting never gets here, whatever the step.
       - name: Show that the machine still reports
         id: answer

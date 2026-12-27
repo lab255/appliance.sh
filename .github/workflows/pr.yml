@@ -54,6 +54,8 @@ jobs:
       # The engine cannot run VMs here yet, and has to say so.
       - name: Test what the VM engine says it can do on Linux
         run: cargo test --locked --manifest-path packages/vm/Cargo.toml capabilities
+      - name: Test that the Windows test only deletes what it made
+        run: node --test packages/vm/scripts/windows-open-app.test.mjs
       # The TypeScript half of the `pnpm verify` green bar. The Rust half
       # runs on macOS in verify-rust below, where packages/vm is developed
       # and the Virtualization.framework backend compiles.
