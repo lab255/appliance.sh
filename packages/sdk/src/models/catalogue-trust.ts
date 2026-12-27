@@ -66,7 +66,9 @@ export class CatalogueTrustError extends Error {
       | 'generation-below-floor'
       | 'invalid-validity'
       | 'expired'
-      | 'clock-rollback',
+      | 'clock-rollback'
+      | 'wrong-catalogue'
+      | 'needs-newer-appliance',
     message: string
   ) {
     super(message);
@@ -271,6 +273,36 @@ export interface VerifiedCatalogue<T> {
   verifiedAt: string;
 }
 
+/**
+ * The steps every signed document starts with: the size cap, the JSON, and a
+ * signature over the whole payload by a key in `policy`. What the payload says
+ * is not looked at, so `raw` still has the fields this version does not know.
+ */
+export async function readSignedPair(options: {
+  payloadBytes: Uint8Array;
+  envelopeBytes: Uint8Array;
+  maxBytes: number;
+  expectedRole: SignatureEnvelope['role'];
+  policy: Pick<CatalogueTrustPolicy, 'keys'>;
+}): Promise<{ raw: unknown; envelope: SignatureEnvelope }> {
+  if (options.payloadBytes.byteLength + options.envelopeBytes.byteLength > options.maxBytes) {
+    throw new CatalogueTrustError('oversize', 'catalogue metadata exceeds its pre-parse size cap');
+  }
+  const raw = parseJson(options.payloadBytes);
+  const envelopeValue = parseJson(options.envelopeBytes);
+  const envelopeResult = signatureEnvelopeSchema.safeParse(envelopeValue);
+  if (!envelopeResult.success) throw new CatalogueTrustError('invalid-schema', 'signature envelope is malformed');
+  const publicKey = options.policy.keys[envelopeResult.data.keyId];
+  if (!publicKey) throw new CatalogueTrustError('unknown-key', 'catalogue signer is not pinned');
+  return { raw, envelope: await verifySignatureEnvelope(raw, envelopeValue, options.expectedRole, publicKey) };
+}
+
+/** Whether `keyId` is the id of `publicKeyWire`. Throws when the key itself is malformed. */
+export async function keyIdMatches(keyId: string, publicKeyWire: string): Promise<boolean> {
+  const raw = decodeBase64url(publicKeyWire.slice('ed25519:'.length), 32);
+  return `ed25519:sha256:${hex(await sha256(raw))}` === keyId;
+}
+
 async function verifyPair<T extends { generation: number; issuedAt: string; expiresAt: string }>(options: {
   payloadBytes: Uint8Array;
   envelopeBytes: Uint8Array;
@@ -282,24 +314,13 @@ async function verifyPair<T extends { generation: number; issuedAt: string; expi
   now?: Date;
   allowExpired?: boolean;
 }): Promise<VerifiedCatalogue<T>> {
-  if (options.payloadBytes.byteLength + options.envelopeBytes.byteLength > options.maxBytes) {
-    throw new CatalogueTrustError('oversize', 'catalogue metadata exceeds its pre-parse size cap');
-  }
-  const rawPayload = parseJson(options.payloadBytes);
-  const envelopeValue = parseJson(options.envelopeBytes);
-  const envelopeResult = signatureEnvelopeSchema.safeParse(envelopeValue);
-  if (!envelopeResult.success) throw new CatalogueTrustError('invalid-schema', 'signature envelope is malformed');
-  const publicKey = options.policy.keys[envelopeResult.data.keyId];
-  if (!publicKey) throw new CatalogueTrustError('unknown-key', 'catalogue signer is not pinned');
-  const envelope = await verifySignatureEnvelope(rawPayload, envelopeValue, options.expectedRole, publicKey);
-  const payload = options.parse(rawPayload);
+  const { raw, envelope } = await readSignedPair(options);
+  const payload = options.parse(raw);
   if (options.expectedRole === 'index') {
     for (const entry of (payload as unknown as CatalogueIndex).entries) {
-      if (entry.publisher.keyId && entry.publisher.publicKey) {
-        const raw = decodeBase64url(entry.publisher.publicKey.slice('ed25519:'.length), 32);
-        if (`ed25519:sha256:${hex(await sha256(raw))}` !== entry.publisher.keyId) {
-          throw new CatalogueTrustError('key-id-mismatch', 'publisher key id does not match its public key');
-        }
+      const { keyId, publicKey } = entry.publisher;
+      if (keyId && publicKey && !(await keyIdMatches(keyId, publicKey))) {
+        throw new CatalogueTrustError('key-id-mismatch', 'publisher key id does not match its public key');
       }
     }
   }
