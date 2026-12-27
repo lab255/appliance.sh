@@ -21,15 +21,17 @@ function gate(step) {
   while (fs.existsSync(held)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 }
 
-/** What runs can be reached. Only one process can listen for it at a time, which is enough. */
+/** What runs can be reached: one process at a time listens for it, and then the next. */
 function serve(appId) {
   // The test does it, when it has seen that the page is awaited.
   if (fs.existsSync(path.join(folder, 'hold-page'))) return fs.writeFileSync(path.join(folder, 'at-page'), '');
   const { apps } = JSON.parse(fs.readFileSync(registry, 'utf8'));
   for (const { host } of apps.find((record) => record.appId === appId)?.hostPorts ?? []) {
     const server = net.createServer((socket) => socket.end());
-    server.on('error', () => undefined);
-    server.listen(host, '127.0.0.1').unref();
+    const listen = () => server.listen(host, '127.0.0.1').unref();
+    // Another process has it, and may end before this one has seen the page.
+    server.on('error', () => setTimeout(listen, 20).unref());
+    listen();
   }
 }
 
@@ -39,6 +41,8 @@ function engine([group, step, , about, offset]) {
   const save = () => fs.writeFileSync(engineFile, JSON.stringify({ runs, told }));
   const say = (answer) => ({ status: 0, stdout: JSON.stringify(answer), stderr: '' });
   if (group === 'status') return say({ running: true });
+  // Only Windows asks. What it does under WSL has tests of its own.
+  if (group === 'egress') return say({ enforcement: { backend: 'stand-in' } });
   if (group !== 'runtime') {
     gate(group);
     return say({});

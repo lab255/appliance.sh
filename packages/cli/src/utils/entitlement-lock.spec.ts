@@ -236,10 +236,15 @@ describe('an abandoned lock', () => {
 
   it('is not left by a process that ends before it said whose it is', async () => {
     const file = lockPath();
+    const reached = `${file}.reached`;
     const script = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
-      fs.writeSync = fs.writeFileSync = () => process.kill(process.pid, 'SIGKILL'); syncBuiltinESMExports();
+      fs.writeSync = fs.writeFileSync = () => { fs.mkdirSync(${JSON.stringify(reached)}); process.kill(process.pid, 'SIGKILL'); };
+      syncBuiltinESMExports();
       const { acquireLock } = await import(${JSON.stringify(module)}); acquireLock(${JSON.stringify(file)}, 0);`;
-    expect((await apart(script)).signal).toBe('SIGKILL');
+    const { signal } = await apart(script);
+    // Windows does not say how it ended.
+    if (process.platform !== 'win32') expect(signal).toBe('SIGKILL');
+    expect(fs.existsSync(reached)).toBe(true);
     releaseLock(acquireLock(file, 0));
   });
 

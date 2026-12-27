@@ -134,6 +134,8 @@ function engine([group, verb, , about, offset]: string[], options: { stdio?: unk
     poolRuns = false;
   }
   if (group === 'up') poolRuns = true;
+  // Only Windows asks. What it does under WSL has tests of its own.
+  if (group === 'egress') return say({ enforcement: { backend: 'stand-in' } });
   if (group !== 'runtime') return say({ running: poolRuns });
   if (verb === 'status') {
     duringStatus();
