@@ -892,6 +892,8 @@ mod tests {
         second_file.write_all(b"not complete").unwrap();
         first.put(first_file, &dest).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"first");
+        // In this order, as when a download fails.
+        drop(second_file);
         drop(second);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         fs::remove_dir_all(&dir).unwrap();
