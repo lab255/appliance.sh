@@ -42,6 +42,9 @@ export interface MintedApiKey {
   secret: string;
 }
 
+/** The server makes a first key only while it has none. */
+export class ServerHasKeysError extends Error {}
+
 /** Mint an initial API key via `/bootstrap/create-key`. */
 export async function mintApiKey(apiServerUrl: string, token: string, name = 'Local Runtime'): Promise<MintedApiKey> {
   const url = `${apiServerUrl.replace(/\/+$/, '')}/bootstrap/create-key`;
@@ -51,12 +54,13 @@ export async function mintApiKey(apiServerUrl: string, token: string, name = 'Lo
     body: JSON.stringify({ name }),
     signal: AbortSignal.timeout(15_000),
   });
+  // No error shows the answer, not even the one of JSON.parse: a key can be in it.
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`mint api key failed: HTTP ${res.status} ${body.trim()}`);
+    const message = `mint api key failed: HTTP ${res.status}`;
+    throw res.status === 409 ? new ServerHasKeysError(message) : new Error(message);
   }
-  const parsed = (await res.json()) as Partial<MintedApiKey>;
-  if (typeof parsed.id !== 'string' || typeof parsed.secret !== 'string') {
+  const parsed = (await res.json().catch(() => null)) as Partial<MintedApiKey> | null;
+  if (typeof parsed?.id !== 'string' || typeof parsed.secret !== 'string') {
     throw new Error('mint api key failed: response missing id/secret');
   }
   return { id: parsed.id, secret: parsed.secret };

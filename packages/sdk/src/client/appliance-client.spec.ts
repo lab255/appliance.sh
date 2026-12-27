@@ -88,6 +88,43 @@ describe('x-appliance-client tagging', () => {
   });
 });
 
+it.each(['sk_hidden', '{"id":"k"}', '{"secret":"sk_hidden"}', '"sk_hidden"'])(
+  'does not show an answer that should have a new key: %s',
+  async (answer) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(answer))
+    );
+    const client = createApplianceClient({ baseUrl: 'http://api.test' });
+    for (const result of [
+      await client.bootstrap('token', 'cli'),
+      await client.rotateKey(),
+      await client.createKey('cli'),
+      await client.redeemInvite('token'),
+    ]) {
+      expect(result).toEqual({ success: false, error: new Error('The answer has no key') });
+    }
+    vi.unstubAllGlobals();
+  }
+);
+
+it('does not show an error answer of a request for a key', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('{"error":"no","secret":"sk_hidden"}', { status: 500 }))
+  );
+  const client = createApplianceClient({ baseUrl: 'http://api.test' });
+  for (const result of [
+    await client.bootstrap('token', 'cli'),
+    await client.rotateKey(),
+    await client.createKey('cli'),
+    await client.redeemInvite('token'),
+  ]) {
+    expect(result).toEqual({ success: false, error: new Error('HTTP 500') });
+  }
+  vi.unstubAllGlobals();
+});
+
 describe('self-update client', () => {
   afterEach(() => {
     vi.useRealTimers();

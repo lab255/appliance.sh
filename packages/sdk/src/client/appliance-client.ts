@@ -28,6 +28,16 @@ interface RequestOptions<T> {
   error?: (status: number, text: string) => Error;
 }
 
+/** No error shows the answer, not even the one of JSON.parse: a key can be in it. */
+/** An answer to a request for a key is never shown: it can have one. */
+const statusOnly = (status: number) => new Error(`HTTP ${status}`);
+
+function parseNewKey(_status: number, text: string): ApiKeyCreateResponse {
+  const key = parseJsonObject(text);
+  if (!key?.id || !key.secret) throw new Error('The answer has no key');
+  return key as ApiKeyCreateResponse;
+}
+
 function parseJsonObject(text: string): Record<string, unknown> | undefined {
   try {
     const value = JSON.parse(text) as unknown;
@@ -400,16 +410,8 @@ export class ApplianceClient {
 
       clearTimeout(timeoutId);
 
-      if (!response.ok) {
-        const errorBody = await response.text();
-        return {
-          success: false,
-          error: new Error(`HTTP ${response.status}: ${errorBody}`),
-        };
-      }
-
-      const data = await response.json();
-      return { success: true, data: data as ApiKeyCreateResponse };
+      if (!response.ok) return { success: false, error: statusOnly(response.status) };
+      return { success: true, data: parseNewKey(response.status, await response.text()) };
     } catch (error) {
       return {
         success: false,
@@ -473,7 +475,7 @@ export class ApplianceClient {
     // POST with an empty body still gets signed (the signing path
     // covers credential-only requests), so the server can identify the
     // calling key and rotate exactly it.
-    return this.request<ApiKeyCreateResponse>('POST', '/api/v1/keys/rotate');
+    return this.request('POST', '/api/v1/keys/rotate', undefined, { parse: parseNewKey, error: statusOnly });
   }
 
   /**
@@ -488,7 +490,8 @@ export class ApplianceClient {
 
   /** Mint a named key (admin only). The secret is returned exactly once. */
   async createKey(name: string, role?: ApiKeyRole): Promise<Result<ApiKeyCreateResponse>> {
-    return this.request<ApiKeyCreateResponse>('POST', '/api/v1/keys', { name, ...(role ? { role } : {}) });
+    const options = { parse: parseNewKey, error: statusOnly };
+    return this.request('POST', '/api/v1/keys', { name, ...(role ? { role } : {}) }, options);
   }
 
   /** List key summaries — never includes secrets (admin only). */
@@ -549,13 +552,8 @@ export class ApplianceClient {
 
       clearTimeout(timeoutId);
 
-      if (!response.ok) {
-        const errorBody = await response.text();
-        return { success: false, error: new Error(`HTTP ${response.status}: ${errorBody}`) };
-      }
-
-      const data = await response.json();
-      return { success: true, data: data as ApiKeyCreateResponse };
+      if (!response.ok) return { success: false, error: statusOnly(response.status) };
+      return { success: true, data: parseNewKey(response.status, await response.text()) };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error : new Error(String(error)) };
     }
