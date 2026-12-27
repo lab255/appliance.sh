@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -155,11 +155,13 @@ async function ask(at: string, answer?: object, app = 'journal'): Promise<{ aske
 /** A Journal by `publisher`, signed with a key of its own. */
 async function bundleBy(publisher: string, version = '1.2.0') {
   const { privateKey } = generateKeyPairSync('ed25519');
-  const signingKeyPath = path.join(pin.home, `${publisher}.pem`);
+  // Not every name of a publisher can be one of a file.
+  const file = path.join(pin.home, randomUUID());
+  const signingKeyPath = `${file}.pem`;
   fs.writeFileSync(signingKeyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
   const { keyId, publicKeyWire: publicKey } = readDevSigningKey(signingKeyPath);
   const bundle = await writeBundle({
-    outputPath: path.join(pin.home, `${publisher}.appliance.zip`),
+    outputPath: `${file}.appliance.zip`,
     manifest: {
       manifest: 'v2',
       kind: 'runnable',
