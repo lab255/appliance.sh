@@ -9,30 +9,27 @@
 // `--native` or `--web` builds only that half.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { here, patch, REV, root, setReady } from './aluminium.mjs';
+import { env, getSource } from './source.mjs';
 
 const SOURCE = process.env.ALUMINIUM_SOURCE ?? 'https://github.com/lab255/aluminium';
 
 function run(command, args, cwd) {
-  const { status, error } = spawnSync(command, args, { cwd, stdio: 'inherit' });
+  const { status, error } = spawnSync(command, args, { cwd, env, stdio: 'inherit' });
   if (error || status !== 0) {
     console.error(`setup: ${command} ${args[0]} failed${error ? `: ${error.message}` : ''}`);
     process.exit(1);
   }
 }
 
-if (!existsSync(join(root, '.git'))) {
-  run('git', ['init', '--template=', '--quiet', root], here);
-  // The patch has Unix line endings, so on Windows too the files it changes need them.
-  run('git', ['config', 'core.autocrlf', 'false'], root);
+try {
+  getSource({ root, rev: REV, source: SOURCE, patch });
+} catch (error) {
+  console.error(`setup: ${error.message}`);
+  process.exit(1);
 }
-const has = spawnSync('git', ['cat-file', '-e', `${REV}^{commit}`], { cwd: root }).status === 0;
-if (!has) run('git', ['fetch', '--quiet', '--depth=1', SOURCE, REV], root);
-// Only ever our own checkout: it is made here, and ignored by git.
-run('git', ['checkout', '--quiet', '--force', '--detach', REV], root);
-run('git', ['apply', patch], root);
 setReady('source');
 
 const only = process.argv[2];
