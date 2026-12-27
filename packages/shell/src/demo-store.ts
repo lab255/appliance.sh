@@ -1,4 +1,4 @@
-import type { Consent, Listing, Owned, Question, Store, Tier } from './shelf.ts';
+import type { Accepted, Consent, Listing, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
 
 const listing = (name: string, about: string, publisher: string, tier: Tier, category: string): Listing => {
   const id = name.toLowerCase().replaceAll(' ', '-');
@@ -17,6 +17,7 @@ const LISTINGS = [
 /** Sample appliances. Nothing is downloaded or run. */
 export class DemoStore implements Store {
   private readonly have = new Map<string, Owned>();
+  private readonly remembered = new Set<string>();
   private readonly page?: (name: string) => string;
   /** `page`: a page to show for an appliance, where there can be one. */
   constructor(page?: (name: string) => string) {
@@ -51,9 +52,13 @@ export class DemoStore implements Store {
     this.add(item);
     return null;
   }
-  async open(id: string): Promise<string> {
+  async open(id: string, accepted?: Accepted): Promise<string | Unvouched> {
     const owned = this.have.get(id);
     if (!owned) throw new Error('it is not installed');
+    if (accepted?.remember) this.remembered.add(id);
+    if (owned.tier === 'unknown' && !owned.running && !accepted && !this.remembered.has(id)) {
+      return { name: owned.name, publisher: owned.publisher, subject: { id } };
+    }
     await new Promise((resolve) => setTimeout(resolve, 400));
     owned.running = true;
     if (this.page) return this.page(owned.name);
@@ -65,5 +70,6 @@ export class DemoStore implements Store {
   }
   async uninstall(id: string): Promise<void> {
     this.have.delete(id);
+    this.remembered.delete(id);
   }
 }

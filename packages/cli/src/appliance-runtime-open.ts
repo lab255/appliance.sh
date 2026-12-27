@@ -52,7 +52,7 @@ export interface RuntimeOpenRoute {
 }
 
 export interface RuntimeOpenBackend extends RuntimeStatusBackend {
-  runDetached(selector: string, target: string, acceptUnknownPublisher: boolean): Promise<void>;
+  runDetached(selector: string, target: string, publisherAcceptance: string[]): Promise<void>;
 }
 
 export interface RuntimeOpenDependencies {
@@ -175,6 +175,7 @@ export async function runRuntimeOpen(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log('Usage: appliance runtime open <app> [--target <workspace>] [--print] [--json]');
     console.log('Opens the dedicated Appliance app window when Desktop is running, otherwise the default browser.');
+    console.log('For other programs: --json-question and --answer-stdin, as in `appliance runtime run --help`.');
     return;
   }
   const selector = firstPositional(args, ['--target']);
@@ -204,12 +205,7 @@ export async function runRuntimeOpen(args: string[]): Promise<void> {
   );
   if (wslDecision.action === 'refuse') throw new Error(wslDecision.message);
   if (wslDecision.warning) console.error(chalk.yellow(wslDecision.warning));
-  const prepared = await reconcileAndStartRuntimeOpen(
-    selector,
-    target,
-    descriptor,
-    args.includes('--accept-unknown-publisher')
-  );
+  const prepared = await reconcileAndStartRuntimeOpen(selector, target, descriptor, publisherAcceptanceIn(args));
   descriptor = prepared.descriptor;
   if (!descriptor.url || descriptor.hostPort == null) {
     throw new Error(`'${descriptor.name}' did not publish its manifest UI port`);
@@ -237,11 +233,22 @@ export function runtimeManifestRequestsEgress(manifest: ApplianceV2): boolean {
   return requestedGrantsForManifest(manifest).some((grant) => grant.control === 'egress-host');
 }
 
+/** Asking about an unknown publisher is up to `runtime run`. These options are for that. */
+const PUBLISHER_OPTIONS = [
+  '--accept-unknown-publisher',
+  '--remember-unknown-publisher',
+  '--json-question',
+  '--answer-stdin',
+];
+export function publisherAcceptanceIn(args: string[]): string[] {
+  return PUBLISHER_OPTIONS.filter((option) => args.includes(option));
+}
+
 export async function reconcileAndStartRuntimeOpen(
   selector: string,
   target: string,
   initial: RuntimeOpenDescriptor,
-  acceptUnknownPublisher: boolean,
+  publisherAcceptance: string[],
   dependencies: RuntimeOpenDependencies = defaultRuntimeOpenDependencies
 ): Promise<{ descriptor: RuntimeOpenDescriptor; kind: RuntimeOpenMetricContext['kind'] }> {
   let descriptor = initial;
@@ -263,7 +270,7 @@ export async function reconcileAndStartRuntimeOpen(
 
   const warm = isWarmRuntimeState(descriptor.state);
   if (!warm) {
-    await dependencies.backend.runDetached(selector, target, acceptUnknownPublisher);
+    await dependencies.backend.runDetached(selector, target, publisherAcceptance);
     descriptor = dependencies.describe(selector, target);
   }
   return { descriptor, kind: warm ? 'warm' : 'cold' };
@@ -272,16 +279,9 @@ export async function reconcileAndStartRuntimeOpen(
 const defaultRuntimeOpenDependencies: RuntimeOpenDependencies = {
   backend: {
     ...engineRuntimeStatusBackend,
-    async runDetached(selector, target, acceptUnknownPublisher) {
+    async runDetached(selector, target, publisherAcceptance) {
       const { runRuntimeCommand } = await import('./appliance-runtime.js');
-      await runRuntimeCommand('run', [
-        selector,
-        '--target',
-        target,
-        '--detach',
-        '--json',
-        ...(acceptUnknownPublisher ? ['--accept-unknown-publisher'] : []),
-      ]);
+      await runRuntimeCommand('run', [selector, '--target', target, '--detach', '--json', ...publisherAcceptance]);
     },
   },
   readRecords: readRuntimeRegistry,

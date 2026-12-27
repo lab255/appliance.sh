@@ -4,8 +4,18 @@
 // bash, so the shell's own protocol is tested against the real thing.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 const args = process.argv.slice(2);
 const root = join(process.env.HOME, '.appliance', 'vm');
@@ -51,6 +61,13 @@ const LISTED = {
   publisher: { name: 'Example', tier: 'known' },
   bundle: { url: 'https://example.org/journal.zip' },
 };
+/** Whoever is told to be slow answers once the test takes this away. */
+const slowly = (name) => {
+  const slow = join(process.env.HOME, name);
+  if (!existsSync(slow)) return;
+  renameSync(slow, `${slow}-now`);
+  while (existsSync(`${slow}-now`)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+};
 function runtime([command, id, ...rest]) {
   const all = owned();
   if (command === 'search') {
@@ -58,7 +75,8 @@ function runtime([command, id, ...rest]) {
     return console.log(JSON.stringify({ entries: [LISTED], stale: false, verifiedAt: 'now' }));
   }
   if (command === 'list') {
-    return console.log(
+    slowly('slow-list');
+    console.log(
       JSON.stringify(
         Object.values(all).map(({ state, granted: _, ...app }) => ({
           target: '',
@@ -67,6 +85,8 @@ function runtime([command, id, ...rest]) {
         }))
       )
     );
+    // So that a test can wait for all the lists it caused.
+    return appendFileSync(join(process.env.HOME, 'listed'), 'x');
   }
   if (command === 'install') {
     const stranger = id !== LISTED.bundle.url;
@@ -89,6 +109,29 @@ function runtime([command, id, ...rest]) {
   }
   if (!all[id]) refuse(`${id} is not installed`);
   if (command === 'open') {
+    // As when what vouched for its publisher has run out.
+    const lapsed = existsSync(join(process.env.HOME, 'lapsed'));
+    slowly('slow');
+    const remembered = join(process.env.HOME, 'remembered');
+    const { name, version, publisher, digest = 'sha256:1' } = all[id];
+    // As in the real one, an app can have any name, and an error quotes it.
+    if (all[id].unseen) refuse(`'${name}' has no web UI`);
+    const subject = { appId: id, name, version, digest, publisher: publisher.name };
+    const text = rest.includes('--answer-stdin') ? readFileSync(0, 'utf8') : '{}';
+    const answer = JSON.parse(text);
+    const { subject: about, remember } = answer;
+    // As the real one, it takes an answer in one form only.
+    if (about && text !== JSON.stringify({ subject: about, remember }))
+      refuse('The answer is not one that it can read.');
+    const accepted = isDeepStrictEqual(about, subject);
+    // These are about whatever is there.
+    const once = rest.includes('--accept-unknown-publisher');
+    const always = rest.includes('--remember-unknown-publisher');
+    if (always || (accepted && answer.remember)) writeFileSync(remembered, digest);
+    if (lapsed && !once && !accepted && !(existsSync(remembered) && readFileSync(remembered, 'utf8') === digest)) {
+      if (rest.includes('--json-question')) console.log(JSON.stringify({ question: 'unknown-publisher', subject }));
+      refuse('Unknown Publisher acknowledgement required; pass --accept-unknown-publisher for this run');
+    }
     keep({ ...all, [id]: { ...all[id], state: 'running' } });
     return console.log('http://127.0.0.1:4555/');
   }

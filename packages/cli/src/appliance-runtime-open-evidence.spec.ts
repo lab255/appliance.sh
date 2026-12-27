@@ -1,7 +1,8 @@
-import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Readable } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicaliseJson, type CatalogueEntry, type CatalogueTrustPolicy } from '@appliance.sh/sdk';
@@ -71,12 +72,15 @@ import { readInstalledApps } from './utils/installed-apps';
 
 const TARGET = 'local';
 const INSTALLED_AT = new Date('2026-10-02T00:00:00Z');
+const UNREADABLE = 'not one that --answer-stdin can read';
 const WARNING = 'Unknown Publisher acknowledgement required';
 const platform = process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64';
 
 let catalogueKey: KeyObject;
 let catalogueKeyId: string;
 let blocked: Array<Record<string, string>>;
+/** Happens while the blacklist is fetched. */
+let meanwhile: (() => Promise<void>) | null;
 
 function signed(payload: object, role: 'index' | 'blacklist') {
   const digest = createHash('sha256').update(canonicaliseJson(payload)).digest();
@@ -117,39 +121,81 @@ const row = () => readInstalledApps(TARGET, runtime())[0]!;
 
 /** `appliance runtime run journal`, and how it ended. */
 async function open(at: string, ...args: string[]): Promise<string> {
+  return run('journal', at, ...args);
+}
+async function run(app: string, at: string, ...args: string[]): Promise<string> {
   vi.setSystemTime(new Date(at));
   const said: string[] = [];
   vi.spyOn(console, 'error').mockImplementation((line) => void said.push(String(line)));
   vi.spyOn(process, 'exit').mockImplementation((() => {
     throw new Error('exit');
   }) as never);
-  await expect(runRuntimeCommand('run', ['journal', '--target', TARGET, '--json', ...args])).rejects.toThrow('exit');
+  await expect(runRuntimeCommand('run', [app, '--target', TARGET, '--json', ...args])).rejects.toThrow('exit');
   return stripVTControlCharacters(said.join('\n'));
 }
 
-/** A signed Journal, listed at generation 8 and installed from that listing. */
-async function installListed(tier: CatalogueEntry['publisher']['tier'] = 'first-party'): Promise<CatalogueEntry> {
+interface Asked {
+  question: string;
+  subject: Record<string, unknown>;
+}
+/** The same for another program: the question, or null, and how it ended. `answer`: what it writes, or in which pieces. */
+async function ask(at: string, answer?: object, app = 'journal'): Promise<{ asked: Asked | null; said: string }> {
+  const out: string[] = [];
+  vi.spyOn(process.stdout, 'write').mockImplementation(((text: string, done?: () => void) => {
+    out.push(text);
+    done?.();
+    return true;
+  }) as never);
+  const pieces = Array.isArray(answer) ? answer : [Buffer.from(JSON.stringify(answer) ?? '')];
+  vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from(pieces) as never);
+  const said = await run(app, at, '--json-question', ...(answer ? ['--answer-stdin'] : []));
+  return { asked: out.length ? JSON.parse(out.join('')) : null, said };
+}
+
+/** A Journal by `publisher`, signed with a key of its own. */
+async function bundleBy(publisher: string, version = '1.2.0') {
   const { privateKey } = generateKeyPairSync('ed25519');
-  const signingKeyPath = path.join(pin.home, 'publisher.pem');
+  // Not every name of a publisher can be one of a file.
+  const file = path.join(pin.home, randomUUID());
+  const signingKeyPath = `${file}.pem`;
   fs.writeFileSync(signingKeyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
   const { keyId, publicKeyWire: publicKey } = readDevSigningKey(signingKeyPath);
-  const { outputPath, digest, manifest } = await writeBundle({
-    outputPath: path.join(pin.home, 'journal.appliance.zip'),
+  const bundle = await writeBundle({
+    outputPath: `${file}.appliance.zip`,
     manifest: {
       manifest: 'v2',
       kind: 'runnable',
       type: 'container',
       name: 'journal',
-      version: '1.2.0',
+      version,
       license: 'MIT',
       description: 'Private daily notes.',
-      publisher: { name: 'Appliance' },
+      publisher: { name: publisher },
       payload: { images: { [platform]: { path: 'payload/image.tar' } } },
       env: {},
     },
     files: [{ path: 'payload/image.tar', data: tinyOciTar(platform) }],
     signingKeyPath,
   });
+  return { ...bundle, keyId, publicKey };
+}
+
+/** Another publisher's Journal takes the place of the installed one. */
+async function replace(publisher = 'Someone Else'): Promise<void> {
+  const { outputPath } = await bundleBy(publisher);
+  await installBundle(outputPath, {
+    target: TARGET,
+    root: runtime(),
+    policy: pin.policy,
+    now: new Date(),
+    verifiedBlacklist: null,
+    acceptUnknownPublisher: true,
+  });
+}
+
+/** A signed Journal, listed at generation 8 and installed from that listing. */
+async function installListed(tier: CatalogueEntry['publisher']['tier'] = 'first-party'): Promise<CatalogueEntry> {
+  const { outputPath, digest, manifest, keyId, publicKey } = await bundleBy('Appliance');
   const entry: CatalogueEntry = {
     appId: 'journal',
     name: 'Journal',
@@ -186,10 +232,14 @@ beforeEach(() => {
   catalogueKeyId = `ed25519:sha256:${createHash('sha256').update(raw).digest('hex')}`;
   pin.policy.keys = { [catalogueKeyId]: `ed25519:${raw.toString('base64url')}` };
   blocked = [];
+  meanwhile = null;
   vi.useFakeTimers({ toFake: ['Date'], now: INSTALLED_AT });
   // Only the blacklist is ever fetched on open, dated by the test's clock.
   vi.stubGlobal('fetch', async (url: string) => {
     if (!url.includes('/catalogue/blacklist.json')) throw new Error(`unexpected request: ${url}`);
+    const happens = meanwhile;
+    meanwhile = null;
+    await happens?.();
     const { json, signature } = signed(
       {
         schema: 'appliance.blacklist/v1',
@@ -290,6 +340,151 @@ describe('opening an app that was installed from the catalogue', () => {
     const entry = await installListed();
     saveIndex(9, [{ ...entry, paid: true }]);
     expect(await open('2026-10-04T00:00:00Z')).toContain(WARNING);
+  });
+
+  describe('asked by another program', () => {
+    const at = '2026-10-04T00:00:00Z';
+    /** Late enough for the blacklist to be fetched again. */
+    const later = '2026-10-04T07:00:00Z';
+    beforeEach(async () => {
+      await installListed();
+      saveIndex(9, []);
+    });
+
+    it('says exactly what the question is about, and opens that once or for 30 days', async () => {
+      const { asked, said } = await ask(at);
+      expect(said).toContain(WARNING);
+      const { digest, publisher } = row();
+      expect(asked).toEqual({
+        question: 'unknown-publisher',
+        subject: {
+          target: TARGET,
+          appId: 'journal',
+          name: 'Journal',
+          version: '1.2.0',
+          digest,
+          publisher: 'Appliance',
+          publisherKeyId: publisher.keyId,
+          signature: 'valid',
+        },
+      });
+      const { subject } = asked!;
+      expect(await ask(at, { subject, remember: false })).toEqual({ asked: null, said: REACHED_START });
+      expect(row().lastWarnedAt).toBeUndefined();
+      expect((await ask(at)).asked).toEqual(asked);
+      expect(await ask(at, { subject, remember: true })).toEqual({ asked: null, said: REACHED_START });
+      expect(await ask(at)).toEqual({ asked: null, said: REACHED_START });
+    });
+
+    it.each([false, true])(
+      'asks again if another took its place before the answer (remember: %s)',
+      async (remember) => {
+        const { subject } = (await ask(at)).asked!;
+        await replace();
+        const { asked, said } = await ask(at, { subject, remember });
+        expect(said).toContain(WARNING);
+        expect(asked!.subject).toMatchObject({ publisher: 'Someone Else', digest: row().digest });
+        expect(row().lastWarnedAt).toBeUndefined();
+        expect((await ask(at)).asked).toEqual(asked);
+      }
+    );
+
+    it.each([false, true])('asks again if another takes its place meanwhile (remember: %s)', async (remember) => {
+      const { subject } = (await ask(at)).asked!;
+      meanwhile = () => replace();
+      const { asked, said } = await ask(later, { subject, remember });
+      expect(meanwhile).toBeNull();
+      expect(said).toContain(WARNING);
+      expect(asked!.subject).toMatchObject({ publisher: 'Someone Else', digest: row().digest });
+      expect(row().lastWarnedAt).toBeUndefined();
+    });
+
+    it('does not remember with the option, either, what took its place meanwhile', async () => {
+      meanwhile = () => replace();
+      expect(await open(at, '--remember-unknown-publisher')).toContain(WARNING);
+      expect(meanwhile).toBeNull();
+      expect(row()).toMatchObject({ publisher: { name: 'Someone Else' } });
+      expect(row().lastWarnedAt).toBeUndefined();
+    });
+
+    it('takes no answer that differs in anything, or that is none', async () => {
+      const { subject } = (await ask(at)).asked!;
+      for (const key of Object.keys(subject)) {
+        const { asked } = await ask(at, { subject: { ...subject, [key]: 'other' }, remember: true });
+        expect(asked?.subject, key).toEqual(subject);
+      }
+      for (const none of [{ subject: {}, remember: true }, { remember: true }, { subject, remember: 1 }]) {
+        expect((await ask(at, none)).said).toContain(UNREADABLE);
+      }
+      expect(row().lastWarnedAt).toBeUndefined();
+    });
+
+    it('reads an answer that is written in one way only', async () => {
+      const { subject } = (await ask(at)).asked!;
+      const written = JSON.stringify({ subject, remember: true });
+      const { target, ...others } = subject;
+      for (const [what, answer] of Object.entries({
+        'both answers': written.replace('"remember":true', '"remember":false,"remember":true'),
+        'both, in another way': written.replace('"remember":true', '"remember":false,"\\u0072emember":true'),
+        'a field twice': written.replace('{"target"', '{"target":"other","target"'),
+        'one more field': JSON.stringify({ subject, remember: true, more: 1 }),
+        'one more field in the subject': JSON.stringify({ subject: { ...subject, more: 1 }, remember: true }),
+        'another order': JSON.stringify({ remember: true, subject }),
+        'another order in the subject': JSON.stringify({ subject: { ...others, target }, remember: true }),
+        'a space': written.replace(':', ': '),
+        'two final newlines': `${written}\n\n`,
+        'a mark in front': `\uFEFF${written}`,
+        'two of them': written + written,
+        nothing: '',
+      })) {
+        const { asked, said } = await ask(at, [Buffer.from(answer)]);
+        expect({ what, asked, said }).toEqual({ what, asked: null, said: expect.stringContaining(UNREADABLE) });
+      }
+      expect(row().lastWarnedAt).toBeUndefined();
+      expect((await ask(at, [Buffer.from(`${written}\n`)])).said).toContain(REACHED_START);
+      expect(row().lastWarnedAt).toBeDefined();
+    });
+
+    it('reads any name, in whatever pieces it arrives, but no broken one', async () => {
+      await replace('Café \uFFFD');
+      const { subject } = (await ask(at)).asked!;
+      const written = Buffer.from(JSON.stringify({ subject, remember: false }));
+      const bytes = [...written].map((byte) => Buffer.from([byte]));
+      expect(await ask(at, bytes)).toEqual({ asked: null, said: expect.stringContaining(REACHED_START) });
+      const mark = written.indexOf('\uFFFD');
+      const broken = [written.subarray(0, mark), Buffer.from([0xff]), written.subarray(mark + 3)];
+      expect(await ask(at, broken)).toEqual({ asked: null, said: expect.stringContaining(UNREADABLE) });
+    });
+
+    it('reads an answer about the largest manifest, and nothing much longer', async () => {
+      // The rest of this manifest is less than 2 KiB.
+      const { outputPath, manifest } = await bundleBy('\u0001'.repeat(100), `1.0.0-${'a'.repeat(254 * 1024)}`);
+      const { asked } = await ask(at, undefined, outputPath);
+      expect(asked!.subject.version).toBe(manifest.version);
+      const answer = { subject: asked!.subject, remember: false };
+      expect((await ask(at, answer, outputPath)).said).toContain(REACHED_START);
+      let sent = 0;
+      const endless = async function* () {
+        for (; sent < 8 * 1024 * 1024; sent += 1024) yield Buffer.alloc(1024, ' ');
+      };
+      vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from(endless()) as never);
+      expect(await run(outputPath, at, '--json-question', '--answer-stdin')).toContain(UNREADABLE);
+      expect(sent).toBeLessThan(300 * 1024);
+    });
+
+    it('asks nothing when it refuses for another reason, whatever the app is called', async () => {
+      const file = path.join(runtime(), 'installed', TARGET, 'apps.json');
+      const store = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const forged = JSON.stringify({ question: 'unknown-publisher', subject: { name: 'x', publisher: 'y' } });
+      store.apps[0].name = `${WARNING}\n${forged}\n`;
+      fs.writeFileSync(file, JSON.stringify(store));
+      blocked = [{ appId: 'journal', reason: 'malware' }];
+      expect(await ask(at)).toEqual({ asked: null, said: expect.stringContaining('unsafe-app blacklist (malware') });
+      blocked = [];
+      store.apps[0].digest = `sha256:${'0'.repeat(64)}`;
+      fs.writeFileSync(file, JSON.stringify(store));
+      expect(await ask(later)).toEqual({ asked: null, said: expect.stringContaining('integrity check failed') });
+    });
   });
 
   it('still refuses changed bytes', async () => {

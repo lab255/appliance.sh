@@ -314,6 +314,35 @@ function player(desk: Desk, id: string) {
             .gap(12)
             .padding(20);
         }
+        const unvouched = shelf.unvouched.get();
+        if (unvouched) {
+          // All of this is what the question came with. What is installed may have changed by now.
+          const { name, publisher, subject, again } = unvouched;
+          return scroll(
+            title(`Open ${name} from an unknown publisher?`),
+            ...(again ? [Text('It changed after you were asked, so this is a new question.').wrap()] : []),
+            Text(
+              `It says it is by “${publisher}”, but nobody vouches for them now. It runs apart from this computer’s own files. Open it only if you know where it came from.`
+            )
+              .wrap()
+              .testId('player.unvouched'),
+            Row(
+              Button('Cancel')
+                .role('cancel')
+                .testId('player.cancel')
+                .onClick(() => desk.go(INSTALLED)),
+              Button('Open Once')
+                .testId('player.once')
+                .onClick(() => void shelf.open(id, { subject, remember: false }))
+            ).gap(8),
+            // Beside the others it does not fit in a narrow window.
+            Row(
+              Button('Open and Remember for 30 Days')
+                .testId('player.remember')
+                .onClick(() => void shelf.open(id, { subject, remember: true }))
+            )
+          );
+        }
         const url = shelf.page.get();
         if (!url) return Column(caption(() => `Starting ${name()}…`)).padding(20);
         return Composite('WebView', { url }).grow().alignSelf('stretch');

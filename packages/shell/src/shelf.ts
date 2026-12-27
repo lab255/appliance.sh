@@ -52,6 +52,19 @@ export interface Consent {
   needs?: string[];
 }
 
+/** One that is to be opened, and that nobody vouches for now. `subject`: what exactly this is about. */
+export interface Unvouched {
+  name: string;
+  publisher: string;
+  subject: object;
+}
+
+/** To open it all the same: this time, or without asking again for 30 days. */
+export interface Accepted {
+  subject: object;
+  remember: boolean;
+}
+
 /** What installs and runs appliances. It has nothing to do with building them. */
 export interface Store {
   /** `stale`: it was read a while ago and can't be installed from. */
@@ -59,8 +72,11 @@ export interface Store {
   installed(): Promise<Owned[]>;
   /** Install it, or return what has to be agreed to first. */
   install(source: string, consent: Consent): Promise<Question | null>;
-  /** Start it if it is not running, and return where its page is. */
-  open(id: string): Promise<string>;
+  /**
+   * Start it if it is not running, and return where its page is. If nobody
+   * vouches for who made it, return that instead, unless exactly that is `accepted`.
+   */
+  open(id: string, accepted?: Accepted): Promise<string | Unvouched>;
   stop(id: string): Promise<void>;
   /** Remove it and its data. */
   uninstall(id: string): Promise<void>;
@@ -81,6 +97,10 @@ export class Shelf {
   /** The page of the appliance that is open. */
   readonly page = signal<string | null>(null);
   readonly pageTrouble = signal<string | null>(null);
+  /** What is being opened waits for a yes. `again`: it is not what the last yes was about. */
+  readonly unvouched = signal<(Unvouched & { again: boolean }) | null>(null);
+  private opening = 0;
+  private listing = 0;
   private readonly store: Store;
 
   constructor(store: Store) {
@@ -114,14 +134,17 @@ export class Shelf {
   }
 
   async list(): Promise<void> {
+    // Whatever an earlier one says, late or not, is no longer so.
+    const turn = ++this.listing;
     try {
       const owned = await this.store.installed();
+      if (turn !== this.listing) return;
       batch(() => {
         this.owned.set(owned);
         this.ownTrouble.set(null);
       });
     } catch (error) {
-      this.ownTrouble.set((error as Error).message);
+      if (turn === this.listing) this.ownTrouble.set((error as Error).message);
     }
   }
 
@@ -158,16 +181,23 @@ export class Shelf {
     void this.install(now.source, { ...now.consent, ...more });
   }
 
-  async open(id: string): Promise<void> {
+  async open(id: string, accepted?: Accepted): Promise<void> {
+    // What an earlier one answers is not about the one that is shown now.
+    const turn = ++this.opening;
     batch(() => {
       this.page.set(null);
       this.pageTrouble.set(null);
+      this.unvouched.set(null);
     });
     try {
-      this.page.set(await this.store.open(id));
+      const now = await this.store.open(id, accepted);
+      if (turn === this.opening) {
+        if (typeof now === 'string') this.page.set(now);
+        else this.unvouched.set({ ...now, again: Boolean(accepted) });
+      }
       await this.list();
     } catch (error) {
-      this.pageTrouble.set((error as Error).message);
+      if (turn === this.opening) this.pageTrouble.set((error as Error).message);
     }
   }
 

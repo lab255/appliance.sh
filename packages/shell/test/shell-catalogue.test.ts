@@ -1,7 +1,8 @@
 // Someone who only uses appliances, until they want to build one.
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { click, finish, fits, has, home, start, ui, until, widgets } from './driver.ts';
@@ -46,6 +47,169 @@ test('getting one asks first, and then it can be used', async () => {
   await until('it stopped', () => has('Not running'));
 });
 
+test('one whose publisher nobody vouches for now can still be opened, after asking', async () => {
+  const lapsed = join(home, 'lapsed');
+  const states = async () =>
+    Object.values(JSON.parse(await readFile(join(home, 'apps.json'), 'utf8')) as Record<string, { state: string }>).map(
+      (app) => app.state
+    );
+  await writeFile(lapsed, '');
+  await click('Open Journal');
+  await until('the question', () => !!button('Open Once'));
+  assert.ok(has('Open Journal from an unknown publisher?'));
+  assert.ok(widgets().some((w) => w.text.startsWith('It says it is by “Example”')));
+  assert.ok(!widgets().some((w) => w.kind === 'WebView' || w.text.startsWith('It did not open')));
+  await click('Cancel');
+  await until('what is installed', () => has('Not running'));
+  assert.deepEqual(await states(), ['stopped']);
+
+  await click('Open Journal');
+  await until('the question again', () => !!button('Open Once'));
+  await click('Open Once');
+  await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
+  assert.ok(!button('Open Once'));
+  await click('Done');
+  await until('it is running', () => has('Running'));
+  await click('Stop Journal');
+  await until('it stopped', () => has('Not running'));
+
+  // It was for that time only. This is for longer.
+  await click('Open Journal');
+  await until('the question once more', () => !!button('Open and Remember for 30 Days'));
+  await click('Open and Remember for 30 Days');
+  await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
+  await click('Done');
+  await until('it is running', () => has('Running'));
+  await click('Stop Journal');
+  await until('it stopped', () => has('Not running'));
+  await click('Open Journal');
+  await until('its page, without a question', () => widgets().some((w) => w.kind === 'WebView'));
+  await click('Done');
+  await until('it is running', () => has('Running'));
+  await click('Stop Journal');
+  await until('it stopped', () => has('Not running'));
+  await rm(lapsed);
+  await rm(join(home, 'remembered'));
+});
+
+test('what an earlier try answers is not shown in place of a later one', async () => {
+  const slow = join(home, 'slow');
+  await writeFile(join(home, 'lapsed'), '');
+  await writeFile(slow, '');
+  await click('Open Journal');
+  await until('the first try is on its way', () => existsSync(`${slow}-now`));
+  await click('Done');
+  await until('what is installed', () => has('Not running'));
+  await rm(join(home, 'lapsed'));
+  await click('Open Journal');
+  await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
+  // Now the first one says that nobody vouches for it.
+  await rm(`${slow}-now`);
+  await new Promise((r) => setTimeout(r, 1000));
+  await ui.settle();
+  assert.ok(widgets().some((w) => w.kind === 'WebView') && !button('Open Once'));
+  await click('Done');
+  await until('it is running', () => has('Running'));
+  await click('Stop Journal');
+  await until('it stopped', () => has('Not running'));
+});
+
+/** Another publisher's takes the place of the installed Journal. */
+const replaceBy = async (publisher: string, digest: string) => {
+  const file = join(home, 'apps.json');
+  const all = JSON.parse(await readFile(file, 'utf8'));
+  const id = 'org.example.journal';
+  await writeFile(file, JSON.stringify({ ...all, [id]: { ...all[id], digest, publisher: { name: publisher } } }));
+};
+const byline = (publisher: string) => widgets().some((w) => w.text.startsWith(`It says it is by “${publisher}”`));
+
+test('a yes is only about what the question was about', async () => {
+  await writeFile(join(home, 'lapsed'), '');
+  for (const [label, one, next] of [
+    ['Open Once', 'Example', 'Second'],
+    ['Open and Remember for 30 Days', 'Second', 'Third'],
+  ]) {
+    await click('Open Journal');
+    await until(`the question about ${one}`, () => !!button(label) && byline(one));
+    assert.ok(!widgets().some((w) => w.text.startsWith('It changed after you were asked')));
+    await replaceBy(next, `sha256:${next}`);
+    await click(label);
+    await until(`a question about ${next}`, () => !!button(label) && byline(next));
+    assert.ok(widgets().some((w) => w.text.startsWith('It changed after you were asked')));
+    assert.ok(!existsSync(join(home, 'remembered')));
+    await click('Cancel');
+    await until('what is installed', () => has('Not running'));
+  }
+});
+
+test('a question shows what it was asked about, whatever a late list says', async () => {
+  const slow = join(home, 'slow-list');
+  const listed = () => readFileSync(join(home, 'listed'), 'utf8').length;
+  // A list from the test before may still be on its way.
+  for (let seen = -1; seen !== listed(); await new Promise((r) => setTimeout(r, 400))) seen = listed();
+  await writeFile(join(home, 'lapsed'), '');
+  await replaceBy('Third', 'sha256:3');
+  await writeFile(slow, '');
+  await click('Open Journal');
+  await until('the first question', () => !!button('Open Once'));
+  await until('its list is on its way', () => existsSync(`${slow}-now`));
+  const before = listed();
+  await click('Cancel');
+  await until('what is installed', () => has('Not running'));
+  await replaceBy('Fourth', 'sha256:4');
+  await click('Open Journal');
+  await until('the question about the other', () => !!button('Open Once') && byline('Fourth'));
+  await until('the lists of the page and of the other', () => listed() === before + 2);
+  await ui.settle();
+  // Now the first list arrives, with the publisher before.
+  await rm(`${slow}-now`);
+  await until('it was sent', () => listed() === before + 3);
+  await new Promise((r) => setTimeout(r, 1000));
+  await ui.settle();
+  assert.ok(byline('Fourth') && !byline('Third'));
+  await click('Cancel');
+  await until('what is installed', () => has('Not running'));
+  await replaceBy('Example', 'sha256:1');
+  await rm(join(home, 'lapsed'));
+});
+
+test('a late list does not bring back what an app was called before', async () => {
+  const slow = join(home, 'slow-list');
+  const file = join(home, 'apps.json');
+  const listed = () => readFileSync(join(home, 'listed'), 'utf8').length;
+  const rename = async (name: string) => {
+    const all = JSON.parse(await readFile(file, 'utf8'));
+    const id = 'org.example.journal';
+    await writeFile(file, JSON.stringify({ ...all, [id]: { ...all[id], name } }));
+  };
+  const called = (name: string) => widgets().filter((w) => w.kind === 'Label' && w.text === name).length;
+  for (let seen = -1; seen !== listed(); await new Promise((r) => setTimeout(r, 400))) seen = listed();
+  await writeFile(slow, '');
+  await click('Open Journal');
+  await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
+  await until('its list is on its way', () => existsSync(`${slow}-now`));
+  const before = listed();
+  await rename('Diary');
+  await click('Done');
+  await until('its new name', () => has('Open Diary'));
+  await click('Open Diary');
+  await until('its page, under its new name', () => widgets().some((w) => w.kind === 'WebView') && called('Diary') > 0);
+  await until('the lists of both pages', () => listed() === before + 2);
+  await ui.settle();
+  const shown = called('Diary');
+  // Now the first list arrives, with the name before.
+  await rm(`${slow}-now`);
+  await until('it was sent', () => listed() === before + 3);
+  await new Promise((r) => setTimeout(r, 1000));
+  await ui.settle();
+  assert.deepEqual([called('Diary'), called('Journal')], [shown, 0]);
+  await rename('Journal');
+  await click('Done');
+  await until('it is running', () => has('Running') && has('Stop Journal'));
+  await click('Stop Journal');
+  await until('it stopped', () => has('Not running'));
+});
+
 /** As the sidebar's row for it does. */
 const rows = new BroadcastChannel('shell-go');
 after(() => rows.close());
@@ -86,6 +250,17 @@ test('a page that is too tall scrolls inside the window', async () => {
     await new Promise((r) => setTimeout(r, 50));
     await ui.settle();
     fits(200);
+  }
+});
+
+test('all the answers to that question fit in a narrow window', async () => {
+  await writeFile(join(home, 'lapsed'), '');
+  await ui.act({ cmd: 'resize', window: 1, width: 380, height: 600 });
+  choose('open:org.example.journal');
+  await until('the question', () => !!button('Open Once'));
+  for (const label of ['Cancel', 'Open Once', 'Open and Remember for 30 Days']) {
+    const [x, , width] = button(label)!.frame;
+    assert.ok(x >= 0 && x + width <= 380, `“${label}” is from ${x} to ${x + width}`);
   }
 });
 

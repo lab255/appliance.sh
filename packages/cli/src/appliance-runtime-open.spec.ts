@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ApplianceV2 } from '@appliance.sh/sdk';
 import {
+  publisherAcceptanceIn,
   reconcileAndStartRuntimeOpen,
   routeRuntimeOpen,
   runtimeOpenJson,
@@ -124,16 +125,31 @@ describe('runtime open reconciliation', () => {
 
   it('turns a stale running registry row into stopped and takes the detached cold-start path', async () => {
     const fake = fakeRuntime(false, null);
-    const result = await reconcileAndStartRuntimeOpen('journal', 'local', descriptor, false, fake.dependencies);
+    const result = await reconcileAndStartRuntimeOpen('journal', 'local', descriptor, [], fake.dependencies);
     expect(fake.updates[0]).toMatchObject({ state: 'stopped' });
     expect(fake.starts).toEqual([{ selector: 'journal', target: 'local' }]);
     expect(result.kind).toBe('cold');
     expect(result.descriptor.state).toBe('running');
   });
 
+  it.each([
+    [['journal', '--print'], []],
+    [['journal', '--accept-unknown-publisher'], ['--accept-unknown-publisher']],
+    [['journal', '--remember-unknown-publisher', '--print'], ['--remember-unknown-publisher']],
+    [
+      ['journal', '--print', '--json-question', '--answer-stdin'],
+      ['--json-question', '--answer-stdin'],
+    ],
+  ])('passes on what %j says about an unknown publisher, and nothing else', async (args, passedOn) => {
+    const fake = fakeRuntime(false, null);
+    const acceptance = publisherAcceptanceIn(args);
+    await reconcileAndStartRuntimeOpen('journal', 'local', descriptor, acceptance, fake.dependencies);
+    expect(fake.backend.runDetached).toHaveBeenCalledWith('journal', 'local', passedOn);
+  });
+
   it('checks supervisor state after confirming the pool is resident', async () => {
     const fake = fakeRuntime(true, 'missing');
-    await reconcileAndStartRuntimeOpen('journal', 'local', descriptor, false, fake.dependencies);
+    await reconcileAndStartRuntimeOpen('journal', 'local', descriptor, [], fake.dependencies);
     expect(fake.backend.poolRunning).toHaveBeenCalledWith('appliance-runtime');
     expect(fake.backend.appStatus).toHaveBeenCalledWith('appliance-runtime', 'journal');
     expect(fake.starts).toHaveLength(1);
@@ -142,7 +158,7 @@ describe('runtime open reconciliation', () => {
   it('keeps the persisted host port when a post-restart open rebinds the app', async () => {
     const fake = fakeRuntime(false, null);
     const stale = { ...descriptor, url: 'http://127.0.0.1:29999/' };
-    const result = await reconcileAndStartRuntimeOpen('journal', 'local', stale, false, fake.dependencies);
+    const result = await reconcileAndStartRuntimeOpen('journal', 'local', stale, [], fake.dependencies);
     expect(result.descriptor.hostPort).toBe(20421);
     expect(result.descriptor.url).toBe('http://127.0.0.1:20421/');
     expect(result.descriptor.url).not.toBe(stale.url);
@@ -151,7 +167,7 @@ describe('runtime open reconciliation', () => {
 
   it('treats a live pool and supervisor row as warm', async () => {
     const fake = fakeRuntime(true, 'running');
-    const result = await reconcileAndStartRuntimeOpen('journal', 'local', descriptor, false, fake.dependencies);
+    const result = await reconcileAndStartRuntimeOpen('journal', 'local', descriptor, [], fake.dependencies);
     expect(result.kind).toBe('warm');
     expect(fake.starts).toHaveLength(0);
   });

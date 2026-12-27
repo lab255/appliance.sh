@@ -1,0 +1,80 @@
+/** How another program is asked about an app that nobody vouches for, and how it answers. */
+
+import { z } from 'zod';
+import { DEFAULT_BUNDLE_LIMITS } from './utils/bundle-read.js';
+
+/** What the question is about. An answer repeats it, and counts for nothing else. */
+export interface OpenSubject {
+  target: string;
+  appId: string;
+  name: string;
+  version: string;
+  digest: string;
+  publisher: string;
+  publisherKeyId: string | null;
+  signature: 'valid' | 'unsigned' | 'invalid';
+}
+
+export interface OpenAnswer {
+  subject: Record<keyof OpenSubject, string | null>;
+  /** For 30 days, or for this one time. */
+  remember: boolean;
+}
+
+const answerInput = z.object({
+  subject: z.object({
+    target: z.string(),
+    appId: z.string(),
+    name: z.string(),
+    version: z.string(),
+    digest: z.string(),
+    publisher: z.string(),
+    publisherKeyId: z.string().nullable(),
+    signature: z.string(),
+  }),
+  remember: z.boolean(),
+});
+/** What a subject says beyond the manifest is a few hundred bytes. */
+const MAX_ANSWER_BYTES = DEFAULT_BUNDLE_LIMITS.maxManifestBytes + 8 * 1024;
+
+/**
+ * Written to standard output, where nothing else is written before it. So no
+ * name of an app and no error, which go to standard error, can look like one.
+ */
+export async function writeOpenQuestion(subject: OpenSubject): Promise<void> {
+  const line = `{"question":"unknown-publisher","subject":${subjectJson({ ...subject })}}\n`;
+  // The process ends right after this. On Windows a pipe would not have it all by then.
+  await new Promise<void>((resolve) => process.stdout.write(line, () => resolve()));
+}
+
+/** The one way to write a subject: these fields, in this order. */
+function subjectJson(subject: OpenAnswer['subject']): string {
+  const { target, appId, name, version, digest, publisher, publisherKeyId, signature } = subject;
+  return JSON.stringify({ target, appId, name, version, digest, publisher, publisherKeyId, signature });
+}
+
+/** There is one way to write an answer, too, so nothing in it can be read in two ways. */
+export async function readOpenAnswer(): Promise<OpenAnswer> {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  try {
+    for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
+      length += chunk.length;
+      if (length > MAX_ANSWER_BYTES) throw new Error('too long');
+      chunks.push(chunk);
+    }
+    const bytes = Buffer.concat(chunks);
+    const answer = answerInput.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+    const written = Buffer.from(`{"subject":${subjectJson(answer.subject)},"remember":${answer.remember}}`);
+    if (!bytes.equals(written) && !bytes.equals(Buffer.concat([written, Buffer.from('\n')]))) {
+      throw new Error('written in another way');
+    }
+    return answer;
+  } catch {
+    throw new Error('The answer on standard input is not one that --answer-stdin can read.');
+  }
+}
+
+export function answers(answer: OpenAnswer, subject: OpenSubject): boolean {
+  return subjectJson(answer.subject) === subjectJson({ ...subject });
+}
