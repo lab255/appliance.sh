@@ -158,3 +158,45 @@ titles adopt it; settings has no separate navigation. Button variants stay intac
 - **Weight-as-hierarchy confirmed 2026-10-28, both sidebar and terminal.**
   Settles PR #156's “hierarchy or heaviness?” live-pass question in favor of the
   existing GLA-277 400→600 WeightLabel treatment. No weight code change.
+
+## able design system (2026-12-28)
+
+Decision: Appliance moves onto [`@able.online/design`](https://www.npmjs.com/package/@able.online/design)
+with its own compact technical kit, one group of components at a time. `packages/ui` keeps
+its exports and props while the insides move, so screens do not change.
+
+- **The kit is `packages/ui/kit`, published as `@appliance.sh/ui/kit`.** It has no React
+  components. Those stay in `packages/ui/src`. The kit imports nothing from them, nor from
+  Radix, Motion or Tailwind, so a website can take the kit alone.
+  `packages/ui/kit/test/independence.test.ts` checks this.
+- **`@able.online/design` is pinned to one exact version** (`0.5.1`, no caret), because the
+  stylesheets use class names and data attributes that able does not promise to keep.
+  `packages/ui/kit/test/contract.test.tsx` names the selectors that an upgrade breaks.
+- **Two stylesheets, both outside able's layers.** `styles/overrides.css` corrects able's
+  components; `styles/components.css` draws Appliance's own. Never edit able's stylesheet
+  or class names, and never use `!important`.
+- **Parts Appliance keeps:** Starting activity, log pane, loading spinner with words,
+  weight without reflow, sidebar hover glide, overlay timing.
+
+A ruling marked **now** applies to all work from this date. One marked **once moved**
+applies to a component only after it is drawn by able. Until then the sections above hold
+for that component as they are written.
+
+| Ruling                                                                                                                                                                                                                                                                    | Applies    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| Fluid Functionalism stays the motion and interaction doctrine. Components come from able, and replace DS v2's own group by group.                                                                                                                                         | now        |
+| No new `@fluid` install and no new Radix component. `springs.ts` stays pristine, with its manifest and drift test, until nothing reads it.                                                                                                                                | now        |
+| Non-strict LazyMotion and `fluid-policy.test.ts` stay while anything imports Motion. Every pull request that moves components reports the app bundle before and after, measured as above.                                                                                 | now        |
+| Dark-only.                                                                                                                                                                                                                                                                | now        |
+| Inter Variable with `opsz`, and Geist Mono. The kit names the fonts, the page loads them.                                                                                                                                                                                 | now        |
+| Motion is 80 / 160 / 240 ms, with exits of 60 / 120 / 160 ms.                                                                                                                                                                                                             | now        |
+| Fluid hover everywhere, including the sidebar, with `HoverGlide`. It glides across gaps. `WeightLabel` goes from 400 to 600 without reflow. Button Option B.                                                                                                              | now        |
+| Terminal and pod-log drawers stay still.                                                                                                                                                                                                                                  | now        |
+| React Aria, through able, owns interaction. Radix remains only in components that have not moved.                                                                                                                                                                         | once moved |
+| Interaction colors are still named tokens, never opacity recipes. Hover is `--able-color-fill-hover` (`#1A1A1A`, and `#262626` on a menu, popover, dialog or toast). Pressed is `--able-color-fill-pressed` (`#242424`, and `#2E2E2E`). `--color-*` names become aliases. | once moved |
+| The focus ring is `--able-color-focus-ring`: `#A0A19F`, 2px wide, with a 2px gap, on every control. A focused field keeps its edge inside the gap.                                                                                                                        | once moved |
+| Field, select, checkbox and switch edges are `--able-color-control-border`, `#9FA09E`. `#2E2E2E` is for hairlines and cards only.                                                                                                                                         | once moved |
+| Labels of statuses, badges, fields, table columns and menu sections are uppercase Geist Mono, as able's technical language draws them. Headings, buttons and sentences stay in sentence case.                                                                             | once moved |
+| Overlay timing stays: dialog 160 in, 120 out; scrim, tooltip, menu and popover 80 in, 60 out. React Aria's `data-entering` and `data-exiting` replace JS presence, on condition that an interrupted exit does not restart at full opacity.                                | once moved |
+| Tab labels reserve the 600 width, as `WeightLabel` does.                                                                                                                                                                                                                  | once moved |
+| The terminal uses `terminalTheme` and a minimum contrast ratio of 4.5. ANSI black stays dark, because it is a background.                                                                                                                                                 | once moved |

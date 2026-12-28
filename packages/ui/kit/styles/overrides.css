@@ -1,0 +1,132 @@
+/* overrides.css
+   What the Appliance kit cannot say with a parameter in @able.online/design:
+   corrections to the kit's own components. Appliance's own components (weight label,
+   hover glide, log pane, activity, sandbox status) are in components.css.
+   Load after @able.online/design/styles.css. Unlayered on purpose: unlayered rules beat
+   the able.* layers, so no !important is needed. Dark only, like the product. */
+
+/* ── 1. The approved greys, as named tokens ────────────────────────────────────
+   The kit solves its ladder from the page colour; only the page (#0A0A0A) and the
+   hairline (#2E2E2E) land on the approved values by parameter. The rest are set here.
+   NOT overridden: --able-color-control-border. The kit solves it to 3:1 against the
+   page (WCAG 1.4.11); the approved border grey #2E2E2E is 1.3:1 and fails there. */
+[data-able-kit] {
+  --able-color-label: #ededed; /* --color-foreground */
+  --able-color-secondary-label: #a1a1a1; /* --color-muted-foreground */
+  --able-color-group-background: #121212; /* --color-surface */
+  --able-color-sidebar-background: #121212; /* the app shell puts the sidebar on surface */
+  --able-color-surface-raised: #171717; /* --color-surface-raised */
+  --able-color-elevated-background: #1c1c1c; /* --color-surface-overlay */
+  --able-color-surface-overlay: #1c1c1c;
+  --able-color-surface-dialog: #1c1c1c;
+  --able-surface-raised: #171717;
+  --able-surface-overlay: #1c1c1c;
+  --able-surface-dialog: #1c1c1c;
+  --able-color-separator: #2e2e2e; /* --color-border */
+  --able-color-border: #2e2e2e;
+  --able-color-strong-border: #545454; /* --color-border-strong */
+  /* Named, opaque hover and active fills: no opacity recipe. */
+  --able-color-fill-hover: #1a1a1a; /* --color-hover */
+  --able-color-fill-pressed: #242424; /* --color-active */
+}
+/* On a floating surface (#1C1C1C) the hover fill has to be lighter than the surface. */
+[data-able-kit] :is(.able-Popover, .able-Menu, .able-ListBox, .able-Modal, .able-Toast),
+:is(.able-Popover, .able-Modal, .able-Toast)[data-able-kit] {
+  --able-color-fill-hover: #262626; /* --color-muted-raised */
+  --able-color-fill-pressed: #2e2e2e;
+}
+
+/* ── 2. Exit durations ─────────────────────────────────────────────────────────
+   The kit ties every exit to --able-duration-short (80 ms) and every entrance to
+   --able-duration-medium (160 ms). The ruling: dialogs 160 in / 120 out; scrim,
+   tooltip, menu and popover 80 in / 60 out. */
+[data-able-kit] {
+  --appliance-duration-fast-exit: 60ms;
+  --appliance-duration-base-exit: 120ms;
+  --appliance-duration-slow-exit: 160ms;
+}
+.able-Modal[data-entering] {
+  animation-duration: var(--able-duration-medium);
+  transition-duration: var(--able-duration-medium);
+}
+.able-Modal[data-exiting] {
+  animation-duration: var(--appliance-duration-base-exit);
+  transition-duration: var(--appliance-duration-base-exit);
+}
+.able-ModalOverlay[data-entering] {
+  animation-duration: var(--able-duration-short);
+  transition-duration: var(--able-duration-short);
+}
+.able-ModalOverlay[data-exiting] {
+  animation-duration: var(--appliance-duration-fast-exit);
+  transition-duration: var(--appliance-duration-fast-exit);
+}
+:is(.able-Popover, .able-Tooltip)[data-entering] {
+  animation-duration: var(--able-duration-short);
+  transition-duration: var(--able-duration-short);
+}
+:is(.able-Popover, .able-Tooltip, .able-Toast)[data-exiting] {
+  animation-duration: var(--appliance-duration-fast-exit);
+  transition-duration: var(--appliance-duration-fast-exit);
+}
+
+/* ── 3. Focus on a field ───────────────────────────────────────────────────────
+   The ring is --able-color-focus-ring (#A0A19F, 2 px wide, 2 px gap) by parameter.
+   The kit draws a field's ring over its edge, in the ring colour. The ring colour is
+   the same gray as the field edge (both are the darkest gray that keeps 3:1), so a
+   focused field must differ by shape: the edge stays, then the gap, then the ring. */
+.able-Field-control:is([data-focus-within], [data-focus-visible]) {
+  outline-offset: var(--able-focus-offset);
+}
+.able-Field-control:is([data-focus-within], [data-focus-visible]):not([data-invalid], .able-Field[data-invalid] > *) {
+  border-color: var(--able-color-control-border);
+}
+
+/* ── 4. A near-white accent ───────────────────────────────────────────────────
+   The switch thumb is always near-white (--able-color-thumb). On Appliance's near-white
+   accent it disappears when the switch is on, so the thumb takes the on-accent colour. */
+.able-Switch-button[data-selected]:not([data-disabled]) .able-Switch-thumb {
+  background-color: var(--able-color-on-accent-indicator);
+}
+
+/* ── 5. Rows under Appliance's hover glide ────────────────────────────────────
+   The kit's own per-row hover is switched off where one highlight travels instead,
+   and a current row does not jump to 600: the weight label moves it there. */
+.hover-glide:has(> [data-hover-glide-highlight]) .able-SidebarItem[data-hovered]:not([data-pressed]) {
+  background-color: transparent;
+}
+.able-SidebarItem[aria-current='page'] {
+  font-weight: inherit;
+}
+
+/* ── 6. Figures of equal width ────────────────────────────────────────────────
+   The technical language asks for them in all text, and the kit in every table cell. In
+   Inter they also widen the hyphen, the space and other marks: "self - hostable". So text
+   and cells have Inter's own widths. Figures that stand in a column keep equal ones: a
+   column aligned to the end, <Text numeric>, number fields, badges and large figures. */
+[data-able-kit] {
+  --able-numeric: normal;
+}
+.able-Table,
+.able-DataGrid,
+.able-PropertyList,
+.able-Comparison-value,
+.able-StatCard .able-Text:not([data-numeric]),
+.able-Prose table:not([class*='able-']) {
+  font-variant-numeric: normal;
+}
+.able-DataGrid [data-number],
+.able-Prose
+  :is(th, td):is(
+    [align='right'],
+    [style*='text-align:right'],
+    [style*='text-align: right'],
+    [style*='text-align:end'],
+    [style*='text-align: end']
+  ) {
+  font-variant-numeric: tabular-nums;
+}
+/* The kit aligns every cell in prose to the start, also one that says align="right". */
+.able-Prose :is(th, td)[align='right'] {
+  text-align: right;
+}

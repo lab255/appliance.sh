@@ -13,6 +13,10 @@ packages:
   - packages/bootstrap
   - packages/shell
 
+# First party, so exempt from any minimum package age. What it depends on is not.
+minimumReleaseAgeExclude:
+  - '@able.online/*'
+
 onlyBuiltDependencies:
   - '@pulumi/aws-native'
   - '@pulumi/docker'

@@ -1,0 +1,218 @@
+/* components.css
+   Appliance's own components, drawn with the kit's tokens. These are the parts the
+   owner keeps (2026-12-28): Starting activity, log pane, loading spinner, weight without
+   reflow, sidebar hover glide. Each one is something @able.online/design has no
+   component or parameter for. Load after overrides.css. Unlayered. */
+
+/* ── 1. Activity: a status that is still happening ────────────────────────────
+   "Starting" turns; a status that has settled keeps the kit's fixed glyph. The same
+   spinner sits beside the words on a button that is working. */
+@keyframes appliance-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+/* The pulse stops at 0.6: every status dot stays above 3:1 on a card at its faintest. */
+@keyframes appliance-pulse {
+  50% {
+    opacity: 0.6;
+  }
+}
+.appliance-spinner {
+  inline-size: 1em;
+  block-size: 1em;
+  flex: none;
+  animation: appliance-spin 1s linear infinite;
+}
+.able-Badge.appliance-activity > .able-Icon {
+  display: none;
+}
+.able-Badge.appliance-activity > .appliance-spinner {
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+}
+.appliance-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--able-space-sm);
+}
+.appliance-dot {
+  display: inline-block;
+  flex: none;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 999px;
+  background: currentColor;
+}
+.appliance-dot[data-activity='pulse'] {
+  animation: appliance-pulse 1.6s var(--able-ease) infinite;
+}
+
+/* ── 2. A fifth status: sandbox ───────────────────────────────────────────────
+   The kit has danger, warning, success and info. Badge and Banner take no other tone. */
+[data-able-kit] {
+  --appliance-color-sandbox: #71e0f4;
+  --appliance-color-sandbox-background: #0e1d20;
+  --appliance-color-sandbox-border: #275e68;
+}
+.able-Badge.appliance-sandbox {
+  color: var(--appliance-color-sandbox);
+  background-color: var(--appliance-color-sandbox-background);
+  border-color: var(--appliance-color-sandbox-border);
+}
+
+/* ── 3. Log pane ──────────────────────────────────────────────────────────────
+   Folds, copies, scrolls inside a fixed height and follows the tail. The kit's
+   EventLog is a searchable machine-event grid, not this. */
+.appliance-log {
+  overflow: hidden;
+  border: var(--able-stroke-hairline) solid var(--able-color-separator);
+  border-radius: var(--able-radius-large);
+  background: var(--able-color-window-background);
+}
+.appliance-log-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--able-space-md);
+  padding: var(--able-space-xs) var(--able-space-sm);
+  min-block-size: 2.5rem;
+  background: var(--able-color-group-background);
+}
+.appliance-log[data-open] > .appliance-log-bar {
+  border-block-end: var(--able-stroke-hairline) solid var(--able-color-separator);
+}
+.appliance-log-chevron {
+  transition: transform var(--able-duration-short) var(--able-ease);
+}
+.appliance-log-chevron[data-open] {
+  transform: rotate(90deg);
+}
+.appliance-log-lines {
+  max-block-size: 18rem;
+  overflow: auto;
+  padding: var(--able-space-md);
+  display: grid;
+  gap: 2px;
+  font: 400 0.75rem/1.125rem var(--able-font-mono);
+  color: var(--able-color-label);
+}
+.appliance-log[data-height='compact'] .appliance-log-lines {
+  max-block-size: 10rem;
+}
+.appliance-log-line {
+  display: flex;
+  gap: var(--able-space-md);
+}
+.appliance-log-line > * {
+  flex: none;
+}
+.appliance-log-line > :last-child {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.appliance-log-time,
+.appliance-log-empty {
+  color: var(--able-color-secondary-label);
+}
+.appliance-log-level {
+  inline-size: 2.5rem;
+}
+.appliance-log-level[data-level='info'] {
+  color: var(--able-color-info-text);
+}
+.appliance-log-level[data-level='ok'] {
+  color: var(--able-color-success-text);
+}
+.appliance-log-level[data-level='warn'] {
+  color: var(--able-color-warning-text);
+}
+.appliance-log-level[data-level='error'] {
+  color: var(--able-color-danger-text);
+}
+
+/* ── 4. Weight 400 → 600 without reflow ───────────────────────────────────────
+   The kit's current sidebar row jumps to 600 with no reserved width and no transition,
+   and a selected tab does not change weight. Sidebar rows keep Appliance's WeightLabel
+   (it already reserves the 600 width); tabs get the same trick from a data-label. */
+.weight-label {
+  display: inline-grid;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: bottom;
+  font-optical-sizing: auto;
+}
+.weight-label-ghost,
+.weight-label-text {
+  grid-area: 1 / 1;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.weight-label-ghost {
+  visibility: hidden;
+  user-select: none;
+  height: 0;
+  font-variation-settings: 'wght' 600;
+}
+.weight-label-text {
+  width: 100%;
+  min-width: 0;
+  contain: inline-size;
+  text-overflow: ellipsis;
+  font-variation-settings: 'wght' 400;
+  transition: font-variation-settings var(--able-duration-short) var(--able-ease);
+}
+.weight-label[data-active='true'] > .weight-label-text {
+  font-variation-settings: 'wght' 600;
+}
+.appliance-tab-label {
+  display: inline-grid;
+  font-optical-sizing: auto;
+  font-variation-settings: 'wght' 400;
+  transition: font-variation-settings var(--able-duration-short) var(--able-ease);
+}
+.appliance-tab-label::after {
+  content: attr(data-label);
+  grid-area: 1 / 1;
+  visibility: hidden;
+  height: 0;
+  font-variation-settings: 'wght' 600;
+}
+.able-Tab[data-selected] .appliance-tab-label {
+  font-variation-settings: 'wght' 600;
+}
+
+/* ── 5. Fluid hover outside menus ─────────────────────────────────────────────
+   `highlight: 'glide'` moves one highlight in menus and pickers only. The sidebar keeps
+   Appliance's HoverGlide component around the kit's rows. */
+.hover-glide {
+  position: relative;
+  isolation: isolate;
+}
+.hover-glide-highlight {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  pointer-events: none;
+  margin: 0;
+  border-width: 0;
+  border-radius: var(--able-radius-control);
+  background: var(--able-color-fill-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .weight-label-text,
+  .appliance-tab-label,
+  .appliance-log-chevron {
+    transition: none;
+  }
+  /* A spinner that stands still reads as stuck: it stays in place and breathes. */
+  .appliance-spinner {
+    animation: appliance-pulse 2s ease-in-out infinite;
+  }
+  .appliance-dot[data-activity='pulse'] {
+    animation: none;
+  }
+}
