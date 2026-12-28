@@ -76,12 +76,12 @@ describe('signature envelope version 2', () => {
     const envelope = Buffer.from(vector.envelopeText, 'utf8');
     const check = () => readSignedDocumentV2('document', pairOf(vector.key), vector.expectedRole, document, envelope);
     expect(answer(check)).toBe(vector.expect === 'accept' ? 'accept' : reasons[vector.name]);
-    if (vector.expect === 'accept') expect(check()).toEqual(JSON.parse(vector.payloadText));
+    if (vector.expect === 'accept') expect(canonicalizeJson(check())).toBe(vector.payloadText);
   });
 
   it('has a reason for every refused vector', () => {
     const refused = vectors.cases.filter((vector) => vector.expect === 'refuse').map((vector) => vector.name);
-    expect(vectors.cases).toHaveLength(43);
+    expect(vectors.cases).toHaveLength(45);
     expect(Object.keys(reasons).sort()).toEqual(refused.sort());
   });
 
@@ -171,6 +171,13 @@ describe('signature envelope version 2', () => {
     expect(check({ ed25519, mlDsa65: new Uint8Array() })).toBe('key');
     expect(check({ ed25519: pairOf('B').ed25519, mlDsa65 })).toBe('key-id');
     expect(check({ ed25519, mlDsa65: pairOf('B').mlDsa65 })).toBe('key-id');
+  });
+
+  it.each(read('small-order-keys.json') as string[])('refuses the Ed25519 key of small order %s', (key) => {
+    const pair = { ed25519: Buffer.from(key, 'hex'), mlDsa65: pairOf('A').mlDsa65 };
+    expect(answer(() => readSignedDocumentV2('document', pair, 'index', Buffer.from('1'), Buffer.from('')))).toBe(
+      'key'
+    );
   });
 
   it('is not read as version 1, nor version 1 as this', () => {

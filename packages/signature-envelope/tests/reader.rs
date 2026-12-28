@@ -86,7 +86,7 @@ fn answer(result: Result<Value, Refusal>) -> &'static str {
 fn answers_every_vector_with_its_reason() {
     let (vectors, reasons) = (read("vectors.json"), read("reasons.json"));
     let cases = vectors["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 43);
+    assert_eq!(cases.len(), 45);
     let mut refused = 0;
     for case in cases {
         let name = text(&case["name"]);
@@ -259,6 +259,43 @@ fn takes_only_a_whole_pair_of_keys() {
         let result =
             read_signed_document(KeyKind::Document, pair, "index", b"1", envelope.as_bytes());
         assert_eq!(result, Err(Refusal::KeyId));
+    }
+}
+
+#[test]
+fn refuses_an_ed25519_key_of_small_order() {
+    let pair = TestPair::new(&read("vectors.json"), "A");
+    let is_refused = |ed25519: &[u8; 32]| {
+        let pair = PublicKeyPair {
+            ed25519,
+            ..pair.public()
+        };
+        read_signed_document(KeyKind::Document, pair, "index", b"1", b"") == Err(Refusal::Key)
+    };
+    let list = read("small-order-keys.json");
+    let list: Vec<[u8; 32]> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| hex(key).try_into().unwrap())
+        .collect();
+    assert_eq!(list.len(), 14);
+    for key in &list {
+        assert!(is_refused(key), "{key:02x?}");
+    }
+    // The list is complete. Eight points have small order, and each has one
+    // canonical form. Another form is only possible for y below 19, as y + p,
+    // or with a sign where x is zero. So these are all that could be missing.
+    let mut forms = list.clone();
+    for low in 0..=u8::MAX {
+        for (rest, last) in [(0, 0), (0, 0x80), (0xff, 0x7f), (0xff, 0xff)] {
+            let mut key = [rest; 32];
+            (key[0], key[31]) = (low, last);
+            forms.push(key);
+        }
+    }
+    for key in &forms {
+        assert_eq!(is_refused(key), list.contains(key), "{key:02x?}");
     }
 }
 

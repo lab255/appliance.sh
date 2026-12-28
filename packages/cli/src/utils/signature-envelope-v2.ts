@@ -66,7 +66,7 @@ export function readSignedDocumentV2<Kind extends KeyKind>(
 ): JsonValue {
   if (!Object.keys(ROLES).includes(kind) || !(ROLES[kind] as readonly string[]).includes(role))
     refuse('role-not-allowed');
-  if (pair.ed25519.byteLength !== 32 || pair.mlDsa65.byteLength !== 1952) refuse('key');
+  if (pair.ed25519.byteLength !== 32 || pair.mlDsa65.byteLength !== 1952 || isSmallOrder(pair.ed25519)) refuse('key');
   const value = parseCanonical(document) ?? refuse('document-not-canonical');
   const read = parseCanonical(envelope) ?? refuse('envelope-not-canonical');
 
@@ -117,9 +117,7 @@ function parseCanonical(bytes: Uint8Array): { value: JsonValue } | undefined {
  * it is exact. It refuses what the comparison does not find: nesting that is
  * too deep for some reader, and half a surrogate pair as an escape.
  *
- * Not JSON.parse for the whole text: in Node.js 24, a name of one escaped
- * character is sometimes read as another one, depending on what was parsed
- * before. `{"a":1,"\\":2}` and then `{"a":1,"\"":2}` shows it.
+ * It does not rely on JSON.parse for the names of members; see the test.
  */
 class Parser {
   private at = 0;
@@ -193,6 +191,24 @@ function hasExactly(value: JsonValue, names: string[]): value is { [name: string
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const own = Object.keys(value);
   return own.length === names.length && names.every((name) => own.includes(name));
+}
+
+// Every way to write an Ed25519 point of small order, without the sign: the
+// highest bit. With such a key, a signature can be valid for many documents.
+const SMALL_ORDER = [
+  '0100000000000000000000000000000000000000000000000000000000000000',
+  'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  '0000000000000000000000000000000000000000000000000000000000000000',
+  '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+  'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
+  'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+];
+
+function isSmallOrder(key: Uint8Array): boolean {
+  const point = Buffer.from(key);
+  point[31]! &= 0x7f;
+  return SMALL_ORDER.includes(point.toString('hex'));
 }
 
 /** The pair has one id, over the set, its order, and both keys with their lengths. */

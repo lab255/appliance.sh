@@ -45,6 +45,8 @@ pub struct PublicKeyPair<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     RoleNotAllowed,
+    /// A key of the wrong length cannot get here, as it does in Node.js.
+    Key,
     DocumentNotCanonical,
     EnvelopeNotCanonical,
     EnvelopeMembers,
@@ -60,6 +62,7 @@ impl Refusal {
     pub fn reason(self) -> &'static str {
         match self {
             Refusal::RoleNotAllowed => "role-not-allowed",
+            Refusal::Key => "key",
             Refusal::DocumentNotCanonical => "document-not-canonical",
             Refusal::EnvelopeNotCanonical => "envelope-not-canonical",
             Refusal::EnvelopeMembers => "envelope-members",
@@ -93,6 +96,9 @@ pub fn read_signed_document(
 ) -> Result<Value, Refusal> {
     if !kind.roles().contains(&role) {
         return Err(Refusal::RoleNotAllowed);
+    }
+    if is_small_order(pair.ed25519) {
+        return Err(Refusal::Key);
     }
     let value = parse_canonical(document).ok_or(Refusal::DocumentNotCanonical)?;
     let read = parse_canonical(envelope).ok_or(Refusal::EnvelopeNotCanonical)?;
@@ -192,6 +198,11 @@ fn exactly<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Map<String, Value
     let members = value.as_object()?;
     (members.len() == names.len() && names.iter().all(|name| members.contains_key(*name)))
         .then_some(members)
+}
+
+/// With such a key, a signature can be valid for many documents.
+fn is_small_order(key: &[u8; 32]) -> bool {
+    ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|key| key.is_weak())
 }
 
 /// The pair has one id, over the set, its order, and both keys with their lengths.
