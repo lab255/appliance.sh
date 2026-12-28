@@ -62,6 +62,9 @@ jobs:
       # Cheap tarball checks run on every PR, including all UI changes.
       - name: Audit packed UI
         run: node scripts/ui-packed-smoke.mjs --audit-only
+      # Start the command of each published CLI package from its tarball.
+      - name: Install the packed CLI packages and run them
+        run: node scripts/npm-packed-smoke.mjs
       - name: Typecheck
         run: pnpm exec nx run-many --target=typecheck --all
       - name: Check linting and code style
@@ -198,6 +201,9 @@ jobs:
           '@appliance.sh/app'
           '@appliance.sh/desktop'
           '@appliance.sh/helper'
+      # Start the command of each published CLI package from its tarball.
+      - name: Install the packed CLI packages and run them
+        run: node scripts/npm-packed-smoke.mjs
       # cargo check runs Tauri's build script, which only needs its declared
       # sidecar/resource paths to exist; real bundles are covered by release CI.
       - name: Prepare Tauri check resources

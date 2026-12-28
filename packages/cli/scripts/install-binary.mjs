@@ -21,6 +21,7 @@ import {
   expectedCredentialHelperDigest,
   verifyDownloadedSha256,
 } from './binary-integrity.mjs';
+import { isWorkspaceInstall } from './workspace-install.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pkgDir = path.resolve(__dirname, '..');
@@ -36,9 +37,8 @@ if (process.env.APPLIANCE_SKIP_BINARY_DOWNLOAD === '1') {
 // Workspace dev installs (pnpm install at the monorepo root) run this
 // script in every workspace package. We don't want to download an
 // in-development version — the binary is built locally by
-// `pnpm run compile`. Detect by looking for a pnpm-workspace.yaml in
-// an ancestor directory.
-if (isInsideWorkspace(pkgDir)) {
+// `pnpm run compile`.
+if (isWorkspaceInstall(pkgDir)) {
   console.log('appliance-cli: workspace install detected, skipping binary download.');
   console.log('  (run `pnpm --filter @appliance.sh/cli run compile` to build a local binary.)');
   process.exit(0);
@@ -91,23 +91,6 @@ function resolveHostTriple() {
   if (platform === 'linux' && arch === 'arm64') return 'aarch64-unknown-linux-gnu';
   if (platform === 'win32' && arch === 'x64') return 'x86_64-pc-windows-msvc';
   return null;
-}
-
-function isInsideWorkspace(startDir) {
-  let dir = path.resolve(startDir);
-  for (let i = 0; i < 6; i++) {
-    if (fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'))) return true;
-    try {
-      const json = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8'));
-      if (json.workspaces) return true;
-    } catch {
-      // No or unreadable package.json — keep climbing.
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) return false;
-    dir = parent;
-  }
-  return false;
 }
 
 function retryOptions() {

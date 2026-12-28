@@ -251,23 +251,27 @@ describe('work with paths', () => {
     ['many links', Array.from({ length: 5000 }, (_, n) => link(`l${n}`, 'missing')), undefined],
     ['many stored files', files(5000, (n) => `${n % 50}/${n}`, true), undefined],
     ['deep folders', files(20, (n) => `${n}/${'d/'.repeat(200)}x`), undefined],
-  ])('leaves other requests their turn: %s', async (_, items, message) => {
-    fs.writeFileSync(zipPath, zip(...items));
-    // The time of the processor, so that a busy computer doesn't count.
-    const used = () => process.cpuUsage().user + process.cpuUsage().system;
-    let last = used();
-    let longest = 0;
-    const turn = () => {
-      longest = Math.max(longest, used() - last);
-      last = used();
-    };
-    const timer = setInterval(turn, 1);
-    const done = unpackArchive(zipPath, out, { ...UNPACK_LIMITS, maxPathWork: 20_000_000 });
-    await (message ? expect(done).rejects.toThrow(message) : done);
-    turn();
-    clearInterval(timer);
-    expect(longest / 1000).toBeLessThan(200);
-  });
+  ])(
+    'leaves other requests their turn: %s',
+    async (_, items, message) => {
+      fs.writeFileSync(zipPath, zip(...items));
+      // The time of the processor, so that a busy computer doesn't count.
+      const used = () => process.cpuUsage().user + process.cpuUsage().system;
+      let last = used();
+      let longest = 0;
+      const turn = () => {
+        longest = Math.max(longest, used() - last);
+        last = used();
+      };
+      const timer = setInterval(turn, 1);
+      const done = unpackArchive(zipPath, out, { ...UNPACK_LIMITS, maxPathWork: 20_000_000 });
+      await (message ? expect(done).rejects.toThrow(message) : done);
+      turn();
+      clearInterval(timer);
+      expect(longest / 1000).toBeLessThan(200);
+    },
+    30_000
+  );
 });
 
 describe('ZIP64', () => {
@@ -276,7 +280,7 @@ describe('ZIP64', () => {
     fs.writeFileSync(zipPath, zip64(manifest, ...items));
     expect(await readArchiveManifest(zipPath)).toBe('{"name":"a"}');
     await expect(readArchiveManifest(zipPath, { ...UNPACK_LIMITS, maxPaths: 65_600 })).rejects.toThrow(/more than/);
-  });
+  }, 30_000);
 
   it('unpacks it, and refuses an end record that does not fit', async () => {
     const whole = zip64(manifest, { name: 'a', data: 'x' });

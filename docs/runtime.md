@@ -4,12 +4,19 @@
 
 ## Install the CLI
 
-Install Appliance with pnpm, then confirm the command is available:
+Install Appliance with npm or with pnpm, then confirm the command is available:
 
 ```sh
-pnpm add --global appliance.sh
+npm install -g --allow-scripts=@appliance.sh/cli @appliance.sh/cli
+pnpm add -g --allow-build=@appliance.sh/cli @appliance.sh/cli
 appliance --version
 ```
+
+The package's install script downloads the program. pnpm, and npm from version 12,
+run it only if you allow it, so keep the `--allow-…` part.
+
+Packages run in a VM. On a Mac and on Windows the engine that starts it comes
+with the [desktop app](desktop.md), not with the CLI from npm.
 
 The packaged app commands use manifest v2 `.appliance.zip` bundles. Run
 `appliance runtime <command> --help` for all flags.

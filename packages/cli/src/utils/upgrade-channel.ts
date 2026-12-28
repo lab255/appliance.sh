@@ -23,6 +23,13 @@ export function detectUpgradeChannel(execPath: string): UpgradeChannel {
   return 'standalone';
 }
 
+/** pnpm, and npm from version 12, run the install script that downloads the
+ *  program only when they are told to. */
+const PACKAGE_COMMANDS = [
+  '  npm install -g --allow-scripts=@appliance.sh/cli @appliance.sh/cli@latest',
+  '  or: pnpm add -g --allow-build=@appliance.sh/cli @appliance.sh/cli@latest',
+];
+
 /** The instructions per channel, as printable lines. */
 export function upgradeInstructions(channel: UpgradeChannel): string[] {
   switch (channel) {
@@ -36,13 +43,13 @@ export function upgradeInstructions(channel: UpgradeChannel): string[] {
     case 'source':
       return [
         'This CLI runs from source / an npm install:',
-        '  npm install -g @appliance.sh/cli@latest    (or: pnpm add -g @appliance.sh/cli@latest)',
+        ...PACKAGE_COMMANDS,
         'From a repo checkout: git pull && pnpm install && pnpm build.',
       ];
     case 'standalone':
       return [
         'This CLI is a standalone binary:',
-        '  npm install -g @appliance.sh/cli@latest    (reinstalls the binary)',
+        ...PACKAGE_COMMANDS,
         'or download the latest release binary:',
         '  https://github.com/lab255/appliance.sh/releases',
       ];
