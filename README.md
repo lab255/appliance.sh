@@ -2,7 +2,7 @@
 
 **Appliance is building the runtime of the future — the fastest, easiest way to ship AI-native apps.**
 
-Everything local runs inside **one managed microVM**: a Kubernetes runtime, an image builder, the Appliance control plane (the same api-server that powers cloud installations, running as a plain binary in the guest), and the dev/agent sandbox. Your machine needs the `appliance` CLI and nothing else.
+Everything local runs inside **one managed microVM**: a Kubernetes runtime, an image builder, the Appliance control plane (the same api-server that powers cloud installations, running as a plain binary in the guest), and the dev/agent sandbox. Your machine needs the VM engine, which comes with the [desktop app](docs/desktop.md), and the `appliance` CLI.
 
 **Supported platforms:** macOS (Virtualization.framework); **Windows 11 with
 WSL2 — dev machine + App Runtime** is the supported scope, pending the
@@ -15,8 +15,26 @@ boundary; see the [Windows egress contract](docs/egress-firewall.md#windows-wsl-
 
 ## Quickstart
 
+**1. Install the desktop app.** Appliance runs your apps in a VM, and the engine
+that starts it comes only with the [desktop app](docs/desktop.md). On a Mac, and
+on Windows, the CLI from npm alone can't start a VM. Get the app from the
+[latest release](https://github.com/lab255/appliance.sh/releases/latest), open it
+once and let it set up the local runtime. That puts the engine where the CLI
+finds it.
+
+**2. Install the CLI**, with npm or with pnpm:
+
 ```bash
-pnpm add --global appliance.sh
+npm install -g --allow-scripts=@appliance.sh/cli @appliance.sh/cli
+pnpm add -g --allow-build=@appliance.sh/cli @appliance.sh/cli
+```
+
+The package's install script downloads the program. pnpm, and npm from version 12,
+run it only if you allow it, so keep the `--allow-…` part.
+
+**3. Run your app.**
+
+```bash
 cd your-app
 appliance init     # checks your machine, boots the VM, offers your first deploy
 appliance dev      # deploys, streams logs, rebuilds on save

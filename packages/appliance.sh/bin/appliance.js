@@ -1,2 +1,3 @@
 #!/usr/bin/env node
-import('@appliance.sh/cli/dist/appliance.js');
+// The published CLI package has no `dist`: its bin starts the compiled program.
+import('@appliance.sh/cli/bin/appliance.js');

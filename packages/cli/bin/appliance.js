@@ -23,8 +23,9 @@ const candidates = [
 const binary = candidates.find((p) => fs.existsSync(p));
 if (!binary) {
   console.error('appliance: CLI binary not found.');
-  console.error('Reinstall to fetch the platform-matched binary:');
-  console.error('  npm i -g @appliance.sh/cli');
+  console.error('The install script that downloads it did not run, or failed. Reinstall and allow it:');
+  console.error('  npm install -g --allow-scripts=@appliance.sh/cli @appliance.sh/cli');
+  console.error('  pnpm add -g --allow-build=@appliance.sh/cli @appliance.sh/cli');
   console.error('Or download manually from:');
   console.error('  https://github.com/lab255/appliance.sh/releases/latest');
   process.exit(1);
