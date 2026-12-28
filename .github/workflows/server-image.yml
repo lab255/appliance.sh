@@ -10,10 +10,13 @@ on:
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
+      - 'tsconfig.json'
       - 'packages/api-server/.dockerignore'
       - 'packages/api-server/Dockerfile'
       - 'packages/api-server/package.json'
       - 'packages/api-server/scripts/docker-prep.sh'
+      - 'packages/api-server/tsconfig.build.json'
+      - 'packages/api-server/tsconfig.json'
       - 'packages/infra/package.json'
       - 'packages/sdk/package.json'
 
