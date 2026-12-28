@@ -26,7 +26,7 @@ for (const name of ['install.sh', 'install.ps1']) {
 it('install.sh asks only for files that a release has', () => {
   const cli = text('.github/workflows/release-cli-binaries.yml');
   for (const triple of ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu']) {
-    assert(cli.includes(`appliance-${triple}\n`));
+    assert(cli.split(/\s+/).includes(`appliance-${triple}`));
   }
   assert(cli.includes('checksums-cli.txt'));
   const desktop = text('.github/workflows/release-desktop.yml');
