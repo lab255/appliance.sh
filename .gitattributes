@@ -1,2 +1,5 @@
 packages/vm/tests/fixtures/wsl-output/*.bin binary
 packages/vm/tests/fixtures/wsl-output/expected.json text eol=lf
+# Release files. Windows PowerShell and sh get them as they are here.
+scripts/install/install.sh text eol=lf
+scripts/install/install.ps1 text eol=lf

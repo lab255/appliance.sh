@@ -1,0 +1,143 @@
+name: Sign the list of files for the installers
+# install.sh, install.ps1 and the npm package install only files that are in a list
+# with this signature. See docs/release.md.
+on:
+  workflow_call:
+    inputs:
+      part:
+        description: Which list, cli or desktop.
+        type: string
+        required: true
+      tag:
+        description: The tag of the release.
+        type: string
+        required: true
+      artifacts:
+        description: The name of the artifacts with the files, may contain *.
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  list:
+    name: Write
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PART: ${{ inputs.part }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Download the files that were built
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ${{ inputs.artifacts }}
+          path: files
+          merge-multiple: true
+      - name: Write the list
+        run: node scripts/install/release-manifest.mjs create "$PART" "${TAG#v}" files list
+      - name: Hand over the list
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: install-list-${{ inputs.part }}
+          path: list/appliance-install-${{ inputs.part }}.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job that can read the key. It runs nothing from this repository or from
+  # a package: every step of a job can change what the next ones do. So it has no
+  # checkout, and only signs the bytes that it gets.
+  sign:
+    name: Sign
+    needs: list
+    runs-on: ubuntu-latest
+    environment: install-signing
+    permissions: {}
+    env:
+      PART: ${{ inputs.part }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check that this runs for the tag of the release
+        run: |
+          if [ "$GITHUB_REF" != "refs/tags/$TAG" ]; then
+            echo "::error::Only refs/tags/$TAG can sign its files, not $GITHUB_REF."
+            exit 1
+          fi
+      - name: Get the list
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: install-list-${{ inputs.part }}
+          path: list
+      - name: Sign the list
+        env:
+          APPLIANCE_INSTALL_SIGNING_KEY: ${{ secrets.APPLIANCE_INSTALL_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APPLIANCE_INSTALL_SIGNING_KEY" ]; then
+            echo "::error::The secret APPLIANCE_INSTALL_SIGNING_KEY is missing in the environment install-signing."
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/install-signing-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$APPLIANCE_INSTALL_SIGNING_KEY" > "$key"
+          mkdir signature
+          openssl dgst -sha256 -sign "$key" -out "signature/appliance-install-$PART.txt.sig" "list/appliance-install-$PART.txt"
+      - name: Hand over the signature
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: install-signature-${{ inputs.part }}
+          path: signature
+          if-no-files-found: error
+          retention-days: 1
+
+  # Uploads the list only when the signature belongs to the public key in the
+  # installers, and the release has exactly the files in the list.
+  upload:
+    name: Check + upload
+    needs: [list, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      PART: ${{ inputs.part }}
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Get the list
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: install-list-${{ inputs.part }}
+          path: list
+      - name: Get the signature
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: install-signature-${{ inputs.part }}
+          path: list
+      - name: Check the signature with the public key in the installers
+        run: node scripts/install/release-manifest.mjs verify "$PART" "${TAG#v}" list
+      - name: Compare the list with the files of the release
+        run: |
+          set -euo pipefail
+          PATTERNS=()
+          while IFS= read -r name; do PATTERNS+=(--pattern "$name"); done < <(node scripts/install/release-manifest.mjs names "$PART")
+          gh release download "$TAG" --dir published "${PATTERNS[@]}"
+          node scripts/install/release-manifest.mjs check-files "$PART" "${TAG#v}" list published
+      - name: Upload the list
+        run: |
+          set -euo pipefail
+          # The list comes last: without it, the installers say that the version
+          # is still being published.
+          gh release upload "$TAG" --clobber "list/appliance-install-$PART.txt.sig"
+          gh release upload "$TAG" --clobber "list/appliance-install-$PART.txt"
+          gh release download "$TAG" --dir again --pattern "appliance-install-$PART.txt*"
+          diff -r list again

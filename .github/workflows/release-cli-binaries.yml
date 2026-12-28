@@ -238,6 +238,37 @@ jobs:
           # release in place instead of failing on a duplicate name.
           gh release upload "${TAG}" --clobber "${ASSETS[@]}"
 
+      - name: Hand over the CLI for its signed list
+        if: ${{ inputs.publish }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-files-cli
+          path: |
+            packages/cli/dist/appliance-aarch64-apple-darwin
+            packages/cli/dist/appliance-x86_64-apple-darwin
+            packages/cli/dist/appliance-x86_64-unknown-linux-gnu
+            packages/cli/dist/appliance-aarch64-unknown-linux-gnu
+            packages/cli/dist/appliance-x86_64-pc-windows-msvc.exe
+            packages/cli/dist/appliance-credhelper-x86_64-pc-windows-msvc.exe
+          if-no-files-found: error
+          # Programs hardly get smaller, and npm installs wait for this.
+          compression-level: 0
+          retention-days: 1
+
+  # Runs as early as it can: npm has the new version already, and its install
+  # script waits for this list.
+  sign-install-list:
+    name: Signed CLI list
+    needs: build
+    if: ${{ inputs.publish }}
+    uses: ./.github/workflows/sign-install-list.yml
+    permissions:
+      contents: write
+    with:
+      part: cli
+      tag: ${{ needs.build.outputs.tag }}
+      artifacts: install-files-cli
+
   sign-control-plane-release:
     name: Sign control-plane release metadata
     needs: build

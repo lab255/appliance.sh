@@ -3,7 +3,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { mintApiKey, ServerHasKeysError, waitForApiServerUrl, apiServerUrlForHostPort } from '@appliance.sh/helper';
 import { createApplianceClient, PINNED_RELEASE_TRUST, VERSION as SDK_VERSION } from '@appliance.sh/sdk';
 import { probeProfileCredential, resolveProfileSecret, type KeychainApiKey } from './credential-store.js';
@@ -11,6 +10,9 @@ import { readProfilesStrict, readVmLogins, removeVmLogins, vmLoginsToRemove, typ
 import { checkVmLogins, profilesForVm } from './vm-login.js';
 import { renewVmLogins } from './vm-login-keys.js';
 import { ensureApiServerArtifacts } from './api-server-artifact.js';
+import { resolveVmBinary, vmBinary } from './engine-binary.js';
+
+export { resolveVmBinary, vmBinary };
 
 // Shared microVM bring-up core.
 //
@@ -115,63 +117,6 @@ function appendReleaseTrustPin(args: string[]): void {
     throw new Error('release trust contains multiple signing keys; the VM seed gate requires one active release keyId');
   }
   if (keyIds[0]) args.push('--release-key-id', keyIds[0]);
-}
-
-/** Repo-checkout builds of the engine binary, resolved relative to
- *  this module's emitted file (dist/utils → the repo's packages dir) —
- *  so `appliance dev`/`server start` find it from ANY working
- *  directory, not just the repo root. Empty under the bun single
- *  binary, whose import.meta.url is not a real file. */
-function repoVmBinaryCandidates(): string[] {
-  if (process.versions.bun) return [];
-  try {
-    const packagesDir = fileURLToPath(new URL('../../..', import.meta.url));
-    return [
-      path.join(packagesDir, 'vm', 'target', 'release', 'appliance-vm'),
-      path.join(packagesDir, 'vm', 'target', 'debug', 'appliance-vm'),
-    ];
-  } catch {
-    return [];
-  }
-}
-
-/** Resolve the appliance-vm binary that `runVm` would invoke, or null
- *  when none is runnable. Resolution order: explicit override → managed
- *  install → PATH → the repo build. The desktop installs into
- *  ~/.appliance/bin (and the npm distribution ships per-platform
- *  binaries); the repo paths keep `pnpm`-checkout workflows working.
- *  Returns the path without exiting so callers that only want to inspect
- *  the binary (e.g. the dev-signing preflight) can probe it safely.
- *  `timeLeft` is asked anew before each candidate. */
-export function resolveVmBinary(timeLeft?: () => number): string | null {
-  const candidates = [
-    process.env.APPLIANCE_VM,
-    path.join(os.homedir(), '.appliance', 'bin', 'appliance-vm'),
-    'appliance-vm',
-    // Repo-checkout fallbacks: relative to this module first (works
-    // from any cwd), then the working directory (legacy behavior).
-    ...repoVmBinaryCandidates(),
-    path.resolve('packages/vm/target/release/appliance-vm'),
-    path.resolve('packages/vm/target/debug/appliance-vm'),
-  ].filter((c): c is string => Boolean(c));
-  for (const candidate of candidates) {
-    const timeout = timeLeft?.();
-    if (timeout !== undefined && timeout <= 0) return null;
-    const probe = spawnSync(candidate, ['--version'], { stdio: 'ignore', timeout });
-    if (probe.status === 0) return candidate;
-  }
-  return null;
-}
-
-export function vmBinary(): string {
-  const bin = resolveVmBinary();
-  if (bin) return bin;
-  console.error(
-    chalk.red(
-      'appliance-vm binary not found. Build it with `cargo build && ./scripts/sign-dev.sh` in packages/vm, or set APPLIANCE_VM.'
-    )
-  );
-  process.exit(1);
 }
 
 export function runVm(args: string[]): number {

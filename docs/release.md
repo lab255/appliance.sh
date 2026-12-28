@@ -45,6 +45,158 @@ AP-226 provisioning checklist (production public key pinned and signature defaul
 5. As the final AP-226 step, change the workflow input `require_signature`
    default to `true`; thereafter a missing secret stops the release.
 
+## Signed lists for the installers
+
+`install.sh`, `install.ps1` and the npm package install only files that are in a signed
+list of the release. There are two, because the files are ready at different times:
+
+| Release file                            | Covers                                           | Read by                              |
+| --------------------------------------- | ------------------------------------------------ | ------------------------------------ |
+| `appliance-install-cli.txt`, `.sig`     | The CLI for every system, and the Windows helper | The npm install script, `install.sh` |
+| `appliance-install-desktop.txt`, `.sig` | The macOS apps and the Windows installer         | `install.sh`, `install.ps1`          |
+
+```
+appliance-install-v1
+part cli
+version 1.69.2
+file <SHA-256> <size in bytes> <name>
+```
+
+The signature is ECDSA P-256 with SHA-256, in DER form, over exactly these bytes. macOS
+can check that with its own `openssl`; it can't check Ed25519, so this is not the key of
+the control-plane release above. [`manifest-cases.mjs`](../scripts/install/manifest-cases.mjs)
+has bad lists that the tests give to all three readers.
+
+`sign-install-list.yml` makes both, in three jobs. The first writes the list from the files
+that the build made. The second signs it: it is the only one in the environment
+`install-signing`, and it runs no code from this repository or from a package. The third
+checks the signature, compares the list with the published files, and uploads it.
+If the key is missing, or does not belong to the public key in the
+installers, the workflow fails and the installers refuse the version. `SHA256SUMS` and the
+`checksums-*.txt` files stay as they are; released versions read `SHA256SUMS`.
+
+**Timing.** npm has a new version before its CLI is built. In 8 releases from 1.65.0 to
+1.69.1 the CLI was built 3 to 5.5 minutes after npm had the version. Signing and checking
+add about 2 minutes (not measured in a release yet). So the list is there after about 7.5
+minutes at most, plus the time until you approve the signing (below). The npm install
+script waits for the list for about 20 minutes. The desktop list comes about 35 minutes
+after the release, also plus your approval. Until then, `install.sh` on a Mac and
+`install.ps1` say that the version is still being published.
+
+### Make the key (owner, once)
+
+These steps change settings on GitHub, so only the owner does them, on their own computer.
+
+1. Make the environment. It allows only version tags, and waits for your approval:
+
+   ```sh
+   gh api -X PUT repos/lab255/appliance.sh/environments/install-signing --input - <<JSON
+   {
+     "reviewers": [{"type": "User", "id": $(gh api user --jq .id)}],
+     "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}
+   }
+   JSON
+   gh api -X POST repos/lab255/appliance.sh/environments/install-signing/deployment-branch-policies \
+     -f name='v*' -f type=tag
+   ```
+
+   GitHub lets administrators skip an approval. The command above can't change that. So open
+   **Settings → Environments → install-signing**, turn off **Allow administrators to bypass
+   configured protection rules**, and save. This has to show `false`:
+
+   ```sh
+   gh api repos/lab255/appliance.sh/environments/install-signing --jq .can_admins_bypass
+   ```
+
+   **Each release then needs your approval again.** After the approval of the release itself
+   come two more: for the CLI about 6 minutes after npm has the version, and for the desktop
+   app about half an hour later. Approve only when all of this is right,
+   because another workflow can have the same name:
+
+   - The run is **Release CLI binaries** or **Release desktop app**.
+   - It runs for the tag that you just released.
+   - Its commit is `chore(release): publish <version>`, and that commit is on `main`.
+
+   Approve the one for the CLI soon. Until then, for people who install the new version:
+
+   - `npm install` waits, and shows only its usual progress. It continues by itself within a
+     minute after the list is there. After about 20 minutes it fails with `HTTP 404`, and they
+     have to run it again.
+   - `install.sh` and `install.ps1` stop, change nothing, and say that the version is still
+     being published. On a Mac and on Windows that is until the desktop list is there.
+
+   The approval is there because the rule for tags only looks at the name. Any workflow token
+   that can write to the repository can make a `v*` tag, on a commit with a workflow of its
+   own, and that workflow could read the key.
+
+2. Make the key:
+
+   ```sh
+   sh scripts/install/create-install-key.sh
+   ```
+
+   This sends the private key to the secret `APPLIANCE_INSTALL_SIGNING_KEY` in that
+   environment, and shows the public key, its fingerprint and the path of a file with the
+   private key. Only you can read the file. Put a copy of it in your vault, then type
+   `saved`: the file is removed. It is also removed when you stop before that, and the
+   command says whether GitHub has the key already. Then run it again for a new key. Use a
+   computer with an encrypted disk, because a deleted file can sometimes be restored.
+
+   This checks the copy, without another file, and shows only its fingerprint:
+
+   ```sh
+   <command that prints the key from your vault> | sh scripts/install/check-install-key.sh /dev/stdin
+   ```
+
+3. Put the public key in the three places that have the placeholder:
+   `packages/cli/scripts/install-manifest.mjs`, `scripts/install/install.sh` and
+   `scripts/install/install.ps1`. `node scripts/install/release-manifest.mjs check-key`
+   says whether they are right. `release.yml` runs it first, and releases nothing while the
+   placeholder is there. Write the fingerprint here: _not made yet_.
+
+4. Make it harder to get to the key without you. In **Settings → Actions → General**, set the
+   workflow permissions to read. In **Settings → Rules → Rulesets → Protect releases**, turn on
+   **Restrict creations**, and add yourself and the app **GitHub Actions** to the bypass list,
+   because `release.yml` pushes the tag with its own token. These two were not tried yet. Do
+   them between two releases, and watch the next one.
+
+The only copy of the private key is in the owner's vault. Nothing in a release needs it. With
+it, the owner can set the secret again after it was lost on GitHub:
+`gh secret set APPLIANCE_INSTALL_SIGNING_KEY --env install-signing --repo lab255/appliance.sh < <file>`.
+
+### Replace the key
+
+Do this when the key and its copy are lost, or when somebody may know it.
+
+1. Run step 2 above. It asks before it replaces the secret.
+2. Put the new public key in the three places.
+3. Take the old key out when it may be known to somebody. Otherwise it can stay in the list,
+   so that the scripts also install the versions that it signed.
+4. Release, and deploy the scripts on the website. Put the new copy in the vault.
+
+npm versions that are out keep the old key, each for its own version.
+
+### Raise the minimum
+
+`minimum` in `install.sh` and `install.ps1` is the oldest version that they install. Raise it
+in **every release that fixes a security problem**, to that version, and deploy the scripts
+after its files are out. Otherwise somebody who can choose the latest release on GitHub can
+offer the version with the problem.
+
+### The scripts on the website
+
+The website serves the bytes of `scripts/install/install.sh` and `install.ps1` at
+<https://appliance.sh/install> and <https://appliance.sh/install.ps1>. They are not files of
+the release. Deploy the website after a change to them, but not before a release that they
+can install.
+
+### The certificate of the Windows installer
+
+`install.ps1` also wants the identity number that Microsoft gave Lab255 for Trusted Signing.
+It was the same in 1.65.0, 1.68.0, 1.69.0 and 1.69.1, with three different certificates. If Lab255
+goes through the check of its identity again, the number can change. Then compare the new
+installer with `Test-Signature` in `install.ps1` before the release.
+
 ## The server image
 
 `release-api-server-image.yml` publishes the image to `ghcr.io/<repository
