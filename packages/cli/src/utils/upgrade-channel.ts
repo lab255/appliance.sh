@@ -36,7 +36,7 @@ export function upgradeInstructions(channel: UpgradeChannel): string[] {
     case 'desktop':
       return [
         'This CLI is bundled with the Appliance desktop app — it updates with the app:',
-        '  1. Open the desktop app and accept the update prompt (or reinstall the latest DMG/installer).',
+        '  1. Open the desktop app and accept the update prompt, or run the install script again.',
         '  2. Click "Update now" in the app, or run `appliance vm update`, to update the Dev Machine too.',
         '     https://github.com/lab255/appliance.sh/releases',
       ];
@@ -48,10 +48,11 @@ export function upgradeInstructions(channel: UpgradeChannel): string[] {
       ];
     case 'standalone':
       return [
-        'This CLI is a standalone binary:',
+        'Installed with npm or pnpm:',
         ...PACKAGE_COMMANDS,
-        'or download the latest release binary:',
-        '  https://github.com/lab255/appliance.sh/releases',
+        'Installed with the install script or by hand on Linux:',
+        '  curl -fsSL https://github.com/lab255/appliance.sh/releases/latest/download/install.sh | sh',
+        'All downloads: https://github.com/lab255/appliance.sh/releases',
       ];
   }
 }

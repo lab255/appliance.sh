@@ -45,6 +45,34 @@ AP-226 provisioning checklist (production public key pinned and signature defaul
 5. As the final AP-226 step, change the workflow input `require_signature`
    default to `true`; thereafter a missing secret stops the release.
 
+## Checksums and install scripts
+
+| Release file                                    | Covers                                           | Read by                              |
+| ----------------------------------------------- | ------------------------------------------------ | ------------------------------------ |
+| `checksums-cli.txt`                             | The CLI for every system, and the Windows helper | The npm install script, `install.sh` |
+| `checksums-aarch64.txt`, `checksums-x86_64.txt` | The macOS app                                    | `install.sh`                         |
+| `checksums-windows-x86_64.txt`                  | The Windows installer                            | `install.ps1`                        |
+| `SHA256SUMS`                                    | The guest files only                             | Released CLIs, for `vm update`       |
+
+Don't add other files to `SHA256SUMS`, and don't rename any of these.
+
+npm gets a new version before its CLI is built, so the package can't contain the
+checksum. The install script reads it from the release, tries again for about two and
+a half minutes when it is not there yet, and installs nothing without a match. `release-cli-binaries.yml`
+uploads `checksums-cli.txt` after the files that it names. After a second upload
+of the CLI, let the workflow upload the list too.
+
+`install.sh` and `install.ps1` are files of every release, because the website
+sends people to the ones of the latest release. `release.yml` uploads them right
+after it starts the builds. If that step fails, or if you make a release by hand:
+
+```sh
+gh release upload v<version> --clobber scripts/install/install.sh scripts/install/install.ps1
+```
+
+Until the builds are done, a script says that the version is still being
+published. See [install.md](install.md) for what the scripts do and check.
+
 ## The server image
 
 `release-api-server-image.yml` publishes the image to `ghcr.io/<repository
