@@ -185,7 +185,7 @@ find_version() {
     fi
     fail "The latest version could not be found. Try again later. Nothing was changed."
   fi
-  if version_is_too_old; then
+  if ! version_is_allowed; then
     if [ -n "${APPLIANCE_VERSION:-}" ]; then
       fail "This script installs version $minimum and later, not $version. Get older versions at $repo/releases. Nothing was changed."
     fi
@@ -194,14 +194,18 @@ find_version() {
   files="$repo/releases/download/v$version"
 }
 
-# Compares the three numbers. 1.70.0-beta.1 comes before 1.70.0.
-version_is_too_old() {
-  awk -v version="$version" -v minimum="$minimum" 'BEGIN {
+# Compares the three numbers. 1.70.0-beta.1 comes before 1.70.0. Without a clear
+# answer of awk, the version is not allowed.
+version_is_allowed() {
+  [ "$(awk -v version="$version" -v minimum="$minimum" 'BEGIN {
     split(version, a, /[.+-]/)
     split(minimum, b, /[.]/)
-    for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) exit !(a[i] + 0 < b[i] + 0)
-    exit !(version ~ /^[0-9.]+-/)
-  }'
+    for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) {
+      print (a[i] + 0 > b[i] + 0) ? "allowed" : "too old"
+      exit
+    }
+    print (version ~ /^[0-9.]+-/) ? "too old" : "allowed"
+  }')" = allowed ]
 }
 
 # Without the spaces that macOS puts before the number.
@@ -251,10 +255,12 @@ list_is_signed() {
 # single byte in the list is not as expected.
 read_list() {
   # Only printable ASCII and line feeds, with one at the end.
-  if [ "$(LC_ALL=C tr -d '\n -~' <"$list" | wc -c)" -ne 0 ] || [ "$(tail -c 1 "$list" | wc -l)" -ne 1 ]; then return 1; fi
-  if LC_ALL=C grep -Evx 'appliance-install-v1|part [a-z]+|version [0-9A-Za-z.+-]+|file [0-9a-f]{64} [0-9]{1,12} [A-Za-z0-9._-]+' "$list" >/dev/null; then
-    return 1
-  fi
+  if [ "$(LC_ALL=C tr -cd '\n -~' <"$list" | wc -c)" -ne "$(wc -c <"$list")" ] ||
+    [ "$(tail -c 1 "$list" | wc -l)" -ne 1 ]; then return 1; fi
+  # 1 means that every line is one of these. 2 means that grep did not work.
+  result=0
+  LC_ALL=C grep -Evx 'appliance-install-v1|part [a-z]+|version [0-9A-Za-z.+-]+|file [0-9a-f]{64} [0-9]{1,12} [A-Za-z0-9._-]+' "$list" >/dev/null || result=$?
+  if [ "$result" -ne 1 ]; then return 1; fi
   awk -v part="part $1" -v version="version $version" -v name="$2" '
     NR == 1 { if ($0 != "appliance-install-v1") bad = 1; next }
     NR == 2 { if ($0 != part) bad = 1; next }

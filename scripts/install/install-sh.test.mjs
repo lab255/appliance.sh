@@ -363,6 +363,20 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       assert(results.length > 40);
     });
 
+    it('to go on when a tool that checks something does not work', async () => {
+      await installOld();
+      const folder = join(home, 'broken');
+      mkdirSync(folder);
+      for (const tool of ['awk', 'grep', 'tr', 'wc', 'tail', 'openssl', 'fold', mac ? 'codesign' : 'sha256sum']) {
+        writeFileSync(join(folder, tool), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+        const { code, output } = await run({ env: { PATH: `${folder}:${net}:${stubs}:${SYSTEM}` } });
+        assert.notEqual(code, 0, `${tool}: ${output}`);
+        noTemporaryFiles();
+        keepsOld();
+        rmSync(join(folder, tool));
+      }
+    });
+
     it('every list without the signature of the owner', async () => {
       await refuses(/does not have a valid signature/, { text: original });
     });
