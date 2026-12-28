@@ -28,6 +28,7 @@ function createTestApp(apiKeyId: string | null, role: 'admin' | 'member' = 'admi
     if (apiKeyId) {
       req.apiKeyId = apiKeyId;
       req.apiKeyRole = role;
+      req.tenantId = 'default';
     }
     next();
   });
@@ -41,6 +42,23 @@ describe('Key routes', () => {
   });
 
   describe('POST /api/v1/keys/rotate', () => {
+    beforeEach(() => {
+      mockApiKeyService.getByKeyId.mockImplementation(async (id: string) => ({ id, name: 'cli', secret: 'sk_x' }));
+    });
+
+    it('rotates only within the role and tenant of the request', async () => {
+      const stored = { id: 'apikey_old', name: 'cli', secret: 'sk_x' };
+      for (const key of [
+        { ...stored, role: 'admin' },
+        { ...stored, role: 'member', tenantId: 'another' },
+      ]) {
+        mockApiKeyService.getByKeyId.mockResolvedValue(key);
+        const res = await request(createTestApp('apikey_old', 'member')).post('/api/v1/keys/rotate').send();
+        expect(res.status).toBe(403);
+      }
+      expect(mockApiKeyService.rotate).not.toHaveBeenCalled();
+    });
+
     it('rotates the calling key and returns the new credential', async () => {
       mockApiKeyService.rotate.mockResolvedValue({
         id: 'apikey_new',

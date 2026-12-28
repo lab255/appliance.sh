@@ -4,7 +4,6 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import {
   createAwsCloudInstallDependencies,
-  defaultSourceImage,
   runCloudInstall,
   type CloudInstallProfile,
   type ImageArchitecture,
@@ -22,7 +21,10 @@ program
   .option('--region <region>', 'AWS region', process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? 'us-east-1')
   .option('--aws-profile <name>', 'AWS credential profile')
   .option('--profile-name <name>', 'Appliance credential profile name')
-  .option('--image <reference>', 'source image in public GHCR or this account ECR', defaultSourceImage())
+  .option(
+    '--image <reference>',
+    'source image in public GHCR or this account ECR (default: the image of this version, by its signed digest)'
+  )
   .option('--arch <architecture>', 'image architecture: amd64 (default) or arm64', 'amd64')
   .action(async (options: CloudInstallCommandOptions) => {
     if (!/^[a-z][a-z0-9-]{2,31}$/.test(options.name)) {
@@ -96,7 +98,7 @@ interface CloudInstallCommandOptions {
   region: string;
   awsProfile?: string;
   profileName?: string;
-  image: string;
+  image?: string;
   arch: string;
 }
 

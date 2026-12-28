@@ -3,6 +3,8 @@ import type { ReleaseTrustPolicy } from './models/release-trust';
 import type { SelfUpdateReleaseEvidence } from './models/self-update';
 
 const RELEASE_BASE = 'https://github.com/lab255/appliance.sh/releases/download';
+/** Where the release workflow publishes the server image. It must be readable without a login. */
+export const API_SERVER_IMAGE = 'ghcr.io/lab255/api-server';
 export const SELF_UPDATE_DISABLED_AP226 = 'self-update disabled until the production key is pinned (AP-226)';
 
 export interface FetchReleaseEvidenceOptions {
@@ -51,6 +53,12 @@ export async function fetchReleaseEvidence(options: FetchReleaseEvidenceOptions)
     targetDigest: verified.payload.image.manifestDigest,
     release: { payload: verified.payload, envelope: verified.envelope },
   };
+}
+
+/** The server image of a release, by the digest in its signed release file. */
+export async function releaseImage(options: FetchReleaseEvidenceOptions): Promise<string> {
+  const { release } = await fetchReleaseEvidence(options);
+  return `${release.payload.image.repository}@${release.payload.image.manifestDigest}`;
 }
 
 function normalizeVersion(value: string): string {

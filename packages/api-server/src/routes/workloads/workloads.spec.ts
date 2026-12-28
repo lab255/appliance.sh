@@ -163,6 +163,20 @@ describe('Workloads + pod-logs routes', () => {
       });
     });
 
+    it.each([
+      ['/workloads?namespace=other', 403],
+      ['/pods/demo/logs?namespace=other', 403],
+      ['/pods/demo/logs?follow=1&namespace=other', 403],
+      ['/pods/..%2Fa/logs', 400],
+      ['/pods/..%2Fa/logs?follow=1', 400],
+    ])('answers a refusal of the cluster client: %s', async (url, code) => {
+      const refusal = Object.assign(new Error('no'), { name: 'ClusterRequestError', code });
+      for (const read of [mockListWorkloads, mockGetPodLogs, mockStreamPodLogs]) read.mockRejectedValue(refusal);
+      const res = await request(appWithFakeAuth()).get(`/api/v1${url}`);
+      expect(res.status).toBe(code);
+      expect(res.body).toEqual({ error: 'no' });
+    });
+
     it('forwards container/tailLines/namespace/sinceSeconds query params', async () => {
       mockGetPodLogs.mockResolvedValue('');
       const res = await request(appWithFakeAuth()).get(
@@ -214,14 +228,12 @@ describe('Workloads + pod-logs routes', () => {
       return app;
     }
 
-    it('opens a text/plain stream, flushes headers, and aborts the watch on client disconnect', async () => {
-      const controller = new AbortController();
-      const abortSpy = vi.spyOn(controller, 'abort');
+    it('opens a text/plain stream, flushes headers, and signals a client disconnect', async () => {
       const flushSpy = vi.fn();
-      // Resolve with the controller but leave the stream open (no write,
+      // Resolve but leave the stream open (no write,
       // no end) so res.flushHeaders() is the only thing that can send the
       // 200 — receiving headers therefore proves it was called.
-      mockStreamPodLogs.mockResolvedValue(controller);
+      mockStreamPodLogs.mockResolvedValue(undefined);
 
       const server = http.createServer(streamingApp(flushSpy));
       await new Promise<void>((resolve) => server.listen(0, resolve));
@@ -253,26 +265,24 @@ describe('Workloads + pod-logs routes', () => {
           tailLines: 200,
           namespace: undefined,
           sinceSeconds: undefined,
+          signal: expect.any(AbortSignal),
         });
-        await vi.waitFor(() => expect(abortSpy).toHaveBeenCalled());
+        const { signal } = mockStreamPodLogs.mock.lastCall![2] as { signal: AbortSignal };
+        await vi.waitFor(() => expect(signal.aborted).toBe(true));
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     });
 
-    it('aborts the watch when the client disconnects during the kube round-trip (open-window race)', async () => {
-      const controller = new AbortController();
-      const abortSpy = vi.spyOn(controller, 'abort');
+    it('opens nothing for a client that disconnects during the kube round-trip', async () => {
       const flushSpy = vi.fn();
-      // The client is already gone by the time streamPodLogs resolves, so
-      // the post-await liveness guard — not a 'close' handler — must abort.
+      // The client is already gone by the time streamPodLogs resolves.
       mockStreamPodLogs.mockImplementation(
         (_pod: string, destination: express.Response) =>
           new Promise((resolve) => {
             destination.destroy();
-            // Resolve on the next tick, after the socket has torn down, so
-            // res.destroyed/!writable is observable when the route checks.
-            setImmediate(() => resolve(controller));
+            // Resolve on the next tick, after the socket has torn down.
+            setImmediate(resolve);
           })
       );
 
@@ -287,7 +297,8 @@ describe('Workloads + pod-logs routes', () => {
           client.on('close', () => resolve());
         });
 
-        await vi.waitFor(() => expect(abortSpy).toHaveBeenCalled());
+        const { signal } = mockStreamPodLogs.mock.lastCall![2] as { signal: AbortSignal };
+        await vi.waitFor(() => expect(signal.aborted).toBe(true));
         // The stream was never opened to the (gone) client.
         expect(flushSpy).not.toHaveBeenCalled();
       } finally {

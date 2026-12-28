@@ -46,10 +46,12 @@ function harness(
     healthFails?: boolean;
     existingBaseConfig?: Record<string, unknown>;
     preCu0Snapshot?: boolean;
+    noDefaultImage?: boolean;
   } = {}
 ) {
   const calls: string[] = [];
   const logs: string[] = [];
+  const sourceImages: string[] = [];
   const profiles: Array<{ name: string; profile: CloudInstallProfile }> = [];
   let stack: StackSnapshot = options.existing
     ? {
@@ -92,11 +94,17 @@ function harness(
       mark(input.imageUri ? 'image-stack' : 'substrate-stack');
       return stack;
     },
+    async defaultSourceImage() {
+      mark('default-image');
+      if (options.noDefaultImage) throw new Error('no signed release file');
+      return `ghcr.io/lab255/api-server@sha256:${'d'.repeat(64)}`;
+    },
     async getRegistryCredentials() {
       mark('ecr-auth');
       return { username: 'AWS', password: 'not-logged' };
     },
-    async mirror() {
+    async mirror({ sourceImage }) {
+      sourceImages.push(sourceImage);
       mark('mirror');
       return {
         imageUri: `${substrateOutputs.ImageRepositoryUrl}@sha256:new`,
@@ -158,6 +166,7 @@ function harness(
     calls,
     logs,
     profiles,
+    sourceImages,
     baseConfig: () => baseConfigObject,
     disableHealthFailure: () => (options.healthFails = false),
   };
@@ -169,7 +178,7 @@ const input = {
   region: 'us-east-1',
   architecture: 'x86_64' as const,
   profileName: 'test',
-  sourceImage: 'ghcr.io/appliance-sh/api-server:1',
+  sourceImage: 'ghcr.io/lab255/api-server:1',
   healthTimeoutMs: 1,
   healthPollMs: 0,
 };
@@ -179,6 +188,19 @@ describe('CloudFormation cloud installer', () => {
     const h = harness();
     await expect(runCloudInstall({ ...input, existingLegacyProfile: true }, h.deps)).rejects.toThrow(/legacy Pulumi/);
     expect(h.calls).toEqual([]);
+  });
+
+  it('installs the image of this version by its signed digest when none is named', async () => {
+    const h = harness();
+    await runCloudInstall({ ...input, sourceImage: undefined }, h.deps);
+    expect(h.sourceImages).toEqual([`ghcr.io/lab255/api-server@sha256:${'d'.repeat(64)}`]);
+    expect(h.calls.indexOf('default-image')).toBeLessThan(h.calls.indexOf('substrate-stack'));
+  });
+
+  it('changes nothing in AWS when the image of this version is not known', async () => {
+    const h = harness({ noDefaultImage: true });
+    await expect(runCloudInstall({ ...input, sourceImage: undefined }, h.deps)).rejects.toThrow(/no signed release/);
+    expect(h.calls).toEqual(['identity', 'describe', 'default-image']);
   });
 
   it('runs a fresh install in substrate, mirror, image, health, mint, profile order', async () => {

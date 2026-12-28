@@ -4,7 +4,7 @@ import type { BootstrapEvent } from '../types';
 import { hostDockerPlatform, imageRepoDigest, login, pullImage, pushImage, tagImage } from './container';
 
 interface MirrorOptions {
-  /** Source image (e.g. `ghcr.io/appliance-sh/api-server:1.29.0`). */
+  /** Source image (e.g. `ghcr.io/lab255/api-server@sha256:…`). */
   sourceImage: string;
   /** Cluster's ECR repository URL (from base config, e.g. `<acct>.dkr.ecr.<region>.amazonaws.com/<base>`). */
   ecrRepositoryUrl: string;

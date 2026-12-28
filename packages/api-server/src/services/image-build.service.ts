@@ -1,12 +1,14 @@
 import { applianceInput, ApplianceType } from '@appliance.sh/sdk';
 import type { ApplianceInput } from '@appliance.sh/sdk';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
+import { followInside, MAX_READ_BYTES, unpackArchive } from './build-archive';
 import { logger } from '../logger';
+import { isRecordId } from './record-id';
 
 // Server-side image builds. Every base builds images the same way:
 // the api-server extracts an uploaded source zip, ensures a Dockerfile
@@ -41,7 +43,8 @@ export function maxBuildContentBytes(): number {
 /** Where an upload build's zip lives under a filesystem dataDir. */
 export function buildZipPath(dataDir: string, buildId: string): string {
   // buildIds are server-generated (`build_<uuid>`), but stay defensive
-  // against traversal the same way FilesystemObjectStore does.
+  // the same way StorageService does.
+  if (!isRecordId(buildId)) throw new Error('Refusing build path outside data dir: invalid build id');
   const resolved = path.resolve(dataDir, 'builds', `${buildId}.zip`);
   if (!resolved.startsWith(path.resolve(dataDir) + path.sep)) {
     throw new Error(`Refusing build path outside data dir: ${buildId}`);
@@ -90,51 +93,45 @@ export async function writeBuildContent(
   return received;
 }
 
-/**
- * Validate and extract a build zip into `destDir`. Rejects path
- * traversal (`../` entries) before extraction and symlinks after —
- * uploaded zips are caller-controlled content.
- */
-export function extractZipSafely(zipPath: string, destDir: string): void {
-  const entries = execFileSync('zipinfo', ['-1', zipPath], { encoding: 'utf-8' }).trim().split('\n');
-  for (const entryPath of entries) {
-    const resolved = path.resolve(destDir, entryPath);
-    if (!resolved.startsWith(destDir + path.sep) && resolved !== destDir) {
-      throw new Error(`Zip contains path traversal: ${entryPath}`);
-    }
-  }
-
-  execFileSync('unzip', ['-o', '-q', zipPath, '-d', destDir], { stdio: 'pipe' });
-
-  for (const entryPath of entries) {
-    const fullPath = path.join(destDir, entryPath);
-    if (fs.existsSync(fullPath) && fs.lstatSync(fullPath).isSymbolicLink()) {
-      throw new Error(`Zip contains symlink: ${entryPath}`);
-    }
-  }
+/** Validate the `appliance.json` of a build. */
+export function parseBuildManifest(text: string): ApplianceInput {
+  return applianceInput.parse(JSON.parse(text));
 }
 
-/** Read and validate the `appliance.json` manifest in an extracted build. */
+/** Read and validate the `appliance.json` manifest in an unpacked build. */
 export function readBuildManifest(dir: string): ApplianceInput {
-  const manifestPath = path.join(dir, 'appliance.json');
-  if (!fs.existsSync(manifestPath)) throw new Error('Build missing appliance.json');
-  return applianceInput.parse(JSON.parse(fs.readFileSync(manifestPath, 'utf-8')));
+  const text = readBuildFile(dir, 'appliance.json');
+  if (text === undefined) throw new Error('Build missing appliance.json');
+  return parseBuildManifest(text);
+}
+
+/** Where a file of an unpacked build is, or undefined when there is none. */
+export function findBuildFile(dir: string, name: string): string | undefined {
+  const file = followInside(dir, name);
+  return fs.existsSync(file) ? file : undefined;
+}
+
+function readBuildFile(dir: string, name: string): string | undefined {
+  const file = findBuildFile(dir, name);
+  if (file === undefined) return undefined;
+  if (fs.statSync(file).size > MAX_READ_BYTES) throw new Error(`Build has too large a file: ${name}`);
+  return fs.readFileSync(file, 'utf-8');
 }
 
 function detectFramework(dir: string): 'node' | 'python' {
-  if (fs.existsSync(path.join(dir, 'package.json'))) return 'node';
-  if (fs.existsSync(path.join(dir, 'requirements.txt'))) return 'python';
-  if (fs.existsSync(path.join(dir, 'Pipfile'))) return 'python';
-  if (fs.existsSync(path.join(dir, 'pyproject.toml'))) return 'python';
+  if (findBuildFile(dir, 'package.json')) return 'node';
+  if (findBuildFile(dir, 'requirements.txt')) return 'python';
+  if (findBuildFile(dir, 'Pipfile')) return 'python';
+  if (findBuildFile(dir, 'pyproject.toml')) return 'python';
   return 'node';
 }
 
 function nodeStartCommand(dir: string, scripts?: Record<string, string>): string {
   if (scripts?.start) return scripts.start;
-  const pkgPath = path.join(dir, 'package.json');
-  if (fs.existsSync(pkgPath)) {
+  const text = readBuildFile(dir, 'package.json');
+  if (text !== undefined) {
     try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { scripts?: Record<string, string> };
+      const pkg = JSON.parse(text) as { scripts?: Record<string, string> };
       if (pkg.scripts?.start) return 'npm start';
     } catch {
       // fall through to the default
@@ -171,8 +168,8 @@ export function generateFrameworkDockerfile(
 
   // node (and unknown frameworks — same default as the legacy run.sh path)
   const start = nodeStartCommand(dir, manifest.scripts);
-  const hasPnpmLock = fs.existsSync(path.join(dir, 'pnpm-lock.yaml'));
-  const hasNpmLock = fs.existsSync(path.join(dir, 'package-lock.json'));
+  const hasPnpmLock = findBuildFile(dir, 'pnpm-lock.yaml');
+  const hasNpmLock = findBuildFile(dir, 'package-lock.json');
   const install = hasPnpmLock
     ? 'RUN corepack enable && pnpm install --frozen-lockfile --prod'
     : hasNpmLock
@@ -202,7 +199,9 @@ export function ensureDockerfile(
   manifest: ApplianceInput
 ): { port: number | undefined; generated: boolean } {
   const dockerfile = path.join(dir, 'Dockerfile');
-  const hasDockerfile = fs.existsSync(dockerfile);
+  const found = fs.lstatSync(dockerfile, { throwIfNoEntry: false });
+  if (found && !found.isFile()) throw new Error("Build's Dockerfile is not a plain file");
+  const hasDockerfile = found !== undefined;
 
   if (manifest.type === ApplianceType.container) {
     if (!hasDockerfile) {
@@ -216,7 +215,8 @@ export function ensureDockerfile(
   if (manifest.type === ApplianceType.framework) {
     if (!hasDockerfile) {
       const content = generateFrameworkDockerfile(manifest, dir);
-      fs.writeFileSync(dockerfile, content);
+      // `wx` makes a new file, or fails.
+      fs.writeFileSync(dockerfile, content, { flag: 'wx' });
       logger.info('generated framework Dockerfile', { framework: manifest.framework });
       return { port: manifest.port ?? 8080, generated: true };
     }
@@ -313,7 +313,7 @@ export async function resolveKubernetesUpload(
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-build-'));
   try {
-    extractZipSafely(zipPath, tmpDir);
+    await unpackArchive(zipPath, tmpDir);
     const manifest = readBuildManifest(tmpDir);
     const { port } = ensureDockerfile(tmpDir, manifest);
 
@@ -330,6 +330,6 @@ export async function resolveKubernetesUpload(
     logger.info('image built', { buildId: params.buildId, imageUri });
     return { imageUri, localPort: port };
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await fs.promises.rm(tmpDir, { recursive: true, force: true });
   }
 }

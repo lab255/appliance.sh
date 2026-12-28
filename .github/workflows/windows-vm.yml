@@ -24,6 +24,7 @@ on:
       - 'packages/credential-store/**'
       - 'packages/infra/src/lib/local/**'
       - 'packages/api-server/src/**'
+      - '.github/actions/bun/**'
       - '.github/workflows/windows-vm.yml'
 
 permissions:
@@ -60,9 +61,9 @@ jobs:
         with:
           node-version-file: '.nvmrc'
           cache: 'pnpm'
-      - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/bun
         with:
-          bun-version: latest
+          runtimes: linux-x64-musl
       - name: Build the CLI and the server
         run: |
           pnpm install --frozen-lockfile --filter '@appliance.sh/cli...' --filter '@appliance.sh/api-server...'

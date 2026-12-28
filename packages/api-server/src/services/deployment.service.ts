@@ -13,6 +13,8 @@ import { environmentService } from './environment.service';
 import { envVarService } from './env-var.service';
 import { projectService } from './project.service';
 import { executeDeployment, type WorkerEvent } from './deployment-executor.service';
+import { removeDeploymentJob, storeDeploymentJob } from './deployment-job.service';
+import { checkStackRun, isOwnerAdmin, type StackCaller } from './system-stacks';
 import { getCurrentTenant } from './tenant-context';
 import { logger } from '../logger';
 
@@ -31,14 +33,18 @@ export class EnvironmentBusyError extends Error {
   }
 }
 
+/** The key a deployment is started with, and what it may do. */
+export type DeploymentCaller = SigningCredentials & StackCaller;
+
 export class DeploymentService {
-  async execute(input: DeploymentInput, caller: SigningCredentials): Promise<Deployment> {
+  async execute(input: DeploymentInput, caller: DeploymentCaller): Promise<Deployment> {
     const storage = getStorageService();
 
     const environment = await environmentService.get(input.environmentId);
     if (!environment) {
       throw new Error(`Environment not found: ${input.environmentId}`);
     }
+    await checkStackRun(caller, environment);
 
     // Refuse to start a new deployment while a transition is in flight
     // for this environment — overlapping Pulumi runs on the same stack
@@ -111,6 +117,7 @@ export class DeploymentService {
         stackName: environment.stackName,
       },
       priorEnvStatus,
+      ownerAdmin: isOwnerAdmin(caller),
       // Capture the caller's tenant (server-derived, from the ambient
       // request context) so the inline/background executor re-establishes
       // the same scope. Undefined in single-tenant mode.
@@ -153,6 +160,10 @@ export class DeploymentService {
       return;
     }
 
+    // The worker reads the job from storage. The message carries it as
+    // well for a worker of an earlier release, while an update is running.
+    await storeDeploymentJob(event, caller.keyId);
+
     const url = `${workerUrl.replace(/\/$/, '')}/api/internal/jobs/deployment`;
     const body = JSON.stringify(event);
     const baseHeaders: Record<string, string> = { 'content-type': 'application/json' };
@@ -185,6 +196,7 @@ export class DeploymentService {
         });
         return;
       }
+      await removeDeploymentJob(event.deploymentId).catch(() => {});
       throw error;
     } finally {
       clearTimeout(timeoutId);
@@ -192,7 +204,7 @@ export class DeploymentService {
   }
 
   /** Advance one persisted edge continuation lease and dispatch its next bounded worker pass. */
-  async continueEdge(id: string, caller: SigningCredentials): Promise<Deployment | null> {
+  async continueEdge(id: string, caller: DeploymentCaller): Promise<Deployment | null> {
     const storage = getStorageService();
     const versioned = await storage.getVersioned<Deployment>(COLLECTION, id);
     if (!versioned) return null;
@@ -203,6 +215,7 @@ export class DeploymentService {
     }
     const environment = await environmentService.get(deployment.environmentId);
     if (!environment) throw new Error(`Environment not found: ${deployment.environmentId}`);
+    await checkStackRun(caller, environment);
     const project = await projectService.get(environment.projectId);
     if (!project) throw new Error(`Project not found: ${environment.projectId}`);
 

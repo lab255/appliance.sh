@@ -66,6 +66,12 @@ jobs:
         run: |
           pnpm exec nx run @appliance.sh/ui:build
           node scripts/ui-packed-smoke.mjs --install-browser
+      # New cloud installs read the server image without a login. Check it
+      # before a version is made: afterwards the version stays.
+      - name: Check that the server image can be read without a login
+        run: |
+          pnpm exec nx build @appliance.sh/sdk
+          node scripts/check-server-image.mjs
       - name: Release
         id: nx_release
         env:

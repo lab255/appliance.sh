@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import {
   createApplianceClient,
   DeploymentStatus,
+  releaseImage,
   VERSION,
   type ApplianceBaseConfig,
   type Deployment,
@@ -12,13 +13,6 @@ import type { BootstrapEvent, BootstrapInput, SaveFirstKey } from '../types';
 import { inspectImageArch, runDetached, type ContainerHandle } from '../runtime/container';
 import { mirrorImageToEcr } from '../runtime/ecr-mirror';
 import { sleep } from './helpers';
-
-// Default api-server image. Pinned to the SDK's VERSION so bootstrap
-// installs an image that matches the Pulumi program + client shapes
-// it's being deployed with. The caller can override via
-// BootstrapInput.apiServerImageUri (e.g. a self-hosted mirror or a
-// feature-branch build).
-const DEFAULT_API_SERVER_IMAGE = `ghcr.io/appliance-sh/api-server:${VERSION.replace(/^v/, '')}`;
 
 // System project + env names. Must match
 // deployment-executor.service.ts's SYSTEM_PROJECT / SYSTEM_API_SERVER_ENV
@@ -92,7 +86,12 @@ export async function runPhase2(input: BootstrapInput, opts: Phase2Options): Pro
   }
 
   const region = awsConfig.region;
-  const sourceImage = input.apiServerImageUri ?? DEFAULT_API_SERVER_IMAGE;
+  // Default: the image of the SDK's VERSION, so bootstrap installs an
+  // image that matches the Pulumi program + client shapes it's being
+  // deployed with. The caller can override via
+  // BootstrapInput.apiServerImageUri (e.g. a self-hosted mirror or a
+  // feature-branch build).
+  const sourceImage = input.apiServerImageUri ?? (await releaseImage({ version: VERSION }));
   const versionTag = VERSION.replace(/^v/, '');
 
   emit({ type: 'log', level: 'info', message: `mirroring ${sourceImage} → cluster ECR…` });

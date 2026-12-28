@@ -3787,14 +3787,6 @@ const IN_CLUSTER_API_SERVER_NAMESPACE: &str = "appliance-system";
 const IN_CLUSTER_API_SERVER_NAME: &str = "api-server";
 const IN_CLUSTER_API_SERVER_HOSTNAME: &str = "api.appliance.localhost";
 const IN_CLUSTER_API_SERVER_PORT: u16 = 3000;
-// Default api-server image. Cluster pulls this directly from ghcr
-// on first deploy; subsequent pod restarts reuse the cached image
-// thanks to `imagePullPolicy: IfNotPresent`. Override via the
-// `image` field on `BootstrapInClusterInput` for local dev iteration
-// (build → push to <registry_url>/appliance-api-server:<tag>, pass
-// that ref through). The tag tracks the SDK release stream — bump
-// in lockstep with packages/sdk's published version.
-const IN_CLUSTER_API_SERVER_DEFAULT_IMAGE: &str = "ghcr.io/appliance-sh/api-server:latest";
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -3803,12 +3795,10 @@ struct BootstrapInClusterInput {
     /// dir, namespace, host port, etc. Defaults to the baked-in
     /// runtime-config defaults.
     runtime: Option<LocalRuntimeInput>,
-    /// Override the api-server image reference. Defaults to
-    /// `ghcr.io/appliance-sh/api-server:latest` (cluster pulls from
-    /// ghcr on first deploy, caches thereafter). For local dev
-    /// iteration build the image and push to
-    /// `<registry_url>/appliance-api-server:<tag>`, then pass that
-    /// ref through here so the cluster pulls from the local
+    /// The api-server image reference. Required: the caller takes it from
+    /// the signed release file, by digest. For local dev iteration build
+    /// the image and push to `<registry_url>/appliance-api-server:<tag>`,
+    /// then pass that ref through here so the cluster pulls from the local
     /// registry mirror instead.
     image: Option<String>,
 }
@@ -4247,11 +4237,9 @@ async fn bootstrap_in_cluster_api_server(
     app: AppHandle,
     input: BootstrapInClusterInput,
 ) -> Result<BootstrapInClusterResult, String> {
+    let image = input.image.ok_or("the api-server image is missing")?;
     let runtime_input = input.runtime.unwrap_or_default();
     let cfg = resolve_runtime_config(&app, &runtime_input)?;
-    let image = input
-        .image
-        .unwrap_or_else(|| IN_CLUSTER_API_SERVER_DEFAULT_IMAGE.to_string());
     // Reuse the existing Secret's BOOTSTRAP_TOKEN when one is
     // present — the running api-server pod's env was populated via
     // envFrom at container start, which is a one-shot snapshot;

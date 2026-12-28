@@ -61,6 +61,7 @@ function dependencies(stackOverride: StackSnapshot = stack): CloudLifecycleDepen
       parameters: { ...stackOverride.parameters, ImageUri: 'repo@sha256:new' },
     })),
     getRegistryCredentials: vi.fn(async () => ({ username: 'AWS', password: 'token' })),
+    defaultSourceImage: vi.fn(async () => 'ghcr.io/lab255/api-server@sha256:signed'),
     mirror: vi.fn(async () => ({
       imageUri: 'repo@sha256:new',
       digest: 'sha256:new',
@@ -198,6 +199,9 @@ describe('CloudFormation lifecycle', () => {
     });
     await runCloudSystemUpdate({ profile, installationName: 'prod' }, deps);
     expect(deps.deployStack).toHaveBeenCalledWith(expect.objectContaining({ systemRoleMode: 'admin' }));
+    expect(deps.mirror).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceImage: 'ghcr.io/lab255/api-server@sha256:signed' })
+    );
   });
 
   it('updates a pre-CU0 stack before requiring the new boundary output', async () => {

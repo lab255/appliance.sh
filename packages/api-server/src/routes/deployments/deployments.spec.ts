@@ -172,6 +172,7 @@ describe('Deployment routes', () => {
       expect(mockDeploymentService.continueEdge).toHaveBeenCalledWith('deploy-edge', {
         keyId: 'ak_test',
         secret: 'sk_test',
+        apiKeyRole: 'admin',
       });
     });
   });

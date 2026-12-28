@@ -523,11 +523,11 @@ function UpdateApiServerPanel({ cluster, cloudFormation = false }: { cluster: Cl
     clusterInfoQuery.data?.selfUpdate?.policy === 'notify' ? clusterInfoQuery.data.selfUpdate.available : undefined;
   const scheduledState = clusterInfoQuery.data?.selfUpdate;
 
-  // Latest semver tag on ghcr.io/appliance-sh/api-server. Best-effort:
+  // Latest semver tag of the published server image. Best-effort:
   // if the lookup fails (no network, package private, etc.) the user
   // can still type a version manually.
   const latestQuery = useQuery({
-    queryKey: ['ghcr-latest', 'appliance-sh/api-server'],
+    queryKey: ['ghcr-latest', 'api-server'],
     enabled: Boolean(host.bootstrap?.latestApiServerVersion),
     queryFn: async () => host.bootstrap!.latestApiServerVersion!(),
     retry: false,

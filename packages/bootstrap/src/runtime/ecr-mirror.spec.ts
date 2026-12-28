@@ -23,7 +23,7 @@ vi.mock('@aws-sdk/client-ecr', () => {
 
 vi.mock('./container', () => ({
   hostDockerPlatform: () => 'linux/arm64',
-  imageRepoDigest: () => `ghcr.io/appliance-sh/api-server@${harness.sourceDigest}`,
+  imageRepoDigest: () => `ghcr.io/lab255/api-server@${harness.sourceDigest}`,
   login: vi.fn(),
   pullImage: vi.fn(),
   tagImage: harness.tagImage,
@@ -92,20 +92,18 @@ describe('legacy ECR mirror immutable tags', () => {
 
   it('uses sha256-<hex> as the target tag for digest sources', () => {
     const digest = `sha256:${'a'.repeat(64)}`;
-    expect(sourceDigest(`ghcr.io/appliance-sh/api-server@${digest}`)?.replace(':', '-')).toBe(
-      `sha256-${'a'.repeat(64)}`
-    );
+    expect(sourceDigest(`ghcr.io/lab255/api-server@${digest}`)?.replace(':', '-')).toBe(`sha256-${'a'.repeat(64)}`);
   });
 
   it('does not mistake mutable tags for digest-pinned sources', () => {
-    expect(sourceDigest('ghcr.io/appliance-sh/api-server:latest')).toBeUndefined();
-    expect(sourceDigest('ghcr.io/appliance-sh/api-server:dev')).toBeUndefined();
+    expect(sourceDigest('ghcr.io/lab255/api-server:latest')).toBeUndefined();
+    expect(sourceDigest('ghcr.io/lab255/api-server:dev')).toBeUndefined();
   });
 });
 
 function mirror(tag: string): Promise<string> {
   return mirrorImageToEcr({
-    sourceImage: `ghcr.io/appliance-sh/api-server:${tag}`,
+    sourceImage: `ghcr.io/lab255/api-server:${tag}`,
     ecrRepositoryUrl: repository,
     tag,
     region: 'us-east-1',

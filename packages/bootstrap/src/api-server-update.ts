@@ -1,4 +1,10 @@
-import { createApplianceClient, DeploymentStatus, type ApplianceBaseConfig, type Deployment } from '@appliance.sh/sdk';
+import {
+  createApplianceClient,
+  DeploymentStatus,
+  releaseImage,
+  type ApplianceBaseConfig,
+  type Deployment,
+} from '@appliance.sh/sdk';
 import { mirrorImageToEcr } from './runtime/ecr-mirror';
 import { inspectImageArch } from './runtime/container';
 import { sleep } from './phases/helpers';
@@ -26,17 +32,15 @@ const WORKER_TIMEOUT_S = 900;
 const DEPLOY_POLL_MS = 5_000;
 const DEPLOY_TIMEOUT_MS = 900_000;
 
-const DEFAULT_IMAGE_BASE = 'ghcr.io/appliance-sh/api-server';
-
 export interface ApiServerUpdateInput {
   apiServerUrl: string;
   apiKey: { id: string; secret: string };
-  /** Target version, e.g. `"1.37.0"`. Combined with the image base to form the full image URI. */
+  /** Target version, e.g. `"1.69.0"`. Its signed release file names the image. */
   targetVersion: string;
   /**
-   * Image base. Defaults to `ghcr.io/appliance-sh/api-server`. Override
-   * to deploy from a fork or a self-hosted mirror — must speak the
-   * Docker Registry v2 API and contain a tag matching `targetVersion`.
+   * Image base, to deploy from a fork or a self-hosted mirror instead —
+   * must speak the Docker Registry v2 API and contain a tag matching
+   * `targetVersion`.
    */
   imageBase?: string;
   /** AWS profile to use for the ECR mirror. Same shape as bootstrap. */
@@ -67,7 +71,7 @@ export interface ApiServerUpdateOptions {
  *
  * Steps:
  *   1. Fetch cluster info (baseConfig + ECR repository URL).
- *   2. Mirror `<imageBase>:<targetVersion>` to the cluster ECR.
+ *   2. Mirror the image of `targetVersion` to the cluster ECR.
  *   3. Detect the image's architecture so the Lambda deploys with a
  *      matching `architectures` value.
  *   4. Create a remote-image Build pointing at the ECR digest.
@@ -87,8 +91,9 @@ export async function runApiServerUpdate(
 ): Promise<void> {
   const emit = options.onEvent ?? (() => {});
   emitLegacyDeprecation(emit);
-  const imageBase = input.imageBase ?? DEFAULT_IMAGE_BASE;
-  const sourceImage = `${imageBase}:${input.targetVersion}`;
+  const sourceImage = input.imageBase
+    ? `${input.imageBase}:${input.targetVersion}`
+    : await releaseImage({ version: input.targetVersion });
 
   const client = createApplianceClient({
     baseUrl: input.apiServerUrl,

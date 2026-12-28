@@ -1,5 +1,7 @@
 import * as k8s from '@kubernetes/client-node';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as https from 'node:https';
 import { Writable } from 'node:stream';
 import {
   ApplianceBaseConfig,
@@ -108,15 +110,33 @@ export interface ContainerDeploymentBackend {
   getDeploymentEnv(stackName: string): Promise<Record<string, string> | undefined>;
   getDeploymentHealth(stackName: string): Promise<DeploymentHealth>;
   listWorkloads(opts?: { namespace?: string; labelSelector?: string }): Promise<Workloads>;
-  getPodLogs(
-    podName: string,
-    opts?: { container?: string; tailLines?: number; namespace?: string; sinceSeconds?: number }
-  ): Promise<string>;
-  streamPodLogs(
-    podName: string,
-    destination: Writable,
-    opts?: { container?: string; tailLines?: number; namespace?: string; sinceSeconds?: number }
-  ): Promise<AbortController>;
+  getPodLogs(podName: string, opts?: PodLogOptions): Promise<string>;
+  streamPodLogs(podName: string, destination: Writable, opts: PodLogOptions & { signal: AbortSignal }): Promise<void>;
+}
+
+/** A read that names something the cluster cannot have, or that is not of the
+ *  apps. `code` is the HTTP status, like in the errors of the cluster itself. */
+export class ClusterRequestError extends Error {
+  constructor(
+    readonly code: 400 | 403,
+    message: string
+  ) {
+    super(message);
+    this.name = 'ClusterRequestError';
+  }
+}
+
+// The cluster's own rules for names (RFC 1123). A name becomes a part of the
+// address that the cluster is asked at, so it is checked before any call.
+const LABEL = '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?';
+const LABEL_NAME = new RegExp(`^${LABEL}$`);
+const SUBDOMAIN_NAME = new RegExp(`^${LABEL}(?:\\.${LABEL})*$`);
+
+interface PodLogOptions {
+  container?: string;
+  tailLines?: number;
+  namespace?: string;
+  sinceSeconds?: number;
 }
 
 interface ClusterConfig {
@@ -180,7 +200,6 @@ export class KubernetesDeploymentService {
   private readonly core: k8s.CoreV1Api;
   private readonly apps: k8s.AppsV1Api;
   private readonly metrics: k8s.Metrics;
-  private readonly logs: k8s.Log;
 
   constructor(private readonly baseConfig: ApplianceBaseConfig) {
     if (!isKubernetesBase(baseConfig)) {
@@ -198,16 +217,13 @@ export class KubernetesDeploymentService {
     // metrics-server is installed. getDeploymentHealth() tolerates it
     // being unreachable so health works on clusters without one.
     this.metrics = new k8s.Metrics(this.kc);
-    // Streams a pod's log over the k8s watch API (used by
-    // streamPodLogs); shares the same KubeConfig as every other client.
-    this.logs = new k8s.Log(this.kc);
   }
 
   /**
    * Snapshot of the workloads in a namespace: Deployments, Pods, and
    * Services, summarised to the columns the console renders. Read-only.
    *
-   * Defaults to the configured namespace. Pass `labelSelector` to scope
+   * Only of the configured namespace. Pass `labelSelector` to scope
    * to a single appliance's stack — the deploy path labels every
    * resource `app.kubernetes.io/name: <stackName>` (see renderManifest),
    * so `app.kubernetes.io/name=<stackName>` filters to one environment.
@@ -217,7 +233,7 @@ export class KubernetesDeploymentService {
    * health paths already use, so no new RBAC or wiring is required.
    */
   async listWorkloads(opts?: { namespace?: string; labelSelector?: string }): Promise<Workloads> {
-    const namespace = opts?.namespace ?? this.cluster.namespace;
+    const namespace = this.appNamespace(opts?.namespace);
     const labelSelector = opts?.labelSelector;
     const [deployments, pods, services] = await Promise.all([
       this.apps.listNamespacedDeployment({ namespace, labelSelector }),
@@ -238,11 +254,9 @@ export class KubernetesDeploymentService {
    * selects one of a multi-container pod's containers (required when the
    * pod has more than one). RBAC for `pods/log` is already granted.
    */
-  async getPodLogs(
-    podName: string,
-    opts?: { container?: string; tailLines?: number; namespace?: string; sinceSeconds?: number }
-  ): Promise<string> {
-    const namespace = opts?.namespace ?? this.cluster.namespace;
+  async getPodLogs(podName: string, opts?: PodLogOptions): Promise<string> {
+    const namespace = this.appNamespace(opts?.namespace);
+    checkPod(podName, opts?.container);
     return this.core.readNamespacedPodLog({
       name: podName,
       namespace,
@@ -253,25 +267,60 @@ export class KubernetesDeploymentService {
   }
 
   /**
-   * Follow a pod's logs, piping the k8s watch stream straight into the
-   * supplied Writable (e.g. the HTTP response) as raw chunked text.
-   * Returns the AbortController the watch is bound to — abort it (or
-   * end the destination) to tear the stream down. The caller owns the
-   * destination's lifecycle; this only opens and pipes the watch.
+   * Follow a pod's logs into `destination`, for example an HTTP response.
+   * Resolves once the cluster answers, which for a quiet pod can take until
+   * its first line. `signal` ends the request to the cluster at any time. A
+   * request that breaks off destroys the destination.
+   *
+   * Not with `k8s.Log`: it cannot be stopped before the cluster answers, and
+   * its `node-fetch` is another one in Bun, which gives no listener the error
+   * of an answer that breaks off.
    */
   async streamPodLogs(
     podName: string,
     destination: Writable,
-    opts?: { container?: string; tailLines?: number; namespace?: string; sinceSeconds?: number }
-  ): Promise<AbortController> {
-    const namespace = opts?.namespace ?? this.cluster.namespace;
-    // The Log helper requires a container name positionally; '' lets the
-    // apiserver default to the pod's sole container (matching kubectl).
-    return this.logs.log(namespace, podName, opts?.container ?? '', destination, {
-      follow: true,
-      tailLines: opts?.tailLines,
-      sinceSeconds: opts?.sinceSeconds,
+    opts: PodLogOptions & { signal: AbortSignal }
+  ): Promise<void> {
+    const namespace = this.appNamespace(opts.namespace);
+    checkPod(podName, opts.container);
+    const cluster = this.kc.getCurrentCluster();
+    if (!cluster) throw new Error('No currently active cluster');
+    const url = new URL(
+      `${cluster.server}/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(podName)}/log`
+    );
+    // An empty container lets the cluster take the pod's only one, like kubectl.
+    url.searchParams.set('container', opts.container ?? '');
+    k8s.AddOptionsToSearchParams(
+      { follow: true, tailLines: opts.tailLines, sinceSeconds: opts.sinceSeconds },
+      url.searchParams
+    );
+
+    const options: https.RequestOptions = { method: 'GET', signal: opts.signal };
+    await this.kc.applyToHTTPSOptions(options);
+    opts.signal.throwIfAborted();
+    const { request } = url.protocol === 'https:' ? https : http;
+    const answer = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      // Bun may end a request by its signal without an error.
+      opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true });
+      request(url, options).on('response', resolve).on('error', reject).end();
     });
+    if (answer.statusCode !== 200) {
+      answer.on('error', () => {}).resume();
+      throw new k8s.ApiException(answer.statusCode ?? 500, 'Error occurred in log request', undefined, {});
+    }
+    // Each error needs a listener, also the one that the signal makes.
+    answer.on('error', () => destination.destroy());
+    destination.on('error', () => {});
+    answer.pipe(destination);
+  }
+
+  /** The namespace of the apps. Another one is refused: this server can read
+   *  the whole cluster, but answers every key. */
+  private appNamespace(asked?: string): string {
+    const { namespace } = this.cluster;
+    if (asked === undefined || asked === namespace) return namespace;
+    if (asked.length > 63 || !LABEL_NAME.test(asked)) throw new ClusterRequestError(400, 'Not a valid namespace name');
+    throw new ClusterRequestError(403, `Only the namespace of the apps can be read (${namespace})`);
   }
 
   async deploy(
@@ -1038,6 +1087,13 @@ export function summarizeWorkloadDeployment(dep: k8s.V1Deployment): Workloads['d
     available: dep.status?.availableReplicas ?? 0,
     createdAt: creationTimestamp(dep.metadata),
   };
+}
+
+function checkPod(pod: string, container?: string): void {
+  if (pod.length > 253 || !SUBDOMAIN_NAME.test(pod)) throw new ClusterRequestError(400, 'Not a valid pod name');
+  if (container && (container.length > 63 || !LABEL_NAME.test(container))) {
+    throw new ClusterRequestError(400, 'Not a valid container name');
+  }
 }
 
 /** Collapse a Pod into the `kubectl get pods` columns: phase, the READY

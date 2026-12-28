@@ -35,9 +35,11 @@ export interface VerifyRequestInput {
   method: string;
   url: string;
   headers: Record<string, string | string[]>;
+  /** The request has a body, so its `content-digest` must be signed too. */
+  hasBody?: boolean;
 }
 
-export type KeyLookup = (keyId: string) => Promise<{ secret: string } | null>;
+export type KeyLookup<K extends { secret: string } = { secret: string }> = (keyId: string) => Promise<K | null>;
 
 /**
  * Why a signed request was rejected — machine-readable so clients can
@@ -57,9 +59,12 @@ export type AuthFailureCause =
   | 'malformed_signature'
   | 'signature_mismatch';
 
-export interface VerifyResult {
+export interface VerifyResult<K extends { secret: string } = { secret: string }> {
   verified: boolean;
+  /** Id of the key that verified the signature. */
   keyId?: string;
+  /** What `keyLookup` returned for that key. */
+  key?: K;
   error?: string;
   /** Machine-readable failure classification; absent when verified
    *  (or when the failure defies classification). */
@@ -206,28 +211,69 @@ function classifyVerifyError(err: unknown): AuthFailureCause | undefined {
   return undefined;
 }
 
-export async function verifySignedRequest(request: VerifyRequestInput, keyLookup: KeyLookup): Promise<VerifyResult> {
-  // `verifyMessage` collapses a keyLookup miss into the same falsy
-  // result as an HMAC mismatch; this flag keeps the two apart so the
-  // caller can distinguish "key id not in the store" (re-mint) from
-  // "right key id, wrong bytes" (don't).
-  let keyUnknown = false;
+const MEMBER_NAME = '[a-z*][a-z0-9_.*-]*';
+const SIGNATURE_INPUT = new RegExp(
+  `^(${MEMBER_NAME})=\\(("[^"\\\\;]+"(?: "[^"\\\\;]+")*)\\)((?:;[a-z]+=(?:"[^"\\\\]*"|[0-9]{1,15}))+)$`
+);
+const SIGNATURE = new RegExp(`^(${MEMBER_NAME})=:[A-Za-z0-9+/]+={0,2}:$`);
+
+/** The value of a header that must occur exactly once, whatever the case of its name. */
+function singleHeader(headers: VerifyRequestInput['headers'], name: string): string {
+  const values = Object.entries(headers).flatMap(([key, value]) => (key.toLowerCase() === name ? value : []));
+  if (values.length === 0) throw new MalformedSignatureError(`Missing ${name} header`);
+  if (values.length > 1) throw new MalformedSignatureError(`Repeated ${name} header`);
+  return values[0]!;
+}
+
+/**
+ * Read the one signature of a request, in the form `signRequest` writes
+ * it: one label, plain component names and each parameter once. Every
+ * decision about the caller is made from this one signature, so a
+ * request with several, or with anything ambiguous, is refused.
+ */
+function readSignature(request: VerifyRequestInput): { keyId: string } {
+  const signature = SIGNATURE.exec(singleHeader(request.headers, 'signature').trim());
+  const input = SIGNATURE_INPUT.exec(singleHeader(request.headers, 'signature-input').trim());
+  if (!signature || !input) throw new MalformedSignatureError('Malformed signature headers');
+  if (signature[1] !== input[1]) throw new MalformedSignatureError('Signature labels do not match');
+
+  const fields = input[2]!.split(' ').map((field) => field.slice(1, -1));
+  if (new Set(fields).size !== fields.length) throw new MalformedSignatureError('Repeated signed field');
+  if (request.hasBody && !fields.includes('content-digest')) {
+    throw new UnacceptableSignatureError('The content digest is not signed');
+  }
+
+  const params = new Map<string, string>();
+  for (const [, name, value] of input[3]!.matchAll(/;([a-z]+)=("[^"]*"|[0-9]+)/g)) {
+    if (params.has(name!)) throw new MalformedSignatureError('Repeated signature parameter');
+    params.set(name!, value!);
+  }
+  if (params.get('alg') !== '"hmac-sha256"') throw new UnsupportedAlgorithmError('Unsupported key algorithm');
+  for (const name of ['created', 'expires']) {
+    if (params.get(name)?.startsWith('"')) throw new MalformedSignatureError(`Malformed ${name} parameter`);
+  }
+  const keyId = /^"([^"]+)"$/.exec(params.get('keyid') ?? '')?.[1];
+  if (!keyId) throw new MalformedSignatureError('Missing key id');
+  return { keyId };
+}
+
+export async function verifySignedRequest<K extends { secret: string }>(
+  request: VerifyRequestInput,
+  keyLookup: KeyLookup<K>
+): Promise<VerifyResult<K>> {
   try {
+    const { keyId } = readSignature(request);
+    const key = await keyLookup(keyId);
+    if (!key) throw new UnknownKeyError('Unknown key');
+
     const result = await verifyMessage(
       {
+        // The key is settled above, before the library runs: it can only
+        // confirm this one, never choose another.
         keyLookup: async (params): Promise<VerifyingKey | null> => {
-          const keyId = params.keyid as string | undefined;
-          if (!keyId) {
-            keyUnknown = true;
-            return null;
-          }
-          const keyData = await keyLookup(keyId);
-          if (!keyData) {
-            keyUnknown = true;
-            return null;
-          }
+          if (params.keyid !== keyId) return null;
           const verifier = async (data: Uint8Array, signature: Uint8Array) =>
-            hmacVerify(keyData.secret, asBytes(data), asBytes(signature));
+            hmacVerify(key.secret, asBytes(data), asBytes(signature));
           return {
             id: keyId,
             algs: ['hmac-sha256'],
@@ -250,21 +296,13 @@ export async function verifySignedRequest(request: VerifyRequestInput, keyLookup
       { method: request.method, url: request.url, headers: request.headers }
     );
 
-    if (result === true) {
-      const sigInput = request.headers['signature-input'] || request.headers['Signature-Input'];
-      const keyIdMatch = sigInput?.toString().match(/keyid="([^"]+)"/);
-      return { verified: true, keyId: keyIdMatch?.[1] };
-    }
-    return {
-      verified: false,
-      error: 'Signature verification failed',
-      cause: keyUnknown ? 'unknown_key' : 'signature_mismatch',
-    };
+    if (result === true) return { verified: true, keyId, key };
+    return { verified: false, error: 'Signature verification failed', cause: 'signature_mismatch' };
   } catch (err) {
     return {
       verified: false,
       error: err instanceof Error ? err.message : String(err),
-      cause: classifyVerifyError(err) ?? (keyUnknown ? 'unknown_key' : undefined),
+      cause: classifyVerifyError(err),
     };
   }
 }

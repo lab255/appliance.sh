@@ -365,9 +365,9 @@ function AwsForm({ onBack, onSubmit }: { onBack: (() => void) | null; onSubmit: 
     if (profiles.some((p) => p.name === 'default')) setAwsProfile('default');
   }, [profiles, awsProfile]);
 
-  // Image URI is fully optional — phase 2 falls back to the pinned
-  // ghcr.io/appliance-sh/api-server:<version> default. If the user
-  // types something, it must at least look like a registry reference.
+  // Image URI is fully optional — phase 2 falls back to the
+  // image of this version. If the user types something, it must at least
+  // look like a registry reference.
   const imageUriValid = apiServerImageUri.length === 0 || apiServerImageUri.includes('/');
   const canSubmit = name.length > 0 && domain.includes('.') && imageUriValid;
 
@@ -526,7 +526,7 @@ function AwsForm({ onBack, onSubmit }: { onBack: (() => void) | null; onSubmit: 
                     type="text"
                     value={apiServerImageUri}
                     onChange={(e) => setApiServerImageUri(e.target.value)}
-                    placeholder="ghcr.io/appliance-sh/api-server:latest"
+                    placeholder="ghcr.io/lab255/api-server:latest"
                     mono
                   />
                 </Field>

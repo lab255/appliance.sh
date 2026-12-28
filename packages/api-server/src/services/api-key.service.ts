@@ -75,7 +75,9 @@ export class ApiKeyService {
 
   async getByKeyId(keyId: string): Promise<StoredApiKey | null> {
     const storage = getStorageService();
-    return storage.get<StoredApiKey>(COLLECTION, keyId);
+    const stored = await storage.get<StoredApiKey>(COLLECTION, keyId);
+    // Only a record that is this very key counts as one.
+    return stored?.id === keyId && stored.secret ? stored : null;
   }
 
   /**

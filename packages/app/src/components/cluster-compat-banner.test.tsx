@@ -32,6 +32,7 @@ function compat(capable: boolean, selfUpdateEnabled = true): ClusterCompat {
     clientBelowMinimum: false,
     controlPlanePredatesReporting: false,
     versionDrift: true,
+    clientOlderThanServer: false,
     warnings: [],
   };
 }
@@ -86,6 +87,14 @@ describe('ClusterCompatBanner microVM update remediation', () => {
     const html = renderBanner();
     expect(html).toContain('<button');
     expect(html).toContain('Update now');
+    expect(html).not.toContain('Machine page');
+  });
+
+  it('asks for an update of the app when the app is the older one', () => {
+    useClusterCompat.mockReturnValue({ ...compat(true), serverVersion: '1.59.0', clientOlderThanServer: true });
+    const html = renderBanner();
+    expect(html).toContain('update the app');
+    expect(html).not.toContain('<button');
     expect(html).not.toContain('Machine page');
   });
 

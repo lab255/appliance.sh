@@ -32,9 +32,10 @@ export interface ClusterCompat {
    *  missing field there means an older but working server.) */
   controlPlanePredatesReporting: boolean;
   /** Versions differ. Benign for cloud (independent release cadence);
-   *  on a microVM it means the guest binary lags the app — a Dev
-   *  Machine restart updates it. */
+   *  on a microVM one of the two has to be updated. */
   versionDrift: boolean;
+  /** The drift is the app's: the server is the newer one. */
+  clientOlderThanServer: boolean;
   /** Operational warnings the server reports on cluster-info (e.g. the
    *  guest watchdog's "legacy deploy removed — update the CLI").
    *  Human-readable lines, deduplicated, passed through verbatim;
@@ -117,6 +118,8 @@ export function useClusterCompat(): ClusterCompat {
       ? compareVersions(clientVersion, serverVersion) !== 0
       : false;
 
+  const clientOlderThanServer = versionDrift && compareVersions(clientVersion, serverVersion!) < 0;
+
   // The server already dedupes its warnings file, but re-dedupe here so
   // a future server (or proxy) repeating lines can't stack the banner.
   const warnings = [...new Set(info?.warnings ?? [])];
@@ -133,6 +136,7 @@ export function useClusterCompat(): ClusterCompat {
     clientBelowMinimum,
     controlPlanePredatesReporting,
     versionDrift,
+    clientOlderThanServer,
     warnings,
   };
 }

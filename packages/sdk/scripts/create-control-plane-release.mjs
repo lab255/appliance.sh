@@ -49,7 +49,7 @@ async function selfCheck() {
       { name: 'appliance-api-server-linux-arm64', arch: 'arm64', sha256: 'b'.repeat(64), size: 1 },
       { name: 'appliance-console.tar.gz', arch: 'any', sha256: 'c'.repeat(64), size: 1 },
     ],
-    image: { repository: 'ghcr.io/appliance-sh/api-server', manifestDigest: `sha256:${'d'.repeat(64)}` },
+    image: { repository: 'ghcr.io/lab255/api-server', manifestDigest: `sha256:${'d'.repeat(64)}` },
   };
   const envelope = await signReleaseEnvelope(payload, privateKey);
   await verifyReleaseEnvelope(

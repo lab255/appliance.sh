@@ -1,6 +1,7 @@
 import { applianceBaseConfig, getDockerParams, getKubernetesParams, type ObjectStore } from '@appliance.sh/sdk';
 import { S3ObjectStore } from './s3-object-store';
 import { FilesystemObjectStore } from './filesystem-object-store';
+import { InvalidRecordIdError, isRecordId } from './record-id';
 import { scopePath } from './tenant-context';
 
 /**
@@ -28,8 +29,12 @@ export class StorageService {
    * (multi-tenant on, no context) FAILS CLOSED via `scopePath` instead of
    * falling back to a global store. Auth-root collections are the single
    * exemption.
+   *
+   * It is also where an id is checked: nothing but one plain name gets
+   * into a key, whichever store is behind it.
    */
   private getKey(collection: string, id: string): string {
+    if (!isRecordId(collection) || !isRecordId(id)) throw new InvalidRecordIdError();
     const raw = `${collection}/${id}.json`;
     return AUTH_ROOT_COLLECTIONS.has(collection) ? raw : scopePath(raw);
   }
@@ -41,32 +46,42 @@ export class StorageService {
    * so a `list` can never enumerate another tenant's records.
    */
   private getListPrefix(collection: string): string {
+    if (!isRecordId(collection)) throw new InvalidRecordIdError();
     const raw = `${collection}/`;
     return AUTH_ROOT_COLLECTIONS.has(collection) ? raw : scopePath(raw);
   }
 
+  /** The record with this id, or null — also for an id no record can have. */
   async get<T>(collection: string, id: string): Promise<T | null> {
+    if (!isRecordId(id)) return null;
     const data = await this.store.get(this.getKey(collection, id));
     if (!data) return null;
-    return JSON.parse(data) as T;
+    return this.own<T>(JSON.parse(data), id);
+  }
+
+  /** A record that names another id than the one it was asked for isn't it. */
+  private own<T>(record: unknown, id: string): T | null {
+    const named = (record as { id?: unknown } | null)?.id;
+    return named === undefined || named === id ? (record as T) : null;
   }
 
   async getVersioned<T>(collection: string, id: string): Promise<{ value: T; version: string } | null> {
     if (!this.store.getWithVersion) throw new Error('Object store does not support optimistic concurrency');
+    if (!isRecordId(id)) return null;
     const data = await this.store.getWithVersion(this.getKey(collection, id));
-    if (!data) return null;
-    return { value: JSON.parse(data.value) as T, version: data.version };
+    const value = data && this.own<T>(JSON.parse(data.value), id);
+    return value ? { value, version: data.version } : null;
   }
 
   async getAll<T>(collection: string): Promise<T[]> {
-    const keys = await this.store.list(this.getListPrefix(collection));
+    const prefix = this.getListPrefix(collection);
+    const keys = await this.store.list(prefix);
     const items: T[] = [];
 
     for (const key of keys) {
-      const data = await this.store.get(key);
-      if (data) {
-        items.push(JSON.parse(data) as T);
-      }
+      const id = key.startsWith(prefix) && key.endsWith('.json') ? key.slice(prefix.length, -'.json'.length) : '';
+      const item = await this.get<T>(collection, id);
+      if (item) items.push(item);
     }
 
     return items;
@@ -86,7 +101,9 @@ export class StorageService {
     return this.store.setIfVersion(this.getKey(collection, id), JSON.stringify(value), version);
   }
 
+  /** Idempotent: there is nothing to delete for an id no record can have. */
   async delete(collection: string, id: string): Promise<void> {
+    if (!isRecordId(id)) return;
     await this.store.delete(this.getKey(collection, id));
   }
 

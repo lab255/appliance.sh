@@ -263,3 +263,141 @@ describe('verifySignedRequest failure causes', () => {
     expect(result.cause).toBeUndefined();
   });
 });
+
+describe('the form of a signature', () => {
+  const url = 'http://localhost:3000/api/v1/projects';
+  const other = { keyId: 'ak_other', secret: 'sk_other-secret' };
+  const secrets: Record<string, string> = {
+    [TEST_CREDENTIALS.keyId]: TEST_CREDENTIALS.secret,
+    [other.keyId]: other.secret,
+  };
+  const lookup = async (keyId: string) => (secrets[keyId] ? { id: keyId, secret: secrets[keyId]! } : null);
+
+  const signed = async (credentials = TEST_CREDENTIALS, body?: string) => ({
+    ...(body ? { 'content-type': 'application/json' } : {}),
+    ...(await signRequest(credentials, {
+      method: body ? 'POST' : 'GET',
+      url,
+      headers: { 'content-type': 'application/json' },
+      body,
+    })),
+  });
+  const check = (headers: Record<string, string | string[]>, hasBody = false) =>
+    verifySignedRequest({ method: hasBody ? 'POST' : 'GET', url, headers, hasBody }, lookup);
+  const relabel = (value: string, label: string) => value.replace(/^[^=]+=/, `${label}=`);
+  /** Sign with the test key over any `signature-input` text. */
+  const signOver = async (fields: string, params: string) => {
+    const { createHmac } = await import('node:crypto');
+    const values: Record<string, string> = {
+      '@method': 'GET',
+      '@path': '/api/v1/projects',
+      '@authority': 'localhost:3000',
+    };
+    const lines = [...fields.matchAll(/"([^"]+)"[^ ]*/g)].map((m) => `${m[0]}: ${values[m[1]!] ?? ''}`);
+    const base = [...lines, `"@signature-params": (${fields})${params}`].join('\n');
+    const bytes = createHmac('sha256', TEST_CREDENTIALS.secret).update(base).digest('base64');
+    return { signature: `sig=:${bytes}:`, 'signature-input': `sig=(${fields})${params}` };
+  };
+  const FIELDS = '"@method" "@path" "@authority"';
+  const now = () => Math.floor(Date.now() / 1000);
+  const params = () => `;keyid="${TEST_CREDENTIALS.keyId}";alg="hmac-sha256";created=${now()}`;
+
+  it('returns the stored key that verified the signature', async () => {
+    const result = await check(await signed(other));
+    expect(result).toMatchObject({ verified: true, keyId: other.keyId, key: { id: other.keyId } });
+  });
+
+  it('accepts a hand-written signature in the same form', async () => {
+    expect((await check(await signOver(FIELDS, params()))).verified).toBe(true);
+    expect((await check(await signOver(FIELDS, `${params()};expires=${now() + 60};nonce="n1"`))).verified).toBe(true);
+  });
+
+  it('accepts exactly one signature', async () => {
+    const [a, b] = [await signed(), await signed(other)];
+    for (const [first, second] of [
+      [a, b],
+      [b, a],
+      [a, a],
+    ] as const) {
+      for (const labels of [
+        ['sig1', 'sig2'],
+        ['sig', 'sig'],
+      ] as const) {
+        const list = (name: 'signature' | 'signature-input') => [
+          relabel(first[name]!, labels[0]),
+          relabel(second[name]!, labels[1]),
+        ];
+        const joined = {
+          signature: list('signature').join(', '),
+          'signature-input': list('signature-input').join(', '),
+        };
+        const repeated = { signature: list('signature'), 'signature-input': list('signature-input') };
+        expect(await check(joined)).toMatchObject({ verified: false, cause: 'malformed_signature' });
+        expect(await check(repeated)).toMatchObject({ verified: false, cause: 'malformed_signature' });
+      }
+    }
+    expect(await check({ ...a, Signature: b.signature! })).toMatchObject({ cause: 'malformed_signature' });
+  });
+
+  it('needs the same label in both headers', async () => {
+    const headers = await signed();
+    headers['signature'] = relabel(headers['signature']!, 'other');
+    expect(await check(headers)).toMatchObject({ verified: false, cause: 'malformed_signature' });
+  });
+
+  it('accepts each parameter once and only in its own type', async () => {
+    for (const text of [
+      `;keyid="${other.keyId}"${params()}`,
+      `${params()};keyid="${other.keyId}"`,
+      `${params()};alg="hmac-sha256"`,
+      `${params()};created=${now()}`,
+      `${params()};expires=${now() + 60};expires=${now() + 90}`,
+      `${params()};expires="later"`,
+      `${params()};expires=1.5`,
+      `;keyid=1;alg="hmac-sha256";created=${now()}`,
+      `;keyid="";alg="hmac-sha256";created=${now()}`,
+      `;alg="hmac-sha256";created=${now()}`,
+      `;keyid="${TEST_CREDENTIALS.keyId}";created=${now()}`,
+      `;keyid="${TEST_CREDENTIALS.keyId}";alg="rsa-v1_5-sha256";created=${now()}`,
+      `;keyid="${TEST_CREDENTIALS.keyId}";alg="hmac-sha256"`,
+    ]) {
+      expect(await check(await signOver(FIELDS, text)), text).toMatchObject({
+        verified: false,
+        cause: 'malformed_signature',
+      });
+    }
+  });
+
+  it('needs method, path and authority, each once and without parameters', async () => {
+    for (const fields of [
+      '',
+      '"@method" "@path"',
+      '"@method" "@authority"',
+      '"@path" "@authority"',
+      '"@method" "@path" "@path" "@authority"',
+      '"@method";req "@path" "@authority"',
+      `"@method" "@path" "@authority" "x-note";keyid="${other.keyId}"`,
+    ]) {
+      expect(await check(await signOver(fields, params())), fields).toMatchObject({
+        verified: false,
+        cause: 'malformed_signature',
+      });
+    }
+  });
+
+  it('keeps the time limits', async () => {
+    const at = (created: number, more = '') =>
+      signOver(FIELDS, `;keyid="${TEST_CREDENTIALS.keyId}";alg="hmac-sha256";created=${created}${more}`);
+    expect((await check(await at(now() - 250))).verified).toBe(true);
+    expect(await check(await at(now() - 330))).toMatchObject({ verified: false, cause: 'clock_skew' });
+    expect(await check(await at(now() + 60))).toMatchObject({ verified: false, cause: 'clock_skew' });
+    expect(await check(await at(now() - 60, `;expires=${now() - 30}`))).toMatchObject({ cause: 'clock_skew' });
+  });
+
+  it('needs a signed content digest when there is a body', async () => {
+    expect((await check(await signed(TEST_CREDENTIALS, '{}'), true)).verified).toBe(true);
+    const { signature, 'signature-input': input } = await signOver(FIELDS, params());
+    const headers = { signature, 'signature-input': input, 'content-digest': await computeContentDigest('{}') };
+    expect(await check(headers, true)).toMatchObject({ verified: false, cause: 'malformed_signature' });
+  });
+});

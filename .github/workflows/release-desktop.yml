@@ -84,9 +84,7 @@ jobs:
           cache: 'pnpm'
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+        uses: ./.github/actions/bun
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -345,9 +343,7 @@ jobs:
           cache: 'pnpm'
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+        uses: ./.github/actions/bun
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable

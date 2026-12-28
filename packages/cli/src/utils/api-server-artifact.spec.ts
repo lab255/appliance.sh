@@ -202,7 +202,7 @@ describe('stageFromRelease signed metadata gate', () => {
         },
       ],
       image: {
-        repository: 'ghcr.io/appliance-sh/api-server',
+        repository: 'ghcr.io/lab255/api-server',
         manifestDigest: `sha256:${'d'.repeat(64)}`,
       },
     };

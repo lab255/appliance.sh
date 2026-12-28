@@ -33,7 +33,6 @@ vi.mock('node:fs', async (original) => {
   return { ...real, readFileSync };
 });
 vi.mock('@appliance.sh/install-aws', () => ({
-  defaultSourceImage: () => '',
   createAwsCloudInstallDependencies: (deps: CloudInstallDependencies) => deps,
   runCloudInstall: (_options: unknown, deps: CloudInstallDependencies) => mocks.install(deps),
 }));

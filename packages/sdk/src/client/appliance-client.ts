@@ -774,9 +774,9 @@ export class ApplianceClient {
   // behind the api-server so local and cloud are the same base-URL call.
 
   /**
-   * List the workloads (Deployments / Pods / Services) in a namespace.
-   * Defaults to the server's configured namespace (`appliance`) when
-   * `namespace` is omitted.
+   * List the workloads (Deployments / Pods / Services) in the server's
+   * configured namespace (`appliance`). Servers refuse another
+   * `namespace`, so it can be omitted.
    */
   async listWorkloads(opts?: { namespace?: string }): Promise<Result<Workloads>> {
     const params = new URLSearchParams();

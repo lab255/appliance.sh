@@ -8,7 +8,7 @@ import { z } from 'zod';
  *                      at a derived S3 key in the cluster's data
  *                      bucket (`builds/<id>.zip`).
  *   - `remote-image` — a caller-supplied OCI image URI, e.g.
- *                      `ghcr.io/appliance-sh/api-server:1.28.1`.
+ *                      `ghcr.io/lab255/api-server:1.69.0`.
  *                      Passed through to the deploy target as-is;
  *                      no upload or content fetch cluster-side.
  *

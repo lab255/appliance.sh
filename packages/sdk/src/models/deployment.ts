@@ -113,6 +113,8 @@ export const deployment = z.object({
     .object({
       state: z.enum(['running', 'ready', 'converged']),
       attempt: z.number().int().positive(),
+      // Set once a worker has taken the attempt.
+      claimed: z.boolean().optional(),
     })
     .optional(),
 });

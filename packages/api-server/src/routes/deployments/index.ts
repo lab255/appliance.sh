@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { deploymentInput } from '@appliance.sh/sdk';
 import { deploymentService, EnvironmentBusyError } from '../../services/deployment.service';
 import { apiKeyService } from '../../services/api-key.service';
+import { environmentService } from '../../services/environment.service';
+import { mayChangeStack, SystemStackError } from '../../services/system-stacks';
 import { logger } from '../../logger';
 
 export const deploymentRoutes: Router = Router();
@@ -37,6 +39,8 @@ deploymentRoutes.post('/', async (req, res) => {
     const deployment = await deploymentService.execute(input, {
       keyId: callerKey.id,
       secret: callerKey.secret,
+      apiKeyRole: req.apiKeyRole,
+      tenantId: req.tenantId,
     });
     logger.info('deployment dispatched', {
       requestId: req.requestId,
@@ -51,6 +55,11 @@ deploymentRoutes.post('/', async (req, res) => {
         error: error.message,
       });
       res.status(409).json({ error: 'Environment busy' });
+      return;
+    }
+    if (error instanceof SystemStackError) {
+      logger.warn('deployment refused: system environment', { requestId: req.requestId, keyId: req.apiKeyId });
+      res.status(error.status).json({ error: error.message });
       return;
     }
     logger.error('execute deployment failed', error, { requestId: req.requestId });
@@ -103,6 +112,8 @@ deploymentRoutes.post('/:id/continue', async (req, res) => {
     const deployment = await deploymentService.continueEdge(req.params.id, {
       keyId: callerKey.id,
       secret: callerKey.secret,
+      apiKeyRole: req.apiKeyRole,
+      tenantId: req.tenantId,
     });
     if (!deployment) {
       res.status(404).json({ error: 'Deployment not found' });
@@ -110,6 +121,10 @@ deploymentRoutes.post('/:id/continue', async (req, res) => {
     }
     res.status(202).json(deployment);
   } catch (error) {
+    if (error instanceof SystemStackError) {
+      res.status(error.status).json({ error: error.message });
+      return;
+    }
     logger.error('continue edge deployment failed', error, { requestId: req.requestId, deploymentId: req.params.id });
     res.status(409).json({ error: 'Failed to continue edge deployment', message: String(error) });
   }
@@ -118,6 +133,12 @@ deploymentRoutes.post('/:id/continue', async (req, res) => {
 deploymentRoutes.post('/:id/cancel', async (req, res) => {
   try {
     const force = req.body?.force === true;
+    const target = await deploymentService.get(req.params.id);
+    const environment = target && (await environmentService.get(target.environmentId));
+    if (environment && !mayChangeStack(req, environment.stackName)) {
+      res.status(403).json({ error: new SystemStackError().message });
+      return;
+    }
     const deployment = await deploymentService.cancel(req.params.id, { force });
     if (!deployment) {
       res.status(404).json({ error: 'Deployment not found' });

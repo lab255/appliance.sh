@@ -6,7 +6,7 @@
 #
 # Steps placed here are the universally-needed setup: corepack
 # (pnpm), HUSKY=0, curl + ca-certificates, Pulumi CLI. Anything else
-# (crane, unzip, app deps) belongs to the stage that needs it so the
+# (crane, app deps) belongs to the stage that needs it so the
 # layer cache stays granular.
 FROM node:24.14.1-slim AS base
 
@@ -85,9 +85,8 @@ FROM base
 COPY --from=lwa /lambda-adapter /opt/extensions/lambda-adapter
 ENV AWS_LWA_PORT=3000
 
-# Final-stage-only tooling: unzip (used by build.service.ts to
-# validate + extract uploaded appliance build zips) and crane (used
-# to push container images to ECR without a Docker daemon).
+# Final-stage-only tooling: crane (used to push container images to ECR
+# without a Docker daemon).
 #
 # TARGETARCH is auto-set by buildx; crane's release asset naming
 # uses x86_64 / arm64 so we map from Docker's amd64 / arm64 form.
@@ -95,9 +94,7 @@ ARG TARGETARCH
 ARG CRANE_VERSION=v0.20.6
 ARG CRANE_SHA256_AMD64=c1d593d01551f2c9a3df5ca0a0be4385a839bd9b86d4a76e18d7b17d16559127
 ARG CRANE_SHA256_ARM64=fc0515857bc38e4ddd2d37a5ab03fb5959449c7b2d4ad759bcc1174ac0cad91b
-RUN apt-get update && apt-get install -y --no-install-recommends unzip \
-    && rm -rf /var/lib/apt/lists/* \
-    && case "${TARGETARCH:-amd64}" in \
+RUN case "${TARGETARCH:-amd64}" in \
          amd64) CRANE_ARCH=x86_64; CRANE_SHA256="${CRANE_SHA256_AMD64}" ;; \
          arm64) CRANE_ARCH=arm64; CRANE_SHA256="${CRANE_SHA256_ARM64}" ;; \
          *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
