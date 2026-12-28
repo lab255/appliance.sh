@@ -4,7 +4,7 @@
 // commands that check the signature and start the installer.
 // Changes the PATH of the user and puts it back, so run it only on a test machine.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -19,6 +19,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
+import { stripVTControlCharacters } from 'node:util';
 import { command, sha256, startFakeRelease } from './fake-release.mjs';
 
 const source = readFileSync(join(import.meta.dirname, 'install.ps1'), 'utf8');
@@ -150,7 +151,7 @@ for (const shell of ['powershell.exe', 'pwsh.exe']) {
     it('installs the latest version, and adds the command to the PATH once', async () => {
       const output = await install({ end: '; "FOUND $((Get-Command appliance).Source)"' });
       assert.equal(installed(), `setup ${NEW}`);
-      assert(output.includes(`Added this folder to the PATH of your user: ${folder}`), output);
+      assert(output.includes(`Added this folder to your user PATH: ${folder}`), output);
       assert(output.includes(`FOUND ${join(folder, 'appliance.exe')}`), output);
       assert.match(output, /appliance init|wsl --install/);
       assert.equal(userPath(), `%USERPROFILE%\\before;${folder}`);
@@ -180,7 +181,7 @@ for (const shell of ['powershell.exe', 'pwsh.exe']) {
 
     it('leaves the PATH alone with APPLIANCE_NO_PATH', async () => {
       const output = await install({ env: { APPLIANCE_NO_PATH: '1' } });
-      assert(output.includes(`add this folder to your PATH: ${folder}`), output);
+      assert(output.includes(`Add this folder to your PATH to use the command by its name: ${folder}`), output);
       assert.equal(userPath(), '%USERPROFILE%\\before');
     });
 
@@ -196,7 +197,7 @@ for (const shell of ['powershell.exe', 'pwsh.exe']) {
         [/still being published/, () => delete release.files[name]],
         [/error 403/, () => (release.files[name] = (_request, response) => response.writeHead(403).end())],
         [
-          /cut off/,
+          /interrupted/,
           () =>
             (release.files[name] = (_request, response) => {
               response.writeHead(200, { 'content-length': 1000 });
@@ -204,7 +205,7 @@ for (const shell of ['powershell.exe', 'pwsh.exe']) {
             }),
         ],
         [
-          /Can't reach GitHub/,
+          /Cannot reach GitHub/,
           () =>
             (release.files[name] = (_request, response) =>
               response.writeHead(302, { location: `http://127.0.0.1:${release.port}/file` }).end()),
@@ -223,7 +224,7 @@ for (const shell of ['powershell.exe', 'pwsh.exe']) {
         SIGNATURE('CN=Lab255 Private Limited, O=Lab255 Private Limited', 'HashMismatch') + INSTALLER,
         SIGNATURE('CN=Lab255 Private Limited, O=Somebody Else, C=SG') + INSTALLER,
       ]) {
-        await refuses(/signature of the downloaded installer is not valid/, { mocks });
+        await refuses(/does not have a valid signature/, { mocks });
       }
       assert(!existsSync(folder));
     });
@@ -234,9 +235,9 @@ for (const shell of ['powershell.exe', 'pwsh.exe']) {
         await refuses(/must be a version/, { env: { APPLIANCE_VERSION: version } });
       }
       release.latest = 'none';
-      await refuses(/which version is the latest/);
+      await refuses(/latest version could not be found/);
       writeFileSync(join(home, '.curlrc'), 'connect-to = "github.com:443:127.0.0.1:1"\n');
-      await refuses(/Can't reach GitHub/);
+      await refuses(/Cannot reach GitHub/);
     });
 
     it('does not close a program that is in use', async () => {
@@ -266,28 +267,49 @@ for (const shell of ['powershell.exe', 'pwsh.exe']) {
           `$text = [IO.File]::ReadAllText('${path}')
            $start = $text.LastIndexOf('Install-Appliance')
            $ran = 0
-           for ($at = 1; $at -lt $start + 'Install-Appliance'.Length; $at += 41) {
+           for ($at = $text.IndexOf('function Install') + 1; $at -lt $start + 'Install-Appliance'.Length; $at += 41) {
              try { Invoke-Expression $text.Substring(0, $at); $ran++ } catch { }
            }
            foreach ($part in 1..('Install-Appliance'.Length - 1)) {
-             try { Invoke-Expression $text.Substring(0, $start + $part) } catch { $error[0].FullyQualifiedErrorId }
-           }`,
+             try { $null = Invoke-Expression $text.Substring(0, $start + $part) } catch { }
+           }
+           "ran $ran"`,
         ],
         { env: { ...process.env, CURL_HOME: home, LOCALAPPDATA: home } }
       );
-      assert.deepEqual(
-        [
-          ...new Set(
-            ran
-              .trim()
-              .split(/\r?\n/)
-              .map((id) => id.split(',')[0])
-          ),
-        ],
-        ['CommandNotFoundException']
-      );
+      assert.equal(ran.trim(), 'ran 0');
       assert.deepEqual(release.requests, []);
       assert(!existsSync(folder));
+    });
+
+    it('stops where Appliance does not run, before it changes or asks anything', async () => {
+      const registry = (name, value) => `
+        function Get-ItemProperty { [CmdletBinding()] param($Path)
+          $item = Microsoft.PowerShell.Management\\Get-ItemProperty @PSBoundParameters
+          if ($item.PSObject.Properties['${name}']) { $item.${name} = '${value}' }
+          $item
+        }`;
+      for (const [mocks, message] of [
+        [
+          registry('PROCESSOR_ARCHITECTURE', 'ARM64'),
+          'Appliance does not support Windows on ARM. Use a PC with an Intel or AMD processor. Nothing was changed.',
+        ],
+        [
+          registry('PROCESSOR_ARCHITECTURE', 'x86'),
+          'Appliance does not support this processor: x86. Use a PC with a 64-bit Intel or AMD processor. Nothing was changed.',
+        ],
+        [
+          registry('CurrentBuildNumber', '19045'),
+          'Appliance needs Windows 11, but this PC has an older version. Update Windows and run this again, or use a newer PC. Nothing was changed.',
+        ],
+      ]) {
+        const { code, output } = await run({ mocks: mocks + LAB255 + INSTALLER });
+        assert.equal(output.trim(), `Error: ${message}`);
+        assert.equal(code, 1);
+      }
+      assert.deepEqual(release.requests, []);
+      assert(!existsSync(folder));
+      assert.equal(userPath(), '%USERPROFILE%\\before');
     });
 
     it('ends with an error code as a file, too', () => {
@@ -303,3 +325,16 @@ for (const shell of ['powershell.exe', 'pwsh.exe']) {
     });
   });
 }
+
+const pwsh = process.platform !== 'win32' && spawnSync('pwsh', ['-Version'], { stdio: 'ignore' }).status === 0;
+it('install.ps1 names install.sh on macOS and Linux', { skip: !pwsh && 'needs PowerShell on macOS or Linux' }, () => {
+  const { status, stdout } = spawnSync('pwsh', ['-NoProfile', '-File', join(import.meta.dirname, 'install.ps1')], {
+    encoding: 'utf8',
+  });
+  const address = 'https://github.com/lab255/appliance.sh/releases/latest/download/install.sh';
+  assert.equal(
+    stripVTControlCharacters(stdout).trim(),
+    `Error: This script is for Windows. On macOS and Linux, open a terminal and run this command: curl -fsSL ${address} | sh`
+  );
+  assert.equal(status, 1);
+});

@@ -3,8 +3,8 @@
 #
 #   curl -fsSL https://github.com/lab255/appliance.sh/releases/latest/download/install.sh | sh
 #
-# macOS: the desktop app, and an `appliance` command that belongs to it.
-# Linux: the `appliance` command only.
+# macOS 13 or later: the desktop app, and an `appliance` command that belongs to it.
+# Linux with glibc: the `appliance` command only.
 #
 # It changes only these places, needs no sudo, and sends no data:
 #   macOS  /Applications/Appliance.app, or ~/Applications/Appliance.app
@@ -35,6 +35,41 @@ fail() {
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Stops with a reason, and with what to do instead, where Appliance can't run.
+check_system() {
+  case $(uname -s) in
+    Darwin) system=macos ;;
+    Linux) system=linux ;;
+    MINGW* | MSYS* | CYGWIN*)
+      fail "This script is for macOS and Linux. On Windows, open PowerShell and run this command: irm $repo/releases/latest/download/install.ps1 | iex"
+      ;;
+    *) fail "Appliance does not support $(uname -s). Use a computer with macOS, Windows 11 or Linux. Nothing was changed." ;;
+  esac
+  case $(uname -m) in
+    arm64 | aarch64) arch=aarch64 ;;
+    x86_64 | amd64) arch=x86_64 ;;
+    *) fail "Appliance does not support this processor: $(uname -m). Use a computer with a 64-bit Intel, AMD or ARM processor. Nothing was changed." ;;
+  esac
+  if [ "$system" = macos ]; then
+    # A terminal under Rosetta says x86_64 on an Apple processor.
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then arch=aarch64; fi
+    # The app starts on macOS 11, but the command, which starts the VM, does not.
+    release=$(sw_vers -productVersion)
+    if [ "${release%%.*}" -lt 13 ]; then
+      fail "Appliance needs macOS 13 or later, but this Mac has macOS $release. Update macOS and run this again, or use a newer Mac. Nothing was changed."
+    fi
+  else
+    # Where every program for glibc looks for it. Systems with musl don't have it.
+    case $arch in
+      x86_64) loader=/lib64/ld-linux-x86-64.so.2 ;;
+      *) loader=/lib/ld-linux-aarch64.so.1 ;;
+    esac
+    if [ ! -e "$loader" ]; then
+      fail "Appliance does not support Alpine Linux and other systems without glibc. Use Debian, Ubuntu or Fedora, for example in a container. Nothing was changed."
+    fi
+  fi
+}
+
 # Runs at every end, also after Ctrl+C. Puts the old app back if the new one did
 # not get to its place, and removes the temporary folder.
 cleanup() {
@@ -44,7 +79,7 @@ cleanup() {
   if [ -n "$stage" ]; then
     if [ -d "$stage/old/Appliance.app" ] && [ ! -e "$app" ]; then
       if ! mv "$stage/old/Appliance.app" "$app"; then
-        warn "Your previous app could not be put back. It is here: $stage/old/Appliance.app"
+        warn "Your previous app could not be restored. It is here: $stage/old/Appliance.app"
         exit 1
       fi
     fi
@@ -55,7 +90,7 @@ cleanup() {
 }
 
 cannot_write() {
-  fail "Can't write to $1. The disk may be full, or you may not have access. Nothing was changed."
+  fail "Cannot write to $1. The disk may be full, or you may not have access. Nothing was changed."
 }
 
 # Makes a temporary folder next to the place of the new files, so that moving
@@ -82,20 +117,20 @@ download() {
   case $result in
     0) if [ "$answer" = 200 ]; then return; fi ;;
     23) cannot_write "$stage" ;;
-    18 | 56) fail "The download was cut off. Try again. Nothing was changed." ;;
+    18 | 56) fail "The download was interrupted. Try again. Nothing was changed." ;;
     22) ;;
     *) no_connection "$result" ;;
   esac
   if [ "$answer" != 404 ]; then
-    fail "GitHub answered with error $answer. Try again later. Nothing was changed."
+    fail "GitHub returned error $answer. Try again later. Nothing was changed."
   elif [ -n "${APPLIANCE_VERSION:-}" ]; then
-    fail "Version $version does not have the file $1. Choose another version: $repo/releases. Nothing was changed."
+    fail "Version $version does not have the file $1. Choose another version at $repo/releases. Nothing was changed."
   fi
   fail "Version $version is still being published. Try again in 30 minutes. Nothing was changed."
 }
 
 no_connection() {
-  fail "Can't reach GitHub (curl error $1). Check your internet connection and try again. Nothing was changed."
+  fail "Cannot reach GitHub (curl error $1). Check your internet connection and try again. Nothing was changed."
 }
 
 find_version() {
@@ -119,9 +154,9 @@ find_version() {
       ;;
   esac
   if [ -n "${APPLIANCE_VERSION:-}" ]; then
-    fail "APPLIANCE_VERSION must be a version such as 1.70.0, not \"$APPLIANCE_VERSION\". Nothing was changed."
+    fail "APPLIANCE_VERSION must be a version like 1.70.0, not \"$APPLIANCE_VERSION\". Nothing was changed."
   fi
-  fail "Can't find out which version is the latest. Try again later. Nothing was changed."
+  fail "The latest version could not be found. Try again later. Nothing was changed."
 }
 
 sha256() {
@@ -185,7 +220,7 @@ wait_until_app_is_closed() {
     if ! (: </dev/tty) 2>/dev/null; then
       fail "Appliance is open. Close the app and run this again. Nothing was changed."
     fi
-    printf 'Appliance is open. Close the app, then press Enter to go on (Ctrl+C to stop). ' >/dev/tty
+    printf 'Appliance is open. Close the app, then press Enter to continue (Ctrl+C to stop). ' >/dev/tty
     read -r _ </dev/tty || fail "Stopped. Nothing was changed."
   done
 }
@@ -219,7 +254,7 @@ find_app_folder() {
     fail "$app is a link. Remove it, or set APPLIANCE_APP_DIR to another folder. Nothing was changed."
   fi
   if [ -e "$app" ] && { [ ! -w "$app_dir" ] || [ ! -w "$app" ]; }; then
-    fail "You don't have access to change $app. Ask the person who installed it to update it. Nothing was changed."
+    fail "You do not have access to change $app. Ask the person who installed it to update it. Nothing was changed."
   fi
 }
 
@@ -230,9 +265,9 @@ download_app() {
   download_checked "$file"
   mkdir "$stage/new" "$stage/old"
   tar -xzf "$stage/$file" -C "$stage/new" 2>/dev/null || cannot_write "$stage"
-  say "Checking the signature of the app..."
+  say "Checking the app signature..."
   if ! app_is_genuine "$stage/new/Appliance.app"; then
-    fail "The signature of the downloaded app is not valid, so it was not installed. Nothing was changed."
+    fail "The downloaded app does not have a valid signature, so it was not installed. Nothing was changed."
   fi
   if [ "$(app_version "$stage/new/Appliance.app")" != "$version" ]; then
     fail "The downloaded app is not version $version, so it was not installed. Nothing was changed."
@@ -240,9 +275,6 @@ download_app() {
 }
 
 install_macos() {
-  if [ "$(sw_vers -productVersion | cut -d . -f 1)" -lt 11 ]; then
-    fail "Appliance needs macOS 11 or later. Nothing was changed."
-  fi
   find_app_folder
   if [ "$(app_version "$app")" = "$version" ] && app_is_genuine "$app"; then
     say "Appliance $version is already installed in $app_dir."
@@ -264,13 +296,6 @@ install_macos() {
 }
 
 install_linux() {
-  case $arch in
-    x86_64) loader=/lib64/ld-linux-x86-64.so.2 ;;
-    *) loader=/lib/ld-linux-aarch64.so.1 ;;
-  esac
-  if [ ! -e "$loader" ]; then
-    fail "Appliance needs a Linux system with glibc, such as Debian, Ubuntu or Fedora. Alpine Linux and other systems with musl are not supported. Nothing was changed."
-  fi
   make_stage "$bin_dir"
   file="appliance-$arch-unknown-linux-gnu"
   find_checksum "$file" checksums-cli.txt
@@ -282,7 +307,7 @@ install_linux() {
   download_checked "$file"
   chmod 755 "$stage/$file"
   if [ "$("$stage/$file" --version 2>/dev/null </dev/null)" != "v$version" ]; then
-    fail "The downloaded program does not run on this computer, so it was not installed. Nothing was changed."
+    fail "The downloaded program does not run on this computer, so it was not installed. The processor or the Linux version may be too old. Use a newer computer or a newer Linux version. Nothing was changed."
   fi
   mv -f "$stage/$file" "$command_file" || cannot_write "$bin_dir"
   say "Installed the appliance command $version in $bin_dir."
@@ -331,24 +356,24 @@ add_to_path() {
   if [ -f "$shell_file" ] && grep -Fq "$path_line" "$shell_file"; then
     say "This line in $shell_file already adds the command to your PATH:"
   elif [ "${APPLIANCE_NO_PATH:-}" = 1 ]; then
-    say "To use the command by its name, add this line to $shell_file:"
+    say "Add this line to $shell_file to use the command by its name:"
   elif mkdir -p "$(dirname "$shell_file")" 2>/dev/null &&
     printf '\n%s # added by the Appliance installer\n' "$path_line" 2>/dev/null >>"$shell_file"; then
-    say "Added this line to $shell_file, so that your shell finds the command:"
+    say "Added this line to $shell_file so your shell finds the command:"
   else
     say "$shell_file could not be changed. Add this line to it yourself:"
   fi
   say "  $path_line"
-  say "It works in every new terminal window. To use the command in this window, run the line here."
+  say "The command works in every new terminal window. Run the line above to use it in this window."
 }
 
 show_next_steps() {
   say ""
   if [ "$system" = macos ]; then
-    say "Next, open the Appliance app, or run this in the folder of your project:"
+    say "Next, open the Appliance app, or run this in your project folder:"
     say "  appliance init"
   else
-    say "VMs don't run on Linux yet, so you can't run apps on this computer."
+    say "VMs do not run on Linux yet, so you cannot run apps on this computer."
     say "The command works with an Appliance server:"
     say "  appliance login          connect to a server that you have"
     say "  appliance cloud install  set up a new server in your AWS account"
@@ -357,7 +382,7 @@ show_next_steps() {
   first=$(command -v appliance || true)
   if in_path && [ "$first" != "$command_file" ]; then
     say ""
-    say "Another appliance command comes first in your PATH: $first"
+    say "Another appliance command is first in your PATH: $first"
     say "Remove it, or start this one with $command_file"
   fi
 }
@@ -373,20 +398,9 @@ main() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
-  case $(uname -s) in
-    Darwin) system=macos ;;
-    Linux) system=linux ;;
-    *) fail "This script is for macOS and Linux, not for $(uname -s). On Windows, use install.ps1: $repo/releases/latest" ;;
-  esac
-  case $(uname -m) in
-    arm64 | aarch64) arch=aarch64 ;;
-    x86_64 | amd64) arch=x86_64 ;;
-    *) fail "Appliance has no version for this processor: $(uname -m). Nothing was changed." ;;
-  esac
-  # A terminal under Rosetta says x86_64 on an Apple processor.
-  if [ "$system" = macos ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then arch=aarch64; fi
+  check_system
   if [ "$(id -u)" -eq 0 ] && { [ "$system" = macos ] || [ -n "${SUDO_USER:-}" ]; }; then
-    fail "Run this without sudo. It installs Appliance for your own user. Nothing was changed."
+    fail "Run this without sudo to install Appliance for your user. Nothing was changed."
   fi
   if [ ! -d "${HOME:-}" ]; then
     fail "Your home folder was not found. Set HOME and run this again. Nothing was changed."
@@ -400,7 +414,7 @@ main() {
   bin_dir=${bin_dir%/}
   case $bin_dir in
     # These would change the meaning of the line in the shell file.
-    *[\"\$\`\\:]*) fail "The path $bin_dir contains a character that can't be used in PATH. Set APPLIANCE_BIN_DIR to another folder. Nothing was changed." ;;
+    *[\"\$\`\\:]*) fail "The path $bin_dir contains a character that cannot be used in PATH. Set APPLIANCE_BIN_DIR to another folder. Nothing was changed." ;;
     /*) ;;
     *) fail "APPLIANCE_BIN_DIR must be a full path that starts with /. Nothing was changed." ;;
   esac

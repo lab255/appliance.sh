@@ -2,7 +2,7 @@
 // for tests: a .curlrc in the test's own home folder sends curl here.
 // Needs openssl and a C compiler.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   cpSync,
@@ -184,7 +184,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
     const output = await install();
     assert.equal(installedVersion(), `v${NEW}`);
     assert.match(output, new RegExp(`Installed .*${NEW.replaceAll('.', '\\.')}`));
-    assert.match(output, mac ? /appliance init/ : /VMs don't run on Linux yet/);
+    assert.match(output, mac ? /appliance init/ : /VMs do not run on Linux yet/);
     if (mac) assert.equal(readlinkSync(commandFile), join(app, 'Contents/MacOS/appliance'));
     else assert.equal(lstatSync(commandFile).mode & 0o777, 0o755);
   });
@@ -270,7 +270,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       ['a release that is not complete yet', /still being published/, () => delete release.files[`v${NEW}/${file}`]],
       [
         'a download that is cut off',
-        /cut off/,
+        /interrupted/,
         () =>
           (release.files[`v${NEW}/${file}`] = (_request, response) => {
             response.writeHead(200, { 'content-length': 1000 });
@@ -279,12 +279,12 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       ],
       [
         'an address without HTTPS',
-        /Can't reach GitHub/,
+        /Cannot reach GitHub/,
         () =>
           (release.files[`v${NEW}/${file}`] = (_request, response) =>
             response.writeHead(302, { location: `http://127.0.0.1:${release.port}/file` }).end()),
       ],
-      ['an answer without a version', /which version is the latest/, () => (release.latest = 'none')],
+      ['an answer without a version', /latest version could not be found/, () => (release.latest = 'none')],
       ['an error of GitHub', /error 403/, () => (release.files[`v${NEW}/${file}`] = (_, r) => r.writeHead(403).end())],
     ];
     for (const [what, message, change] of cases) {
@@ -312,7 +312,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
     it('to go on without a connection', async () => {
       await installOld();
       writeFileSync(join(home, '.curlrc'), 'connect-to = "github.com:443:127.0.0.1:1"\n');
-      await refuses(/Can't reach GitHub/);
+      await refuses(/Cannot reach GitHub/);
       keepsOld();
     });
 
@@ -408,12 +408,12 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       mkdirSync(other);
       writeFileSync(join(other, 'appliance'), '#!/bin/sh\n', { mode: 0o755 });
       const output = await install({ env: { PATH: `${other}:${stubs}:/usr/bin:/bin:/usr/sbin:/sbin:${binDir}` } });
-      assert(output.includes(`comes first in your PATH: ${join(other, 'appliance')}`), output);
+      assert(output.includes(`is first in your PATH: ${join(other, 'appliance')}`), output);
     });
 
     it('refuses a folder that would change the meaning of the line', async () => {
       for (const folder of ['/tmp/$(touch x)', '/tmp/a:b', '/tmp/`x`', '/tmp/"x']) {
-        await refuses(/can't be used in PATH/, { env: { APPLIANCE_BIN_DIR: folder } });
+        await refuses(/cannot be used in PATH/, { env: { APPLIANCE_BIN_DIR: folder } });
       }
       await refuses(/must be a full path/, { env: { APPLIANCE_BIN_DIR: 'bin' } });
     });
@@ -422,7 +422,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
   describe('on macOS', { skip: !mac }, () => {
     it('refuses an app that is not signed by Lab255', async () => {
       await installOld();
-      await refuses(/signature of the downloaded app is not valid/, { genuine: false });
+      await refuses(/does not have a valid signature/, { genuine: false });
       keepsOld();
     });
 
@@ -464,7 +464,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       // Fails only for the new app.
       writeFileSync(join(broken, 'mv'), '#!/bin/sh\ncase $1 in */new/*) exit 1 ;; esac\nexec /bin/mv "$@"\n');
       chmodSync(join(broken, 'mv'), 0o755);
-      await refuses(/Can't write to/, { env: { PATH: `${broken}:${stubs}:/usr/bin:/bin:/usr/sbin:/sbin` } });
+      await refuses(/Cannot write to/, { env: { PATH: `${broken}:${stubs}:/usr/bin:/bin:/usr/sbin:/sbin` } });
       keepsOld();
     });
   });
@@ -476,6 +476,64 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       release.files[`v${NEW}/${checksums}`] = `${sha256('not a program')}  ${file}\n`;
       await refuses(/does not run on this computer/);
       keepsOld();
+    });
+  });
+
+  describe('stops where Appliance does not run, before it changes or asks anything', () => {
+    const DARWIN = { uname: 'case $1 in -s) echo Darwin ;; -m) echo arm64 ;; esac', id: 'echo 501' };
+    const cases = [
+      [
+        'macOS 12',
+        { ...DARWIN, sw_vers: 'echo 12.7.6' },
+        'Appliance needs macOS 13 or later, but this Mac has macOS 12.7.6. Update macOS and run this again, or use a newer Mac. Nothing was changed.',
+      ],
+      [
+        'macOS 10',
+        { ...DARWIN, sw_vers: 'echo 10.15.7' },
+        'Appliance needs macOS 13 or later, but this Mac has macOS 10.15.7. Update macOS and run this again, or use a newer Mac. Nothing was changed.',
+      ],
+      [
+        'another system',
+        { uname: 'case $1 in -s) echo FreeBSD ;; -m) echo amd64 ;; esac' },
+        'Appliance does not support FreeBSD. Use a computer with macOS, Windows 11 or Linux. Nothing was changed.',
+      ],
+      [
+        'another processor',
+        { uname: 'case $1 in -s) echo Linux ;; -m) echo armv7l ;; esac' },
+        'Appliance does not support this processor: armv7l. Use a computer with a 64-bit Intel, AMD or ARM processor. Nothing was changed.',
+      ],
+      [
+        'a shell on Windows',
+        { uname: 'case $1 in -s) echo MINGW64_NT-10.0-26100 ;; -m) echo x86_64 ;; esac' },
+        'This script is for macOS and Linux. On Windows, open PowerShell and run this command: irm https://github.com/lab255/appliance.sh/releases/latest/download/install.ps1 | iex',
+      ],
+    ];
+    for (const [what, programs, message] of cases) {
+      it(what, async () => {
+        const folder = join(root, `system ${number}`);
+        mkdirSync(folder);
+        for (const [name, text] of Object.entries(programs)) {
+          writeFileSync(join(folder, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+        }
+        const { code, output } = await run({ env: { PATH: `${folder}:/usr/bin:/bin:/usr/sbin:/sbin` } });
+        assert.equal(output, `Error: ${message}\n`);
+        assert.equal(code, 1);
+        assert.deepEqual(readdirSync(home), ['.curlrc']);
+        assert.deepEqual(release.requests, []);
+      });
+    }
+
+    const docker = !mac && spawnSync('docker', ['version'], { stdio: 'ignore' }).status === 0;
+    it('Alpine Linux', { skip: !docker && 'needs Docker on Linux' }, () => {
+      const run = spawnSync('docker', ['run', '--rm', '-i', '--network=none', 'alpine', 'sh'], {
+        input: source,
+        encoding: 'utf8',
+      });
+      assert.equal(
+        run.stderr.split('\n').at(-2),
+        'Error: Appliance does not support Alpine Linux and other systems without glibc. Use Debian, Ubuntu or Fedora, for example in a container. Nothing was changed.'
+      );
+      assert.equal(run.status, 1);
     });
   });
 

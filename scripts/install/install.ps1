@@ -2,7 +2,8 @@
 #
 #   irm https://github.com/lab255/appliance.sh/releases/latest/download/install.ps1 | iex
 #
-# For Windows PowerShell 5.1 and PowerShell 7. Installs the desktop app, and the
+# For Windows 11 on an Intel or AMD processor, in Windows PowerShell 5.1 or
+# PowerShell 7. Installs the desktop app, and the
 # `appliance` command that belongs to it, for your own user.
 #
 # It changes only these places, needs no administrator, and sends no data:
@@ -45,7 +46,7 @@ function Install-Appliance {
   }
 
   function Get-NoConnectionMessage([int] $code) {
-    "Can't reach GitHub (curl error $code). Check your internet connection and try again. Nothing was changed."
+    "Cannot reach GitHub (curl error $code). Check your internet connection and try again. Nothing was changed."
   }
 
   function Save-ReleaseFile([string] $name, [string] $progress) {
@@ -53,15 +54,15 @@ function Install-Appliance {
     $result = Invoke-Curl "$files/$name" @($progress, '-w', '%{http_code}', '-o', $path)
     if ($result.Code -eq 0 -and $result.Output -eq '200') { return $path }
     if ($result.Code -eq 23) {
-      throw "Can't write to $temporary. The disk may be full, or you may not have access. Nothing was changed."
+      throw "Cannot write to $temporary. The disk may be full, or you may not have access. Nothing was changed."
     }
-    if ($result.Code -eq 18 -or $result.Code -eq 56) { throw 'The download was cut off. Try again. Nothing was changed.' }
+    if ($result.Code -eq 18 -or $result.Code -eq 56) { throw 'The download was interrupted. Try again. Nothing was changed.' }
     if ($result.Code -ne 0 -and $result.Code -ne 22) { throw (Get-NoConnectionMessage $result.Code) }
     if ($result.Output -ne '404') {
-      throw "GitHub answered with error $($result.Output). Try again later. Nothing was changed."
+      throw "GitHub returned error $($result.Output). Try again later. Nothing was changed."
     }
     if ($env:APPLIANCE_VERSION) {
-      throw "Version $version does not have the file $name. Choose another version: $repo/releases. Nothing was changed."
+      throw "Version $version does not have the file $name. Choose another version at $repo/releases. Nothing was changed."
     }
     throw "Version $version is still being published. Try again in 30 minutes. Nothing was changed."
   }
@@ -79,15 +80,46 @@ function Install-Appliance {
     }
     if ($found -match '\A[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.+-]*)?\z') { return $found }
     if ($env:APPLIANCE_VERSION) {
-      throw "APPLIANCE_VERSION must be a version such as 1.70.0, not `"$($env:APPLIANCE_VERSION)`". Nothing was changed."
+      throw "APPLIANCE_VERSION must be a version like 1.70.0, not `"$($env:APPLIANCE_VERSION)`". Nothing was changed."
     }
-    throw "Can't find out which version is the latest. Try again later. Nothing was changed."
+    throw "The latest version could not be found. Try again later. Nothing was changed."
   }
 
   function Test-Signature([string] $path) {
     $signature = Get-AuthenticodeSignature -LiteralPath $path
     return $signature.Status -eq 'Valid' -and $signature.SignerCertificate -and
       $signature.SignerCertificate.Subject -match '(^|, )O=Lab255 Private Limited(, |$)'
+  }
+
+  # Not Get-FileHash: Windows PowerShell 5.1 does not find it when it was started
+  # from PowerShell 7.
+  function Get-Sha256([string] $path) {
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try {
+      return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '')
+    } finally {
+      $stream.Dispose()
+      $algorithm.Dispose()
+    }
+  }
+
+  # Stops with a reason, and with what to do instead, where Appliance can't run.
+  function Assert-System {
+    if ([Environment]::OSVersion.Platform -ne 'Win32NT') {
+      throw "This script is for Windows. On macOS and Linux, open a terminal and run this command: curl -fsSL $repo/releases/latest/download/install.sh | sh"
+    }
+    # The processor of Windows, also when this PowerShell runs for another one.
+    $processor = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
+    if ($processor -eq 'ARM64') {
+      throw 'Appliance does not support Windows on ARM. Use a PC with an Intel or AMD processor. Nothing was changed.'
+    }
+    if ($processor -ne 'AMD64') {
+      throw "Appliance does not support this processor: $processor. Use a PC with a 64-bit Intel or AMD processor. Nothing was changed."
+    }
+    if ([int] (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber -lt 22000) {
+      throw 'Appliance needs Windows 11, but this PC has an older version. Update Windows and run this again, or use a newer PC. Nothing was changed.'
+    }
   }
 
   # The folder of an earlier installation, or the one that the installer uses.
@@ -109,7 +141,7 @@ function Install-Appliance {
       $answered = $false
       if (-not [Console]::IsInputRedirected) {
         try {
-          $null = Read-Host "$message Close the app and its commands, then press Enter to go on (Ctrl+C to stop)"
+          $null = Read-Host "$message Close the app and its commands, then press Enter to continue (Ctrl+C to stop)"
           $answered = $true
         } catch [System.Management.Automation.PSInvalidOperationException] {
           # This PowerShell can't ask, because it was started with -NonInteractive.
@@ -138,12 +170,12 @@ function Install-Appliance {
     $progress = '--progress-bar'
     if ([Console]::IsErrorRedirected) { $progress = '-s' }
     $setup = Save-ReleaseFile $name $progress
-    if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $checksums[0]) {
+    if ((Get-Sha256 $setup) -ne $checksums[0]) {
       throw "The downloaded file $name has the wrong checksum, so it was not installed. Try again. Nothing was changed."
     }
-    Write-Host 'Checking the signature of the installer...'
+    Write-Host 'Checking the installer signature...'
     if (-not (Test-Signature $setup)) {
-      throw 'The signature of the downloaded installer is not valid, so it was not started. Nothing was changed.'
+      throw 'The downloaded installer does not have a valid signature, so it was not started. Nothing was changed.'
     }
     Wait-UntilClosed $folder
     Write-Host 'Installing...'
@@ -169,7 +201,7 @@ function Install-Appliance {
     $path = "$($key.GetValue('Path', '', 'DoNotExpandEnvironmentNames'))"
     if (-not (Test-InPath $path $folder) -and -not (Test-InPath $env:Path $folder)) {
       if ($env:APPLIANCE_NO_PATH -eq '1') {
-        Write-Host "To use the command by its name, add this folder to your PATH: $folder"
+        Write-Host "Add this folder to your PATH to use the command by its name: $folder"
         return
       }
       $kind = 'ExpandString'
@@ -177,12 +209,12 @@ function Install-Appliance {
       Set-ItemProperty 'HKCU:\Environment' -Name Path -Value (($path.TrimEnd(';'), $folder | Where-Object { $_ }) -join ';') -Type $kind
       # Tells Windows that the variables of the user changed.
       [Environment]::SetEnvironmentVariable('APPLIANCE_INSTALLER', $null, 'User')
-      Write-Host "Added this folder to the PATH of your user: $folder"
+      Write-Host "Added this folder to your user PATH: $folder"
     }
     if (-not (Test-InPath $env:Path $folder)) { $env:Path = "$($env:Path.TrimEnd(';'));$folder" }
     $first = Get-Command appliance -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($first -and $first.Source -ne (Join-Path $folder 'appliance.exe')) {
-      Write-Host "Another appliance command comes first in your PATH: $($first.Source)"
+      Write-Host "Another appliance command is first in your PATH: $($first.Source)"
       Write-Host "Remove it, or start this one with $(Join-Path $folder 'appliance.exe')"
     }
   }
@@ -210,17 +242,9 @@ function Install-Appliance {
 
   $failed = $false
   try {
-    if ([Environment]::OSVersion.Platform -ne 'Win32NT') {
-      throw "This script is for Windows. On macOS and Linux, use install.sh: $repo/releases/latest"
-    }
-    # The processor of Windows, also when this PowerShell runs for another one.
-    $processor = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
-    if ($processor -eq 'ARM64') {
-      throw 'Appliance does not support Windows on ARM yet. It needs a PC with an Intel or AMD processor. Nothing was changed.'
-    }
-    if ($processor -ne 'AMD64') { throw 'Appliance needs a 64-bit version of Windows. Nothing was changed.' }
+    Assert-System
     $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $curl) { throw 'The program curl.exe is missing. It comes with Windows 10 and later. Nothing was changed.' }
+    if (-not $curl) { throw 'The program curl.exe is missing. It comes with Windows, in System32. Nothing was changed.' }
 
     $version = Find-Version
     $files = "$repo/releases/download/v$version"
@@ -232,11 +256,11 @@ function Install-Appliance {
 
     Write-Host ''
     if (Test-Wsl) {
-      Write-Host 'Next, open the Appliance app, or run this in the folder of your project:'
+      Write-Host 'Next, open the Appliance app, or run this in your project folder:'
       Write-Host '  appliance init'
     } else {
-      Write-Host 'Appliance needs WSL2 to run apps on this PC, and WSL2 is missing or does not work.'
-      Write-Host 'Open PowerShell as administrator, run this command, and restart the PC:'
+      Write-Host 'Appliance needs WSL2 to run apps on this PC, but WSL2 is missing or not working.'
+      Write-Host 'Open PowerShell as administrator, run this command, and restart your PC:'
       Write-Host '  wsl --install'
       Write-Host 'Then open the Appliance app. This script did not change WSL.'
     }
@@ -252,10 +276,11 @@ function Install-Appliance {
     }
   }
   if ($failed) {
-    # `exit` would close the window of somebody who runs this with `iex`.
-    if ($MyInvocation.ScriptName) { exit 1 }
-    # Reports the failure to a caller that started PowerShell for this.
-    & "$env:SystemRoot\System32\cmd.exe" /c 'exit 1'
+    # Reports the failure when this is a file, or when PowerShell was started only
+    # for this command. In the window of a person, `exit` would close the window.
+    $start = [Environment]::GetCommandLineArgs() | Select-Object -Skip 1
+    $command = $start | Where-Object { $_ -match '^[-/](c|command|ec|encodedcommand)$' }
+    if ($MyInvocation.ScriptName -or ($command -and -not ($start -match '^[-/]noe'))) { exit 1 }
   }
 }
 
