@@ -3,12 +3,15 @@
 # package.json's `engines.node`) so the in-image runtime matches the
 # host runtime devs and CI use to compile the workspace. Buildkit
 # resolves this to the appropriate platform manifest per shard.
+# The digest is the one of the index for all platforms. It decides, so change
+# it together with the tag:
+#   docker buildx imagetools inspect node:<version>-slim
 #
 # Steps placed here are the universally-needed setup: corepack
 # (pnpm), HUSKY=0, curl + ca-certificates, Pulumi CLI. Anything else
 # (crane, app deps) belongs to the stage that needs it so the
 # layer cache stays granular.
-FROM node:24.24.0-slim AS base
+FROM node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS base
 
 ARG BUILDPLATFORM
 ARG TARGETPLATFORM

@@ -1,0 +1,89 @@
+name: Server image
+# Builds the api-server image as its release does, starts it, and publishes
+# nothing. Only for changes to what the image is made from: its code has its
+# own tests in pr.yml.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/server-image.yml'
+      - '.nvmrc'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'packages/api-server/.dockerignore'
+      - 'packages/api-server/Dockerfile'
+      - 'packages/api-server/package.json'
+      - 'packages/api-server/scripts/docker-prep.sh'
+      - 'packages/infra/package.json'
+      - 'packages/sdk/package.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Server image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The runners of release-api-server-image.yml.
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # The SDK's build takes its version from the newest tag.
+          fetch-depth: 0
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Stage docker-deps
+        working-directory: packages/api-server
+        run: ./scripts/docker-prep.sh
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build, without publishing
+        uses: docker/build-push-action@v6
+        with:
+          context: packages/api-server
+          file: packages/api-server/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          push: false
+          load: true
+          tags: server-image:test
+      - name: Check the tools in the image
+        run: |
+          set -euo pipefail
+          in_image() { docker run --rm --entrypoint "$1" server-image:test "${@:2}"; }
+          # The digest decides which Node it is, whatever the tag beside it says.
+          test "$(in_image node --version)" = "v$(cat .nvmrc)"
+          test "$(in_image node -p process.arch)" = "$(node -p process.arch)"
+          in_image pulumi version
+          in_image crane version
+      - name: Start the server and ask it
+        run: |
+          set -euo pipefail
+          docker run --detach --name server --publish 127.0.0.1:3000:3000 server-image:test
+          trap 'docker logs server' EXIT
+          curl --silent --show-error --fail --retry 30 --retry-delay 1 --retry-all-errors \
+            http://127.0.0.1:3000/healthz | tee health.json
+          test "$(cat health.json)" = '{"ok":true}'
+          # The web console comes from the same image.
+          curl --silent --show-error --fail http://127.0.0.1:3000/ | grep --ignore-case '<!doctype html>'
+          test "$(docker inspect --format '{{.State.Running}}' server)" = true
