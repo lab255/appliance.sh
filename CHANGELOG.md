@@ -1,3 +1,13 @@
+## 1.69.1 (2026-12-28)
+
+### Bug Fixes
+
+- stricter checks in the server, and the right image for cloud installs ([#236](https://github.com/lab255/appliance.sh/pull/236))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.69.0 (2026-12-27)
 
 ### Features
