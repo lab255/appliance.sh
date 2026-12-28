@@ -81,7 +81,7 @@ describe('signature envelope version 2', () => {
 
   it('has a reason for every refused vector', () => {
     const refused = vectors.cases.filter((vector) => vector.expect === 'refuse').map((vector) => vector.name);
-    expect(vectors.cases).toHaveLength(45);
+    expect(vectors.cases).toHaveLength(56);
     expect(Object.keys(reasons).sort()).toEqual(refused.sort());
   });
 
@@ -221,7 +221,8 @@ describe('the algorithms in Node.js', () => {
     expect(verify(null, hex(`${message}00`), publicKey, hex(signature))).toBe(false);
   });
 
-  it.each(read('acvp-ml-dsa-65.json').cases)('ML-DSA-65, ACVP $tcId: $reason', (test) => {
+  // Bun takes no context, and the reader never gives one.
+  it.skipIf(process.versions.bun).each(read('acvp-ml-dsa-65.json').cases)('ML-DSA-65, ACVP $tcId: $reason', (test) => {
     const key = publicKeyOf('308207b2300b0609608648016503040312038207a100', test.key);
     expect(verify(null, hex(test.message), { key, context: hex(test.context) }, hex(test.signature))).toBe(test.valid);
   });

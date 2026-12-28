@@ -66,7 +66,7 @@ export function readSignedDocumentV2<Kind extends KeyKind>(
 ): JsonValue {
   if (!Object.keys(ROLES).includes(kind) || !(ROLES[kind] as readonly string[]).includes(role))
     refuse('role-not-allowed');
-  if (pair.ed25519.byteLength !== 32 || pair.mlDsa65.byteLength !== 1952 || isSmallOrder(pair.ed25519)) refuse('key');
+  if (pair.ed25519.byteLength !== 32 || pair.mlDsa65.byteLength !== 1952 || !isPlainPoint(pair.ed25519)) refuse('key');
   const value = parseCanonical(document) ?? refuse('document-not-canonical');
   const read = parseCanonical(envelope) ?? refuse('envelope-not-canonical');
 
@@ -87,7 +87,7 @@ export function readSignedDocumentV2<Kind extends KeyKind>(
   ]);
   // Always both, and one answer for both.
   const valid = [
-    isValid(ED25519_SPKI, pair.ed25519, signed, ed25519),
+    isPlainSignature(ed25519) && isValid(ED25519_SPKI, pair.ed25519, signed, ed25519),
     isValid(ML_DSA_65_SPKI, pair.mlDsa65, signed, mlDsa65),
   ];
   if (!valid.every(Boolean)) refuse('signature');
@@ -193,22 +193,37 @@ function hasExactly(value: JsonValue, names: string[]): value is { [name: string
   return own.length === names.length && names.every((name) => own.includes(name));
 }
 
-// Every way to write an Ed25519 point of small order, without the sign: the
-// highest bit. With such a key, a signature can be valid for many documents.
+// What the libraries disagree on for Ed25519, or change between versions, is
+// decided here before they are asked. The numbers are big-endian, and all of one
+// length, so they compare as text.
+/** p = 2^255 - 19: the coordinates are below it. */
+const FIELD = '7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed';
+/** L: the order of the group, which S is below. */
+const ORDER = '1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed';
+/** y of the eight points of small order, which are these with either sign. */
 const SMALL_ORDER = [
-  '0100000000000000000000000000000000000000000000000000000000000000',
-  'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  '0000000000000000000000000000000000000000000000000000000000000001',
+  '7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffec',
   '0000000000000000000000000000000000000000000000000000000000000000',
-  '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
-  'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
-  'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
-  'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  '05fc536d880238b13933c6d305acdfd5f098eff289f4c345b027b2c28f95e826',
+  '7a03ac9277fdc74ec6cc392cfa53202a0f67100d760b3cba4fd84d3d706a17c7',
 ];
 
-function isSmallOrder(key: Uint8Array): boolean {
-  const point = Buffer.from(key);
+/**
+ * A key, or R, in the one way to write it, and not of small order. With a key of
+ * small order, a signature can be valid for many documents.
+ */
+function isPlainPoint(encoded: Uint8Array): boolean {
+  const point = Buffer.from(encoded);
+  // The highest bit is the sign of x.
   point[31]! &= 0x7f;
-  return SMALL_ORDER.includes(point.toString('hex'));
+  const y = point.reverse().toString('hex');
+  return y < FIELD && !SMALL_ORDER.includes(y);
+}
+
+function isPlainSignature(signature: Uint8Array): boolean {
+  const s = Buffer.from(signature.subarray(32)).reverse().toString('hex');
+  return isPlainPoint(signature.subarray(0, 32)) && s < ORDER;
 }
 
 /** The pair has one id, over the set, its order, and both keys with their lengths. */
@@ -235,7 +250,13 @@ function decodeBase64Url(text: JsonValue, size: number): Buffer | undefined {
 const ED25519_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 const ML_DSA_65_SPKI = Buffer.from('308207b2300b0609608648016503040312038207a100', 'hex');
 
-/** The plain form of both algorithms, for ML-DSA with no context. */
+/**
+ * The plain form of both algorithms, for ML-DSA with no context.
+ *
+ * For Ed25519 that is S*B = R + k*A with k = SHA-512(R || A || M) mod L, where R
+ * is compared as it is written and nothing is multiplied by 8. So never a
+ * function that checks many signatures at once.
+ */
 function isValid(spki: Buffer, key: Uint8Array, signed: Buffer, signature: Buffer): boolean {
   try {
     const publicKey = createPublicKey({ key: Buffer.concat([spki, key]), format: 'der', type: 'spki' });

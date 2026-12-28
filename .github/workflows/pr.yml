@@ -71,6 +71,9 @@ jobs:
         run: pnpm run lint:check
       - name: Test
         run: pnpm exec nx run-many --target=test --all
+      # The released programs run on Bun, whose cryptography is not that of Node.js.
+      - name: Test the signature envelope on Bun
+        run: bun test packages/cli/src/utils/signature-envelope-v2.spec.ts
 
   runtime-samples:
     name: Runtime samples

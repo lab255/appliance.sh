@@ -33,6 +33,11 @@ fn hex(value: &Value) -> Vec<u8> {
         .collect()
 }
 
+fn raw<const SIZE: usize>(value: &Value) -> [u8; SIZE] {
+    let bytes = URL_SAFE_NO_PAD.decode(text(value)).unwrap();
+    bytes.try_into().unwrap()
+}
+
 /// A pair of the vectors, with its private keys from the published seeds.
 struct TestPair {
     ed25519: [u8; 32],
@@ -45,11 +50,10 @@ struct TestPair {
 impl TestPair {
     fn new(vectors: &Value, name: &str) -> Self {
         let pair = &vectors["keys"][name];
-        let raw = |name: &str| URL_SAFE_NO_PAD.decode(text(&pair[name])).unwrap();
         let seed = |name: &str| -> [u8; 32] { hex(&pair[name]).try_into().unwrap() };
         Self {
-            ed25519: raw("ed25519").try_into().unwrap(),
-            ml_dsa_65: raw("ml-dsa-65").try_into().unwrap(),
+            ed25519: raw(&pair["ed25519"]),
+            ml_dsa_65: raw(&pair["ml-dsa-65"]),
             key_id: text(&pair["keyId"]).to_owned(),
             ed25519_key: ed25519_dalek::SigningKey::from_bytes(&seed("ed25519Seed")),
             ml_dsa_65_key: ml_dsa::SigningKey::from_seed(&seed("ml-dsa-65Seed").into()),
@@ -86,15 +90,18 @@ fn answer(result: Result<Value, Refusal>) -> &'static str {
 fn answers_every_vector_with_its_reason() {
     let (vectors, reasons) = (read("vectors.json"), read("reasons.json"));
     let cases = vectors["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 45);
+    assert_eq!(cases.len(), 56);
     let mut refused = 0;
     for case in cases {
         let name = text(&case["name"]);
-        let pair = TestPair::new(&vectors, text(&case["key"]));
+        let key = &vectors["keys"][text(&case["key"])];
         let document = text(&case["payloadText"]);
         let result = read_signed_document(
             KeyKind::Document,
-            pair.public(),
+            PublicKeyPair {
+                ed25519: &raw(&key["ed25519"]),
+                ml_dsa_65: &raw(&key["ml-dsa-65"]),
+            },
             text(&case["expectedRole"]),
             document.as_bytes(),
             text(&case["envelopeText"]).as_bytes(),
@@ -263,7 +270,7 @@ fn takes_only_a_whole_pair_of_keys() {
 }
 
 #[test]
-fn refuses_an_ed25519_key_of_small_order() {
+fn refuses_an_ed25519_key_of_small_order_or_in_another_form() {
     let pair = TestPair::new(&read("vectors.json"), "A");
     let is_refused = |ed25519: &[u8; 32]| {
         let pair = PublicKeyPair {
@@ -287,16 +294,19 @@ fn refuses_an_ed25519_key_of_small_order() {
     // The list is complete. Eight points have small order, and each has one
     // canonical form. Another form is only possible for y below 19, as y + p,
     // or with a sign where x is zero. So these are all that could be missing.
-    let mut forms = list.clone();
+    // Every y from p on is refused as well.
+    let mut forms: Vec<_> = list.iter().map(|key| (*key, false)).collect();
     for low in 0..=u8::MAX {
         for (rest, last) in [(0, 0), (0, 0x80), (0xff, 0x7f), (0xff, 0xff)] {
             let mut key = [rest; 32];
             (key[0], key[31]) = (low, last);
-            forms.push(key);
+            forms.push((key, rest == 0xff && low >= 0xed));
         }
     }
-    for key in &forms {
-        assert_eq!(is_refused(key), list.contains(key), "{key:02x?}");
+    for (key, is_from_p) in &forms {
+        let library = ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|key| key.is_weak());
+        assert_eq!(library, list.contains(key), "{key:02x?}");
+        assert_eq!(is_refused(key), library || *is_from_p, "{key:02x?}");
     }
 }
 

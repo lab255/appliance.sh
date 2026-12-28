@@ -18,6 +18,22 @@ const MAX_DEPTH: usize = 64;
 /// The largest integer that every language reads the same way, 2^53 - 1.
 const MAX_INTEGER: u64 = (1 << 53) - 1;
 
+// What the libraries disagree on for Ed25519, or change between versions, is
+// decided here before they are asked. The numbers are big-endian, and all of one
+// length, so they compare as text.
+/// p = 2^255 - 19: the coordinates are below it.
+const FIELD: &str = "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed";
+/// L: the order of the group, which S is below.
+const ORDER: &str = "1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed";
+/// y of the eight points of small order, which are these with either sign.
+const SMALL_ORDER: [&str; 5] = [
+    "0000000000000000000000000000000000000000000000000000000000000001",
+    "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffec",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "05fc536d880238b13933c6d305acdfd5f098eff289f4c345b027b2c28f95e826",
+    "7a03ac9277fdc74ec6cc392cfa53202a0f67100d760b3cba4fd84d3d706a17c7",
+];
+
 /// What a key is for. There is no kind that may sign everything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyKind {
@@ -97,7 +113,7 @@ pub fn read_signed_document(
     if !kind.roles().contains(&role) {
         return Err(Refusal::RoleNotAllowed);
     }
-    if is_small_order(pair.ed25519) {
+    if !is_plain_point(pair.ed25519) {
         return Err(Refusal::Key);
     }
     let value = parse_canonical(document).ok_or(Refusal::DocumentNotCanonical)?;
@@ -129,7 +145,7 @@ pub fn read_signed_document(
     signed.extend_from_slice(&Sha512::digest(document));
     // Always both, and one answer for both.
     let valid = [
-        is_valid_ed25519(pair.ed25519, &signed, &ed25519),
+        is_plain_signature(&ed25519) && is_valid_ed25519(pair.ed25519, &signed, &ed25519),
         is_valid_ml_dsa_65(pair.ml_dsa_65, &signed, &ml_dsa_65),
     ];
     if valid != [true, true] {
@@ -200,9 +216,25 @@ fn exactly<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Map<String, Value
         .then_some(members)
 }
 
-/// With such a key, a signature can be valid for many documents.
-fn is_small_order(key: &[u8; 32]) -> bool {
-    ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|key| key.is_weak())
+/// A key, or R, in the one way to write it, and not of small order. With a key
+/// of small order, a signature can be valid for many documents.
+fn is_plain_point(encoded: &[u8]) -> bool {
+    let mut point = encoded.to_vec();
+    point.reverse();
+    // The highest bit is the sign of x.
+    point[0] &= 0x7f;
+    let y = hex(&point);
+    y.as_str() < FIELD && !SMALL_ORDER.contains(&y.as_str())
+}
+
+fn is_plain_signature(signature: &[u8; 64]) -> bool {
+    let (r, s) = signature.split_at(32);
+    let s: Vec<u8> = s.iter().rev().copied().collect();
+    is_plain_point(r) && hex(&s).as_str() < ORDER
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The pair has one id, over the set, its order, and both keys with their lengths.
@@ -214,12 +246,7 @@ fn key_id(pair: PublicKeyPair<'_>) -> String {
         hash.update((key.len() as u32).to_be_bytes());
         hash.update(key);
     }
-    let hex: String = hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("pair:sha256:{hex}")
+    format!("pair:sha256:{}", hex(&hash.finalize()))
 }
 
 fn decode<const SIZE: usize>(text: &Value) -> Option<[u8; SIZE]> {
@@ -227,8 +254,9 @@ fn decode<const SIZE: usize>(text: &Value) -> Option<[u8; SIZE]> {
     URL_SAFE_NO_PAD.decode(text.as_str()?).ok()?.try_into().ok()
 }
 
-/// The plain form (RFC 8032). Not `verify_strict`: it refuses keys and
-/// signatures of small order, which Node.js does not.
+/// S*B = R + k*A with k = SHA-512(R || A || M) mod L, where R is compared as it
+/// is written and nothing is multiplied by 8. So never a function that checks
+/// many signatures at once.
 fn is_valid_ed25519(key: &[u8; 32], signed: &[u8], signature: &[u8; 64]) -> bool {
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
     VerifyingKey::from_bytes(key).is_ok_and(|key| {
