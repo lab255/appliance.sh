@@ -97,7 +97,7 @@ function FirstRunWelcome({ onLater, onMore }: { onLater: () => void; onMore: () 
           <IntentCard
             icon={Bot}
             title="Run a coding agent"
-            body="Claude Code and friends work in an isolated Sandbox. Your files stay yours and their internet access is guarded."
+            body="Claude Code and other coding agents work in an isolated Sandbox with controlled internet access."
             duration={`Ready in ${durationEstimates.coreBoot}`}
             action="Start the Sandbox"
             onClick={() => getStarted('agent')}
@@ -205,7 +205,7 @@ function GetStarted({ caps, canBootstrap }: { caps: LocalRuntimeCapabilities; ca
           <ActionCard
             icon={Wand}
             title="On your AWS account"
-            body="For developers: creates the cloud infrastructure your team shares. Needs AWS credentials on this machine. Teammates then join via invite links — they never see this step."
+            body="For developers: creates the cloud infrastructure your team shares. Needs AWS credentials on this machine. Teammates join via invite links and never see this step."
             cta="Start wizard"
             to="/cloud/bootstrap?mode=aws"
             primary={!caps.any}
@@ -226,7 +226,7 @@ function GetStarted({ caps, canBootstrap }: { caps: LocalRuntimeCapabilities; ca
           <ActionCard
             icon={Stethoscope}
             title="Check this computer"
-            body="Something not working? This checks that this computer is ready to run the isolated Dev Machine — everything it needs installed and running — and fixes what it safely can in one click."
+            body="Checks that this computer has everything the isolated Dev Machine needs, installed and running, and fixes what it safely can."
             cta="Run checks"
             to="/setup/doctor"
           />

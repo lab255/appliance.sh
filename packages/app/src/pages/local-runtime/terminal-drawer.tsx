@@ -83,7 +83,7 @@ function TerminalDrawerView({ session }: { session: TerminalSessionMeta }) {
     if (session.status === 'open') {
       const ok = await confirm({
         title: 'End this shell?',
-        description: 'The running process will be terminated.',
+        description: 'This ends the running process.',
         confirmLabel: 'End shell',
       });
       if (!ok) return;

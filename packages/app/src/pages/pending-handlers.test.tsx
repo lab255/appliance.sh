@@ -192,7 +192,7 @@ it.each(cases)(
         }
         if (outcome === 'reject' && kind !== 'deploy' && kind !== 'provision') {
           expect(container.textContent).toContain(
-            kind === 'relaunch' ? "The app couldn't restart itself" : 'Host unavailable'
+            kind === 'relaunch' ? 'The app couldn’t restart. Quit and reopen it' : 'Host unavailable'
           );
         }
         expect(control.getAttribute('aria-busy')).toBe('false');

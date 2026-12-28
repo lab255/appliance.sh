@@ -85,7 +85,7 @@ export class Tunnel {
       const timer = setTimeout(() => fail('it did not answer in time'), patience);
       const fail = (why: string) => {
         clearTimeout(timer);
-        reject(new Error(`The appliance can’t be reached: ${why}`));
+        reject(new Error(`The project can’t be reached: ${why}`));
         this.close();
       };
       let rest = '';
@@ -109,7 +109,7 @@ export class Tunnel {
       this.child.stderr.setEncoding('utf8').on('data', (text: string) => (said = (said + text).slice(-400)));
       this.child.stdin.on('error', () => undefined);
       this.child.on('error', (error) => fail(spawnProblem(error)));
-      this.child.on('close', () => fail(said.trim() || 'its shell ended'));
+      this.child.on('close', () => fail(said.trim() || 'the connection to it ended'));
     });
     // Everyone who opens a line hears of it. Nobody may have yet.
     this.ready.catch(() => undefined);

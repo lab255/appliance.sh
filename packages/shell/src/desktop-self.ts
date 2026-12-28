@@ -70,7 +70,7 @@ export class DesktopSelf implements Self {
     const one = ([path, text]: [string, string]) =>
       `base64 -d > ${quoted(path)} <<'END'\n${Buffer.from(text).toString('base64').replace(/.{76}/g, '$&\n')}\nEND`;
     const { code } = await this.ask(name, ['set -e', first, ...[...files].map(one)].filter(Boolean).join('\n'));
-    if (code !== 0) throw new Error('its source could not be put in the appliance');
+    if (code !== 0) throw new Error('its source could not be put in the project');
   }
 
   async prepare(name: string): Promise<void> {

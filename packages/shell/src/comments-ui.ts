@@ -436,8 +436,8 @@ function list(desk: Desk, live: Live, width: number) {
         return (
           live.trouble.get() ??
           (live.name === SELF
-            ? 'It changes a copy of Appliance’s source. You read every change before it is used.'
-            : 'It may change the app’s code. Changes to this board are shown to you first.')
+            ? 'It changes a copy of Appliance’s source. You review every change before it is used.'
+            : 'It may change the project’s code. Changes to this board are shown to you first.')
         );
       })
         .color(() => (live.trouble.get() ? colors.danger : colors.secondaryLabel))

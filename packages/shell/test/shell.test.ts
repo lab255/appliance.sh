@@ -25,9 +25,9 @@ before(() => start());
 after(finish);
 
 test('build something: a new appliance first, then everything inside it', async () => {
-  await until('the page for a first appliance', () => has('Create Appliance'));
+  await until('the page for a first project', () => has('Create Project'));
   await ui.act({ cmd: 'type', id: input().id, text: 'Tide Clock' });
-  await click('Create Appliance');
+  await click('Create Project');
   await until('its empty board', () => has('Build This Board'));
   assert.equal(ui.command({ cmd: 'dump' }).windows[0].title, 'Tide Clock');
 

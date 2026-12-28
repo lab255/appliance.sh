@@ -318,7 +318,7 @@ export function ProjectDetailPage() {
             <SectionCard
               tone="danger"
               title="Delete app"
-              description="Delete this app record after its environments have been destroyed."
+              description="Delete this app record after its environments are destroyed."
               action={
                 <Button variant="destructive" onClick={onDelete} disabled={deleteMutation.isPending}>
                   <Trash2 className="h-4 w-4" /> {deleteMutation.isPending ? 'Deleting…' : 'Delete app'}

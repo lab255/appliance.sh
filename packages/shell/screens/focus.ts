@@ -392,7 +392,7 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
   await press('Shut Down…');
   await check('a question');
   await press('Cancel');
-  for (const place of ['New Appliance', 'Agents', 'Plugins', 'Settings', 'Catalogue', 'Installed']) {
+  for (const place of ['New Project', 'Agents', 'Plugins', 'Settings', 'Catalogue', 'Installed']) {
     await go(place);
     await check(place);
   }

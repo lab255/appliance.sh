@@ -19,7 +19,7 @@ function choices(platform: HostPlatform) {
       mode: 'user' as const,
       title: 'Use apps',
       action: 'Continue as a user',
-      description: `Install free, open-source apps from the catalogue and run them privately on ${localMachineLabelInline(platform)}. No terminal, no cluster jargon.`,
+      description: `Install free, open-source apps from the catalogue and run them on ${localMachineLabelInline(platform)}. You don’t need a terminal.`,
       bullets: [
         'Installed Apps · Catalogue · Settings',
         'Every app runs sandboxed with a per-app egress allowlist',
@@ -50,7 +50,7 @@ export function ModeChoicePage({ savingMode, error, platform, onSelect }: ModeCh
         focused
         className="justify-center text-center"
         title="How will you use Appliance?"
-        description="Pick a starting point. This only changes what the app shows you — both modes run the same sandboxed machine."
+        description="Pick a starting point. This only changes what the app shows you. Both modes run the same sandboxed machine."
       />
 
       {error ? (

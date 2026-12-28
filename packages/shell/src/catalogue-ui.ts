@@ -63,13 +63,13 @@ function browse(desk: Desk, width: () => number) {
         return Column(
           Composite('Banner', {
             severity: 'Warning',
-            title: 'The catalogue can’t be shown',
+            title: 'The Catalogue can’t be shown',
             message: `${trouble}. What you have installed still works.`,
             action: 'Try Again',
           }).onInvoke(() => void shelf.refresh())
         ).align('stretch');
       }
-      if (!shelf.listings.get()) return caption('Looking for appliances…');
+      if (!shelf.listings.get()) return caption('Looking for apps…');
       const categories = shelf.categories.get();
       const all = ['All', ...categories];
       const parts: Child[] = [
@@ -77,7 +77,7 @@ function browse(desk: Desk, width: () => number) {
           TextInput()
             .bind(shelf.query)
             .placeholder('Search')
-            .accessibilityLabel('Search the catalogue')
+            .accessibilityLabel('Search the Catalogue')
             .testId('browse.search')
             .grow(),
           ...(categories.length
@@ -171,7 +171,7 @@ function installed(desk: Desk) {
       if (!all) return caption('Looking for what is installed…');
       if (!all.length) {
         return Column(
-          Text('Nothing yet. What you get from the catalogue is here.').color(colors.secondaryLabel).wrap(),
+          Text('Nothing yet. What you get from the Catalogue is here.').color(colors.secondaryLabel).wrap(),
           Row(
             Button('Browse the Catalogue')
               .testId('installed.browse')
@@ -189,7 +189,7 @@ function installed(desk: Desk) {
         TextInput()
           .bind(file)
           .placeholder('/Users/you/Downloads/journal.appliance.zip')
-          .accessibilityLabel('Path of an appliance file')
+          .accessibilityLabel('Path of an app file')
           .testId('installed.file')
           .onSubmit(add)
           .grow(),
@@ -198,7 +198,7 @@ function installed(desk: Desk) {
           .enabled(() => file.get().trim() !== '' && !shelf.busy.get())
           .onClick(add)
       ).gap(8),
-      caption('An .appliance.zip that someone gave you, or that you packaged yourself.').wrap()
+      caption('An app file (.appliance.zip) that someone gave you, or that you packaged yourself.').wrap()
     )
       .gap(8)
       .align('stretch')
@@ -219,7 +219,7 @@ function ownedCard(desk: Desk, item: Owned) {
     `installed.${item.id}`,
     Row(
       heading(item.name).truncation('end').grow().minWidth(0),
-      caption(item.trouble ?? (item.running ? 'Running' : 'Not running')).color(
+      caption(item.trouble ?? (item.running ? 'Running' : 'Stopped')).color(
         item.trouble ? colors.danger : item.running ? colors.success : colors.secondaryLabel
       )
     )
@@ -359,10 +359,10 @@ function build(desk: Desk) {
     Column(
       title('Build Your Own'),
       Text(
-        'The Workspace is where appliances are made. Each one gets a place for its code, a shell, a board of buttons and cards, and agents that can work on it. You can also change Appliance itself there.'
+        'The Workspace is where projects are made. Each one gets a place for its code, a terminal, a board of buttons and cards, and agents that can work on it. You can also change Appliance itself there.'
       ).wrap(),
       caption(
-        'Your first one sets up a machine for building, which downloads tools and takes a few minutes. Appliances you installed are not affected.'
+        'Your first one sets up a machine for building, which downloads tools and takes a few minutes. Apps you installed are not affected.'
       ).wrap(),
       Row(
         Button('Turn On the Workspace')
@@ -417,8 +417,8 @@ export function settingsPage(desk: Desk): Child {
               .align('center'),
             caption(
               prefs.workspace
-                ? 'You build appliances as well as use them. Turning this off hides the Workspace and deletes nothing.'
-                : 'For building appliances. You don’t need it to use them.'
+                ? 'You build projects as well as use apps. Turning this off hides the Workspace and deletes nothing.'
+                : 'For building projects. You don’t need it to use apps.'
             ).wrap()
           ),
           ...(prefs.workspace
@@ -481,7 +481,7 @@ export const catalogueRows = (desk: Desk) => ({
     { key: INSTALLED, title: 'Installed', icon: 'grid', section: 'Catalogue' },
     ...(desk.shelf.owned.get() ?? [])
       .filter((o) => o.opens)
-      .map((o) => ({ key: PLAYER + o.id, title: o.name, icon: 'globe', section: 'My Appliances' })),
+      .map((o) => ({ key: PLAYER + o.id, title: o.name, icon: 'globe', section: 'My Apps' })),
   ],
   footer: [
     ...(desk.prefs.get()?.workspace ? [] : [{ key: BUILD, title: 'Build Your Own', icon: 'add' }]),

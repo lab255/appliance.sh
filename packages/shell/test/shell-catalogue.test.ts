@@ -23,7 +23,7 @@ test('a new computer opens the Catalogue, with nothing about building', async ()
   await until('what there is to get', () => has('Journal'));
   assert.equal(ui.command({ cmd: 'dump' }).windows[0].title, 'Catalogue');
   assert.ok(!side('Workspace'));
-  assert.ok(!has('Create Appliance'));
+  assert.ok(!has('Create Project'));
 });
 
 test('getting one asks first, and then it can be used', async () => {
@@ -44,7 +44,7 @@ test('getting one asks first, and then it can be used', async () => {
   await click('Done');
   await until('it is running', () => has('Running'));
   await click('Stop');
-  await until('it stopped', () => has('Not running'));
+  await until('it stopped', () => has('Stopped'));
 });
 
 test('one whose publisher nobody vouches for now can still be opened, after asking', async () => {
@@ -60,7 +60,7 @@ test('one whose publisher nobody vouches for now can still be opened, after aski
   assert.ok(widgets().some((w) => w.text.startsWith('It says it is by “Example”')));
   assert.ok(!widgets().some((w) => w.kind === 'WebView' || w.text.startsWith('It did not open')));
   await click('Cancel');
-  await until('what is installed', () => has('Not running'));
+  await until('what is installed', () => has('Stopped'));
   assert.deepEqual(await states(), ['stopped']);
 
   await click('Open Journal');
@@ -71,7 +71,7 @@ test('one whose publisher nobody vouches for now can still be opened, after aski
   await click('Done');
   await until('it is running', () => has('Running'));
   await click('Stop Journal');
-  await until('it stopped', () => has('Not running'));
+  await until('it stopped', () => has('Stopped'));
 
   // It was for that time only. This is for longer.
   await click('Open Journal');
@@ -81,13 +81,13 @@ test('one whose publisher nobody vouches for now can still be opened, after aski
   await click('Done');
   await until('it is running', () => has('Running'));
   await click('Stop Journal');
-  await until('it stopped', () => has('Not running'));
+  await until('it stopped', () => has('Stopped'));
   await click('Open Journal');
   await until('its page, without a question', () => widgets().some((w) => w.kind === 'WebView'));
   await click('Done');
   await until('it is running', () => has('Running'));
   await click('Stop Journal');
-  await until('it stopped', () => has('Not running'));
+  await until('it stopped', () => has('Stopped'));
   await rm(lapsed);
   await rm(join(home, 'remembered'));
 });
@@ -99,7 +99,7 @@ test('what an earlier try answers is not shown in place of a later one', async (
   await click('Open Journal');
   await until('the first try is on its way', () => existsSync(`${slow}-now`));
   await click('Done');
-  await until('what is installed', () => has('Not running'));
+  await until('what is installed', () => has('Stopped'));
   await rm(join(home, 'lapsed'));
   await click('Open Journal');
   await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
@@ -111,7 +111,7 @@ test('what an earlier try answers is not shown in place of a later one', async (
   await click('Done');
   await until('it is running', () => has('Running'));
   await click('Stop Journal');
-  await until('it stopped', () => has('Not running'));
+  await until('it stopped', () => has('Stopped'));
 });
 
 /** Another publisher's takes the place of the installed Journal. */
@@ -138,7 +138,7 @@ test('a yes is only about what the question was about', async () => {
     assert.ok(widgets().some((w) => w.text.startsWith('It changed after you were asked')));
     assert.ok(!existsSync(join(home, 'remembered')));
     await click('Cancel');
-    await until('what is installed', () => has('Not running'));
+    await until('what is installed', () => has('Stopped'));
   }
 });
 
@@ -155,7 +155,7 @@ test('a question shows what it was asked about, whatever a late list says', asyn
   await until('its list is on its way', () => existsSync(`${slow}-now`));
   const before = listed();
   await click('Cancel');
-  await until('what is installed', () => has('Not running'));
+  await until('what is installed', () => has('Stopped'));
   await replaceBy('Fourth', 'sha256:4');
   await click('Open Journal');
   await until('the question about the other', () => !!button('Open Once') && byline('Fourth'));
@@ -168,7 +168,7 @@ test('a question shows what it was asked about, whatever a late list says', asyn
   await ui.settle();
   assert.ok(byline('Fourth') && !byline('Third'));
   await click('Cancel');
-  await until('what is installed', () => has('Not running'));
+  await until('what is installed', () => has('Stopped'));
   await replaceBy('Example', 'sha256:1');
   await rm(join(home, 'lapsed'));
 });
@@ -207,7 +207,7 @@ test('a late list does not bring back what an app was called before', async () =
   await click('Done');
   await until('it is running', () => has('Running') && has('Stop Journal'));
   await click('Stop Journal');
-  await until('it stopped', () => has('Not running'));
+  await until('it stopped', () => has('Stopped'));
 });
 
 /** As the sidebar's row for it does. */
@@ -219,14 +219,14 @@ test('the Workspace is there once it is asked for, and each keeps its place', as
   choose('build');
   await until('what the Workspace is', () => !!button('Turn On the Workspace'));
   await click('Turn On the Workspace');
-  await until('the Workspace', () => has('Create Appliance') && !!side('Workspace'));
+  await until('the Workspace', () => has('Create Project') && !!side('Workspace'));
   assert.deepEqual(await prefs(), { workspace: true, together: true });
   await switchTo('Catalogue');
   await until('the Catalogue, not the offer that was taken', () => has('A diary that stays here.'));
   choose('installed');
   await until('what is installed', () => has('Add from a File'));
   await switchTo('Workspace');
-  await until('the Workspace as it was left', () => has('Create Appliance'));
+  await until('the Workspace as it was left', () => has('Create Project'));
   await switchTo('Catalogue');
   await until('the Catalogue as it was left', () => has('Add from a File'));
 });
