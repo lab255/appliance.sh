@@ -224,19 +224,26 @@ jobs:
         working-directory: packages/cli/dist
         run: |
           set -euo pipefail
-          ASSETS=(
+          CHECKED=(
             appliance-aarch64-apple-darwin
             appliance-x86_64-apple-darwin
             appliance-x86_64-unknown-linux-gnu
             appliance-aarch64-unknown-linux-gnu
             appliance-x86_64-pc-windows-msvc.exe
             appliance-credhelper-x86_64-pc-windows-msvc.exe
-            appliance-credhelper-x86_64-pc-windows-msvc.exe.sha256
           )
+          ASSETS=("${CHECKED[@]}" appliance-credhelper-x86_64-pc-windows-msvc.exe.sha256)
           # `--clobber` overwrites pre-existing assets so a re-run of
           # this workflow (e.g. fixing a build issue) updates the
           # release in place instead of failing on a duplicate name.
           gh release upload "${TAG}" --clobber "${ASSETS[@]}"
+          # The npm package and install.sh check the CLI with this list and
+          # install nothing without it. It comes last, so that the files it
+          # names are there. SHA256SUMS is only for the guest files, and
+          # released CLIs read it for `vm update`, so it stays as it is.
+          sha256sum "${CHECKED[@]}" > checksums-cli.txt
+          cat checksums-cli.txt
+          gh release upload "${TAG}" --clobber checksums-cli.txt
 
   sign-control-plane-release:
     name: Sign control-plane release metadata

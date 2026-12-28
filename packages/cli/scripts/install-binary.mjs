@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Postinstall hook for the npm-published `@appliance.sh/cli`. Fetches
 // the Bun-compiled CLI binary that matches the host platform/arch
-// from the GitHub Release matching this package's version, drops it
+// from the GitHub Release matching this package's version, compares it
+// with the SHA-256 checksum in that release, drops it
 // at `bin/appliance-bin` (or `.exe` on Windows), and chmods +x.
 //
 // The binary is published by
@@ -14,12 +15,16 @@
 import * as fs from 'node:fs';
 import * as https from 'node:https';
 import * as path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import {
+  CLI_CHECKSUMS_ASSET,
   credentialHelperAssetName,
   credentialHelperInstallPath,
+  digestFromChecksums,
   expectedCredentialHelperDigest,
   verifyDownloadedSha256,
+  verifyFileSha256,
 } from './binary-integrity.mjs';
 import { isWorkspaceInstall } from './workspace-install.mjs';
 
@@ -58,7 +63,7 @@ if (!triple) {
 const ext = process.platform === 'win32' ? '.exe' : '';
 const assetName = `appliance-${triple}${ext}`;
 const version = pkg.version;
-const url = `https://github.com/lab255/appliance.sh/releases/download/v${version}/${assetName}`;
+const releaseUrl = `https://github.com/lab255/appliance.sh/releases/download/v${version}`;
 const destBin = path.join(binDir, `appliance-bin${ext}`);
 
 // ---- download with retry ----------------------------------------------
@@ -66,15 +71,14 @@ const destBin = path.join(binDir, `appliance-bin${ext}`);
 fs.mkdirSync(binDir, { recursive: true });
 
 try {
-  await downloadWithRetry(url, destBin, retryOptions());
-  if (process.platform !== 'win32') fs.chmodSync(destBin, 0o755);
+  await installProgram();
   console.log(`appliance-cli: installed ${assetName} (v${version}) at ${destBin}`);
 
   // Windows callers require the typed Credential Manager companion. Keep the
   // naming/digest tables per-target so adding another helper consumer later is
   // data-only, while installing only the Windows helper for this card.
   if (process.platform === 'win32') {
-    await installCredentialHelper({ triple, version });
+    await installCredentialHelper({ triple });
   }
 } catch (err) {
   console.error(`appliance-cli: installation failed: ${err.message ?? err}`);
@@ -102,7 +106,34 @@ function retryOptions() {
   };
 }
 
-async function installCredentialHelper({ triple, version }) {
+/**
+ * Download the program next to its place, compare it with the checksum of the
+ * same release, and only then put it there. Without a matching checksum the
+ * install fails and nothing can be started.
+ *
+ * The checksum finds a damaged or incomplete download. It does not find a
+ * release that somebody changed, because the checksum comes from that release.
+ * npm publishes this package before the program is built, so the package can't
+ * contain the checksum.
+ */
+async function installProgram() {
+  const checksums = `${destBin}.checksums.${process.pid}`;
+  const candidate = `${destBin}.verifying.${process.pid}`;
+  try {
+    // The release gets its checksums after the files that they are for.
+    await downloadWithRetry(`${releaseUrl}/${CLI_CHECKSUMS_ASSET}`, checksums, retryOptions());
+    const digest = digestFromChecksums(fs.readFileSync(checksums, 'utf-8'), assetName);
+    await downloadWithRetry(`${releaseUrl}/${assetName}`, candidate, retryOptions());
+    verifyFileSha256(candidate, digest);
+    if (process.platform !== 'win32') fs.chmodSync(candidate, 0o755);
+    fs.renameSync(candidate, destBin);
+  } finally {
+    fs.rmSync(checksums, { force: true });
+    fs.rmSync(candidate, { force: true });
+  }
+}
+
+async function installCredentialHelper({ triple }) {
   const destination = credentialHelperInstallPath(pkgDir, process.platform);
   const candidate = `${destination}.verifying.${process.pid}`;
 
@@ -111,7 +142,7 @@ async function installCredentialHelper({ triple, version }) {
     const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'credential-helper-checksums.json'), 'utf-8'));
     const expectedDigest = expectedCredentialHelperDigest(manifest, triple);
     const helperAsset = credentialHelperAssetName(triple);
-    const helperUrl = `https://github.com/lab255/appliance.sh/releases/download/v${version}/${helperAsset}`;
+    const helperUrl = `${releaseUrl}/${helperAsset}`;
     await downloadWithRetry(helperUrl, candidate, retryOptions());
     verifyDownloadedSha256(candidate, expectedDigest);
     // The candidate is verified before the canonical helper is replaced. On
@@ -185,28 +216,13 @@ function downloadFollowingRedirects(srcUrl, dest, redirectsLeft = 5) {
         return;
       }
       const tmp = `${dest}.partial.${process.pid}`;
-      const out = fs.createWriteStream(tmp);
-      res.pipe(out);
-      out.on('finish', () => {
-        out.close((err) => {
-          if (err) {
-            fs.rmSync(tmp, { force: true });
-            reject(err);
-            return;
-          }
-          try {
-            fs.renameSync(tmp, dest);
-            resolve();
-          } catch (renameErr) {
-            fs.rmSync(tmp, { force: true });
-            reject(renameErr);
-          }
+      // Unlike `pipe`, this also fails when the connection ends too early.
+      pipeline(res, fs.createWriteStream(tmp))
+        .then(() => fs.renameSync(tmp, dest))
+        .then(resolve, (err) => {
+          fs.rmSync(tmp, { force: true });
+          reject(err);
         });
-      });
-      out.on('error', (err) => {
-        fs.rmSync(tmp, { force: true });
-        reject(err);
-      });
     });
     req.on('error', reject);
   });

@@ -1,0 +1,46 @@
+name: Install scripts
+on:
+  pull_request:
+    paths:
+      - 'scripts/install/**'
+      - '.github/workflows/install-scripts.yml'
+      - '.github/workflows/release*.yml'
+
+permissions:
+  contents: read # for checkout
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Check the shell script
+        if: ${{ runner.os == 'Linux' && runner.arch == 'X64' }}
+        run: |
+          shellcheck --version
+          shellcheck scripts/install/install.sh
+      - name: Check the PowerShell script
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          # The messages are for a person, so Write-Host is right here.
+          $found = @(Invoke-ScriptAnalyzer scripts/install/install.ps1 -Severity Error, Warning -ExcludeRule PSAvoidUsingWriteHost)
+          $found | Format-List
+          if ($found.Count) { exit 1 }
+      - name: Test with a release on this computer
+        run: node --test scripts/install/release-files.test.mjs scripts/install/install-sh.test.mjs scripts/install/install-ps1.test.mjs
+      - name: Test with the real files
+        env:
+          APPLIANCE_TEST_REAL: '1'
+        run: node --test scripts/install/install-real.test.mjs

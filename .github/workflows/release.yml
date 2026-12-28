@@ -113,3 +113,18 @@ jobs:
           else
             echo "HEAD ('${msg}') is not a release commit; skipping artifact dispatches."
           fi
+
+      # The website sends people to these two files of the latest release, so
+      # every release needs them. They come right after the dispatch, not with
+      # the binaries, because this release is the latest one already.
+      - name: Upload the install scripts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if git log -1 --pretty=%s | grep -qE '^chore\(release\): publish'; then
+            VERSION=$(node -p "require('./packages/cli/package.json').version")
+            gh release upload "v${VERSION}" --clobber scripts/install/install.sh scripts/install/install.ps1
+          else
+            echo "HEAD is not a release commit; skipping the install scripts."
+          fi

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   credentialHelperAssetName,
   credentialHelperInstallPath,
+  digestFromChecksums,
   expectedCredentialHelperDigest,
   verifyDownloadedSha256,
 } from './binary-integrity.mjs';
@@ -150,5 +151,25 @@ describe('canonical Windows helper packaging', () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('do not match byte-for-byte');
     expect(fs.existsSync(destination)).toBe(false);
+  });
+});
+
+describe('digestFromChecksums', () => {
+  const a = 'a'.repeat(64);
+  const b = 'b'.repeat(64);
+
+  it('reads the formats that the release files have', () => {
+    expect(digestFromChecksums(`${a}  one\n${b}  one.exe\n`, 'one')).toBe(a);
+    expect(digestFromChecksums(`${a}  ./one\r\n${b} *./one.exe\r\n`, 'one.exe')).toBe(b);
+  });
+
+  it.each([
+    ['no line for the file', `${a}  other-one\n`],
+    ['two lines for the file', `${a}  one\n${b}  one\n`],
+    ['a short checksum', 'abc  one\n'],
+    ['an empty list', ''],
+    ['an error page', '<html>one</html>'],
+  ])('refuses %s', (_what, text) => {
+    expect(() => digestFromChecksums(text, 'one')).toThrow('no valid SHA-256 checksum for one');
   });
 });
