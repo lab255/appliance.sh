@@ -9,6 +9,7 @@ import {
   ensureDockerfile,
   generateFrameworkDockerfile,
   maxBuildContentBytes,
+  readBuildManifest,
   writeBuildContent,
   BuildContentTooLargeError,
 } from './image-build.service';
@@ -120,9 +121,41 @@ describe('ensureDockerfile', () => {
     expect(fs.readFileSync(path.join(dir, 'Dockerfile'), 'utf-8')).toBe('FROM custom');
   });
 
+  it('makes the Dockerfile as a new file in the build, or not at all', () => {
+    const other = path.join(dir, 'other');
+    fs.mkdirSync(path.join(dir, 'build'));
+    fs.symlinkSync('../other', path.join(dir, 'build/Dockerfile'));
+    expect(() => ensureDockerfile(path.join(dir, 'build'), frameworkManifest())).toThrow(/not a plain file/);
+    expect(fs.existsSync(other)).toBe(false);
+    fs.writeFileSync(other, 'FROM scratch');
+    const container = applianceInput.parse({ manifest: 'v1', type: 'container', name: 'c', port: 3000 });
+    expect(() => ensureDockerfile(path.join(dir, 'build'), container)).toThrow(/not a plain file/);
+  });
+
   it('rejects appliance types that cannot become images', () => {
     const manifest = applianceInput.parse({ manifest: 'v1', type: 'other', name: 'o' });
     expect(() => ensureDockerfile(dir, manifest)).toThrow(/can't be built into a container image/);
+  });
+});
+
+describe('files of a build that the server reads', () => {
+  it('reads package.json through a link in the build, and none outside', () => {
+    const build = path.join(dir, 'build');
+    fs.mkdirSync(path.join(build, 'app'), { recursive: true });
+    const text = JSON.stringify({ scripts: { start: 'node server.js' } });
+    fs.writeFileSync(path.join(build, 'app/package.json'), text);
+    fs.symlinkSync('app/package.json', path.join(build, 'package.json'));
+    expect(generateFrameworkDockerfile(frameworkManifest(), build)).toContain('"npm start"');
+    fs.writeFileSync(path.join(dir, 'package.json'), text);
+    fs.rmSync(path.join(build, 'package.json'));
+    fs.symlinkSync('../package.json', path.join(build, 'package.json'));
+    expect(() => generateFrameworkDockerfile(frameworkManifest(), build)).toThrow(/leads out of the project/);
+  });
+
+  it('has a size limit for them', () => {
+    expect(() => readBuildManifest(dir)).toThrow('Build missing appliance.json');
+    fs.writeFileSync(path.join(dir, 'appliance.json'), Buffer.alloc(1024 * 1024 + 1, ' '));
+    expect(() => readBuildManifest(dir)).toThrow(/too large a file/);
   });
 });
 

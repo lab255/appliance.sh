@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { projectInput } from '@appliance.sh/sdk';
 import { projectService } from '../../services/project.service';
+import { environmentService } from '../../services/environment.service';
+import { mayChangeStack, mayCreateProject, SystemStackError } from '../../services/system-stacks';
 import { logger } from '../../logger';
 
 export const projectRoutes: Router = Router();
@@ -8,6 +10,10 @@ export const projectRoutes: Router = Router();
 projectRoutes.post('/', async (req, res) => {
   try {
     const input = projectInput.parse(req.body);
+    if (!mayCreateProject(req, input.name)) {
+      res.status(403).json({ error: `Only an admin of this server can create a project named ${input.name}` });
+      return;
+    }
     const project = await projectService.create(input);
     logger.info('project created', { requestId: req.requestId, projectId: project.id, projectName: project.name });
     res.status(201).json(project);
@@ -43,6 +49,12 @@ projectRoutes.get('/:id', async (req, res) => {
 
 projectRoutes.delete('/:id', async (req, res) => {
   try {
+    // Deleting is idempotent, so a missing project isn't an error.
+    const environments = req.apiKeyRole === 'admin' ? [] : await environmentService.listByProject(req.params.id);
+    if (environments.some((environment) => !mayChangeStack(req, environment.stackName))) {
+      res.status(403).json({ error: new SystemStackError().message });
+      return;
+    }
     await projectService.delete(req.params.id);
     logger.info('project deleted', { requestId: req.requestId, projectId: req.params.id });
     res.status(204).send();

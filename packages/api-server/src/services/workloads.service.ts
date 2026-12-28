@@ -93,13 +93,18 @@ export class WorkloadsService {
     return this.cluster().getPodLogs(podName, opts);
   }
 
-  /** Follow pod logs, piping the watch stream into `destination`.
-   *  Returns the AbortController the route aborts on client disconnect. */
+  /** Follow pod logs into `destination`, until `signal` or the end of the log. */
   async streamPodLogs(
     podName: string,
     destination: Writable,
-    opts: { container?: string; tailLines?: number; namespace?: string; sinceSeconds?: number }
-  ): Promise<AbortController> {
+    opts: {
+      container?: string;
+      tailLines?: number;
+      namespace?: string;
+      sinceSeconds?: number;
+      signal: AbortSignal;
+    }
+  ): Promise<void> {
     return this.cluster().streamPodLogs(podName, destination, opts);
   }
 }

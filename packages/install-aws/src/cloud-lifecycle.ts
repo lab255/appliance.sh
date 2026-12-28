@@ -11,7 +11,6 @@ import {
 import {
   createAwsCloudInstallDependencies,
   BASE_CONFIG_KEY,
-  defaultSourceImage,
   resolveCloudOutputs,
   type CloudInstallDependencies,
   type StackSnapshot,
@@ -128,7 +127,7 @@ export async function runCloudSystemUpdate(
     throw new Error(`CloudFormation stack is in ${stack.region}, not profile region ${options.profile.awsRegion}`);
   const outputs = resolveCloudOutputs(stack);
   const architecture = options.architecture ?? (stack.parameters.ImageArchitecture === 'arm64' ? 'arm64' : 'x86_64');
-  const sourceImage = options.sourceImage ?? defaultSourceImage();
+  const sourceImage = options.sourceImage ?? (await deps.defaultSourceImage());
   deps.log(`Mirroring ${sourceImage} to ${outputs.imageRepositoryUrl}…`);
   const credentials = await deps.getRegistryCredentials();
   const mirrored = await deps.mirror({

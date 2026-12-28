@@ -6,14 +6,16 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { readArchiveManifest, unpackArchive } from './build-archive';
 import { buildUploadService } from './build-upload.service';
+import { InvalidRecordIdError, isRecordId } from './record-id';
 import { scopePath } from './tenant-context';
 import { assertSupportedBase } from './deployment-backend';
 import {
   buildImageWithBuildKit,
   ensureDockerfile,
-  extractZipSafely,
-  readBuildManifest,
+  findBuildFile,
+  parseBuildManifest,
   resolveKubernetesUpload,
 } from './image-build.service';
 import { logger } from '../logger';
@@ -81,6 +83,7 @@ const FRAMEWORK_ARCHITECTURES: Record<string, string> = {
 
 export class BuildService {
   async resolve(buildId: string, tag: string): Promise<ResolvedBuild> {
+    if (!isRecordId(buildId)) throw new InvalidRecordIdError();
     const config = getBaseConfig();
     // The single base fork (deployment-backend.ts) rejects the
     // removed docker base with migration guidance.
@@ -141,27 +144,28 @@ export class BuildService {
     const body = await result.Body?.transformToByteArray();
     if (!body) throw new Error('Empty build');
 
-    // Extract to temp dir
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-build-'));
     const zipPath = path.join(tmpDir, 'appliance.zip');
-    fs.writeFileSync(zipPath, body);
 
     try {
-      extractZipSafely(zipPath, tmpDir);
-      const manifest = readBuildManifest(tmpDir);
+      fs.writeFileSync(zipPath, body);
+      const manifest = parseBuildManifest(await readArchiveManifest(zipPath));
 
       // The build artifact is environment-invariant: per-environment
       // runtime config (env, memory, timeout, storage) is stripped at
       // archive time and rendered fresh per-deploy from the source
       // manifest, then forwarded on the deploy payload. Anything in
       // appliance.json beyond the build-time schema is ignored here.
-      return manifest.type === 'container'
-        ? await this.resolveContainer(manifest, tmpDir, tag, config)
-        : manifest.type === 'framework'
-          ? this.resolveFramework(manifest, s3Key, config)
-          : { codeS3Key: s3Key };
+      if (manifest.type === 'container') {
+        const sourceDir = path.join(tmpDir, 'source');
+        fs.mkdirSync(sourceDir);
+        await unpackArchive(zipPath, sourceDir);
+        return await this.resolveContainer(manifest, sourceDir, tag, config);
+      }
+      // Lambda gets the zip itself, so nothing else of it is needed here.
+      return manifest.type === 'framework' ? this.resolveFramework(manifest, s3Key, config) : { codeS3Key: s3Key };
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await fs.promises.rm(tmpDir, { recursive: true, force: true });
     }
   }
 
@@ -217,7 +221,7 @@ export class BuildService {
    */
   private async resolveContainer(
     manifest: ApplianceContainer,
-    tmpDir: string,
+    sourceDir: string,
     tag: string,
     config: ReturnType<typeof getBaseConfig>
   ): Promise<ResolvedBuild> {
@@ -230,8 +234,8 @@ export class BuildService {
     const registryHost = ecrRepositoryUrl.split('/')[0];
     const { username, password } = await this.getEcrAuth(aws.region);
 
-    const imageTarPath = path.join(tmpDir, 'image.tar');
-    if (fs.existsSync(imageTarPath)) {
+    const imageTarPath = findBuildFile(sourceDir, 'image.tar');
+    if (imageTarPath) {
       return this.pushLegacyImageTar(imageTarPath, ecrRepositoryUrl, tag, registryHost, username, password);
     }
 
@@ -256,9 +260,9 @@ export class BuildService {
       const env = { DOCKER_CONFIG: dockerConfigDir };
 
       // Step 1: the app image, exactly as the user's Dockerfile builds it.
-      ensureDockerfile(tmpDir, manifest);
+      ensureDockerfile(sourceDir, manifest);
       const baseRef = await buildImageWithBuildKit({
-        contextDir: tmpDir,
+        contextDir: sourceDir,
         ref: `${ecrRepositoryUrl}:${buildTag}-base`,
         addr: buildkitAddr,
         platform: manifest.platform,

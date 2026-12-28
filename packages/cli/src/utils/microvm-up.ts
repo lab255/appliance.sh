@@ -546,7 +546,7 @@ export async function runUp(
   // version with this CLI's SDK. Purely advisory (a one-line warn with
   // the fix), and best-effort — an older guest binary without
   // cluster-info must never fail a successful bring-up.
-  await warnOnServerVersionSkew(profile, apiServerUrl);
+  await warnOnServerVersionSkew(name, profile, apiServerUrl);
 
   // Publish the egress policy into the cluster now that the namespace
   // exists, so the api-server can confine workloads per policy. Best-
@@ -586,12 +586,29 @@ export function savedKey(profile: string): KeychainApiKey | undefined {
   );
 }
 
+/** What to run when the server in a VM and this CLI differ in version. A
+ *  restart of the VM keeps the server it has, so an older server needs
+ *  `vm update`. Undefined when they match or a build has no version. */
+export function versionSkewWarning(name: string, serverVersion: string | undefined, cliVersion: string) {
+  // Normalize the optional v-prefix (the SDK stamps "v1.x.y").
+  const server = serverVersion?.replace(/^v/, '');
+  const cli = cliVersion.replace(/^v/, '');
+  // Unstamped dev builds ('0.0.0-…') can't be meaningfully compared.
+  if (!server || server === cli || cli.startsWith('0.0.0') || server.startsWith('0.0.0')) return undefined;
+  const cliIsOlder = cli.localeCompare(server, 'en', { numeric: true }) < 0;
+  const nameFlag = name === DEFAULT_VM_NAME ? '' : ` --name ${vmNameArg(name)}`;
+  const fix = cliIsOlder
+    ? 'run `appliance upgrade` to see how to update this CLI.'
+    : `run \`appliance vm update${nameFlag}\` to update the control plane.`;
+  return `⚠ control plane is v${server} but this CLI is v${cli} — ${fix}`;
+}
+
 /** One-line advisory when the guest api-server's version ≠ this CLI's
- *  SDK version (they release in lockstep, so skew means the guest
- *  binary — baked into boot media — lags the CLI, or vice versa).
+ *  SDK version (they release in lockstep, so skew means the server in
+ *  the VM lags the CLI, or vice versa).
  *  Best-effort: pre-cluster-info guests and transient errors warn
  *  nothing and never fail the bring-up. */
-async function warnOnServerVersionSkew(profile: string, apiServerUrl: string): Promise<void> {
+async function warnOnServerVersionSkew(name: string, profile: string, apiServerUrl: string): Promise<void> {
   try {
     const key = savedKey(profile);
     if (!key) return;
@@ -602,18 +619,8 @@ async function warnOnServerVersionSkew(profile: string, apiServerUrl: string): P
     });
     const info = await client.getClusterInfo();
     if (!info.success) return;
-    // Normalize the optional v-prefix (the SDK stamps "v1.x.y").
-    const server = info.data.serverVersion?.replace(/^v/, '');
-    const cli = SDK_VERSION.replace(/^v/, '');
-    // Unstamped dev builds ('0.0.0-…') can't be meaningfully compared.
-    if (!server || cli.startsWith('0.0.0') || server.startsWith('0.0.0')) return;
-    if (server !== cli) {
-      console.log(
-        chalk.yellow(
-          `⚠ control plane is v${server} but this CLI is v${cli} — run \`appliance upgrade\` for how to update.`
-        )
-      );
-    }
+    const warning = versionSkewWarning(name, info.data.serverVersion, SDK_VERSION);
+    if (warning) console.log(chalk.yellow(warning));
   } catch {
     // advisory only
   }

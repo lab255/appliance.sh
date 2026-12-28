@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { apiKeyInput } from '@appliance.sh/sdk';
 import { apiKeyService, roleOf } from '../../services/api-key.service';
 import { requireAdmin } from '../../middleware/auth';
+import { tenantIdForKey } from '../../services/tenant-context';
 import { logger } from '../../logger';
 
 export const keyRoutes: Router = Router();
@@ -109,7 +110,15 @@ keyRoutes.post('/rotate', async (req, res) => {
       res.status(401).json({ error: 'Unauthenticated' });
       return;
     }
-    const rotated = await apiKeyService.rotate(req.apiKeyId);
+    // The replacement inherits role and tenant from the stored key, so
+    // that key must still be the one this request was authorized as.
+    const current = await apiKeyService.getByKeyId(req.apiKeyId);
+    if (current && (roleOf(current) !== req.apiKeyRole || tenantIdForKey(current) !== req.tenantId)) {
+      logger.warn('key rotation refused', { requestId: req.requestId, keyId: req.apiKeyId });
+      res.status(403).json({ error: 'This key cannot be rotated' });
+      return;
+    }
+    const rotated = current && (await apiKeyService.rotate(current.id));
     if (!rotated) {
       // The signature verified but the key vanished between auth and
       // here (concurrent rotate/delete). Treat as gone.

@@ -53,7 +53,7 @@ program
   .option('--cache-dir <dir>', 'override ~/.appliance cache directory')
   .option(
     '--image-uri <uri>',
-    'override the default api-server image (default: `ghcr.io/appliance-sh/api-server:<version>`)'
+    'override the default api-server image (default: the image of this version, by its signed digest)'
   )
   .option('--aws-profile <name>', 'AWS profile to authenticate with (overrides shell env credentials)')
   .addOption(new Option('--profile <name>', 'deprecated alias for --aws-profile').hideHelp())
@@ -135,8 +135,7 @@ program
       const phases = parsePhases(options.phases);
 
       // --image-uri is optional. When absent, phase 2 falls back to
-      // the pinned `ghcr.io/appliance-sh/api-server:<version>` default
-      // baked into @appliance.sh/bootstrap.
+      // the image that the signed release file of this version names.
       const imageUri = options.imageUri;
 
       if (!options.yes) {
@@ -147,7 +146,7 @@ program
         console.log(`  Domain:  ${domain}`);
         console.log(`  Zone:    ${createZone ? 'create new' : 'attach existing'}`);
         console.log(`  Phases:  ${phases.join(', ')}`);
-        console.log(`  Image:   ${imageUri ?? '(default ghcr.io/appliance-sh/api-server)'}`);
+        console.log(`  Image:   ${imageUri ?? '(the image of this version)'}`);
         console.log(`  AWS:     ${awsCredentialsNote(awsProfile)}`);
         if (options.cacheDir) console.log(`  Cache:   ${options.cacheDir}`);
         console.log();

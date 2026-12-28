@@ -7,7 +7,6 @@ import { createApplianceClient, SelfUpdateStartError } from '@appliance.sh/sdk';
 import { resolveReleaseEvidence, SELF_UPDATE_DISABLED_AP226 } from '@appliance.sh/bootstrap';
 import {
   createAwsCloudInstallDependencies,
-  defaultSourceImage,
   runCloudRouteUpdate,
   runCloudBaselineUpdate,
   runCloudSystemUpdate,
@@ -154,7 +153,7 @@ async function run(options: Options): Promise<void> {
       {
         profile: lifecycleProfile,
         installationName: resolved.name,
-        sourceImage: options.image ?? defaultSourceImage(),
+        sourceImage: options.image,
         architecture: options.arch === 'arm64' ? 'arm64' : options.arch === 'amd64' ? 'x86_64' : undefined,
         awsProfile: options.awsProfile,
       },

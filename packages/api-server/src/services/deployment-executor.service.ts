@@ -4,8 +4,7 @@ import {
   DeploymentStatus,
   DeploymentAction,
   EnvironmentStatus,
-  deploymentInput,
-  z,
+  type DeploymentInput,
 } from '@appliance.sh/sdk';
 import {
   createApplianceDeploymentService,
@@ -15,6 +14,7 @@ import {
 } from '@appliance.sh/infra';
 import { getStorageService } from './storage.service';
 import { environmentService } from './environment.service';
+import { removeDeploymentJob } from './deployment-job.service';
 import { buildService, type ResolvedBuild } from './build.service';
 import { getCurrentTenant, runWithTenant, DEFAULT_TENANT } from './tenant-context';
 import { readBaseConfig, resolveContainerBackend } from './deployment-backend';
@@ -44,37 +44,27 @@ const COLLECTION = 'deployments';
 const CANCEL_POLL_INTERVAL_MS = 3000;
 const EDGE_SOFT_DEADLINE_MS = Number(process.env.APPLIANCE_EDGE_SOFT_DEADLINE_MS ?? 8 * 60_000);
 
-// Annotated with z.ZodType<ApplianceStackMetadata> so the compiler flags
-// drift if the infra-side interface changes shape.
-const applianceStackMetadataSchema: z.ZodType<ApplianceStackMetadata> = z.object({
-  projectId: z.string().min(1),
-  projectName: z.string().min(1),
-  environmentId: z.string().min(1),
-  environmentName: z.string().min(1),
-  deploymentId: z.string().min(1),
-  stackName: z.string().min(1),
-});
-
-export const workerEventSchema = z.object({
-  deploymentId: z.string().min(1),
-  input: deploymentInput,
-  metadata: applianceStackMetadataSchema,
-  // Optional: env status to restore after a successful Refresh
-  // action. Captured at dispatch time before the env is flipped to
-  // Refreshing; absent for Deploy/Destroy actions which compute
-  // their own terminal env status.
-  priorEnvStatus: z.nativeEnum(EnvironmentStatus).optional(),
+/** One deployment to run: built by the server, or by the worker from storage. */
+export interface WorkerEvent {
+  deploymentId: string;
+  input: DeploymentInput;
+  metadata: ApplianceStackMetadata;
+  // Env status to restore after a successful Refresh action. Captured at
+  // dispatch time before the env is flipped to Refreshing; absent for
+  // Deploy/Destroy actions which compute their own terminal env status.
+  priorEnvStatus?: EnvironmentStatus;
   // Owning principal (tenant), captured SERVER-SIDE at dispatch from the
   // caller's ambient context so the background/inline execution path —
   // which runs OUTSIDE the request's async context — re-establishes the
   // same tenant scope for its storage + build-artifact access. On the
   // HTTP worker path the re-signed request's own auth resolves the tenant
   // from the key, which is authoritative and takes precedence.
-  tenantId: z.string().optional(),
-  edgeAttempt: z.number().int().positive().optional(),
-});
-
-export type WorkerEvent = z.infer<typeof workerEventSchema>;
+  tenantId?: string;
+  edgeAttempt?: number;
+  /** Started by an admin of the owner tenant, by the key that this server
+   *  or worker verified. Never taken from a message. */
+  ownerAdmin?: boolean;
+}
 
 /**
  * Execute a deployment job: resolve build, run Pulumi, update status.
@@ -97,16 +87,18 @@ async function executeDeploymentInTenant(event: WorkerEvent): Promise<'complete'
   const { deploymentId, input, metadata, priorEnvStatus } = event;
   const storage = getStorageService();
 
-  const deployment = await storage.get<Deployment>(COLLECTION, deploymentId);
-  if (!deployment) {
+  const stored = await storage.getVersioned<Deployment>(COLLECTION, deploymentId);
+  if (!stored) {
     throw new Error(`Deployment not found: ${deploymentId}`);
   }
+  const deployment = stored.value;
 
   const isEdge = input.target?.type === 'edge';
   const isEdgeContinuation =
     isEdge &&
     deployment.status === DeploymentStatus.InProgress &&
     deployment.edgeConvergence?.state === 'running' &&
+    !deployment.edgeConvergence.claimed &&
     deployment.edgeConvergence.attempt === event.edgeAttempt;
   // Ordinary jobs remain single-invocation/pending-only. Edge continuation
   // invocations carry the persisted attempt lease established by the API.
@@ -116,10 +108,20 @@ async function executeDeploymentInTenant(event: WorkerEvent): Promise<'complete'
   }
 
   deployment.status = DeploymentStatus.InProgress;
-  if (isEdge && !deployment.edgeConvergence) {
-    deployment.edgeConvergence = { state: 'running', attempt: event.edgeAttempt ?? 1 };
+  if (isEdge) {
+    deployment.edgeConvergence = {
+      state: 'running',
+      attempt: deployment.edgeConvergence?.attempt ?? event.edgeAttempt ?? 1,
+      claimed: true,
+    };
   }
-  await storage.set(COLLECTION, deployment.id, deployment);
+  // Only one of several jobs for the same deployment gets it: the write
+  // fails when the record changed since it was read above.
+  if (!(await storage.setIfVersion(COLLECTION, deployment.id, deployment, stored.version))) {
+    logger.info('skipping deployment taken by another job', { deploymentId });
+    return 'complete';
+  }
+  await removeDeploymentJob(deployment.id);
 
   // Capture the live Pulumi Stack so the cancel poller can call
   // stack.cancel() out of band. Pulumi's stack.up()/destroy() reject
@@ -152,7 +154,8 @@ async function executeDeploymentInTenant(event: WorkerEvent): Promise<'complete'
       result = await executeLocalAction(backend, input, metadata, deployment.id);
     } else {
       const infraService = createApplianceDeploymentService({ baseConfig });
-      result = await executeCloudAction(infraService, input, metadata, deployment.id, onStack);
+      const systemRoleArn = event.ownerAdmin ? resolveSystemRoleArn(metadata) : undefined;
+      result = await executeCloudAction(infraService, input, metadata, deployment.id, onStack, systemRoleArn);
     }
 
     stopPolling();
@@ -304,6 +307,8 @@ function resolveSystemRoleArn(metadata: ApplianceStackMetadata): string | undefi
   } catch {
     return undefined;
   }
+  // CloudFormation made the server and worker there, so this is an app of that name.
+  if (parsed.provisioner === 'cloudformation-v1') return undefined;
   const roles = parsed.aws?.systemRoleArns;
   if (!roles) return undefined;
   if (metadata.environmentName === SYSTEM_API_SERVER_ENV) return roles.apiServer;
@@ -351,7 +356,8 @@ async function executeCloudAction(
   input: WorkerEvent['input'],
   metadata: ApplianceStackMetadata,
   deploymentId: string,
-  onStack: (s: PulumiStackHandle) => void
+  onStack: (s: PulumiStackHandle) => void,
+  systemRoleArn: string | undefined
 ): Promise<ExecutionResult> {
   if (input.target?.type === 'edge') {
     // The typed target is authoritative; names alone never select the edge
@@ -416,7 +422,6 @@ async function executeCloudAction(
         if (input.storage !== undefined) build.storage = input.storage;
         if (input.architectures !== undefined) build.architectures = input.architectures;
 
-        const systemRoleArn = resolveSystemRoleArn(metadata);
         if (systemRoleArn) build.lambdaRoleArn = systemRoleArn;
 
         logger.info('resolved deploy params', {

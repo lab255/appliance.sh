@@ -45,6 +45,19 @@ AP-226 provisioning checklist (production public key pinned and signature defaul
 5. As the final AP-226 step, change the workflow input `require_signature`
    default to `true`; thereafter a missing secret stops the release.
 
+## The server image
+
+`release-api-server-image.yml` publishes the image to `ghcr.io/<repository
+owner>/api-server`. Installers find it through the signed release file and pull it
+by digest, without a login. So the package has to be public, and
+`API_SERVER_IMAGE` in `packages/sdk/src/release-evidence.ts` has to name the same
+owner. A package on GHCR does not move with a repository, and a new one starts as
+private.
+
+`scripts/check-server-image.mjs` checks this without a login: `release.yml` runs it
+before it makes a version, and `release-cli-binaries.yml` runs it for the image of
+the new version after the signed release file is uploaded.
+
 ## Regenerating the Windows credential-helper digest
 
 The npm package pins the normalized Windows credential helper's SHA-256. The

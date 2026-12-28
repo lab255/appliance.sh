@@ -111,7 +111,7 @@ export function ClusterCompatBanner() {
     message = (
       <>
         The Dev Machine&apos;s control plane (v{compat.serverVersion}) doesn&apos;t match this app (v
-        {compat.clientVersion}) — {updateAction}.
+        {compat.clientVersion}) — {compat.clientOlderThanServer ? 'update the app' : updateAction}.
       </>
     );
   }

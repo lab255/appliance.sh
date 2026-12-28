@@ -1,5 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { historyGuaranteesPlatformReady, renderVmStatus, savedKey, type EngineVmStatus } from './microvm-up.js';
+import {
+  historyGuaranteesPlatformReady,
+  renderVmStatus,
+  savedKey,
+  versionSkewWarning,
+  type EngineVmStatus,
+} from './microvm-up.js';
 
 // As on Windows, where reading the profiles leaves no secret in them.
 const store = vi.hoisted(() => ({ secret: '', state: 'missing' }));
@@ -32,6 +38,27 @@ describe('savedKey', () => {
   it('says so when the key store refuses, instead of asking for a new key', () => {
     Object.assign(store, { secret: '', state: 'denied' });
     expect(() => savedKey('vm')).toThrow(/did not give the key of profile 'vm' \(denied\)/);
+  });
+});
+
+describe('versionSkewWarning', () => {
+  it('names the update of the VM when its server is older', () => {
+    expect(versionSkewWarning('appliance', '1.9.0', 'v1.10.0')).toBe(
+      '⚠ control plane is v1.9.0 but this CLI is v1.10.0 — run `appliance vm update` to update the control plane.'
+    );
+    expect(versionSkewWarning('dev', 'v1.9.0', 'v1.10.0')).toContain('`appliance vm update --name dev`');
+  });
+
+  it('names the update of the CLI when the CLI is older', () => {
+    const warning = versionSkewWarning('dev', '1.10.0', 'v1.9.0');
+    expect(warning).toContain('`appliance upgrade`');
+    expect(warning).not.toContain('vm update');
+  });
+
+  it('says nothing for equal versions and for builds without one', () => {
+    expect(versionSkewWarning('dev', '1.9.0', 'v1.9.0')).toBeUndefined();
+    expect(versionSkewWarning('dev', undefined, 'v1.9.0')).toBeUndefined();
+    expect(versionSkewWarning('dev', '1.9.0', 'v0.0.0-dev')).toBeUndefined();
   });
 });
 

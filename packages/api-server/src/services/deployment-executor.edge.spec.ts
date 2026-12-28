@@ -24,9 +24,19 @@ vi.mock('./storage.service', () => ({
     set: vi.fn(async (_collection: string, id: string, value: Deployment) => {
       mocks.records.set(id, structuredClone(value));
     }),
+    getVersioned: vi.fn(async (_collection: string, id: string) => {
+      const value = mocks.records.get(id);
+      return value ? { value: structuredClone(value), version: JSON.stringify(value) } : null;
+    }),
+    setIfVersion: vi.fn(async (_collection: string, id: string, value: Deployment, version: string) => {
+      if (JSON.stringify(mocks.records.get(id)) !== version) return false;
+      mocks.records.set(id, structuredClone(value));
+      return true;
+    }),
   }),
 }));
 vi.mock('./environment.service', () => ({ environmentService: { updateStatus: mocks.environmentUpdate } }));
+vi.mock('./deployment-job.service', () => ({ removeDeploymentJob: vi.fn() }));
 vi.mock('./build.service', () => ({ buildService: { resolve: vi.fn() } }));
 vi.mock('./tenant-context', () => ({
   DEFAULT_TENANT: 'default',

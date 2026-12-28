@@ -37,7 +37,7 @@ function release(overrides: Partial<ReleaseEnvelope> = {}): ReleaseEnvelope {
       { name: 'appliance-api-server-linux-arm64', arch: 'arm64', sha256: 'b'.repeat(64), size: 101 },
       { name: 'appliance-console.tar.gz', arch: 'any', sha256: 'c'.repeat(64), size: 102 },
     ],
-    image: { repository: 'ghcr.io/appliance-sh/api-server', manifestDigest: `sha256:${'d'.repeat(64)}` },
+    image: { repository: 'ghcr.io/lab255/api-server', manifestDigest: `sha256:${'d'.repeat(64)}` },
     ...overrides,
   };
 }

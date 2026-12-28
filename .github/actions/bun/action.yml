@@ -1,0 +1,16 @@
+name: Install Bun
+description: Installs the one version of Bun that is built, tested and released with. The version and its checksums are in install.mjs. Needs Node.js.
+
+inputs:
+  runtimes:
+    description: Platforms to compile programs for, other than this one, like "linux-x64-musl windows-x64".
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        RUNTIMES: ${{ inputs.runtimes }}
+      # A relative path, as the one of an action has backslashes on Windows.
+      run: node .github/actions/bun/install.mjs

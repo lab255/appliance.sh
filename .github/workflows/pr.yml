@@ -38,9 +38,7 @@ jobs:
       # copy-cli.mjs — so the PR build needs Bun on PATH just like
       # release-cli-binaries.yml does.
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+        uses: ./.github/actions/bun
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
       - name: Install dependencies
@@ -88,9 +86,7 @@ jobs:
           node-version-file: '.nvmrc'
           cache: 'pnpm'
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+        uses: ./.github/actions/bun
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       # `appliance builder package` runs `docker buildx build --output type=oci`,
@@ -171,9 +167,7 @@ jobs:
           node-version-file: '.nvmrc'
           cache: 'pnpm'
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+        uses: ./.github/actions/bun
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:

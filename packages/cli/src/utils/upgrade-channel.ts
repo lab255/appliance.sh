@@ -30,7 +30,7 @@ export function upgradeInstructions(channel: UpgradeChannel): string[] {
       return [
         'This CLI is bundled with the Appliance desktop app — it updates with the app:',
         '  1. Open the desktop app and accept the update prompt (or reinstall the latest DMG/installer).',
-        '  2. Restart the Dev Machine so the guest control plane picks up the new version.',
+        '  2. Click "Update now" in the app, or run `appliance vm update`, to update the Dev Machine too.',
         '     https://github.com/lab255/appliance.sh/releases',
       ];
     case 'source':

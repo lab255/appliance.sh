@@ -1,4 +1,5 @@
 import {
+  API_SERVER_IMAGE,
   fetchReleaseEvidence,
   PINNED_RELEASE_TRUST,
   VERSION,
@@ -58,7 +59,7 @@ export const SELF_UPDATE_STATE_CACHE_MS = 60_000;
 const GHCR_TOKEN_ENDPOINT = 'https://ghcr.io/token';
 const GHCR_REGISTRY_ENDPOINT = 'https://ghcr.io/v2';
 const RELEASE_BASE = 'https://github.com/lab255/appliance.sh/releases/download';
-const DEFAULT_IMAGE = 'appliance-sh/api-server';
+const DEFAULT_IMAGE = API_SERVER_IMAGE.replace('ghcr.io/', '');
 const SEMVER_TAG = /^\d+\.\d+\.\d+$/;
 
 export const selfUpdateCheckEventSchema = z.strictObject({ kind: z.literal('self-update-check') });

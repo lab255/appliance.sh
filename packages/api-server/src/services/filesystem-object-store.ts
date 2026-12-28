@@ -94,12 +94,18 @@ export class FilesystemObjectStore implements ObjectStore {
   }
 
   private resolveKey(key: string): string {
-    // Defensive: refuse `..` traversal even though callers are
-    // internal. The api-server collection prefixes never contain `..`,
-    // but a malformed key wouldn't be caught until much later.
-    const resolved = path.resolve(this.rootDir, key);
-    if (!resolved.startsWith(path.resolve(this.rootDir))) {
-      throw new Error(`Refusing key outside store root: ${key}`);
+    // Every part of a key is a plain name and the path stays below the
+    // root, even though StorageService has checked the id already. A list
+    // prefix ends with a slash.
+    const parts = key.replace(/\/$/, '').split('/');
+    // eslint-disable-next-line no-control-regex
+    if (parts.some((part) => part === '' || /^\.|[. ]$|[\\:\x00-\x1f]/.test(part))) {
+      throw new Error('Refusing key outside store root: not a plain path');
+    }
+    const root = path.resolve(this.rootDir);
+    const resolved = path.resolve(root, ...parts);
+    if (!resolved.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) {
+      throw new Error('Refusing key outside store root');
     }
     return resolved;
   }

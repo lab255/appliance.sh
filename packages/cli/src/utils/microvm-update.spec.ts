@@ -44,7 +44,7 @@ describe('microVM in-place control-plane update', () => {
         { name: 'appliance-api-server-linux-arm64', arch: 'arm64', sha256: digest(armBinary), size: armBinary.length },
         { name: 'appliance-console.tar.gz', arch: 'any', sha256: digest(consoleBundle), size: consoleBundle.length },
       ],
-      image: { repository: 'ghcr.io/appliance-sh/api-server', manifestDigest: `sha256:${'d'.repeat(64)}` },
+      image: { repository: 'ghcr.io/lab255/api-server', manifestDigest: `sha256:${'d'.repeat(64)}` },
     };
   }
 

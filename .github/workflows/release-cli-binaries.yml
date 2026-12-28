@@ -70,9 +70,12 @@ jobs:
           cache: 'pnpm'
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: ./.github/actions/bun
         with:
-          bun-version: latest
+          # Every platform that is compiled for below, but this one.
+          runtimes: >-
+            darwin-aarch64 darwin-x64 linux-aarch64 windows-x64
+            linux-aarch64-musl linux-x64-musl
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -406,6 +409,14 @@ jobs:
             ASSETS+=(control-plane-release.json control-plane-release.sig.json)
           fi
           gh release upload "$TAG" --clobber "${ASSETS[@]}"
+
+      # The same way a new cloud install finds its image: signed release
+      # file, digest, registry without a login.
+      - name: Check that the image of this version can be read without a login
+        if: ${{ steps.signing-key.outputs.available == 'true' }}
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: node scripts/check-server-image.mjs "$TAG"
 
   build-credential-helper:
     name: Build + publish credential helper (${{ matrix.triple }})

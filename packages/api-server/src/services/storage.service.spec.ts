@@ -69,20 +69,20 @@ describe('StorageService tenant-scoping choke point', () => {
     });
 
     it('a cross-tenant point-read is denied (empty), not leaked', async () => {
-      await runWithTenant('acme', () => storage.set('projects', 'p1', { id: 'secret' }));
+      await runWithTenant('acme', () => storage.set('projects', 'p1', { id: 'p1' }));
       const leaked = await runWithTenant('globex', () => storage.get('projects', 'p1'));
       expect(leaked).toBeNull();
       const own = await runWithTenant('acme', () => storage.get<{ id: string }>('projects', 'p1'));
-      expect(own?.id).toBe('secret');
+      expect(own?.id).toBe('p1');
     });
 
     it('a cross-tenant LIST cannot enumerate another tenant (Quinn #1)', async () => {
-      await runWithTenant('acme', () => storage.set('projects', 'p1', { id: 'a' }));
-      await runWithTenant('globex', () => storage.set('projects', 'p2', { id: 'g' }));
+      await runWithTenant('acme', () => storage.set('projects', 'p1', { id: 'p1' }));
+      await runWithTenant('globex', () => storage.set('projects', 'p2', { id: 'p2' }));
       const acme = await runWithTenant('acme', () => storage.getAll<{ id: string }>('projects'));
       const globex = await runWithTenant('globex', () => storage.getAll<{ id: string }>('projects'));
-      expect(acme.map((p) => p.id)).toEqual(['a']);
-      expect(globex.map((p) => p.id)).toEqual(['g']);
+      expect(acme.map((p) => p.id)).toEqual(['p1']);
+      expect(globex.map((p) => p.id)).toEqual(['p2']);
     });
 
     it('filter() inherits the list scoping', async () => {

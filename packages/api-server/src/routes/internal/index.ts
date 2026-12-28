@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { executeDeployment, workerEventSchema } from '../../services/deployment-executor.service';
+import { executeDeployment, type WorkerEvent } from '../../services/deployment-executor.service';
+import { dispatchedJobSchema, JobRefusedError, loadDeploymentJob } from '../../services/deployment-job.service';
 import { getSelfUpdateService, selfUpdateWorkerEventSchema } from '../../services/self-update.service';
 import { getSelfUpdateExecutor } from '../../services/self-update-executor.service';
 import { redactSelfUpdateError } from '../../services/self-update-redaction';
@@ -32,7 +33,7 @@ internalRoutes.post('/self-update/check', async (req, res) => {
 });
 
 internalRoutes.post('/jobs/deployment', async (req, res) => {
-  const parsed = workerEventSchema.safeParse(req.body);
+  const parsed = dispatchedJobSchema.safeParse(req.body);
   if (!parsed.success) {
     logger.warn('worker job rejected: invalid payload', {
       requestId: req.requestId,
@@ -41,7 +42,27 @@ internalRoutes.post('/jobs/deployment', async (req, res) => {
     res.status(400).json({ error: 'Invalid worker event payload' });
     return;
   }
-  const event = parsed.data;
+  let event: WorkerEvent;
+  try {
+    event = await loadDeploymentJob(parsed.data, {
+      keyId: req.apiKeyId,
+      apiKeyRole: req.apiKeyRole,
+      tenantId: req.tenantId,
+    });
+  } catch (error) {
+    if (error instanceof JobRefusedError) {
+      logger.warn('worker job refused', {
+        requestId: req.requestId,
+        deploymentId: parsed.data.deploymentId,
+        reason: error.message,
+      });
+      res.status(error.status).json({ error: error.message });
+      return;
+    }
+    logger.error('worker job could not be loaded', error, { requestId: req.requestId });
+    res.status(500).json({ error: 'Job execution failed' });
+    return;
+  }
 
   logger.info('worker job started', {
     requestId: req.requestId,

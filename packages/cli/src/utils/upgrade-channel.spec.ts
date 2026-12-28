@@ -32,5 +32,7 @@ describe('upgradeInstructions', () => {
     }
     // The desktop channel points at the app updater, not npm.
     expect(upgradeInstructions('desktop').join('\n')).toContain('desktop app');
+    // A restart of the VM keeps the server it has.
+    expect(upgradeInstructions('desktop').join('\n')).toContain('`appliance vm update`');
   });
 });

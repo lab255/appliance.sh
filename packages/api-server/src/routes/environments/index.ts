@@ -4,6 +4,7 @@ import { environmentService } from '../../services/environment.service';
 import { envVarService } from '../../services/env-var.service';
 import { environmentHealthService } from '../../services/environment-health.service';
 import { projectService } from '../../services/project.service';
+import { mayChangeStack, SystemStackError } from '../../services/system-stacks';
 import { logger } from '../../logger';
 
 interface EnvironmentParams {
@@ -25,6 +26,10 @@ environmentRoutes.post('/', async (req, res) => {
       ...req.body,
       projectId: params.projectId,
     });
+    if (!mayChangeStack(req, `${project.name}-${input.name}`)) {
+      res.status(403).json({ error: new SystemStackError().message });
+      return;
+    }
     const environment = await environmentService.create(input, project.name);
     logger.info('environment created', {
       requestId: req.requestId,
@@ -115,6 +120,10 @@ environmentRoutes.delete('/:id', async (req, res) => {
       res.status(404).json({ error: 'Environment not found' });
       return;
     }
+    if (environment && !mayChangeStack(req, environment.stackName)) {
+      res.status(403).json({ error: new SystemStackError().message });
+      return;
+    }
     await environmentService.delete(params.id!);
     // Drop the environment's stored variables too — they're meaningless
     // without the environment and shouldn't linger as orphaned secrets.
@@ -142,15 +151,20 @@ environmentRoutes.delete('/:id', async (req, res) => {
 // never read back, so a leaked listing can't leak a secret.
 
 /** Resolve the environment in the path and confirm it belongs to the
- *  project. Returns the id on success; writes a 404 and returns null
- *  otherwise so callers can `return` straight away. */
-async function resolveEnvId(req: Request, res: Response): Promise<string | null> {
+ *  project, and for a change that the caller may make it. Returns the id
+ *  on success; writes a 404 or 403 and returns null otherwise so callers
+ *  can `return` straight away. */
+async function resolveEnvId(req: Request, res: Response, change = false): Promise<string | null> {
   // Express types req.params as ParamsDictionary on a bare Request; the
   // route is mounted with mergeParams so projectId + id are present.
   const params = req.params as unknown as EnvironmentParams;
   const environment = await environmentService.get(params.id!);
   if (!environment || environment.projectId !== params.projectId) {
     res.status(404).json({ error: 'Environment not found' });
+    return null;
+  }
+  if (change && !mayChangeStack(req, environment.stackName)) {
+    res.status(403).json({ error: new SystemStackError().message });
     return null;
   }
   return environment.id;
@@ -170,7 +184,7 @@ environmentRoutes.get('/:id/env', async (req, res) => {
 
 environmentRoutes.put('/:id/env', async (req, res) => {
   try {
-    const envId = await resolveEnvId(req, res);
+    const envId = await resolveEnvId(req, res, true);
     if (!envId) return;
     const input = envVarsInput.parse(req.body);
     const keys = await envVarService.setMany(envId, input.variables);
@@ -189,7 +203,7 @@ environmentRoutes.put('/:id/env', async (req, res) => {
 
 environmentRoutes.delete('/:id/env/:key', async (req, res) => {
   try {
-    const envId = await resolveEnvId(req, res);
+    const envId = await resolveEnvId(req, res, true);
     if (!envId) return;
     const key = req.params.key;
     const keys = await envVarService.unset(envId, [key]);

@@ -1,8 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { timingSafeEqual } from 'crypto';
-import { verifySignedRequest, computeContentDigest, type ApiKeyRole } from '@appliance.sh/sdk';
+import { verifySignedRequest, computeContentDigest } from '@appliance.sh/sdk';
 import { apiKeyService, roleOf } from '../services/api-key.service';
-import { DEFAULT_TENANT, runWithTenant, tenantIdForKey } from '../services/tenant-context';
+import { runWithTenant, tenantIdForKey } from '../services/tenant-context';
 import { logger } from '../logger';
 
 /**
@@ -29,15 +29,17 @@ export async function signatureAuth(req: Request, res: Response, next: NextFunct
     return;
   }
 
-  if (req.rawBody && req.rawBody.length > 0) {
-    const contentDigest = req.headers['content-digest'] as string | undefined;
-    if (!contentDigest) {
-      logger.warn('auth failed: missing content-digest', { requestId: req.requestId, path: req.originalUrl });
-      res.status(401).json({ error: 'Missing Content-Digest header', cause: 'missing_digest' });
-      return;
-    }
-
-    const expected = await computeContentDigest(req.rawBody.toString());
+  // A digest that comes with the request must match what was received,
+  // also when no body arrived at all.
+  const hasBody = !!req.rawBody?.length;
+  const contentDigest = req.headers['content-digest'] as string | undefined;
+  if (hasBody && !contentDigest) {
+    logger.warn('auth failed: missing content-digest', { requestId: req.requestId, path: req.originalUrl });
+    res.status(401).json({ error: 'Missing Content-Digest header', cause: 'missing_digest' });
+    return;
+  }
+  if (contentDigest !== undefined) {
+    const expected = await computeContentDigest(req.rawBody?.toString() ?? '');
     if (
       contentDigest.length !== expected.length ||
       !timingSafeEqual(Buffer.from(contentDigest), Buffer.from(expected))
@@ -57,30 +59,18 @@ export async function signatureAuth(req: Request, res: Response, next: NextFunct
   }
   const url = `${req.protocol}://${host}${req.originalUrl}`;
 
-  // Resolve the owning principal (tenant) from the SERVER-STORED key as a
-  // side effect of the signature-verification lookup — never from a
-  // client-asserted header/body. A legacy key maps to the default tenant.
-  let principalTenantId: string | undefined;
-  // Captured by the key-lookup callback so the verified request can
-  // carry its role without a second storage read.
-  let resolvedRole: ApiKeyRole | undefined;
-
   const result = await verifySignedRequest(
     {
       method: req.method,
       url,
       headers: req.headers as Record<string, string | string[]>,
+      hasBody,
     },
-    async (keyId: string) => {
-      const key = await apiKeyService.getByKeyId(keyId);
-      if (!key) return null;
-      principalTenantId = tenantIdForKey(key);
-      resolvedRole = roleOf(key);
-      return { secret: key.secret };
-    }
+    (keyId) => apiKeyService.getByKeyId(keyId)
   );
 
-  if (!result.verified) {
+  const key = result.key;
+  if (!result.verified || !key) {
     logger.warn('auth failed: invalid signature', {
       requestId: req.requestId,
       path: req.originalUrl,
@@ -103,16 +93,15 @@ export async function signatureAuth(req: Request, res: Response, next: NextFunct
     return;
   }
 
-  req.apiKeyId = result.keyId;
-  // principalTenantId was set (already defaulted via tenantIdForKey) when
-  // the key resolved during verification; default once more defensively.
-  const tenantId = principalTenantId ?? DEFAULT_TENANT;
+  // Id, tenant and role all come from the one stored key that verified
+  // the signature — never from a header or the body. A legacy key maps to
+  // the default tenant.
+  const tenantId = tenantIdForKey(key);
+  req.apiKeyId = key.id;
   req.tenantId = tenantId;
-  req.apiKeyRole = resolvedRole;
+  req.apiKeyRole = roleOf(key);
 
-  if (result.keyId) {
-    apiKeyService.updateLastUsed(result.keyId).catch(() => {});
-  }
+  apiKeyService.updateLastUsed(key.id).catch(() => {});
 
   // Establish the tenant scope for the ENTIRE downstream request by
   // construction. Because every authenticated route mounts this one

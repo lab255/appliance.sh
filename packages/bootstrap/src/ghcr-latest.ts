@@ -7,6 +7,8 @@
 // registry endpoints don't require a personal access token for public
 // packages — they hand out short-lived pull tokens to anyone.
 
+import { API_SERVER_IMAGE } from '@appliance.sh/sdk';
+
 const TOKEN_ENDPOINT = 'https://ghcr.io/token';
 const REGISTRY_ENDPOINT = 'https://ghcr.io/v2';
 
@@ -21,14 +23,14 @@ const IMAGE_PATH = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+
 
 export interface LatestGhcrTagInput {
   /**
-   * Image path within ghcr.io (e.g. `appliance-sh/api-server`). No
+   * Image path within ghcr.io (e.g. `lab255/api-server`). No
    * leading slash, no host, no tag. Defaults to the api-server image
    * if omitted.
    */
   image?: string;
 }
 
-const DEFAULT_IMAGE = 'appliance-sh/api-server';
+const DEFAULT_IMAGE = API_SERVER_IMAGE.replace('ghcr.io/', '');
 
 /**
  * Resolve the highest-semver tag (matching `\d+.\d+.\d+`) for the

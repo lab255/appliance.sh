@@ -18,7 +18,7 @@ export interface BootstrapInput {
    * deploy as a Lambda. Required for phase 2; ignored for phase 1.
    *
    * In workspace engine the caller supplies a pre-pushed image
-   * reference (e.g. `ghcr.io/appliance-sh/api-server:1.27.3` or an
+   * reference (e.g. `ghcr.io/lab255/api-server:1.69.0` or an
    * image in the user's own ECR). The download engine will source
    * this from the bundled OCI tarball + crane push to the base's
    * ECR in a follow-up commit.

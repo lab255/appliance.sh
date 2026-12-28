@@ -16,7 +16,7 @@ import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-sec
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
-import { ApplianceBaseType, VERSION } from '@appliance.sh/sdk';
+import { ApplianceBaseType, releaseImage, VERSION } from '@appliance.sh/sdk';
 import { mirrorImageToEcr, type MirrorImageOptions, type MirrorImageResult } from './ecr-mirror.js';
 import {
   APPLIANCE_CLOUDFORMATION_TEMPLATE,
@@ -85,6 +85,8 @@ export interface CloudInstallDependencies {
     preserveParameters?: boolean;
   }): Promise<StackSnapshot>;
   getRegistryCredentials(): Promise<{ username: string; password: string }>;
+  /** The image to use when the caller names none. */
+  defaultSourceImage(): Promise<string>;
   mirror(options: MirrorImageOptions): Promise<MirrorImageResult>;
   /** Create epoch 1 only when no base-config object exists. Returns false when already initialized. */
   writeBaseConfigIfAbsent(bucket: string, key: string, value: unknown): Promise<boolean>;
@@ -225,6 +227,9 @@ export async function runCloudInstall(
     }
   }
 
+  // Before the first change in AWS: without an image there is nothing to install.
+  const sourceImage = options.sourceImage ?? (await deps.defaultSourceImage());
+
   // Never blank ImageUri on a resume: that would delete healthy Lambdas.
   if (!existing.exists) {
     deps.log('Creating CloudFormation substrate…');
@@ -234,10 +239,10 @@ export async function runCloudInstall(
   }
   const substrate = resolveCloudOutputs(existing);
 
-  deps.log(`Mirroring ${options.sourceImage ?? defaultSourceImage()} to private ECR…`);
+  deps.log(`Mirroring ${sourceImage} to private ECR…`);
   const credentials = await deps.getRegistryCredentials();
   const mirrored = await deps.mirror({
-    sourceImage: options.sourceImage ?? defaultSourceImage(),
+    sourceImage,
     targetRepositoryUrl: substrate.imageRepositoryUrl,
     architecture: options.architecture,
     targetCredentials: credentials,
@@ -325,8 +330,14 @@ export function parseBootstrapToken(secretString: string): string {
   return token;
 }
 
-export function defaultSourceImage(): string {
-  return `ghcr.io/appliance-sh/api-server:${VERSION.replace(/^v/, '')}`;
+/** The image that belongs to this version, by the digest in the signed release file. */
+export async function defaultSourceImage(fetcher?: typeof globalThis.fetch): Promise<string> {
+  try {
+    return await releaseImage({ version: VERSION, ...(fetcher ? { fetcher } : {}) });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Could not find the server image of version ${VERSION}: ${reason}. Try again, or name an image.`);
+  }
 }
 
 export function isNoCloudFormationUpdates(error: unknown): boolean {
@@ -479,6 +490,7 @@ export function createAwsCloudInstallDependencies(options: AwsCloudInstallAdapte
       if (separator < 0) throw new Error('AWS ECR returned a malformed registry authorization token');
       return { username: decoded.slice(0, separator), password: decoded.slice(separator + 1) };
     },
+    defaultSourceImage: () => defaultSourceImage(request),
     mirror: (input) =>
       mirrorImageToEcr({
         ...input,

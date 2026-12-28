@@ -8,12 +8,20 @@ const TEST_KEY_ID = 'ak_test-key-id';
 const TEST_SECRET = 'sk_test-secret-value';
 const TEST_HOST = 'test.local';
 
-const mockKeyStore = new Map<string, { id: string; secret: string; name: string }>();
+const mockKeyStore = new Map<
+  string,
+  { id: string; secret: string; name: string; role?: 'admin' | 'member'; tenantId?: string; delay?: number }
+>();
+const lastUsed: string[] = [];
 
 vi.mock('../services/api-key.service', () => ({
   apiKeyService: {
-    getByKeyId: async (keyId: string) => mockKeyStore.get(keyId) ?? null,
-    updateLastUsed: async () => {},
+    getByKeyId: async (keyId: string) => {
+      const key = mockKeyStore.get(keyId);
+      if (key?.delay) await new Promise((done) => setTimeout(done, key.delay));
+      return key ?? null;
+    },
+    updateLastUsed: async (keyId: string) => void lastUsed.push(keyId),
   },
   roleOf: (key: { role?: string }) => key.role ?? 'admin',
 }));
@@ -239,5 +247,91 @@ describe('signatureAuth middleware', () => {
 
     expect(res.status).toBe(401);
     expect(res.body.cause).toBe('malformed_signature');
+  });
+
+  describe('with several keys', () => {
+    const url = `http://${TEST_HOST}/api/v1/whoami`;
+    const app = express();
+    app.use(
+      express.json({
+        verify: (req, _res, buf) => {
+          (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+        },
+      })
+    );
+    app.all('/api/v1/whoami', signatureAuth, (req, res) => {
+      res.json({ id: req.apiKeyId, role: req.apiKeyRole, tenant: req.tenantId });
+    });
+    const sign = (keyId: string, secret: string, method = 'GET', body?: string) =>
+      signRequest({ keyId, secret }, { method, url, headers: { 'content-type': 'application/json' }, body });
+
+    beforeEach(() => {
+      lastUsed.length = 0;
+      mockKeyStore.set('ak_a', { id: 'ak_a', secret: 'sk_a', name: 'a', role: 'admin', tenantId: 'one', delay: 20 });
+      mockKeyStore.set('ak_b', { id: 'ak_b', secret: 'sk_b', name: 'b', role: 'member', tenantId: 'two' });
+    });
+
+    it('takes id, role and tenant from the key that signed, also side by side', async () => {
+      const [a, b] = await Promise.all([
+        request(app)
+          .get('/api/v1/whoami')
+          .set('host', TEST_HOST)
+          .set('content-type', 'application/json')
+          .set(await sign('ak_a', 'sk_a')),
+        request(app)
+          .get('/api/v1/whoami')
+          .set('host', TEST_HOST)
+          .set('content-type', 'application/json')
+          .set(await sign('ak_b', 'sk_b')),
+      ]);
+      expect(a.body).toEqual({ id: 'ak_a', role: 'admin', tenant: 'one' });
+      expect(b.body).toEqual({ id: 'ak_b', role: 'member', tenant: 'two' });
+      expect([...lastUsed].sort()).toEqual(['ak_a', 'ak_b']);
+    });
+
+    it('accepts one signature per request', async () => {
+      const relabel = (value: string, label: string) => value.replace(/^[^=]+=/, `${label}=`);
+      const a = await sign('ak_a', 'sk_wrong');
+      const b = await sign('ak_b', 'sk_b');
+      for (const [first, second] of [
+        [a, b],
+        [b, a],
+        [b, b],
+      ] as const) {
+        const pair = (name: 'signature' | 'signature-input') => [
+          relabel(first[name]!, 's1'),
+          relabel(second[name]!, 's2'),
+        ];
+        const joined = request(app).get('/api/v1/whoami').set('host', TEST_HOST);
+        joined.set({ signature: pair('signature').join(', '), 'signature-input': pair('signature-input').join(', ') });
+        const repeated = request(app).get('/api/v1/whoami').set('host', TEST_HOST);
+        repeated.set('signature', pair('signature') as never).set('signature-input', pair('signature-input') as never);
+        for (const res of [await joined, await repeated]) {
+          expect(res.status).toBe(401);
+          expect(res.body.cause).toBe('malformed_signature');
+        }
+      }
+      expect(lastUsed).toEqual([]);
+    });
+
+    it('needs the digest of the received body, signed and once', async () => {
+      const body = '{"a":1}';
+      const post = (headers: Record<string, unknown>, sent?: string) =>
+        request(app)
+          .post('/api/v1/whoami')
+          .set('host', TEST_HOST)
+          .set('content-type', 'application/json')
+          .set(headers as Record<string, string>)
+          .send(sent);
+      const full = await sign('ak_b', 'sk_b', 'POST', body);
+      const bare = await sign('ak_b', 'sk_b', 'POST');
+      const digest = full['content-digest']!;
+
+      expect((await post(full, body)).status).toBe(200);
+      expect((await post(bare)).status).toBe(200);
+      expect((await post({ ...bare, 'content-digest': digest }, body)).body.cause).toBe('malformed_signature');
+      expect((await post(full)).body.cause).toBe('digest_mismatch');
+      expect((await post({ ...full, 'content-digest': [digest, digest] }, body)).body.cause).toBe('digest_mismatch');
+    });
   });
 });

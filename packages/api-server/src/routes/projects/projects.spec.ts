@@ -13,6 +13,10 @@ vi.mock('../../services/project.service', () => ({
   projectService: mockProjectService,
 }));
 
+vi.mock('../../services/environment.service', () => ({
+  environmentService: { listByProject: async () => [] },
+}));
+
 import { projectRoutes } from './index';
 
 function createTestApp() {
