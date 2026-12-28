@@ -29,7 +29,7 @@ import { kit } from '@appliance.sh/kit';
   `react`, `react-dom` and `react-aria-components`. A second copy of able would not
   match the stylesheets.
 - A page without `DesignProvider` also needs `@appliance.sh/kit/tokens.css`, and
-  `kitRootProps(kit, 'dark')` from `@able.online/design` as the attributes of its root
+  `kitRootProps(kit)` from `@able.online/design` as the attributes of its root
   element. Without them no token has a value.
 - `styles.css` has all of able. To load only what a site uses, import able's own files,
   such as `@able.online/design/styles/core.css` and `@able.online/design/styles/react/Button.css`,

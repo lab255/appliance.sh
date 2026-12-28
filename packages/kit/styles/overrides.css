@@ -116,6 +116,17 @@
   font-variant-numeric: normal;
 }
 .able-DataGrid [data-number],
-.able-Prose :is(th, td):is([align='right'], [style*='right']) {
+.able-Prose
+  :is(th, td):is(
+    [align='right'],
+    [style*='text-align:right'],
+    [style*='text-align: right'],
+    [style*='text-align:end'],
+    [style*='text-align: end']
+  ) {
   font-variant-numeric: tabular-nums;
+}
+/* The kit aligns every cell in prose to the start, also one that says align="right". */
+.able-Prose :is(th, td)[align='right'] {
+  text-align: right;
 }

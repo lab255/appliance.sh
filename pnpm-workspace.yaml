@@ -14,7 +14,7 @@ packages:
   - packages/bootstrap
   - packages/shell
 
-# First party: a new version need not be a week old. What it depends on still must be.
+# First party, so exempt from any minimum package age. What it depends on is not.
 minimumReleaseAgeExclude:
   - '@able.online/*'
 

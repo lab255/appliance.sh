@@ -99,6 +99,16 @@ const Own = () => (
   </>
 );
 
+/** How a cell in prose says that it is aligned to the end: Markdown, server and browser each write it their way. */
+const toTheEnd = [
+  'align="right"',
+  'style="text-align:right"',
+  'style="text-align: right"',
+  'style="text-align:end"',
+  'style="text-align: end"',
+];
+const cells = (attributes: string) => `<th ${attributes}>1</th><td ${attributes}>2</td>`;
+
 beforeAll(async () => {
   // jsdom has no animations. One that never ends keeps what is entering or leaving in view.
   class Endless {
@@ -204,20 +214,7 @@ beforeAll(async () => {
             </Row>
           </TableBody>
         </Table>
-        <table>
-          <thead>
-            <tr>
-              <th align="right">Count</th>
-              <th style={{ textAlign: 'right' }}>Size</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td align="right">1</td>
-              <td style={{ textAlign: 'right' }}>2</td>
-            </tr>
-          </tbody>
-        </table>
+        <div dangerouslySetInnerHTML={{ __html: `<table><tr>${toTheEnd.map(cells).join('')}</tr></table>` }} />
       </Prose>
     </>
   );
@@ -282,5 +279,20 @@ beforeAll(async () => {
   look();
 });
 afterAll(cleanup);
+
+it.each<[string, boolean]>([
+  ...toTheEnd.map((attributes): [string, boolean] => [attributes, true]),
+  ['', false],
+  ['align="left"', false],
+  ['style="padding-right: 12px"', false],
+  ['style="text-align: left; padding-right: 12px"', false],
+])('a cell in prose with %s has figures of equal width: %s', (attributes, equal) => {
+  const page = document.createElement('main');
+  page.innerHTML = `<div class="able-Prose"><table><tr>${cells(attributes)}</tr></table></div>`;
+  const rule = sheets
+    .flatMap(({ rules }) => rules)
+    .find((each) => each.selector.includes('.able-Prose') && String(each).includes('tabular-nums'))!;
+  expect(page.querySelectorAll(rule.selector)).toHaveLength(equal ? 2 : 0);
+});
 
 it.each(wanted)('%s', (selector) => expect(found).toContain(selector));
