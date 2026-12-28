@@ -18,7 +18,7 @@ temporary directory; the script prints their location.
 
 Mount `MotionProvider` from `/motion-provider` once around the interactive subtree
 (inside application providers, outside routes). Install the tested `motion@13.4.4`;
-the peer supports that stable major, and is optional only because the kit does not need it. Features load in a separate `domAnimation`
+the peer supports that stable major. Features load in a separate `domAnimation`
 chunk. Without a provider, or before features load, primitives remain immediate
 and readable. Initial SSR content never starts hidden.
 
@@ -67,7 +67,7 @@ immediate. No separate duration or easing constants are introduced.
 `@appliance.sh/ui/kit` is how Appliance looks: a kit for the
 [able design system](https://www.npmjs.com/package/@able.online/design), two stylesheets,
 and the same colours for a terminal and for a native window. It uses nothing else of this
-package, so a website can take it alone, without `motion`.
+package, so a website that takes only the kit has none of the rest in its bundles.
 
 | Import                                              | What it is                                                           |
 | --------------------------------------------------- | -------------------------------------------------------------------- |
@@ -102,8 +102,9 @@ import { kit } from '@appliance.sh/ui/kit';
   `@appliance.sh/ui/kit/styles/components.css`.
 - Figures have equal widths only where they stand in a column, because Inter then also
   widens hyphens and spaces. Use `<Text numeric>`, or align the column to the end.
-- The kit names the fonts and does not load them. Import them as above, or the system's
-  fonts are used.
+- The kit names the fonts and does not load them. To import them as above, install
+  `@fontsource-variable/inter` and `@fontsource-variable/geist-mono` too. Without them the
+  system's fonts are used.
 - The kit is dark only.
 
 ### Change it

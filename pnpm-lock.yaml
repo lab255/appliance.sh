@@ -587,6 +587,9 @@ importers:
       lucide-react:
         specifier: ^0.468.0
         version: 0.468.0(react@19.2.5)
+      react-aria-components:
+        specifier: ^1.23.0
+        version: 1.23.0(@types/react@19.2.14)(react-dom@19.2.5(react@19.2.5))(react@19.2.5)
       tailwind-merge:
         specifier: ^2.5.5
         version: 2.6.1
@@ -630,9 +633,6 @@ importers:
       react:
         specifier: ^19.0.0
         version: 19.2.5
-      react-aria-components:
-        specifier: ^1.23.0
-        version: 1.23.0(@types/react@19.2.14)(react-dom@19.2.5(react@19.2.5))(react@19.2.5)
       react-dom:
         specifier: ^19.0.0
         version: 19.2.5(react@19.2.5)

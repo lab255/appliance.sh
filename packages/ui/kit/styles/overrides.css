@@ -1,5 +1,5 @@
 /* overrides.css
-   What the Appliance kit cannot say with a parameter in @able.online/design 0.5.0:
+   What the Appliance kit cannot say with a parameter in @able.online/design:
    corrections to the kit's own components. Appliance's own components (weight label,
    hover glide, log pane, activity, sandbox status) are in components.css.
    Load after @able.online/design/styles.css. Unlayered on purpose: unlayered rules beat

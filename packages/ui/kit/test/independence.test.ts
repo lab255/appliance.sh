@@ -12,11 +12,39 @@ const files = (folder: string, ending: RegExp) =>
   readdirSync(folder, { recursive: true, encoding: 'utf8' })
     .filter((path) => ending.test(path))
     .map((path) => join(folder, path));
-const imports = (path: string) =>
-  ts.preProcessFile(readFileSync(path, 'utf8'), true, true).importedFiles.map((each) => each.fileName);
+/** Everything that a script imports or re-exports. */
+function importsOf(source: string): string[] {
+  const found: string[] = [];
+  const visit = (node: ts.Node) => {
+    let from: ts.Node | undefined;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) from = node.moduleSpecifier;
+    else if (ts.isExternalModuleReference(node)) from = node.expression;
+    else if (ts.isImportTypeNode(node)) from = node.argument;
+    else if (ts.isCallExpression(node) && /^(import|require)$/.test(node.expression.getText()))
+      from = node.arguments[0];
+    if (from) found.push(from.getText().replace(/^['"`]|['"`]$/g, ''));
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile('a.tsx', source, ts.ScriptTarget.Latest, true));
+  return found;
+}
+const imports = (path: string) => importsOf(readFileSync(path, 'utf8'));
 
 const scripts = files(join(kit, 'src'), /\.tsx?$/);
 const styles = [join(kit, 'styles.css'), join(kit, 'tokens.css'), ...files(join(kit, 'styles'), /\.css$/)];
+
+it.each([
+  "import 'motion/react';",
+  "import { m } from 'motion/react';",
+  "import type { M } from 'motion/react';",
+  "export { m } from 'motion/react';",
+  "export * from 'motion/react';",
+  "export * as animations from 'motion/react';",
+  "import m = require('motion/react');",
+  "const m = require('motion/react');",
+  "const m = await import('motion/react');",
+  "type M = import('motion/react').M;",
+])('finds the import in %s', (source) => expect(importsOf(source)).toEqual(['motion/react']));
 
 describe('the kit', () => {
   it.each(scripts.map((path) => relative(kit, path)))('%s imports only able and the kit', (path) => {

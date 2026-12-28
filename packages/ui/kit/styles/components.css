@@ -1,7 +1,7 @@
 /* components.css
    Appliance's own components, drawn with the kit's tokens. These are the parts the
    owner keeps (2026-12-28): Starting activity, log pane, loading spinner, weight without
-   reflow, sidebar hover glide. Each one is something @able.online/design 0.5.0 has no
+   reflow, sidebar hover glide. Each one is something @able.online/design has no
    component or parameter for. Load after overrides.css. Unlayered. */
 
 /* ── 1. Activity: a status that is still happening ────────────────────────────
