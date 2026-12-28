@@ -130,6 +130,7 @@ jobs:
           workspaces: |
             packages/credential-store
             packages/credhelper
+            packages/signature-envelope
             packages/vm
       - name: cargo build / test / clippy (credential store)
         working-directory: packages/credential-store
@@ -143,6 +144,12 @@ jobs:
           cargo build
           cargo test
           cargo clippy --all-targets -- -D warnings
+      - name: cargo build / test / clippy (signature envelope)
+        working-directory: packages/signature-envelope
+        run: |
+          cargo build --locked
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
       - name: cargo build / test / clippy
         working-directory: packages/vm
         run: |

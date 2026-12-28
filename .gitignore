@@ -202,6 +202,7 @@ bun.lock
 .gstack/
 packages/credential-store/target/
 packages/credhelper/target/
+packages/signature-envelope/target/
 packages/vm/target/
 cdk.out/
 

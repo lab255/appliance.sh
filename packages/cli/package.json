@@ -65,6 +65,7 @@
           "default",
           "^default",
           "{workspaceRoot}/packages/vm/testdata/vm-logins.json",
+          "{workspaceRoot}/packages/signature-envelope/testdata/**/*",
           "{workspaceRoot}/packages/api-server/src/services/**/*",
           "{workspaceRoot}/packages/vm/src/guest.rs"
         ]

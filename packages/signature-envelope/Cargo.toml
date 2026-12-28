@@ -1,0 +1,21 @@
+[package]
+name = "appliance-signature-envelope"
+version = "0.1.0"
+description = "Checks version 2 of the Appliance signature envelope: two signatures, both required"
+authors = ["Eliot Lim"]
+license = "MIT"
+edition = "2021"
+# What ml-dsa needs.
+rust-version = "1.87"
+# Takes only packages that work with that version.
+resolver = "3"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast"] }
+# Pure Rust, but never independently audited. No shipped program may use this
+# crate before that choice is settled.
+ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc"] }
+serde_json = "1"
+sha2 = "0.10"

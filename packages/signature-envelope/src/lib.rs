@@ -1,0 +1,229 @@
+//! Version 2 of the signature envelope: two signatures over the same bytes, by
+//! one pair of keys, and both have to be right. The reader in Node.js
+//! (`packages/cli/src/utils/signature-envelope-v2.ts`) has the same rules and
+//! the same test files, so a change here needs the same change there.
+//!
+//! This only checks. No program uses it yet.
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use ml_dsa::MlDsa65;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256, Sha512};
+use std::fmt;
+
+const ENVELOPE: &str = "appliance.signature/v2";
+/// The one set of algorithms this reader knows, in the order of the key id.
+const ALGS: &str = "ed25519+ml-dsa-65";
+const MAX_DEPTH: usize = 64;
+/// The largest integer that every language reads the same way, 2^53 - 1.
+const MAX_INTEGER: u64 = (1 << 53) - 1;
+
+/// What a key is for. There is no kind that may sign everything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyKind {
+    Delegation,
+    Document,
+}
+
+impl KeyKind {
+    fn roles(self) -> &'static [&'static str] {
+        match self {
+            KeyKind::Delegation => &["delegation"],
+            KeyKind::Document => &["index", "blacklist"],
+        }
+    }
+}
+
+/// Two raw public keys that only count together.
+#[derive(Clone, Copy)]
+pub struct PublicKeyPair<'a> {
+    pub ed25519: &'a [u8; 32],
+    pub ml_dsa_65: &'a [u8; 1952],
+}
+
+/// Why a document was refused: the first of these, in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    RoleNotAllowed,
+    DocumentNotCanonical,
+    EnvelopeNotCanonical,
+    EnvelopeMembers,
+    Algs,
+    Role,
+    KeyId,
+    SignatureEncoding,
+    Signature,
+}
+
+impl Refusal {
+    /// The name of the reason, the same as in Node.js.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Refusal::RoleNotAllowed => "role-not-allowed",
+            Refusal::DocumentNotCanonical => "document-not-canonical",
+            Refusal::EnvelopeNotCanonical => "envelope-not-canonical",
+            Refusal::EnvelopeMembers => "envelope-members",
+            Refusal::Algs => "algs",
+            Refusal::Role => "role",
+            Refusal::KeyId => "key-id",
+            Refusal::SignatureEncoding => "signature-encoding",
+            Refusal::Signature => "signature",
+        }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Signed document refused: {}", self.reason())
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Check a document against its envelope and return what it says.
+///
+/// The kind of key, the pair and the role are what the caller expects. Nothing
+/// of the kind is taken from the envelope: those members are not signed.
+pub fn read_signed_document(
+    kind: KeyKind,
+    pair: PublicKeyPair<'_>,
+    role: &str,
+    document: &[u8],
+    envelope: &[u8],
+) -> Result<Value, Refusal> {
+    if !kind.roles().contains(&role) {
+        return Err(Refusal::RoleNotAllowed);
+    }
+    let value = parse_canonical(document).ok_or(Refusal::DocumentNotCanonical)?;
+    let read = parse_canonical(envelope).ok_or(Refusal::EnvelopeNotCanonical)?;
+
+    let members = exactly(&read, &["algs", "envelope", "keyId", "role", "sigs"])
+        .ok_or(Refusal::EnvelopeMembers)?;
+    let sigs =
+        exactly(&members["sigs"], &["ed25519", "ml-dsa-65"]).ok_or(Refusal::EnvelopeMembers)?;
+    if members["envelope"] != ENVELOPE {
+        return Err(Refusal::EnvelopeMembers);
+    }
+    if members["algs"] != ALGS {
+        return Err(Refusal::Algs);
+    }
+    if members["role"] != role {
+        return Err(Refusal::Role);
+    }
+    if members["keyId"] != key_id(pair) {
+        return Err(Refusal::KeyId);
+    }
+    let ed25519 = decode::<64>(&sigs["ed25519"]);
+    let ml_dsa_65 = decode::<3309>(&sigs["ml-dsa-65"]);
+    let (Some(ed25519), Some(ml_dsa_65)) = (ed25519, ml_dsa_65) else {
+        return Err(Refusal::SignatureEncoding);
+    };
+
+    let mut signed = format!("appliance/v2/{role}/{ALGS}\0").into_bytes();
+    signed.extend_from_slice(&Sha512::digest(document));
+    // Always both, and one answer for both.
+    let valid = [
+        is_valid_ed25519(pair.ed25519, &signed, &ed25519),
+        is_valid_ml_dsa_65(pair.ml_dsa_65, &signed, &ml_dsa_65),
+    ];
+    if valid != [true, true] {
+        return Err(Refusal::Signature);
+    }
+    Ok(value)
+}
+
+/// Parse bytes that are exactly the canonical form (RFC 8785) of their value.
+/// As a repeated name is kept once, it is refused as well.
+fn parse_canonical(bytes: &[u8]) -> Option<Value> {
+    // This refuses half a surrogate pair, and stops at 128 levels.
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let mut canonical = String::with_capacity(bytes.len());
+    write_canonical(&value, 0, &mut canonical)?;
+    (canonical.as_bytes() == bytes).then_some(value)
+}
+
+/// `None` for a number that languages read differently, and for nesting that
+/// is too deep for some reader.
+fn write_canonical(value: &Value, depth: usize, out: &mut String) -> Option<()> {
+    if depth == MAX_DEPTH && (value.is_array() || value.is_object()) {
+        return None;
+    }
+    match value {
+        Value::Null | Value::Bool(_) | Value::String(_) => out.push_str(&value.to_string()),
+        // `-0`, a fraction and an exponent are no integers here.
+        Value::Number(number) => {
+            let size = number.as_i64().map(i64::unsigned_abs)?;
+            if size > MAX_INTEGER {
+                return None;
+            }
+            out.push_str(&number.to_string());
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_canonical(item, depth + 1, out)?;
+            }
+            out.push(']');
+        }
+        Value::Object(members) => {
+            let mut members: Vec<_> = members.iter().collect();
+            // Not the order of the bytes: it differs above U+FFFF.
+            members.sort_by(|(left, _), (right, _)| left.encode_utf16().cmp(right.encode_utf16()));
+            out.push('{');
+            for (index, (name, item)) in members.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::from(name.as_str()).to_string());
+                out.push(':');
+                write_canonical(item, depth + 1, out)?;
+            }
+            out.push('}');
+        }
+    }
+    Some(())
+}
+
+/// The members of an object that has exactly these.
+fn exactly<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Map<String, Value>> {
+    let members = value.as_object()?;
+    (members.len() == names.len() && names.iter().all(|name| members.contains_key(*name)))
+        .then_some(members)
+}
+
+/// The pair has one id, over the set, its order, and both keys with their lengths.
+fn key_id(pair: PublicKeyPair<'_>) -> String {
+    let mut hash = Sha256::new();
+    hash.update((ALGS.len() as u16).to_be_bytes());
+    hash.update(ALGS);
+    for key in [&pair.ed25519[..], &pair.ml_dsa_65[..]] {
+        hash.update((key.len() as u32).to_be_bytes());
+        hash.update(key);
+    }
+    format!("pair:sha256:{:x}", hash.finalize())
+}
+
+fn decode<const SIZE: usize>(text: &Value) -> Option<[u8; SIZE]> {
+    // This refuses padding, and bits at the end that say nothing but are not zero.
+    URL_SAFE_NO_PAD.decode(text.as_str()?).ok()?.try_into().ok()
+}
+
+/// The plain form (RFC 8032). Not `verify_strict`: it refuses keys and
+/// signatures of small order, which Node.js does not.
+fn is_valid_ed25519(key: &[u8; 32], signed: &[u8], signature: &[u8; 64]) -> bool {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    VerifyingKey::from_bytes(key).is_ok_and(|key| {
+        key.verify(signed, &Signature::from_bytes(signature))
+            .is_ok()
+    })
+}
+
+/// The plain form (FIPS 204) with no context.
+fn is_valid_ml_dsa_65(key: &[u8; 1952], signed: &[u8], signature: &[u8; 3309]) -> bool {
+    let key = ml_dsa::VerifyingKey::<MlDsa65>::decode(&(*key).into());
+    ml_dsa::Signature::<MlDsa65>::try_from(&signature[..])
+        .is_ok_and(|signature| key.verify_with_context(signed, &[], &signature))
+}
