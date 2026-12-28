@@ -221,7 +221,8 @@ function isPlainPoint(encoded: Uint8Array): boolean {
   return y < FIELD && !SMALL_ORDER.includes(y);
 }
 
-function isPlainSignature(signature: Uint8Array): boolean {
+/** Exported only for its test. */
+export function isPlainSignature(signature: Uint8Array): boolean {
   const s = Buffer.from(signature.subarray(32)).reverse().toString('hex');
   return isPlainPoint(signature.subarray(0, 32)) && s < ORDER;
 }
