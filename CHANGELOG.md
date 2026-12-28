@@ -1,3 +1,17 @@
+## 1.70.0 (2026-12-28)
+
+### Features
+
+- add the Appliance design kit to @appliance.sh/ui ([#239](https://github.com/lab255/appliance.sh/pull/239))
+
+### Bug Fixes
+
+- plain wording in the console and the new desktop ([#240](https://github.com/lab255/appliance.sh/pull/240))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.69.2 (2026-12-28)
 
 ### Bug Fixes
