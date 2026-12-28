@@ -1,3 +1,13 @@
+## 1.69.2 (2026-12-28)
+
+### Bug Fixes
+
+- npm install works again ([#237](https://github.com/lab255/appliance.sh/pull/237))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.69.1 (2026-12-28)
 
 ### Bug Fixes
