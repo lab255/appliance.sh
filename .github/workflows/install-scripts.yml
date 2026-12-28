@@ -41,6 +41,7 @@ jobs:
       - name: Test with a release on this computer
         run: node --test scripts/install/release-files.test.mjs scripts/install/install-sh.test.mjs scripts/install/install-ps1.test.mjs
       - name: Test with the real files
+        if: ${{ !cancelled() }}
         env:
           APPLIANCE_TEST_REAL: '1'
         run: node --test scripts/install/install-real.test.mjs

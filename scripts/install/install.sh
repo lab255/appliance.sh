@@ -211,7 +211,8 @@ app_is_open() {
   # The folder without links in its path, as the system shows it.
   real=$(cd "$app_dir" 2>/dev/null && pwd -P) || return 1
   # shellcheck disable=SC2009 # pgrep takes a pattern, and this is a path
-  ps -axo comm= | grep -Fqx "$real/Appliance.app/Contents/MacOS/appliance-desktop"
+  # Not `grep -q`: it stops early, and then ps reports a broken pipe.
+  ps -axo comm= | grep -Fx "$real/Appliance.app/Contents/MacOS/appliance-desktop" >/dev/null
 }
 
 wait_until_app_is_closed() {

@@ -86,6 +86,9 @@ function Install-Appliance {
   }
 
   function Test-Signature([string] $path) {
+    # By its path: Windows PowerShell 5.1 can find the module of PowerShell 7
+    # first, when it was started from there, and can't load it.
+    Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security')
     $signature = Get-AuthenticodeSignature -LiteralPath $path
     return $signature.Status -eq 'Valid' -and $signature.SignerCertificate -and
       $signature.SignerCertificate.Subject -match '(^|, )O=Lab255 Private Limited(, |$)'
