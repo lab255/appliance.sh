@@ -22,27 +22,27 @@ export const AGENTS: AgentKind[] = [
   {
     id: 'claude-code',
     name: 'Claude Code',
-    about: 'Works inside the appliance. It edits files there, and is refused anything else it would have to ask for.',
+    about: 'Works inside the project. It edits files there, and is refused anything else it would have to ask for.',
     inside: true,
   },
   {
     id: 'codex',
     name: 'Codex',
     about:
-      'Works inside the appliance, where it can run any command. On a shared machine that reaches the others on it.',
+      'Works inside the project, where it can run any command. On a shared machine that reaches the other projects on it.',
     inside: true,
   },
   {
     id: 'bb',
     name: 'bb',
-    about: 'Starts a bb thread, which works from this computer and reaches into the appliance.',
+    about: 'Starts a bb thread, which works from this computer and reaches into the project.',
     inside: false,
     pick: 'Project',
   },
   {
     id: 'herdr',
     name: 'herdr',
-    about: 'Opens a herdr workspace, whose agent works from this computer and reaches into the appliance.',
+    about: 'Opens a herdr workspace, whose agent works from this computer and reaches into the project.',
     inside: false,
     pick: 'Agent',
   },

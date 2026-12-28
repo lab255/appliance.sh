@@ -962,7 +962,7 @@ function TargetStep({
               ? 'Checking whether this Sandbox can host apps.'
               : sandboxOnly
                 ? `${startTargetName} is running as a Sandbox, but hosting isn't set up yet. Setting it up takes 2–4 minutes (one-time) and restarts the machine; your folder and settings here are kept.`
-                : `${startTargetName} needs a Sandbox with App hosting before it can deploy. Setup usually takes 2–4 minutes; your folder and settings here are kept.`}
+                : `${startTargetName} needs a Sandbox with App hosting before it can deploy. Setup usually takes 2–4 minutes; your folder and settings are kept.`}
           </Banner>
           <Button size="sm" onClick={() => void startRuntime()} disabled={starting || targetLoading}>
             <Play className={cn('h-3.5 w-3.5', starting && 'animate-pulse')} />
@@ -1008,9 +1008,9 @@ function TargetStep({
             // Web / no-CLI host: explain + hand off the copyable snippet.
             <>
               <p className="text-xs text-[var(--color-muted-foreground)]">
-                <span className="font-medium text-[var(--color-foreground)]">{selectedCluster?.name}</span> runs on an
-                cloud accepts an app bundle rather than a container image. Run this from your app folder to build and
-                upload that bundle:
+                <span className="font-medium text-[var(--color-foreground)]">{selectedCluster?.name}</span> runs on a
+                cloud that accepts an app bundle rather than a container image. Run this from your app folder to build
+                and upload that bundle:
               </p>
               <CommandSnippet command="appliance deploy" />
             </>
@@ -1092,9 +1092,9 @@ function TargetStep({
             // Initial: one click opens the folder picker, then the confirm.
             <>
               <p className="text-xs text-[var(--color-muted-foreground)]">
-                <span className="font-medium text-[var(--color-foreground)]">{selectedCluster?.name}</span> runs on an
-                cloud accepts an app bundle rather than a container image. Pick your app folder and Appliance will build
-                and upload the bundle for you.
+                <span className="font-medium text-[var(--color-foreground)]">{selectedCluster?.name}</span> runs on a
+                cloud that accepts an app bundle rather than a container image. Pick your app folder and Appliance will
+                build and upload the bundle for you.
               </p>
               <Button size="sm" onClick={aws.onPickFolder} disabled={aws.busy || baseProbeLoading}>
                 <Rocket className={cn('h-3.5 w-3.5', aws.busy && 'animate-pulse')} />

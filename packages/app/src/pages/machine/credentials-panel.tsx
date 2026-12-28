@@ -252,7 +252,7 @@ export function CredentialsPanel({
               </div>
               {!mitmOn ? (
                 <p className="text-xs leading-4 text-[var(--color-warning-foreground)]">
-                  Secure traffic inspection is required for these controls.
+                  Secure traffic inspection is required.
                 </p>
               ) : null}
             </div>

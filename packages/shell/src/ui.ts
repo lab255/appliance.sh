@@ -194,12 +194,12 @@ function windowButtons(desk: Desk, mac: boolean, narrow: boolean) {
     if (!live || live.problem.get()) return Row();
     return Row(
       button(
-        () => (desk.shellShown.get() ? 'Hide Shell' : 'Show Shell'),
+        () => (desk.shellShown.get() ? 'Hide Terminal' : 'Show Terminal'),
         'window.shell',
         'j',
         () => desk.toggleShell()
       ),
-      ...(narrow ? [] : [button('Clear Shell', 'window.clear', 'k', () => desk.clear())]),
+      ...(narrow ? [] : [button('Clear Terminal', 'window.clear', 'k', () => desk.clear())]),
       button('Customize', 'window.customize', 'e', () => desk.toggleCustomize()),
       Button('Shut Down…')
         .controlSize('small')
@@ -229,7 +229,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
   };
   const plugins: Command = { id: 'plugins', title: 'Plugins…', group: 'File', run: () => desk.go(PLUGINS) };
   const workspace: Command[] = [
-    { id: 'new', title: 'New Appliance', group: 'File', icon: 'Add', key: 'n', run: () => desk.go(NEW) },
+    { id: 'new', title: 'New Project', group: 'File', icon: 'Add', key: 'n', run: () => desk.go(NEW) },
     {
       id: 'customize',
       title: 'Customize',
@@ -251,7 +251,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     },
     {
       id: 'shell',
-      title: 'Show Shell',
+      title: 'Show Terminal',
       group: 'View',
       icon: 'Terminal',
       key: 'j',
@@ -263,17 +263,17 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
       group: Run,
       icon: 'Stop',
       key: '.',
-      help: 'Interrupt the command in the shell. Press again to end the shell.',
+      help: 'Interrupt the command in the terminal. Press again to end the terminal session.',
       run: () => desk.stop(),
     },
     { id: 'agents', title: 'Agents', group: 'View', icon: 'User', run: () => desk.go(AGENTS_PAGE) },
-    { id: 'clear', title: 'Clear Shell', group: Run, key: 'k', run: () => desk.clear() },
+    { id: 'clear', title: 'Clear Terminal', group: Run, key: 'k', run: () => desk.clear() },
     {
       id: 'shut-down',
       title: 'Shut Down…',
       group: Run,
       icon: 'Power',
-      help: 'Shut down the machine this appliance is on. Files are kept.',
+      help: 'Shut down the machine this project is on. Files are kept.',
       run: () => desk.shutDown(),
     },
   ];
@@ -351,7 +351,7 @@ function sidebar(desk: Desk, wide: () => boolean, chosen: () => void) {
 function workspaceRows(desk: Desk) {
   const badge = {
     running: undefined,
-    stopped: 'Off',
+    stopped: 'Stopped',
     missing: 'Not set up',
     starting: 'Starting',
     stopping: 'Stopping',
@@ -362,10 +362,10 @@ function workspaceRows(desk: Desk) {
       title: live.board.get().name,
       icon: live.name === SELF ? 'edit' : live.machine.name === live.name ? 'lock' : 'grid',
       badge: badge[live.machine.power.get()],
-      section: live.name === SELF ? 'This App' : 'Building',
+      section: live.name === SELF ? 'This App' : 'Projects',
     })),
     footer: [
-      { key: NEW, title: 'New Appliance', icon: 'add' },
+      { key: NEW, title: 'New Project', icon: 'add' },
       { key: AGENTS_PAGE, title: 'Agents', icon: 'user' },
       { key: PLUGINS, title: 'Plugins', icon: 'attachment' },
       { key: SETTINGS, title: 'Settings', icon: 'settings' },
@@ -386,13 +386,13 @@ function page(desk: Desk, width: () => number, small: () => boolean, mac: boolea
       );
     }
     if (appletOf(place) === 'catalogue') return cataloguePage(desk, place, width);
-    if (!desk.loaded.get()) return Column(caption('Looking for your appliances…')).padding(20);
+    if (!desk.loaded.get()) return Column(caption('Looking for your projects…')).padding(20);
     const problem = desk.problem.get();
     if (problem) {
       return scroll(
         Composite('Banner', {
           severity: 'Error',
-          title: 'Your appliances can’t be listed',
+          title: 'Your projects can’t be listed',
           message: problem,
           action: 'Try Again',
         }).onInvoke(() => void desk.load())
@@ -435,7 +435,7 @@ function newAppliance(desk: Desk) {
   };
   return scroll(
     Column(
-      title('New Appliance'),
+      title('New Project'),
       Text(
         'A place for what you’re building. Its code, tools and servers stay inside it, apart from this computer’s own files.'
       )
@@ -458,14 +458,14 @@ function newAppliance(desk: Desk) {
       Column(
         Checkbox('Give it a machine of its own').bind(isolated).testId('new.isolated'),
         caption(
-          'Without this it shares a machine with your other appliances, and they can reach each other’s files and servers. With it they can’t, but it uses more memory and disk. This can’t be changed later.'
+          'Without this it shares a machine with your other projects, and they can reach each other’s files and servers. With it they can’t, but it uses more memory and disk. This can’t be changed later.'
         ).wrap()
       )
         .gap(6)
         .align('stretch'),
       message(error, 'new.error'),
       Row(
-        Button('Create Appliance')
+        Button('Create Project')
           .role('default')
           .enabled(() => !busy.get() && name.get().trim() !== '')
           .testId('new.create')
@@ -500,7 +500,7 @@ function main(desk: Desk, live: Live, width: () => number): Child {
     return Column(
       Composite('Banner', {
         severity: 'Info',
-        title: 'You’re using an Appliance you changed',
+        title: 'You’re using Appliance with your changes',
         message: 'To undo every change, go back to the original.',
         action: 'Use Original…',
       }).onInvoke(() => desk.restoreSelf()),
@@ -531,9 +531,9 @@ function power(desk: Desk, live: Live) {
   const error = live.machine.error.get();
   const name = live.board.get().name;
   const words = {
-    starting: ['Starting', 'Its shell opens when it’s ready.'],
-    stopping: ['Shutting Down', 'Its files are kept.'],
-    stopped: ['Off', `Start ${name} to use its shell and cards. Its files are as you left them.`],
+    starting: ['Starting', 'Its terminal opens when it’s ready.'],
+    stopping: ['Stopping', 'Its files are kept.'],
+    stopped: ['Stopped', `Start ${name} to use its terminal and cards. Its files are as you left them.`],
     missing: ['Not Set Up', 'Setup did not finish. Nothing has been built in it yet.'],
     running: ['', ''],
   }[now];
@@ -812,13 +812,13 @@ function shell(desk: Desk, live: Live) {
       .testId('shell.folder'),
     pin(desk, live, 'shell'),
     caption(() => {
-      if (!on()) return 'Off';
+      if (!on()) return 'Not ready';
       const status = live.status.get();
       return status.is === 'idle' ? 'Ready' : statusLabel(status);
     }).testId('shell.status'),
     Button('Stop')
       .controlSize('small')
-      .tooltip('Interrupt the command. Press again to end the shell.')
+      .tooltip('Interrupt the command. Press again to end the terminal session.')
       .testId('shell.stop')
       .enabled(running)
       .onClick(() => desk.stop()),
@@ -844,7 +844,7 @@ function shell(desk: Desk, live: Live) {
   return Surface(
     Divider(),
     head.gap(8).align('center').padding([12, 6]),
-    log(live.shell, 5000, 'Shell').grow(),
+    log(live.shell, 5000, 'Terminal').grow(),
     Row(input.grow()).padding([12, 8])
   )
     .height(220)
@@ -883,7 +883,7 @@ function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
   return scroll(
     title('Changes to Appliance'),
     Text(
-      'Read them first. Appliance has full access to your computer, and so will this code. When you use it, Appliance opens again, and what runs in shells and cards stops.'
+      'Read them first. Appliance has full access to your computer, and so will this code. When you use it, Appliance opens again, and what runs in terminals and cards stops.'
     ).wrap(),
     Row(
       // It ends what is running, so as in a question the way out is the default.
@@ -1048,7 +1048,7 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
                 .gap(8)
                 .align('center'),
               message(error, `agents.${id}.error`),
-              caption('It stays on this computer. Appliances can use it, but never see it.').wrap()
+              caption('It stays on this computer. Projects can use it, but never see it.').wrap()
             )
               .gap(8)
               .align('stretch')
@@ -1063,7 +1063,7 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
     if (id === 'claude-code') {
       rows.push(
         caption(
-          'To use your Claude account instead, run “appliance agent login --oauth” in a terminal, then check again.'
+          'To use your Claude account instead, run “appliance agent login --oauth” in this computer’s own terminal, then check again.'
         ).wrap()
       );
     }
@@ -1230,7 +1230,7 @@ function editor(desk: Desk, live: Live, action?: Action, block?: Block) {
     ...(label === 'Address'
       ? [
           caption(
-            'http://localhost:5173 is a server inside this appliance. app:journal is an app installed on this computer.'
+            'http://localhost:5173 is a server inside this project. app:journal is an app installed on this computer.'
           ).wrap(),
         ]
       : []),

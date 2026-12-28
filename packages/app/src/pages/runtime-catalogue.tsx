@@ -200,8 +200,8 @@ export function CatalogueContent({
 
       {data?.stale ? (
         <Banner tone="info" title="This catalogue index is stale" className="mb-4">
-          These previously verified entries remain visible offline, but new installs are disabled until a fresh signed
-          index is available.
+          Previously verified entries remain visible offline, but new installs are disabled until a fresh signed index
+          is available.
         </Banner>
       ) : null}
       {data?.refreshError ? (

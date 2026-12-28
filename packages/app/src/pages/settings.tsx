@@ -108,7 +108,7 @@ function EntitlementsSection() {
   return (
     <SectionCard
       title="Entitlements"
-      description="Review controls that have not been used for at least 30 days. Suggestions never revoke automatically."
+      description="Review controls not used for at least 30 days. Suggestions never revoke automatically."
     >
       {error ? (
         <p className="mb-3 text-xs text-[var(--color-destructive-foreground)]" role="alert">
@@ -390,7 +390,7 @@ function UpdatesSection() {
       : null;
 
   return (
-    <Section title="Updates" description="Check for a newer signed build and install it in place.">
+    <Section title="Updates" description="Check for a newer signed build and install it.">
       <div className="space-y-3">
         <div className="grid grid-cols-[auto_1fr] items-baseline gap-4">
           <dt className="text-xs text-[var(--color-muted-foreground)]">Installed</dt>
@@ -488,7 +488,7 @@ function UpdatesSection() {
             error={error}
             fallbackHeadline={
               errorStep === 'relaunch'
-                ? "The app couldn't restart itself — quit and reopen to finish updating"
+                ? 'The app couldn’t restart. Quit and reopen it to finish updating.'
                 : errorStep === 'check'
                   ? "Couldn't check for updates"
                   : "The update couldn't be installed"

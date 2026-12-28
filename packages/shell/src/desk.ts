@@ -313,7 +313,7 @@ export class Desk {
       runs: new Map(),
     };
     for (const block of board.blocks) runOf(live, block.id);
-    live.shell.line('Commands run inside this appliance, not on your computer.');
+    live.shell.line('Commands run inside this project, not on your computer.');
     return live;
   }
 
@@ -354,7 +354,7 @@ export class Desk {
     if (name.length > 40) return 'Use a shorter name.';
     if ([SHARED, APPS, SELF].includes(name)) return `Appliance uses the name “${name}” itself. Choose another.`;
     if (this.all.peek().some((l) => l.name === name)) {
-      return `There is already an appliance called “${name}”.`;
+      return `There is already a project called “${name}”.`;
     }
     const board: Board = { ...newBoard(title.trim()), ...(isolated ? { isolation: 'vm' } : {}) };
     try {
@@ -382,7 +382,7 @@ export class Desk {
     if (!from) return this.boot(live, from);
     ask(
       'Use your existing machine for building too?',
-      `The machine “${live.machine.name}” is there already, for things like deploys. This adds developer tools and a workspace to it for good. What is on it is kept.${
+      `The machine “${live.machine.name}” is there already, for things like deploys. This adds developer tools and a place for projects to it for good. What is on it is kept.${
         from === 'running' ? ' It is running now, so it restarts, and anything on it stops for a moment.' : ''
       }`,
       // Nothing is lost by adding tools, but a restart ends what is running.
@@ -697,7 +697,7 @@ export class Desk {
       board,
       'What this is',
       'note',
-      'A copy of Appliance’s own source, for an agent to change. Right-click any part of the window to say what should be different, then send your comments from here. You see every change before it is used.'
+      'A copy of Appliance’s source, for an agent to change. Right-click any part of the window to say what should be different, then send your comments from here. You see every change before it is used.'
     );
     try {
       await this.host.save(SELF, board);
@@ -765,7 +765,7 @@ export class Desk {
   removePlugin(id: string, name: string): void {
     ask(
       `Remove “${name}”?`,
-      'What it changed in Appliance goes back, and what it kept is deleted. Buttons and cards it put on your boards stay there and keep working.',
+      'What it changed in Appliance is undone, and what it kept is deleted. Buttons and cards it put on your boards stay and keep working.',
       { title: 'Remove', destructive: true },
       () => void this.changePlugins(this.host.plugins.remove(id))
     );
@@ -837,7 +837,7 @@ export class Desk {
     const { name } = AGENTS.find((a) => a.id === id)!;
     ask(
       `Remove the key for ${name}?`,
-      `Appliances can’t use ${name} until you connect it again.`,
+      `Projects can’t use ${name} until you connect it again.`,
       { title: 'Remove', destructive: true },
       () =>
         this.host
@@ -861,7 +861,7 @@ export class Desk {
     // Never another one in its place: they differ in what they may do.
     if (!kind) return trouble('The agent you chose came with a plugin that is off or gone. Choose another.');
     const { name, inside, pick, run } = kind;
-    if (inside && live.status.peek().is === 'running') return trouble('The shell is busy. Stop its command first.');
+    if (inside && live.status.peek().is === 'running') return trouble('The terminal is busy. Stop its command first.');
     if (pick && !picks[use]) return trouble(`Choose the ${pick.toLowerCase()} ${name} should use first, in Agents.`);
     live.trouble.set(null);
     live.asked.set(name);
@@ -875,7 +875,7 @@ export class Desk {
         await this.host.write(live.name, FEEDBACK, words(board));
         const command = run ? commandFor(run, TASK) : await this.host.prepare(live.name, use, TASK);
         done = this.runInShell(live, command, `❯ ${name}: ${TASK}`).then((code) => {
-          if (code !== 0) throw new Error(code === null ? 'it did not start' : 'the shell says why');
+          if (code !== 0) throw new Error(code === null ? 'it did not start' : 'the terminal says why');
         });
       } else {
         const task = words(board, this.host.reach(live.name));
@@ -896,11 +896,11 @@ export class Desk {
 
   /** See whether an agent left a new board. */
   async checkProposal(live: Live): Promise<void> {
-    if (live.machine.power.peek() !== 'running') return toast('Start the appliance first.');
+    if (live.machine.power.peek() !== 'running') return toast('Start the project first.');
     if (live.name === SELF) return this.checkEdits(live);
     try {
       const text = await this.host.read(live.name, PROPOSAL);
-      if (text === null) return toast('There is no new board. Changes to the app’s code are already made.');
+      if (text === null) return toast('There is no new board. Changes to the project’s code are already made.');
       const { name, toolbar, blocks } = parseBoard(text);
       live.proposal.set({ ...newBoard(name), toolbar, blocks });
       if (this.now() === live) {
@@ -950,7 +950,7 @@ export class Desk {
   restoreSelf(): void {
     ask(
       'Go back to the original Appliance?',
-      'Every change you made to Appliance itself is undone. Your appliances and boards stay. Appliance opens again, and what is running in shells and cards stops.',
+      'Every change you made to Appliance itself is undone. Your apps, projects and boards stay. Appliance opens again, and what is running in terminals and cards stops.',
       { title: 'Use Original', destructive: true },
       () =>
         void this.host

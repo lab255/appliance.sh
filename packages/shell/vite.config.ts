@@ -16,9 +16,9 @@ const comments = {
 
 /** Each page is an app of its own, to put on a home screen by itself or not at all. */
 const APPS: Record<string, { name: string; about: string }> = {
-  index: { name: 'Appliance', about: 'Use appliances, and build them.' },
-  catalogue: { name: 'Catalogue', about: 'Get appliances and use them.' },
-  workspace: { name: 'Workspace', about: 'Build appliances of your own.' },
+  index: { name: 'Appliance', about: 'Use apps, and build your own.' },
+  catalogue: { name: 'Catalogue', about: 'Get apps and use them.' },
+  workspace: { name: 'Workspace', about: 'Build projects of your own.' },
 };
 
 const installable = {
