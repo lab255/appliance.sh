@@ -4,7 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { keyIdForPublicKey, signEnvelope, verifyEnvelope } from './bundle-sign.js';
 import { canonicalizeJson } from './bundle-digest.js';
-import { readSignedDocumentV2, SignatureEnvelopeV2Error, type PublicKeyPair } from './signature-envelope-v2.js';
+import {
+  isPlainSignature,
+  readSignedDocumentV2,
+  SignatureEnvelopeV2Error,
+  type PublicKeyPair,
+} from './signature-envelope-v2.js';
 
 if (process.versions.bun && !('runIf' in it))
   throw new Error('In Bun these tests need the version of .github/actions/bun/install.mjs, or a newer one.');
@@ -219,27 +224,44 @@ describe('signature envelope version 2, with damage', { timeout: 30_000 }, () =>
   const check = (keys: PublicKeyPair, document: Uint8Array, envelope: Uint8Array) =>
     answer(() => readSignedDocumentV2('document', keys, 'index', document, envelope));
 
+  const ENVELOPE_REASONS = [
+    'envelope-not-canonical',
+    'envelope-members',
+    'algs',
+    'role',
+    'key-id',
+    'signature-encoding',
+    'signature',
+  ];
+
   it('refuses every change of one byte, and every shorter text', () => {
     const document = Buffer.from('{"a":[1,"\\n"]}');
     const envelope = envelopeFor(document, 'index');
     expect(check(pair, document, envelope)).toBe('accept');
     const next = randomBytes(1);
-    const accepted: string[] = [];
+    const reasons = new Set<string>();
     const changed = (bytes: Buffer, at: number, bit: number) => {
       const copy = Buffer.from(bytes);
       copy[at]! ^= 1 << bit;
       return copy;
     };
     for (let at = 0; at < document.length; at += 1) {
-      if (check(pair, document.subarray(0, at), envelope) === 'accept') accepted.push(`document to ${at}`);
-      for (let bit = 0; bit < 8; bit += 1)
-        if (check(pair, changed(document, at, bit), envelope) === 'accept') accepted.push(`document ${at}, ${bit}`);
+      expect(check(pair, document.subarray(0, at), envelope), `document to ${at}`).toBe('document-not-canonical');
+      for (let bit = 0; bit < 8; bit += 1) {
+        const reason = check(pair, changed(document, at, bit), envelope);
+        expect(['document-not-canonical', 'signature'], `document ${at}, ${bit}`).toContain(reason);
+        reasons.add(`document: ${reason}`);
+      }
     }
     for (let at = 0; at < envelope.length; at += 1) {
-      if (check(pair, document, envelope.subarray(0, at)) === 'accept') accepted.push(`envelope to ${at}`);
-      if (check(pair, document, changed(envelope, at, next(1)[0]! % 8)) === 'accept') accepted.push(`envelope ${at}`);
+      expect(check(pair, document, envelope.subarray(0, at)), `envelope to ${at}`).toBe('envelope-not-canonical');
+      const reason = check(pair, document, changed(envelope, at, next(1)[0]! % 8));
+      expect(ENVELOPE_REASONS, `envelope ${at}`).toContain(reason);
+      reasons.add(`envelope: ${reason}`);
     }
-    expect(accepted).toEqual([]);
+    // The damage went as far as each check.
+    const all = ENVELOPE_REASONS.map((reason) => `envelope: ${reason}`);
+    expect([...reasons].sort()).toEqual(['document: document-not-canonical', 'document: signature', ...all].sort());
   });
 
   it('refuses random bytes', () => {
@@ -311,19 +333,19 @@ describe('signature envelope version 2, with damage', { timeout: 30_000 }, () =>
 // cryptography of Node.js. Bun takes no context for ML-DSA, and the reader never
 // gives one, so the cases with a context are left out there.
 describe('the algorithms of the runtime', () => {
-  const hex = (text: string) => Buffer.from(text, 'hex');
+  const hex = (text: string) => {
+    const bytes = Buffer.from(text, 'hex');
+    // Buffer stops at what it cannot read.
+    if (bytes.toString('hex') !== text.toLowerCase()) throw new Error('This is no hex.');
+    return bytes;
+  };
   const ED25519 = '302a300506032b6570032100';
   const ML_DSA_65 = '308207b2300b0609608648016503040312038207a100';
 
+  /** Every error goes on to the test: it is no answer about the signature. */
   function isValid(spki: string, message: string, signature: string, context = ''): boolean {
-    try {
-      const key = createPublicKey({ key: hex(spki), format: 'der', type: 'spki' });
-      return verify(null, hex(message), context ? { key, context: hex(context) } : key, hex(signature));
-    } catch (error) {
-      // Never let a case pass because the runtime cannot run it.
-      if (error instanceof Error && error.message.includes('unsupported')) throw error;
-      return false;
-    }
+    const key = createPublicKey({ key: hex(spki), format: 'der', type: 'spki' });
+    return verify(null, hex(message), context ? { key, context: hex(context) } : key, hex(signature));
   }
 
   it.each(read('rfc8032-ed25519.json').cases)('Ed25519, RFC 8032: $name', ({ key, message, signature }) => {
@@ -370,11 +392,28 @@ describe('the algorithms of the runtime', () => {
     const tests = wycheproof('mldsa_65_verify_test.json');
     const run = tests.filter((test) => canRun(test.ctx));
     expect(run).toHaveLength(process.versions.bun ? 203 : 210);
-    for (const { tcId, comment, key, publicKeyDer, msg, sig, ctx, result } of run) {
-      // This one says its length, also where that is wrong.
-      if (key.length === 2 * 1952) expect(publicKeyDer).toBe(ML_DSA_65 + key);
-      expect(isValid(publicKeyDer, msg, sig, ctx), `${tcId}: ${comment}`).toBe(result === 'valid');
+    // Nine cases have a key of the wrong length or a context that is too long.
+    // There the runtime gives an error, and only this one, instead of an answer.
+    const errors = { key: 0, context: 0 };
+    for (const { tcId, comment, flags, key, publicKeyDer, msg, sig, ctx = '', result } of run) {
+      const name = `${tcId}: ${comment}`;
+      const check = () => isValid(publicKeyDer, msg, sig, ctx);
+      if (flags.includes('IncorrectPublicKeyLength')) {
+        expect(result, name).toBe('invalid');
+        expect(check, name).toThrow('Failed to read asymmetric key');
+        errors.key += 1;
+        continue;
+      }
+      expect(publicKeyDer, name).toBe(ML_DSA_65 + key);
+      if (ctx.length > 2 * 255) {
+        expect(result, name).toBe('invalid');
+        expect(check, name).toThrow('context string must be at most 255 bytes');
+        errors.context += 1;
+        continue;
+      }
+      expect(check(), name).toBe(result === 'valid');
     }
+    expect(errors).toEqual({ key: 4, context: process.versions.bun ? 0 : 5 });
   });
 
   // The file leaves 29 cases open. Eight have a key of small order, which the
@@ -396,5 +435,40 @@ describe('the algorithms of the runtime', () => {
       expect(isValid(ED25519 + key, msg, sig), name).toBe(result !== 'invalid');
     }
     expect(open).toEqual({ small: 8, mixed: 21 });
+  });
+
+  // The library is not asked here. Each half is tested with another half that is
+  // in order, so that nothing else can refuse it.
+  it('the reader itself refuses the unusual R and S of Wycheproof, and no other', () => {
+    const FIELD = BigInt(2) ** BigInt(255) - BigInt(19);
+    const ORDER = BigInt(2) ** BigInt(252) + BigInt('27742317777372353535851937790883648493');
+    const number = (bytes: Buffer) => BigInt(`0x${Buffer.from(bytes).reverse().toString('hex')}`);
+    const small: string[] = read('small-order-keys.json');
+    const plainR = Buffer.from(pairOf('A').ed25519);
+    const plainS = Buffer.alloc(32);
+    const refused = { r: [] as number[], s: [] as number[] };
+    let whole = 0;
+    for (const { tcId, sig, result } of wycheproof('ed25519_test.json')) {
+      const signature = hex(sig);
+      // Another length does not get this far.
+      if (signature.length !== 64) {
+        expect(result).toBe('invalid');
+        continue;
+      }
+      whole += 1;
+      const [r, s] = [signature.subarray(0, 32), signature.subarray(32)];
+      const isUnusualR = number(r) % BigInt(2) ** BigInt(255) >= FIELD || small.includes(r.toString('hex'));
+      const isUnusualS = number(s) >= ORDER;
+      expect(isPlainSignature(Buffer.concat([r, plainS])), `R of ${tcId}`).toBe(!isUnusualR);
+      expect(isPlainSignature(Buffer.concat([plainR, s])), `S of ${tcId}`).toBe(!isUnusualS);
+      expect(isPlainSignature(signature), `${tcId}`).toBe(!isUnusualR && !isUnusualS);
+      if (result === 'valid') expect([isUnusualR, isUnusualS], `${tcId}`).toEqual([false, false]);
+      if (isUnusualR) refused.r.push(tcId);
+      if (isUnusualS) refused.s.push(tcId);
+    }
+    expect(whole).toBe(198);
+    // The test in Rust takes the same list.
+    const { r, s } = read('unusual-ed25519-signatures.json');
+    expect(refused).toEqual({ r, s });
   });
 });

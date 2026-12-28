@@ -51,7 +51,7 @@ jobs:
         run: cargo test --manifest-path packages/credential-store/Cargo.toml
       # verify-rust runs these on Arm. The libraries have other code for x86-64.
       - name: Test the signature envelope in Rust on x86-64
-        run: cargo test --locked --manifest-path packages/signature-envelope/Cargo.toml
+        run: cargo test --locked --manifest-path packages/signature-envelope/Cargo.toml -- --show-output
       # The engine cannot run VMs here yet, and has to say so.
       - name: Test what the VM engine says it can do on Linux
         run: cargo test --locked --manifest-path packages/vm/Cargo.toml capabilities

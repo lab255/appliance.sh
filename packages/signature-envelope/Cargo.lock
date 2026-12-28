@@ -18,6 +18,7 @@ dependencies = [
  "base64",
  "ed25519-dalek",
  "libcrux-ml-dsa",
+ "libcrux-platform",
  "ml-dsa",
  "serde_json",
  "sha2",

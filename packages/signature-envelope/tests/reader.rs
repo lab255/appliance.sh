@@ -376,18 +376,14 @@ fn ed25519_agrees_with_rfc_8032() {
 
 /// The answer of `ml-dsa`, which the reader uses. A second implementation has to
 /// agree on everything that these tests ask.
-fn is_valid_ml_dsa_65(key: &[u8], message: &[u8], context: &[u8], signature: &[u8]) -> bool {
+fn is_valid_ml_dsa_65(key: &[u8; 1952], message: &[u8], context: &[u8], signature: &[u8]) -> bool {
     use libcrux_ml_dsa::ml_dsa_65::{verify, MLDSA65Signature, MLDSA65VerificationKey};
-    // Both libraries take only a key of the right length.
-    let Ok(key) = <[u8; 1952]>::try_from(key) else {
-        return false;
-    };
     let valid = ml_dsa::Signature::<MlDsa65>::try_from(signature).is_ok_and(|signature| {
-        ml_dsa::VerifyingKey::<MlDsa65>::decode(&key.into())
+        ml_dsa::VerifyingKey::<MlDsa65>::decode(&(*key).into())
             .verify_with_context(message, context, &signature)
     });
     let second = <[u8; 3309]>::try_from(signature).is_ok_and(|signature| {
-        let key = MLDSA65VerificationKey::new(key);
+        let key = MLDSA65VerificationKey::new(*key);
         verify(&key, message, context, &MLDSA65Signature::new(signature)).is_ok()
     });
     assert_eq!(valid, second, "the two implementations do not agree");
@@ -402,6 +398,7 @@ fn ml_dsa_65_agrees_with_acvp() {
     for case in cases {
         let [key, message, context, signature] =
             ["key", "message", "context", "signature"].map(|name| hex(&case[name]));
+        let key = key.try_into().unwrap();
         let valid = is_valid_ml_dsa_65(&key, &message, &context, &signature);
         assert_eq!(valid, case["valid"], "{}: {}", case["tcId"], case["reason"]);
     }
@@ -427,12 +424,30 @@ fn wycheproof(name: &str) -> (Vec<(Vec<u8>, Value)>, u64) {
 fn ml_dsa_65_agrees_with_wycheproof() {
     let (tests, count) = wycheproof("mldsa_65_verify_test.json");
     assert_eq!((tests.len(), count), (210, 210));
+    let mut wrong_lengths = 0;
     for (key, test) in tests {
         let context = test.get("ctx").map(hex).unwrap_or_default();
+        let flags = test["flags"].as_array().unwrap();
+        let is_wrong_length = flags.contains(&json!("IncorrectPublicKeyLength"));
+        assert_eq!(key.len() != 1952, is_wrong_length, "{}", test["tcId"]);
+        // Neither library takes such a key, so there is nothing to ask.
+        let Ok(key) = <[u8; 1952]>::try_from(key) else {
+            assert_eq!(test["result"], "invalid");
+            wrong_lengths += 1;
+            continue;
+        };
         let valid = is_valid_ml_dsa_65(&key, &hex(&test["msg"]), &context, &hex(&test["sig"]));
         let expected = test["result"] == "valid";
         assert_eq!(valid, expected, "{}: {}", test["tcId"], test["comment"]);
     }
+    assert_eq!(wrong_lengths, 4);
+}
+
+/// Only to be seen with `--show-output`: x86-64 has two sets of code.
+#[test]
+fn says_which_code_the_second_library_uses() {
+    let avx2 = libcrux_platform::simd256_support();
+    println!("libcrux-ml-dsa uses AVX2: {avx2}");
 }
 
 /// The file leaves 29 cases open. Eight have a key of small order, which the
@@ -443,7 +458,7 @@ fn ed25519_agrees_with_wycheproof() {
     let ml_dsa_65 = TestPair::new(&read("vectors.json"), "A").ml_dsa_65;
     let (tests, count) = wycheproof("ed25519_test.json");
     assert_eq!((tests.len(), count), (210, 210));
-    let (mut small, mut mixed) = (0, 0);
+    let (mut small, mut mixed, mut cut) = (0, 0, 0);
     for (key, test) in tests {
         let name = format!("{}: {}", test["tcId"], test["comment"]);
         let ed25519: &[u8; 32] = key.as_slice().try_into().unwrap();
@@ -460,13 +475,17 @@ fn ed25519_agrees_with_wycheproof() {
         }
         assert_eq!(refused, Err(Refusal::EnvelopeNotCanonical), "{name}");
         mixed += usize::from(test["result"] == "acceptable");
-        let valid = ed25519_dalek::Signature::from_slice(&hex(&test["sig"])).is_ok_and(|sig| {
-            ed25519_dalek::VerifyingKey::from_bytes(ed25519)
-                .is_ok_and(|key| key.verify(&hex(&test["msg"]), &sig).is_ok())
-        });
+        // Every key can be read. A signature cannot if its length is wrong.
+        let key = ed25519_dalek::VerifyingKey::from_bytes(ed25519).unwrap();
+        let (message, signature) = (hex(&test["msg"]), hex(&test["sig"]));
+        let is_whole = signature.len() == 64;
+        cut += usize::from(!is_whole);
+        let signature = ed25519_dalek::Signature::from_slice(&signature);
+        assert_eq!(signature.is_ok(), is_whole, "{name}");
+        let valid = signature.is_ok_and(|signature| key.verify(&message, &signature).is_ok());
         assert_eq!(valid, test["result"] != "invalid", "{name}");
     }
-    assert_eq!((small, mixed), (8, 21));
+    assert_eq!((small, mixed, cut), (8, 21, 12));
 }
 
 // Whatever comes in, the reader answers. A panic fails these tests.
@@ -497,30 +516,54 @@ fn refuses_every_change_of_one_byte_and_every_shorter_text() {
     let document = b"{\"a\":[1,\"\\n\"]}";
     let envelope = pair.envelope(document, "index").into_bytes();
     let check = |document: &[u8], envelope: &[u8]| {
-        read_signed_document(
+        answer(read_signed_document(
             KeyKind::Document,
             pair.public(),
             "index",
             document,
             envelope,
-        )
+        ))
     };
-    assert!(check(document, &envelope).is_ok());
+    assert_eq!(check(document, &envelope), "accept");
+    let mut reasons = HashSet::new();
     let mut random = Bytes(1);
     for at in 0..document.len() {
-        assert!(check(&document[..at], &envelope).is_err());
+        assert_eq!(
+            check(&document[..at], &envelope),
+            "document-not-canonical",
+            "{at}"
+        );
         for bit in 0..8 {
             let mut changed = document.to_vec();
             changed[at] ^= 1 << bit;
-            assert!(check(&changed, &envelope).is_err(), "{at} {bit}");
+            reasons.insert(("document", check(&changed, &envelope)));
         }
     }
     for at in 0..envelope.len() {
-        assert!(check(document, &envelope[..at]).is_err());
+        assert_eq!(
+            check(document, &envelope[..at]),
+            "envelope-not-canonical",
+            "{at}"
+        );
         let mut changed = envelope.clone();
         changed[at] ^= 1 << random.below(8);
-        assert!(check(document, &changed).is_err(), "{at}");
+        reasons.insert(("envelope", check(document, &changed)));
     }
+    // These, and never "accept". The damage went as far as each check.
+    assert_eq!(
+        reasons,
+        HashSet::from([
+            ("document", "document-not-canonical"),
+            ("document", "signature"),
+            ("envelope", "envelope-not-canonical"),
+            ("envelope", "envelope-members"),
+            ("envelope", "algs"),
+            ("envelope", "role"),
+            ("envelope", "key-id"),
+            ("envelope", "signature-encoding"),
+            ("envelope", "signature"),
+        ])
+    );
 }
 
 #[test]
@@ -591,7 +634,8 @@ fn both_ml_dsa_65_libraries_refuse_damaged_signatures_and_keys() {
     let pair = TestPair::new(&read("vectors.json"), "A");
     let message = b"message";
     let signature = ml_dsa::signature::Signer::sign(&pair.ml_dsa_65_key, message).encode();
-    let is_valid = |key: &[u8], signature: &[u8]| is_valid_ml_dsa_65(key, message, &[], signature);
+    let is_valid =
+        |key: &[u8; 1952], signature: &[u8]| is_valid_ml_dsa_65(key, message, &[], signature);
     assert!(is_valid(&pair.ml_dsa_65, &signature));
     let mut random = Bytes(3);
     for at in 0..signature.len() {
@@ -604,11 +648,11 @@ fn both_ml_dsa_65_libraries_refuse_damaged_signatures_and_keys() {
         changed[at] ^= 1 << random.below(8);
         assert!(!is_valid(&changed, &signature), "{at}");
     }
-    for right in [1952, 3309] {
-        for length in [0, 1, right - 1, right, right + 1, 100_000] {
-            let bytes = random.next(length);
-            assert!(!is_valid(&bytes, &signature));
-            assert!(!is_valid(&pair.ml_dsa_65, &bytes));
-        }
+    for length in [0, 1, 3308, 3309, 3310, 100_000] {
+        assert!(!is_valid(&pair.ml_dsa_65, &random.next(length)));
+        assert!(!is_valid(
+            &random.next(1952).try_into().unwrap(),
+            &signature
+        ));
     }
 }

@@ -271,3 +271,63 @@ fn is_valid_ml_dsa_65(key: &[u8; 1952], signed: &[u8], signature: &[u8; 3309]) -
     ml_dsa::Signature::<MlDsa65>::try_from(&signature[..])
         .is_ok_and(|signature| key.verify_with_context(signed, &[], &signature))
 }
+
+// The other tests are in `tests`, and only see what is public.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(name: &str) -> Value {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        serde_json::from_slice(&std::fs::read(folder.join(name)).unwrap()).unwrap()
+    }
+
+    fn unhex(value: &Value) -> Vec<u8> {
+        let text = value.as_str().unwrap();
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// The library is not asked here. Each half is tested with another half that
+    /// is in order, so that nothing else can refuse it. The test in Node.js
+    /// calculates the lists.
+    #[test]
+    fn refuses_the_unusual_r_and_s_of_wycheproof_and_no_other() {
+        let list = read("unusual-ed25519-signatures.json");
+        let is_in = |name: &str, id: &Value| list[name].as_array().unwrap().contains(id);
+        let vectors = read("vectors.json");
+        let plain_r = URL_SAFE_NO_PAD
+            .decode(vectors["keys"]["A"]["ed25519"].as_str().unwrap())
+            .unwrap();
+        let file = read("wycheproof/ed25519_test.json");
+        let groups = file["testGroups"].as_array().unwrap();
+        let (mut whole, mut unusual) = (0, (0, 0));
+        for test in groups
+            .iter()
+            .flat_map(|group| group["tests"].as_array().unwrap())
+        {
+            let id = &test["tcId"];
+            // Another length does not get this far.
+            let Ok(signature) = <[u8; 64]>::try_from(unhex(&test["sig"])) else {
+                assert_eq!(test["result"], "invalid", "{id}");
+                continue;
+            };
+            whole += 1;
+            let (mut only_r, mut only_s) = (signature, signature);
+            only_r[32..].fill(0);
+            only_s[..32].copy_from_slice(&plain_r);
+            let (r, s) = (is_in("r", id), is_in("s", id));
+            assert_eq!(is_plain_signature(&only_r), !r, "R of {id}");
+            assert_eq!(is_plain_signature(&only_s), !s, "S of {id}");
+            assert_eq!(is_plain_signature(&signature), !r && !s, "{id}");
+            assert!(test["result"] != "valid" || !r && !s, "{id}");
+            unusual.0 += usize::from(r);
+            unusual.1 += usize::from(s);
+        }
+        let length = |name: &str| list[name].as_array().unwrap().len();
+        assert_eq!(whole, 198);
+        assert_eq!(unusual, (length("r"), length("s")));
+    }
+}

@@ -24,6 +24,8 @@ sha2 = "0.11"
 # A second implementation, only to compare the first one with. It needs Rust
 # 1.88, so the tests do as well.
 libcrux-ml-dsa = { version = "=0.0.13", default-features = false, features = ["mldsa65"] }
+# Tells which code of that library the processor gets.
+libcrux-platform = "=0.0.5"
 
 # The tests check thousands of signatures. Overflow still panics in them.
 [profile.test]
