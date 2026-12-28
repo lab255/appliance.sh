@@ -357,6 +357,7 @@ describe('the algorithms of the runtime', () => {
 
   for (const { tcId, reason, key, message, context, signature, valid } of read('acvp-ml-dsa-65.json').cases) {
     it.skipIf(!canRun(context))(`ML-DSA-65, ACVP ${tcId}: ${reason}`, () => {
+      expect(hex(signature)).toHaveLength(3309);
       expect(isValid(ML_DSA_65 + key, message, signature, context)).toBe(valid);
     });
   }
@@ -388,6 +389,15 @@ describe('the algorithms of the runtime', () => {
     return tests;
   };
 
+  it.each([
+    ['LICENSE', '58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd'],
+    ['ed25519_test.json', 'ea80ffebac085e21cb9d3e903e7fa2b448d96702da5b31f061d0b83b430b74b3'],
+    ['mldsa_65_verify_test.json', '1ca235f61928421a173a171780beb00264ae9155dc33c52a11e1766cc7979034'],
+  ])('%s of Wycheproof is an unchanged copy', (name, hash) => {
+    const file = fs.readFileSync(new URL(`wycheproof/${name}`, testdata));
+    expect(createHash('sha256').update(file).digest('hex')).toBe(hash);
+  });
+
   it('ML-DSA-65 agrees with Wycheproof', () => {
     const tests = wycheproof('mldsa_65_verify_test.json');
     const run = tests.filter((test) => canRun(test.ctx));
@@ -395,9 +405,16 @@ describe('the algorithms of the runtime', () => {
     // Nine cases have a key of the wrong length or a context that is too long.
     // There the runtime gives an error, and only this one, instead of an answer.
     const errors = { key: 0, context: 0 };
+    // For a signature of the wrong length the answer is always no. So another
+    // case must not get one, or it would pass without its own fault.
+    let cut = 0;
     for (const { tcId, comment, flags, key, publicKeyDer, msg, sig, ctx = '', result } of run) {
       const name = `${tcId}: ${comment}`;
       const check = () => isValid(publicKeyDer, msg, sig, ctx);
+      const isCut = hex(sig).length !== 3309;
+      expect(isCut, name).toBe(flags.includes('IncorrectSignatureLength'));
+      if (isCut) expect(result, name).toBe('invalid');
+      cut += Number(isCut);
       if (flags.includes('IncorrectPublicKeyLength')) {
         expect(result, name).toBe('invalid');
         expect(check, name).toThrow('Failed to read asymmetric key');
@@ -413,6 +430,7 @@ describe('the algorithms of the runtime', () => {
       }
       expect(check(), name).toBe(result === 'valid');
     }
+    expect(cut).toBe(3);
     expect(errors).toEqual({ key: 4, context: process.versions.bun ? 0 : 5 });
   });
 
@@ -421,6 +439,7 @@ describe('the algorithms of the runtime', () => {
   // others have a key of mixed order, and every runtime accepts them.
   it('Ed25519 agrees with Wycheproof', () => {
     const open = { small: 0, mixed: 0 };
+    let cut = 0;
     for (const { tcId, comment, flags, key, msg, sig, result } of wycheproof('ed25519_test.json')) {
       const name = `${tcId}: ${comment}`;
       const pair = { ed25519: hex(key), mlDsa65: pairOf('A').mlDsa65 };
@@ -432,9 +451,14 @@ describe('the algorithms of the runtime', () => {
       }
       expect(refused, name).toBe('envelope-not-canonical');
       if (result === 'acceptable') open.mixed += 1;
+      if (hex(sig).length !== 64) {
+        expect(result, name).toBe('invalid');
+        cut += 1;
+      }
       expect(isValid(ED25519 + key, msg, sig), name).toBe(result !== 'invalid');
     }
     expect(open).toEqual({ small: 8, mixed: 21 });
+    expect(cut).toBe(12);
   });
 
   // The library is not asked here. Each half is tested with another half that is

@@ -399,6 +399,7 @@ fn ml_dsa_65_agrees_with_acvp() {
         let [key, message, context, signature] =
             ["key", "message", "context", "signature"].map(|name| hex(&case[name]));
         let key = key.try_into().unwrap();
+        assert_eq!(signature.len(), 3309);
         let valid = is_valid_ml_dsa_65(&key, &message, &context, &signature);
         assert_eq!(valid, case["valid"], "{}: {}", case["tcId"], case["reason"]);
     }
@@ -418,13 +419,35 @@ fn wycheproof(name: &str) -> (Vec<(Vec<u8>, Value)>, u64) {
     (tests.collect(), file["numberOfTests"].as_u64().unwrap())
 }
 
+#[test]
+fn the_files_of_wycheproof_are_unchanged_copies() {
+    for (name, expected) in [
+        (
+            "LICENSE",
+            "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+        ),
+        (
+            "ed25519_test.json",
+            "ea80ffebac085e21cb9d3e903e7fa2b448d96702da5b31f061d0b83b430b74b3",
+        ),
+        (
+            "mldsa_65_verify_test.json",
+            "1ca235f61928421a173a171780beb00264ae9155dc33c52a11e1766cc7979034",
+        ),
+    ] {
+        let hash = Sha256::digest(fs::read(file(&format!("wycheproof/{name}"))).unwrap());
+        let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(hash, expected, "{name}");
+    }
+}
+
 /// Seven cases have a context. The envelope never has one, so those only test
 /// the libraries.
 #[test]
 fn ml_dsa_65_agrees_with_wycheproof() {
     let (tests, count) = wycheproof("mldsa_65_verify_test.json");
     assert_eq!((tests.len(), count), (210, 210));
-    let mut wrong_lengths = 0;
+    let (mut wrong_lengths, mut cut) = (0, 0);
     for (key, test) in tests {
         let context = test.get("ctx").map(hex).unwrap_or_default();
         let flags = test["flags"].as_array().unwrap();
@@ -436,11 +459,19 @@ fn ml_dsa_65_agrees_with_wycheproof() {
             wrong_lengths += 1;
             continue;
         };
-        let valid = is_valid_ml_dsa_65(&key, &hex(&test["msg"]), &context, &hex(&test["sig"]));
+        // Neither library takes a signature of another length. So another case
+        // must not get one, or it would pass without its own fault.
+        let signature = hex(&test["sig"]);
+        let is_cut = signature.len() != 3309;
+        let is_named = flags.contains(&json!("IncorrectSignatureLength"));
+        assert_eq!(is_cut, is_named, "{}", test["tcId"]);
+        assert!(!is_cut || test["result"] == "invalid", "{}", test["tcId"]);
+        cut += usize::from(is_cut);
+        let valid = is_valid_ml_dsa_65(&key, &hex(&test["msg"]), &context, &signature);
         let expected = test["result"] == "valid";
         assert_eq!(valid, expected, "{}: {}", test["tcId"], test["comment"]);
     }
-    assert_eq!(wrong_lengths, 4);
+    assert_eq!((wrong_lengths, cut), (4, 3));
 }
 
 /// Only to be seen with `--show-output`: x86-64 has two sets of code.

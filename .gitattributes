@@ -1,2 +1,4 @@
 packages/vm/tests/fixtures/wsl-output/*.bin binary
 packages/vm/tests/fixtures/wsl-output/expected.json text eol=lf
+# Unchanged copies, whose hashes the tests check.
+packages/signature-envelope/testdata/wycheproof/** -text
