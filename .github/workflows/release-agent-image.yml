@@ -43,10 +43,10 @@ jobs:
             runner: ubuntu-latest
     # Build inside the official Node ≥22 Alpine image: the baked `node` is
     # then MUSL-linked, matching the Alpine guest (a glibc node from
-    # nodejs.org would not run in the microVM). node:22-alpine is multi-arch,
+    # nodejs.org would not run in the microVM). The image is multi-arch,
     # so each runner pulls its own arch.
     container:
-      image: node:22-alpine
+      image: node:22.24.0-alpine
     steps:
       - name: Checkout
         uses: actions/checkout@v4

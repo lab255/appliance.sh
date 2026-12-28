@@ -5,7 +5,7 @@
     "checkout": "~/Workspaces/appliance.sh",
     "defaultBranch": "main",
     "packageManager": "pnpm@10.28.2",
-    "node": ">=24.14.1 <25",
+    "node": ">=24.24.0 <25",
     "buildSystem": "pnpm workspaces + Nx (TS) and Cargo (Rust microVM crate)",
     "version": "1.49.0"
   },

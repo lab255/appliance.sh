@@ -8,7 +8,7 @@
 # (pnpm), HUSKY=0, curl + ca-certificates, Pulumi CLI. Anything else
 # (crane, app deps) belongs to the stage that needs it so the
 # layer cache stays granular.
-FROM node:24.14.1-slim AS base
+FROM node:24.24.0-slim AS base
 
 ARG BUILDPLATFORM
 ARG TARGETPLATFORM
