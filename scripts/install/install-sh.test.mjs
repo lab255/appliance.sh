@@ -373,6 +373,18 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       keepsOld();
     });
 
+    // Some versions of curl say this for a file that GitHub does not have.
+    it('a missing file, also when the connection was lost after the answer', async () => {
+      const folder = join(home, 'lost');
+      mkdirSync(folder);
+      writeFileSync(
+        join(folder, 'curl'),
+        `#!/bin/sh\ncase "$*" in */appliance-install-*) printf 404; exit 56 ;; esac\nexec '${net}/curl' "$@"\n`,
+        { mode: 0o755 }
+      );
+      await refuses(/still being published/, { env: { PATH: `${folder}:${stubs}:${SYSTEM}` } });
+    });
+
     it('to go on when the disk is full', async () => {
       await installOld();
       // A limit for the size of a file gives curl the same kind of error.

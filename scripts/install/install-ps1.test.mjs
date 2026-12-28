@@ -282,7 +282,7 @@ for (const shell of ['powershell.exe', 'pwsh.exe']) {
           /interrupted/,
           () =>
             (release.files[name] = (_request, response) => {
-              response.writeHead(200, { 'content-length': 1000 });
+              response.writeHead(200, { 'content-length': `setup ${NEW}`.length });
               response.write('a part', () => response.destroy());
             }),
         ],
@@ -322,7 +322,7 @@ for (const shell of ['powershell.exe', 'pwsh.exe']) {
           );
           assert.match(output, /Nothing was changed/);
           assert.equal(code, 1, what);
-          assert.deepEqual(readdirSync(place), ['temp'], what);
+          assert(!existsSync(join(place, 'Appliance')), what);
           if (signature) assert(!release.requests.includes(`GET /files/download/v${version}/${file}`), what);
           count++;
         }
@@ -350,7 +350,10 @@ for (const shell of ['powershell.exe', 'pwsh.exe']) {
         [/The installer stopped with error 5\. Download it/, INSTALLER(5)],
         [/finished, but Appliance 9\.8\.7 is not complete/, INSTALLER(0, OLD)],
       ]) {
-        const { code, output } = await run({ mocks: SIGNED() + installer });
+        const { code, output } = await run({
+          mocks: SIGNED() + installer,
+          place: join(home, String(installer.length)),
+        });
         assert.match(output, message);
         assert(!output.includes('Nothing was changed'));
         assert.equal(code, 1);

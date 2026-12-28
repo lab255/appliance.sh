@@ -136,18 +136,22 @@ download() {
   : >"$2" || cannot_write "$stage"
   result=0
   answer=$(get "$files/$1" "$4" --max-filesize "$3" -w '%{http_code}' -o "$2") || result=$?
-  case $result in
-    # Some versions of curl only check the size when GitHub says it before.
-    0) if [ "$answer" = 200 ] && [ "$(size "$2")" -le "$3" ]; then return; fi ;;
-    23) cannot_write "$stage" ;;
-    18 | 56) fail "The download was interrupted. Try again. Nothing was changed." ;;
-    22 | 63) ;;
-    *) no_connection "$result" ;;
-  esac
+  # The answer of GitHub comes first: for a file that is missing, some versions of
+  # curl report that the connection was lost.
   case $answer in
-    200) fail "The file $1 is larger than it should be, so it was not installed. Try again later. Nothing was changed." ;;
     404) ;;
-    *) fail "GitHub returned error $answer. Try again later. Nothing was changed." ;;
+    4* | 5*) fail "GitHub returned error $answer. Try again later. Nothing was changed." ;;
+    *)
+      case $result in
+        # Some versions of curl only check the size when GitHub says it before.
+        0) if [ "$answer" = 200 ] && [ "$(size "$2")" -le "$3" ]; then return; fi ;;
+        23) cannot_write "$stage" ;;
+        18 | 56) fail "The download was interrupted. Try again. Nothing was changed." ;;
+        63) ;;
+        *) no_connection "$result" ;;
+      esac
+      fail "The file $1 is larger than it should be, so it was not installed. Try again later. Nothing was changed."
+      ;;
   esac
   if [ -n "${APPLIANCE_VERSION:-}" ]; then
     fail "Version $version does not have the file $1. Choose another version at $repo/releases. Nothing was changed."

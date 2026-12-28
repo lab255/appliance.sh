@@ -65,16 +65,20 @@ function Install-Appliance {
     [IO.File]::WriteAllBytes($path, [byte[]] @())
     $result = Invoke-Curl "$files/$name" @($progress, '--max-filesize', "$largest", '-w', '%{http_code}', '-o', $path)
     if ($result.Code -eq 0 -and $result.Output -eq '200' -and (Get-Item -LiteralPath $path).Length -le $largest) { return $path }
-    if ($result.Code -eq 23) {
+    # The answer of GitHub comes first: for a file that is missing, some versions
+    # of curl report that the connection was lost.
+    if ($result.Output -match '\A[45]') {
+      if ($result.Output -ne '404') {
+        throw "GitHub returned error $($result.Output). Try again later. Nothing was changed."
+      }
+    } elseif ($result.Code -eq 23) {
       throw "Cannot write to $temporary. The disk may be full, or you may not have access. Nothing was changed."
-    }
-    if ($result.Code -eq 18 -or $result.Code -eq 56) { throw 'The download was interrupted. Try again. Nothing was changed.' }
-    if ($result.Code -notin 0, 22, 63) { throw (Get-NoConnectionMessage $result.Code) }
-    if ($result.Output -eq '200') {
+    } elseif ($result.Code -in 18, 56) {
+      throw 'The download was interrupted. Try again. Nothing was changed.'
+    } elseif ($result.Code -in 0, 63) {
       throw "The file $name is larger than it should be, so it was not installed. Try again later. Nothing was changed."
-    }
-    if ($result.Output -ne '404') {
-      throw "GitHub returned error $($result.Output). Try again later. Nothing was changed."
+    } else {
+      throw (Get-NoConnectionMessage $result.Code)
     }
     if ($env:APPLIANCE_VERSION) {
       throw "Version $version does not have the file $name. Choose another version at $repo/releases. Nothing was changed."

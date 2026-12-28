@@ -97,12 +97,23 @@ These steps change settings on GitHub, so only the owner does them, on their own
 
    Don't add a required reviewer: every npm install of a new version would wait for the approval.
 
-2. Make the key. This sends the private key straight to the secret
-   `APPLIANCE_INSTALL_SIGNING_KEY` in that environment. It writes no file, and shows only
-   the public key and its fingerprint:
+2. Make the key:
 
    ```sh
    sh scripts/install/create-install-key.sh
+   ```
+
+   This sends the private key to the secret `APPLIANCE_INSTALL_SIGNING_KEY` in that
+   environment, and shows the public key, its fingerprint and the path of a file with the
+   private key. Only you can read the file. Put a copy of it in your vault, then type
+   `saved`: the file is removed. It is also removed when you stop before that, and the
+   command says whether GitHub has the key already. Then run it again for a new key. Use a
+   computer with an encrypted disk, because a deleted file can sometimes be restored.
+
+   To check the copy, save it from the vault to a file. This shows only its fingerprint:
+
+   ```sh
+   sh scripts/install/check-install-key.sh <file>
    ```
 
 3. Put the public key in the three places that have the placeholder:
@@ -119,15 +130,19 @@ These steps change settings on GitHub, so only the owner does them, on their own
    General**, set the workflow permissions to read. These three were not tried yet. Do them
    between two releases, and watch the next one.
 
-There is no copy of the private key. A lost key is replaced.
+The only copy of the private key is in the owner's vault. Nothing in a release needs it. With
+it, the owner can set the secret again after it was lost on GitHub:
+`gh secret set APPLIANCE_INSTALL_SIGNING_KEY --env install-signing --repo lab255/appliance.sh < <file>`.
 
 ### Replace the key
 
-1. Delete the secret: `gh secret delete APPLIANCE_INSTALL_SIGNING_KEY --env install-signing --repo lab255/appliance.sh`.
-2. Run step 2 above, and put the new public key in the three places.
+Do this when the key and its copy are lost, or when somebody may know it.
+
+1. Run step 2 above. It asks before it replaces the secret.
+2. Put the new public key in the three places.
 3. Take the old key out when it may be known to somebody. Otherwise it can stay in the list,
    so that the scripts also install the versions that it signed.
-4. Release, and deploy the scripts on the website.
+4. Release, and deploy the scripts on the website. Put the new copy in the vault.
 
 npm versions that are out keep the old key, each for its own version.
 
