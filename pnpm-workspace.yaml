@@ -6,7 +6,6 @@ packages:
   - packages/api-server
   - packages/install-aws
   - packages/appliance.sh
-  - packages/kit
   - packages/ui
   - packages/app
   - packages/console

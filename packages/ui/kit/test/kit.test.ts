@@ -28,7 +28,7 @@ const contrast = (a: string, b: string) => contrastRatio(parseHex(a), parseHex(b
 describe('the kit', () => {
   it('is taken as it is given', () => expect(warnings).toEqual([]));
 
-  it.each(Object.entries(generated))('%s is what the kit makes now: run `pnpm run generate`', (path, text) => {
+  it.each(Object.entries(generated))('%s is what the kit makes now: run `pnpm run generate:kit`', (path, text) => {
     expect(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')).toBe(text);
   });
 

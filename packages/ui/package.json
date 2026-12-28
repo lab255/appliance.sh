@@ -16,18 +16,24 @@
     "**/*.css"
   ],
   "files": [
-    "dist"
+    "dist",
+    "kit/aluminium",
+    "kit/styles",
+    "kit/styles.css",
+    "kit/tokens.css"
   ],
   "publishConfig": {
     "access": "public"
   },
   "scripts": {
-    "build": "node scripts/generate-motion.mjs && vite build && tsc --emitDeclarationOnly",
-    "typecheck": "tsc --noEmit",
+    "build": "node scripts/generate-motion.mjs && vite build && tsc --emitDeclarationOnly && tsc -p kit/tsconfig.build.json",
+    "generate:kit": "node kit/scripts/build.ts",
+    "typecheck": "tsc --noEmit && tsc -p kit",
     "test": "vitest run",
     "clean": "rm -rf ./dist"
   },
   "dependencies": {
+    "@able.online/design": "0.5.1",
     "@fontsource-variable/geist-mono": "^5.2.8",
     "@fontsource-variable/inter": "5.2.8",
     "@radix-ui/react-accordion": "^1.3.1",
@@ -50,13 +56,17 @@
     "@tailwindcss/vite": "^4.0.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.7",
+    "@types/node": "24.12.2",
     "@types/react": "^19.0.1",
     "@types/react-dom": "^19.0.2",
     "@vitejs/plugin-react": "^4.3.4",
     "fontkit": "^2.0.4",
     "jsdom": "26.1.0",
     "motion": "13.4.4",
+    "postcss": "^8.5.0",
+    "postcss-selector-parser": "^7.1.0",
     "react": "^19.0.0",
+    "react-aria-components": "^1.23.0",
     "react-dom": "^19.0.0",
     "rollup-plugin-preserve-directives": "^0.4.0",
     "tailwindcss": "^4.0.0",
@@ -67,7 +77,16 @@
   "peerDependencies": {
     "motion": "^13.4.4",
     "react": "^19.0.0",
+    "react-aria-components": "^1.23.0",
     "react-dom": "^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "motion": {
+      "optional": true
+    },
+    "react-aria-components": {
+      "optional": true
+    }
   },
   "exports": {
     ".": {
@@ -162,6 +181,15 @@
     "./tokens.css": "./dist/tokens.css",
     "./theme.css": "./dist/theme.css",
     "./package.json": "./package.json",
+    "./kit": {
+      "types": "./dist/kit/index.d.ts",
+      "import": "./dist/kit/index.js"
+    },
+    "./kit/styles.css": "./kit/styles.css",
+    "./kit/styles/overrides.css": "./kit/styles/overrides.css",
+    "./kit/styles/components.css": "./kit/styles/components.css",
+    "./kit/tokens.css": "./kit/tokens.css",
+    "./kit/aluminium/appliance.kit.toml": "./kit/aluminium/appliance.kit.toml",
     "./motion-provider": {
       "types": "./dist/motion-provider.d.ts",
       "import": "./dist/motion-provider.js"

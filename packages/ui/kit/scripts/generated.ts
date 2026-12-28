@@ -4,7 +4,7 @@ import { renderTokens } from '@able.online/design';
 import { toAluminiumToml } from '@able.online/design/aluminium';
 import { kit } from '../src/kit.ts';
 
-/** Each file, by its path in this package. */
+/** Each file, by its path in the kit. */
 export const generated: Record<string, string> = {
   'tokens.css': renderTokens(kit),
   'aluminium/appliance.kit.toml': toAluminiumToml(kit),

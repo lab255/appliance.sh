@@ -18,7 +18,7 @@ temporary directory; the script prints their location.
 
 Mount `MotionProvider` from `/motion-provider` once around the interactive subtree
 (inside application providers, outside routes). Install the tested `motion@13.4.4`;
-the peer supports that stable major. Features load in a separate `domAnimation`
+the peer supports that stable major, and is optional only because the kit does not need it. Features load in a separate `domAnimation`
 chunk. Without a provider, or before features load, primitives remain immediate
 and readable. Initial SSR content never starts hidden.
 
@@ -61,3 +61,58 @@ motion tokens: dialog entry is 200 ms opacity plus 0.98→1 scale, its scrim and
 are 120 ms, and menus/tooltips/popovers fade over 120 ms. `useTransition` disables
 animation until lazy features are ready; reduced-motion CSS makes all transitions
 immediate. No separate duration or easing constants are introduced.
+
+## The kit
+
+`@appliance.sh/ui/kit` is how Appliance looks: a kit for the
+[able design system](https://www.npmjs.com/package/@able.online/design), two stylesheets,
+and the same colours for a terminal and for a native window. It uses nothing else of this
+package, so a website can take it alone, without `motion`.
+
+| Import                                              | What it is                                                           |
+| --------------------------------------------------- | -------------------------------------------------------------------- |
+| `@appliance.sh/ui/kit`                              | `kit`, `kitOptions`, `terminalTheme`, `terminalMinimumContrastRatio` |
+| `@appliance.sh/ui/kit/styles.css`                   | able's stylesheet, then `overrides.css`, then `components.css`       |
+| `@appliance.sh/ui/kit/styles/overrides.css`         | What Appliance corrects in able's components                         |
+| `@appliance.sh/ui/kit/styles/components.css`        | The parts that only Appliance has                                    |
+| `@appliance.sh/ui/kit/tokens.css`                   | The kit's `--able-*` tokens, for a page without `DesignProvider`     |
+| `@appliance.sh/ui/kit/aluminium/appliance.kit.toml` | The kit for an Aluminium window                                      |
+
+```tsx
+import '@fontsource-variable/inter/standard.css';
+import '@fontsource-variable/geist-mono';
+import '@appliance.sh/ui/kit/styles.css';
+import { DesignProvider } from '@able.online/design/react';
+import { kit } from '@appliance.sh/ui/kit';
+
+<DesignProvider kit={kit} scheme="dark">
+  …
+</DesignProvider>;
+```
+
+- Install `@able.online/design` at the same exact version as this package has, with
+  `react`, `react-dom` and `react-aria-components`. A second copy of able would not
+  match the stylesheets.
+- A page without `DesignProvider` also needs `@appliance.sh/ui/kit/tokens.css`, and
+  `kitRootProps(kit)` from `@able.online/design` as the attributes of its root
+  element. Without them no token has a value.
+- `styles.css` has all of able. To load only what a site uses, import able's own files,
+  such as `@able.online/design/styles/core.css` and `@able.online/design/styles/react/Button.css`,
+  and then `@appliance.sh/ui/kit/styles/overrides.css` and
+  `@appliance.sh/ui/kit/styles/components.css`.
+- Figures have equal widths only where they stand in a column, because Inter then also
+  widens hyphens and spaces. Use `<Text numeric>`, or align the column to the end.
+- The kit names the fonts and does not load them. Import them as above, or the system's
+  fonts are used.
+- The kit is dark only.
+
+### Change it
+
+- `kit/src/kit.ts` has everything that is a parameter of able. After a change, run
+  `pnpm run generate:kit` and commit `kit/tokens.css` and `kit/aluminium/appliance.kit.toml`.
+- `kit/styles/overrides.css` corrects able's components. `kit/styles/components.css` draws the
+  parts that only Appliance has. Both are outside able's layers, so they win without
+  `!important`. Do not edit able's own files.
+- `@able.online/design` is pinned to one exact version, because the stylesheets use its
+  class names and data attributes. After an upgrade, `kit/test/contract.test.tsx` names each
+  selector that finds nothing. Look at the components too: a test cannot see them.

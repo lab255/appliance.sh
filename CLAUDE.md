@@ -165,19 +165,18 @@ Decision: Appliance moves onto [`@able.online/design`](https://www.npmjs.com/pac
 with its own compact technical kit, one group of components at a time. `packages/ui` keeps
 its exports and props while the insides move, so screens do not change.
 
-- **The kit is `packages/kit` (`@appliance.sh/kit`).** It has no React components. Those
-  stay in `packages/ui`.
-- **`@able.online/design` is pinned to one exact version** (`0.5.0`, no caret), because the
+- **The kit is `packages/ui/kit`, published as `@appliance.sh/ui/kit`.** It has no React
+  components. Those stay in `packages/ui/src`. The kit imports nothing from them, nor from
+  Radix, Motion or Tailwind, so a website can take the kit alone.
+  `packages/ui/kit/test/independence.test.ts` checks this.
+- **`@able.online/design` is pinned to one exact version** (`0.5.1`, no caret), because the
   stylesheets use class names and data attributes that able does not promise to keep.
-  `packages/kit/test/contract.test.tsx` names the selectors that an upgrade breaks.
+  `packages/ui/kit/test/contract.test.tsx` names the selectors that an upgrade breaks.
 - **Two stylesheets, both outside able's layers.** `styles/overrides.css` corrects able's
   components; `styles/components.css` draws Appliance's own. Never edit able's stylesheet
   or class names, and never use `!important`.
 - **Parts Appliance keeps:** Starting activity, log pane, loading spinner with words,
   weight without reflow, sidebar hover glide, overlay timing.
-- **`"private": true` stays in `packages/kit/package.json` until the package exists on npm
-  with trusted publishing set up.** Without that, publishing it fails and stops the release
-  of every other package. Remove it before a published package depends on the kit.
 
 A ruling marked **now** applies to all work from this date. One marked **once moved**
 applies to a component only after it is drawn by able. Until then the sections above hold
