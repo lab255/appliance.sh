@@ -19,8 +19,7 @@ boundary; see the [Windows egress contract](docs/egress-firewall.md#windows-wsl-
 that starts it comes only with the [desktop app](docs/desktop.md). On a Mac, and
 on Windows, the CLI from npm alone can't start a VM. Get the app from the
 [latest release](https://github.com/lab255/appliance.sh/releases/latest), open it
-once and let it set up the local runtime. That puts the engine where the CLI
-finds it.
+and choose **Set up hosting**. That puts the engine where the CLI finds it.
 
 **2. Install the CLI**, with npm or with pnpm:
 
