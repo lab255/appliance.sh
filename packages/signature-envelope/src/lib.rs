@@ -203,7 +203,12 @@ fn key_id(pair: PublicKeyPair<'_>) -> String {
         hash.update((key.len() as u32).to_be_bytes());
         hash.update(key);
     }
-    format!("pair:sha256:{:x}", hash.finalize())
+    let hex: String = hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("pair:sha256:{hex}")
 }
 
 fn decode<const SIZE: usize>(text: &Value) -> Option<[u8; SIZE]> {
