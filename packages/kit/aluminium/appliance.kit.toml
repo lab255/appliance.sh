@@ -1,0 +1,46 @@
+name = "Appliance"
+accent = "#EDEDED"
+density = "compact"
+control_height = 42.35294
+fit_hit_target = false
+elevation = "flat"
+contrast = "system"
+
+[neutral]
+hue = 0.0
+chroma = 0.0
+contrast = 0.8
+
+[status]
+danger = "#F58989"
+warning = "#F8D177"
+success = "#78E29F"
+info = "#77B5F8"
+
+[radius]
+base = 6.0
+style = "rounded"
+
+[type_scale]
+family = "System"
+base = 14.0
+ratio = 1.2
+regular = 400
+emphasis = 600
+relative_to_platform_body = false
+
+[stroke]
+width = 1.0
+contrast = 0.6
+
+[motion]
+speed = 1.25
+
+[motion.easing]
+cubic_bezier = [0.25, 1.0, 0.5, 1.0]
+
+[focus_ring]
+width = 2.0
+offset = 2.0
+color = "#A0A19F"
+style = "outline"

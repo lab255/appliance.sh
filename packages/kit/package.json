@@ -1,0 +1,61 @@
+{
+  "name": "@appliance.sh/kit",
+  "version": "1.69.2",
+  "private": true,
+  "description": "The Appliance design kit: colours, type, sizes and motion for @able.online/design, xterm.js and Aluminium",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lab255/appliance.sh.git",
+    "directory": "packages/kit"
+  },
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "files": [
+    "dist",
+    "styles",
+    "styles.css",
+    "tokens.css",
+    "aluminium"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "generate": "node scripts/build.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf ./dist"
+  },
+  "dependencies": {
+    "@able.online/design": "0.5.0"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.7",
+    "@types/node": "24.12.2",
+    "@types/react": "^19.0.1",
+    "@types/react-dom": "^19.0.2",
+    "jsdom": "26.1.0",
+    "postcss": "^8.5.0",
+    "postcss-selector-parser": "^7.1.0",
+    "react": "^19.0.0",
+    "react-aria-components": "^1.23.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.4"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./styles.css": "./styles.css",
+    "./tokens.css": "./tokens.css",
+    "./aluminium/appliance.kit.toml": "./aluminium/appliance.kit.toml",
+    "./package.json": "./package.json"
+  }
+}
