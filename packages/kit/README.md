@@ -8,7 +8,7 @@ React components of its own. Appliance's components are in `@appliance.sh/ui`.
 | ------------------------------------------------ | -------------------------------------------------------------------- |
 | `@appliance.sh/kit`                              | `kit`, `kitOptions`, `terminalTheme`, `terminalMinimumContrastRatio` |
 | `@appliance.sh/kit/styles.css`                   | able's stylesheet, then `overrides.css`, then `components.css`       |
-| `@appliance.sh/kit/tokens.css`                   | The kit's `--able-*` tokens, for a page without React                |
+| `@appliance.sh/kit/tokens.css`                   | The kit's `--able-*` tokens, for a page without `DesignProvider`     |
 | `@appliance.sh/kit/aluminium/appliance.kit.toml` | The kit for an Aluminium window                                      |
 
 ## Use it
@@ -28,6 +28,15 @@ import { kit } from '@appliance.sh/kit';
 - Install `@able.online/design` at the same exact version as this package has, with
   `react`, `react-dom` and `react-aria-components`. A second copy of able would not
   match the stylesheets.
+- A page without `DesignProvider` also needs `@appliance.sh/kit/tokens.css`, and
+  `kitRootProps(kit, 'dark')` from `@able.online/design` as the attributes of its root
+  element. Without them no token has a value.
+- `styles.css` has all of able. To load only what a site uses, import able's own files,
+  such as `@able.online/design/styles/core.css` and `@able.online/design/styles/react/Button.css`,
+  and then `@appliance.sh/kit/styles/overrides.css` and
+  `@appliance.sh/kit/styles/components.css`.
+- Figures have equal widths only where they stand in a column, because Inter then also
+  widens hyphens and spaces. Use `<Text numeric>`, or align the column to the end.
 - The fonts are named and not shipped. Without them the system's fonts are used.
 - The kit is dark only.
 

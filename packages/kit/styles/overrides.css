@@ -98,3 +98,24 @@
 .able-SidebarItem[aria-current='page'] {
   font-weight: inherit;
 }
+
+/* ── 6. Figures of equal width ────────────────────────────────────────────────
+   The technical language asks for them in all text, and the kit in every table cell. In
+   Inter they also widen the hyphen, the space and other marks: "self - hostable". So text
+   and cells have Inter's own widths. Figures that stand in a column keep equal ones: a
+   column aligned to the end, <Text numeric>, number fields, badges and large figures. */
+[data-able-kit] {
+  --able-numeric: normal;
+}
+.able-Table,
+.able-DataGrid,
+.able-PropertyList,
+.able-Comparison-value,
+.able-StatCard .able-Text:not([data-numeric]),
+.able-Prose table:not([class*='able-']) {
+  font-variant-numeric: normal;
+}
+.able-DataGrid [data-number],
+.able-Prose :is(th, td):is([align='right'], [style*='right']) {
+  font-variant-numeric: tabular-nums;
+}

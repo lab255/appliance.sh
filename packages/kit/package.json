@@ -25,6 +25,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepack": "pnpm run build",
     "generate": "node scripts/build.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -54,6 +55,8 @@
       "import": "./dist/index.js"
     },
     "./styles.css": "./styles.css",
+    "./styles/overrides.css": "./styles/overrides.css",
+    "./styles/components.css": "./styles/components.css",
     "./tokens.css": "./tokens.css",
     "./aluminium/appliance.kit.toml": "./aluminium/appliance.kit.toml",
     "./package.json": "./package.json"

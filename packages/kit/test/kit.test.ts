@@ -39,24 +39,30 @@ describe('the kit', () => {
   });
 });
 
+// With equal widths Inter draws "self - hostable". Chromium's widths are not seen here.
+it('text has figures of their own width', () => expect(page['--able-numeric']).toBe('normal'));
+
 describe('the focus ring', () => {
   it('is #A0A19F, 2 px wide, with a 2 px gap', () => {
     expect(page['--able-color-focus-ring']).toBe('#A0A19F');
-    expect(vars['--able-focus-width']).toBe('2px');
-    expect(vars['--able-focus-offset']).toBe('2px');
+    expect(page['--able-focus-width']).toBe('2px');
+    expect(page['--able-focus-offset']).toBe('2px');
+    const field = rules.filter((rule) => rule.selector.startsWith('.able-Field-control:is('));
+    const offsets = field.flatMap((rule) => String(rule).match(/outline-offset: .*;/) ?? []);
+    expect(offsets).toEqual(['outline-offset: var(--able-focus-offset);']);
   });
 
   // Not the light fills and the edges: the gap is always between them and the ring.
   const surface = page['--able-color-window-background'];
-  const overlay = page['--able-color-surface-overlay'];
+  const overlay = page['--able-surface-overlay'];
   it.each([
     ['the page', surface],
     ['a card', page['--able-color-group-background']],
     ['the sidebar', page['--able-color-sidebar-background']],
-    ['a raised surface', page['--able-color-surface-raised']],
+    ['a raised surface', page['--able-surface-raised']],
     ['the fill of a field or button', page['--able-color-control-background']],
     ['a menu or popover', overlay],
-    ['a dialog', page['--able-color-surface-dialog']],
+    ['a dialog', page['--able-surface-dialog']],
     ['a hovered row', page['--able-color-fill-hover']],
     ['a pressed row', page['--able-color-fill-pressed']],
     ['a hovered row in a menu', menu['--able-color-fill-hover']],

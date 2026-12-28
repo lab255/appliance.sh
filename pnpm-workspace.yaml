@@ -14,6 +14,10 @@ packages:
   - packages/bootstrap
   - packages/shell
 
+# First party: a new version need not be a week old. What it depends on still must be.
+minimumReleaseAgeExclude:
+  - '@able.online/*'
+
 onlyBuiltDependencies:
   - '@pulumi/aws-native'
   - '@pulumi/docker'

@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 // The stylesheets reach into @able.online/design by class name and data attribute. This
 // draws the components and says which selector finds nothing after a new version of able.
+import { ComparisonTable, Prose } from '@able.online/design/marketing';
 import {
   Badge,
   Button,
+  Cell,
+  Column,
+  DataGrid,
   DesignProvider,
   Dialog,
   ListBoxItem,
@@ -12,14 +16,21 @@ import {
   MenuTrigger,
   Popover,
   PopoverTrigger,
+  PropertyList,
+  Row,
   Select,
   Sidebar,
   SidebarItem,
+  StatCard,
   Switch,
   Tab,
+  Table,
+  TableBody,
+  TableHeader,
   TabList,
   TabPanel,
   Tabs,
+  Text,
   TextField,
   Toast,
   ToastQueue,
@@ -96,6 +107,8 @@ beforeAll(async () => {
     finished = new Promise(() => {});
   }
   Element.prototype.getAnimations = () => [new Endless() as unknown as Animation];
+  // Everything has the width of a wide page: a narrow data grid has no cells.
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(1024);
   vi.stubGlobal('CSS', { escape: (text: string) => text });
   vi.stubGlobal('CSSTransition', class {});
   vi.stubGlobal('CSSAnimation', Endless);
@@ -158,6 +171,56 @@ beforeAll(async () => {
   look();
   await user.pointer({ keys: '[MouseLeft>]', target: row });
   look();
+  cleanup();
+
+  show(
+    <>
+      <DataGrid
+        label="Runs"
+        rows={[{ id: 'a', count: 1 }]}
+        columns={[
+          { id: 'id', label: 'Name', value: (row) => row.id },
+          { id: 'count', label: 'Count', numeric: true, value: (row) => row.count },
+        ]}
+      />
+      <PropertyList items={[{ label: 'Plan', value: 'self-hosted' }]} />
+      <StatCard label="Apps" value={3} sparkline={<Text numeric>3</Text>} />
+      <ComparisonTable
+        caption="Plans"
+        plans={[
+          { id: 'a', name: 'A' },
+          { id: 'b', name: 'B' },
+        ]}
+        groups={[{ title: 'Hosting', rows: [{ feature: 'Where', values: { a: 'self-hosted', b: 'cloud' } }] }]}
+      />
+      <Prose>
+        <Table aria-label="Apps">
+          <TableHeader>
+            <Column isRowHeader>Name</Column>
+          </TableHeader>
+          <TableBody>
+            <Row>
+              <Cell>self-hosted</Cell>
+            </Row>
+          </TableBody>
+        </Table>
+        <table>
+          <thead>
+            <tr>
+              <th align="right">Count</th>
+              <th style={{ textAlign: 'right' }}>Size</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td align="right">1</td>
+              <td style={{ textAlign: 'right' }}>2</td>
+            </tr>
+          </tbody>
+        </table>
+      </Prose>
+    </>
+  );
   cleanup();
 
   const dialog = (isOpen: boolean) => (
