@@ -367,7 +367,16 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       await installOld();
       const folder = join(home, 'broken');
       mkdirSync(folder);
-      for (const tool of ['awk', 'grep', 'tr', 'wc', 'tail', 'openssl', 'fold', mac ? 'codesign' : 'sha256sum']) {
+      for (const tool of [
+        'awk',
+        'grep',
+        'tr',
+        'wc',
+        'tail',
+        'openssl',
+        'fold',
+        ...(mac ? ['codesign', 'ps'] : ['sha256sum', 'head']),
+      ]) {
         writeFileSync(join(folder, tool), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
         const { code, output } = await run({ env: { PATH: `${folder}:${net}:${stubs}:${SYSTEM}` } });
         assert.notEqual(code, 0, `${tool}: ${output}`);
@@ -375,6 +384,10 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
         keepsOld();
         rmSync(join(folder, tool));
       }
+      // One that writes everything, and fails after that.
+      writeFileSync(join(folder, 'tr'), '#!/bin/sh\n/usr/bin/tr "$@"\nexit 2\n', { mode: 0o755 });
+      await refuses(/list of files is not valid/, { env: { PATH: `${folder}:${net}:${stubs}:${SYSTEM}` } });
+      keepsOld();
     });
 
     it('every list without the signature of the owner', async () => {
@@ -598,9 +611,63 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       assert(!output.includes('Nothing was changed'), output);
       assert.equal(code, 1);
       assert.equal(command(join(kept, 'Contents/MacOS/appliance'), ['--version']).trim(), `v${OLD}`);
-      // The next run does not delete it.
-      assert.match((await run()).output, /an earlier one was cut off/);
+      await restoresByHand(kept);
+    });
+
+    /** The next run keeps the previous app, and says how to get it back. */
+    async function restoresByHand(kept) {
+      const { code, output } = await run();
+      assert.equal(code, 1);
+      assert(output.includes(`Do not delete ${appDir}/.appliance-install: your previous app is in it.`), output);
+      const [, restore] = /put the app back with this command: (mv .*?)\. Then delete the folder/.exec(output);
+      command('sh', ['-c', restore]);
+      keepsOld();
+      assert.match((await run()).output, /look into this folder, move what you need/);
+      rmSync(join(appDir, '.appliance-install'), { recursive: true });
+      assert(!existsSync(kept));
+      await install();
+      assert.equal(installedVersion(), `v${NEW}`);
+    }
+
+    it('says how to get the old app back after it was killed between the two moves', async () => {
+      await installOld();
+      const { child, result } = start(withMove('case $1 in */Apps/Appliance.app) /bin/mv "$@"; kill -9 $PPID ;; esac'));
+      await result;
+      assert.equal(child.signalCode, 'SIGKILL');
+      assert(!existsSync(app));
+      await restoresByHand(join(appDir, '.appliance-install/old/Appliance.app'));
+    });
+
+    it('keeps the old app after it was killed when the new one was in its place', async () => {
+      await installOld();
+      await run(withMove('case $1 in */new/*) /bin/mv "$@"; kill -9 $PPID ;; esac'));
+      const kept = join(appDir, '.appliance-install/old/Appliance.app');
+      const { output } = await run();
+      assert(output.includes(`Your previous app is still here: ${kept}.`), output);
+      assert.match(output, /check that .* works\. Only then delete/);
       assert(existsSync(kept));
+    });
+
+    it('goes back to the folder where an app is, or was before it was cut off', async () => {
+      // Never the real /Applications.
+      const shared = join(home, 'Shared');
+      const text = source.replaceAll(/(?<=[ =])\/Applications(?=[ ;/\n])/g, `"${shared}"`);
+      assert(!/[ =]\/Applications/.test(text.replaceAll(/^ *#.*$/gm, '')));
+      const env = { APPLIANCE_APP_DIR: '' };
+      for (const [folder, name] of [
+        [shared, 'Appliance.app'],
+        [join(home, 'Applications'), 'Appliance.app'],
+        [join(home, 'Applications'), '.appliance-install/old/Appliance.app'],
+        [shared, '.appliance-install/old/Appliance.app'],
+      ]) {
+        rmSync(shared, { recursive: true, force: true });
+        rmSync(join(home, 'Applications'), { recursive: true, force: true });
+        mkdirSync(shared);
+        makeApp(join(folder, name), NEW, join(root, `program-${NEW}`));
+        const { output } = await run({ text, env });
+        const expected = name === 'Appliance.app' ? 'is already installed in' : 'Do not delete';
+        assert(output.includes(`${expected} ${folder}`), output);
+      }
     });
 
     it('moves nothing into an app that another program puts there', async () => {
@@ -635,6 +702,54 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
   });
 
   describe('on Linux', { skip: mac }, () => {
+    it('refuses a receipt that it did not write', async () => {
+      const receipt = join(binDir, '.appliance.sha256');
+      const sum = 'a'.repeat(64);
+      const places = [
+        () => writeFileSync(receipt, 'my notes\n'),
+        () => writeFileSync(receipt, ''),
+        () => writeFileSync(receipt, `${sum}  appliance\n`),
+        () => writeFileSync(receipt, `appliance-install-receipt-v1\n${sum}  appliance\nmy notes\n`),
+        () => mkdirSync(receipt),
+        () => symlinkSync(join(home, 'elsewhere'), receipt),
+      ];
+      const look = () => {
+        const info = lstatSync(receipt);
+        return [info.ino, info.isFile() ? readFileSync(receipt, 'utf8') : info.isDirectory() && readdirSync(receipt)];
+      };
+      for (const place of places) {
+        rmSync(binDir, { recursive: true, force: true });
+        mkdirSync(binDir, { recursive: true });
+        place();
+        const before = look();
+        release.requests.length = 0;
+        await refuses(/\.appliance\.sha256 already exists, and it is not from this installer/);
+        assert.deepEqual(look(), before);
+        assert.deepEqual(readdirSync(binDir), ['.appliance.sha256']);
+        assert.deepEqual(release.requests, []);
+      }
+      // The same during the download.
+      for (const place of places) {
+        rmSync(binDir, { recursive: true, force: true });
+        let before;
+        release.files[`v${NEW}/${file}`] = (_request, response) => {
+          place();
+          before = look();
+          response.end(builds[NEW]);
+        };
+        await refuses(/\.appliance\.sha256 already exists, and it is not from this installer/);
+        assert.deepEqual(look(), before);
+        assert(!existsSync(commandFile));
+      }
+    });
+
+    it('installs again when only its receipt is left', async () => {
+      await installOld();
+      rmSync(commandFile);
+      await install();
+      assert.equal(installedVersion(), `v${NEW}`);
+    });
+
     it('refuses a program that does not start here', async () => {
       await installOld();
       release.publish(NEW, part, [[file, 'not a program']]);
@@ -672,7 +787,8 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       writeFileSync(join(folder, 'mv'), `#!/bin/sh\ncase $2 in */appliance-*) exit 1 ;; esac\nexec /bin/mv "$@"\n`, {
         mode: 0o755,
       });
-      await refuses(/Cannot write to/, { env: { PATH: `${folder}:${net}:${SYSTEM}` } });
+      const output = await refuses(/could not be moved to/, { env: { PATH: `${folder}:${net}:${SYSTEM}` } });
+      assert(!output.includes('Nothing was changed'), output);
       keepsOld();
       await install();
       assert.equal(installedVersion(), `v${NEW}`);

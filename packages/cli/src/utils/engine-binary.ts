@@ -68,7 +68,11 @@ export function installEngine(source: string, destination: string, replace: bool
   } catch {
     // Compared below: another command may have done the same at the same time.
   }
-  fs.rmSync(candidate, { force: true });
+  try {
+    fs.rmSync(candidate, { force: true });
+  } catch {
+    // No access to the folder, so the candidate is not there either.
+  }
   return sameContent(source, destination);
 }
 

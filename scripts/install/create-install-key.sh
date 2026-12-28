@@ -100,9 +100,8 @@ printf '\nThe private key is on GitHub now, as the secret %s.\n' "$secret"
 printf '\nPublic key, to be committed:\n%s\n' "$public"
 printf '\nFingerprint:\n%s\n' "$fingerprint"
 printf '\nPrivate key, for your vault. Only you can read this file:\n%s\n' "$file"
-printf '\nPut a copy of the file in your vault. To check the copy, save it from the vault to\n'
-printf 'a file, and compare the fingerprint:\n'
-printf '  sh scripts/install/check-install-key.sh <file>\n'
+printf '\nPut a copy of the file in your vault. Then compare the fingerprint of the copy:\n'
+printf '  <command that prints the key from your vault> | sh scripts/install/check-install-key.sh /dev/stdin\n'
 while [ -z "$saved" ]; do
   printf '\nType "saved" when the copy is in your vault. Then the file is removed: '
   read -r answer || fail "There was no answer."

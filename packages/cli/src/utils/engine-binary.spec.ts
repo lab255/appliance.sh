@@ -79,6 +79,22 @@ describe('installEngine', () => {
     expect(fs.statSync(destination).ino).toBe(before);
   });
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'uses the engine of the app when there is no access to the shared folder',
+    () => {
+      const source = write('app/appliance-vm', 'new');
+      const destination = write('home/bin/appliance-vm', 'old');
+      fs.chmodSync(path.dirname(destination), 0o600);
+      try {
+        for (const platform of ['win32', 'darwin'] as const) {
+          expect(engineOfApp(source, destination, platform)).toBe(source);
+        }
+      } finally {
+        fs.chmodSync(path.dirname(destination), 0o700);
+      }
+    }
+  );
+
   it('keeps the old engine and leaves no file behind when it cannot replace it', () => {
     const source = write('app/appliance-vm', 'new');
     // A folder in the place of the engine can't be replaced by a file.

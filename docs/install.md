@@ -33,9 +33,11 @@ your VMs, apps, logins or settings in `~/.appliance`. On Windows it only tells y
 when WSL2 is missing.
 
 It replaces only what it knows: the Appliance app of Lab255, and a command that it
-put there itself. On Linux it remembers the checksum of that command in
-`~/.local/bin/.appliance.sha256`. If something else has the place, or the command was
-changed, it stops and says so.
+put there itself. On macOS, that is any link to the command inside an
+`Appliance.app`, also one that you made: it then points to the app that the script
+installed. On Linux it remembers the checksum of that command in
+`~/.local/bin/.appliance.sha256`. If something else has the place, or the command
+was changed, it stops and says so.
 
 The command has to be in your `PATH`. If its folder is not, the script adds one
 line to the file of your shell, or on Windows the folder to the `PATH` of your
@@ -86,8 +88,9 @@ somebody who
 
 - can change the website that the scripts come from, or the npm package. The package has
   npm provenance, which `npm audit signatures` can check; the install does not check it.
-- has the signing key, or can run the release process: push a `v*` tag, or run the
-  release workflows.
+- has the signing key, or can run the release process: push a `v*` tag, or run the release
+  workflows. The same goes for code that runs in them, such as the npm packages that a
+  build uses.
 - can choose which release GitHub shows as the latest one. They can offer an older
   signed version, but not one below the minimum that is built into the scripts.
 

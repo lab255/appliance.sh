@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { createServer } from 'node:http';
 import * as os from 'node:os';
@@ -20,9 +21,13 @@ const TRIPLES = {
 const extension = process.platform === 'win32' ? '.exe' : '';
 const asset = `appliance-${TRIPLES[`${process.platform}-${process.arch}`]}${extension}`;
 const program = 'the program';
+const helper = 'appliance-credhelper-x86_64-pc-windows-msvc.exe';
+const helperProgram = 'the helper';
+const windowsAsset = 'appliance-x86_64-pc-windows-msvc.exe';
 const version = '9.8.7';
 const list = 'appliance-install-cli.txt';
 const key = testKey();
+const installed = extension ? ['appliance-bin.exe', 'appliance-credhelper.exe'] : ['appliance-bin'];
 const publish = (text, signature = key.sign(text)) =>
   Object.assign(files, { [list]: text, [`${list}.sig`]: signature });
 
@@ -57,6 +62,10 @@ beforeAll(async () => {
        return http.get(url.replace('https://github.com', 'http://127.0.0.1:${server.address().port}'), done);
      };
      syncBuiltinESMExports();
+     if (process.env.TEST_WINDOWS) {
+       Object.defineProperty(process, 'platform', { value: 'win32' });
+       Object.defineProperty(process, 'arch', { value: 'x64' });
+     }
      globalThis.setTimeout = (done) => setImmediate(done);`
   );
 });
@@ -68,15 +77,23 @@ afterAll(() => {
 let bin;
 beforeEach(() => {
   requests = [];
-  files = { [asset]: program };
-  publish(manifestText('cli', version, [[asset, program]]));
+  files = { [asset]: program, [windowsAsset]: program, [helper]: helperProgram };
+  publish(manifestText('cli', version, Object.entries(files)));
   const folder = path.join(root, 'node_modules', '@appliance.sh', 'cli');
   fs.rmSync(folder, { recursive: true, force: true });
   fs.cpSync(import.meta.dirname, path.join(folder, 'scripts'), { recursive: true });
   fs.writeFileSync(path.join(folder, 'package.json'), '{"version":"9.8.7","type":"module"}');
   bin = path.join(folder, 'bin');
   useKeys(key.publicKey);
+  usePin(helperProgram);
 });
+
+/** The checksum of the helper that the package has. */
+function usePin(content) {
+  const digest = createHash('sha256').update(content).digest('hex');
+  const text = JSON.stringify({ digests: { 'x86_64-pc-windows-msvc': digest } });
+  fs.writeFileSync(path.join(bin, '..', 'scripts', 'credential-helper-checksums.json'), text);
+}
 
 /** The published package has the key of the owner, and this one that of the test. */
 function useKeys(...keys) {
@@ -87,11 +104,11 @@ function useKeys(...keys) {
   fs.writeFileSync(file, changed);
 }
 
-function install() {
+function install(env = {}) {
   const script = path.join(bin, '..', 'scripts', 'install-binary.mjs');
   const preload = pathToFileURL(path.join(root, 'preload.mjs')).href;
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--import', preload, script]);
+    const child = spawn(process.execPath, ['--import', preload, script], { env: { ...process.env, ...env } });
     let output = '';
     child.stdout.on('data', (data) => (output += data));
     child.stderr.on('data', (data) => (output += data));
@@ -104,7 +121,7 @@ describe('the install script of the npm package', () => {
     const { code, output } = await install();
     expect(output).toContain(`installed ${asset} (v9.8.7)`);
     expect(code).toBe(0);
-    expect(fs.readdirSync(bin)).toEqual([`appliance-bin${extension}`]);
+    expect(fs.readdirSync(bin)).toEqual(installed);
     expect(fs.readFileSync(path.join(bin, `appliance-bin${extension}`), 'utf8')).toBe(program);
     if (process.platform !== 'win32') {
       expect(fs.statSync(path.join(bin, 'appliance-bin')).mode & 0o777).toBe(0o755);
@@ -121,7 +138,7 @@ describe('the install script of the npm package', () => {
     ['there is no key yet', () => useKeys('PLACEHOLDER'), 'does not have a valid signature'],
     [
       'the list is for another version',
-      () => publish(manifestText('cli', '9.8.6', [[asset, program]])),
+      () => publish(manifestText('cli', '9.8.6', Object.entries(files))),
       'not a valid one',
     ],
     ['the list is too long', () => publish('x'.repeat(65537)), 'larger than 65536 bytes'],
@@ -133,6 +150,44 @@ describe('the install script of the npm package', () => {
     expect(output).toContain(message);
     expect(code).toBe(1);
     expect(fs.readdirSync(bin)).toEqual([]);
+  });
+
+  describe('on Windows', () => {
+    const onWindows = () => install({ TEST_WINDOWS: '1' });
+
+    it('installs the program and the helper from the signed list', async () => {
+      const { code, output } = await onWindows();
+      expect(output).toContain(`installed ${helper} (v9.8.7)`);
+      expect(code).toBe(0);
+      expect(fs.readdirSync(bin)).toEqual(['appliance-bin.exe', 'appliance-credhelper.exe']);
+      expect(fs.readFileSync(path.join(bin, 'appliance-credhelper.exe'), 'utf8')).toBe(helperProgram);
+    });
+
+    const listWith = (...entries) => publish(manifestText('cli', version, [[windowsAsset, program], ...entries]));
+    it.each([
+      ['is not in the list', () => listWith(), `does not contain ${helper}`],
+      ['is another one in the list', () => listWith([helper, 'the helpeR']), 'is not the file in the signed list'],
+      ['is another one', () => (files[helper] = 'the helpeR'), 'is not the file in the signed list'],
+      ['is longer', () => (files[helper] += '!'), 'larger than 10 bytes'],
+      ['is missing', () => delete files[helper], 'HTTP 404'],
+      ['is not the one of the package', () => usePin('another helper'), 'credential-helper SHA-256 mismatch'],
+    ])('installs nothing when the helper %s', async (_what, change, message) => {
+      change();
+      const { code, output } = await onWindows();
+      expect(output).toContain(message);
+      expect(code).toBe(1);
+      expect(fs.readdirSync(bin)).toEqual([]);
+    });
+
+    it('keeps both programs from before when the helper is not right', async () => {
+      fs.mkdirSync(bin, { recursive: true });
+      const names = ['appliance-bin.exe', 'appliance-credhelper.exe'];
+      for (const name of names) fs.writeFileSync(path.join(bin, name), 'before');
+      files[helper] = 'the helpeR';
+      expect((await onWindows()).code).toBe(1);
+      expect(names.map((name) => fs.readFileSync(path.join(bin, name), 'utf8'))).toEqual(['before', 'before']);
+      expect(fs.readdirSync(bin)).toEqual(names);
+    });
   });
 
   it('accepts each key in its list', async () => {
@@ -154,7 +209,7 @@ describe('the install script of the npm package', () => {
     expect(requests).toEqual([list, `${list}.sig`]);
   });
 
-  it('waits up to 20 minutes for the list of a new release', async () => {
+  it('waits about 20 minutes for the list of a new release', async () => {
     delete files[list];
     const { output } = await install();
     const waits = [...output.matchAll(/Retrying in (\d+)s/g)].map(([, seconds]) => Number(seconds));

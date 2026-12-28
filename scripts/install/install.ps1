@@ -20,7 +20,8 @@
 # in the list, and that has the signature of Lab255, is started. This finds files
 # that somebody changed in the release. It does not protect against somebody who
 # can change the website that you got this script from, who has the signing key,
-# or who can run the release process of the repository. Somebody who can choose
+# or who can run the release process of the repository or change code that runs in
+# it, such as the packages that a build uses. Somebody who can choose
 # which release GitHub shows as the latest one can offer an older signed version,
 # but not one below $minimum.
 #

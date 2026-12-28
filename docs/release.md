@@ -67,35 +67,55 @@ can check that with its own `openssl`; it can't check Ed25519, so this is not th
 the control-plane release above. [`manifest-cases.mjs`](../scripts/install/manifest-cases.mjs)
 has bad lists that the tests give to all three readers.
 
-`sign-install-list.yml` makes both. One small job signs: it is the only one in the
-environment `install-signing`, takes the files that the build made, installs no packages
-and uses no cache. Another job without the key compares the list with the published files
-and uploads it. If the key is missing, or does not belong to the public key in the
+`sign-install-list.yml` makes both, in three jobs. The first writes the list from the files
+that the build made. The second signs it: it is the only one in the environment
+`install-signing`, and it runs no code from this repository or from a package. The third
+checks the signature, compares the list with the published files, and uploads it.
+If the key is missing, or does not belong to the public key in the
 installers, the workflow fails and the installers refuse the version. `SHA256SUMS` and the
 `checksums-*.txt` files stay as they are; released versions read `SHA256SUMS`.
 
 **Timing.** npm has a new version before its CLI is built. In 8 releases from 1.65.0 to
 1.69.1 the CLI was built 3 to 5.5 minutes after npm had the version. Signing and checking
-add about 2 minutes (not measured in a release yet), so the list is there after about 7.5
-minutes at most. The npm install script waits for it for 20 minutes. The desktop list comes
-about 35 minutes after the release. Until then, `install.sh` on a Mac and `install.ps1` say
-that the version is still being published.
+add about 2 minutes (not measured in a release yet). So the list is there after about 7.5
+minutes at most, plus the time until you approve the signing (below). The npm install
+script waits for the list for about 20 minutes. The desktop list comes about 35 minutes
+after the release, also plus your approval. Until then, `install.sh` on a Mac and
+`install.ps1` say that the version is still being published.
 
 ### Make the key (owner, once)
 
 These steps change settings on GitHub, so only the owner does them, on their own computer.
 
-1. Make the environment, and allow only version tags in it:
+1. Make the environment. It allows only version tags, and waits for your approval:
 
    ```sh
-   gh api -X PUT repos/lab255/appliance.sh/environments/install-signing --input - <<'JSON'
-   {"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+   gh api -X PUT repos/lab255/appliance.sh/environments/install-signing --input - <<JSON
+   {
+     "reviewers": [{"type": "User", "id": $(gh api user --jq .id)}],
+     "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}
+   }
    JSON
    gh api -X POST repos/lab255/appliance.sh/environments/install-signing/deployment-branch-policies \
      -f name='v*' -f type=tag
    ```
 
-   Don't add a required reviewer: every npm install of a new version would wait for the approval.
+   **Each release then needs your approval again.** After the approval of the release itself
+   come two more: for the CLI about 6 minutes after npm has the version, and for the desktop
+   app about half an hour later. Approve only the runs **Release CLI binaries** and
+   **Release desktop app**, for the tag that you just released.
+
+   Approve the one for the CLI soon. Until then, for people who install the new version:
+
+   - `npm install` waits, and shows only its usual progress. It continues by itself within a
+     minute after the list is there. After about 20 minutes it fails with `HTTP 404`, and they
+     have to run it again.
+   - `install.sh` and `install.ps1` stop, change nothing, and say that the version is still
+     being published. On a Mac and on Windows that is until the desktop list is there.
+
+   The approval is there because the rule for tags only looks at the name. Any workflow token
+   that can write to the repository can make a `v*` tag, on a commit with a workflow of its
+   own, and that workflow could read the key.
 
 2. Make the key:
 
@@ -110,10 +130,10 @@ These steps change settings on GitHub, so only the owner does them, on their own
    command says whether GitHub has the key already. Then run it again for a new key. Use a
    computer with an encrypted disk, because a deleted file can sometimes be restored.
 
-   To check the copy, save it from the vault to a file. This shows only its fingerprint:
+   This checks the copy, without another file, and shows only its fingerprint:
 
    ```sh
-   sh scripts/install/check-install-key.sh <file>
+   <command that prints the key from your vault> | sh scripts/install/check-install-key.sh /dev/stdin
    ```
 
 3. Put the public key in the three places that have the placeholder:
@@ -122,13 +142,11 @@ These steps change settings on GitHub, so only the owner does them, on their own
    says whether they are right. `release.yml` runs it first, and releases nothing while the
    placeholder is there. Write the fingerprint here: _not made yet_.
 
-4. Decide who can sign. Whoever can push a `v*` tag can run a workflow of their own with
-   the key. In **Settings → Rules → Rulesets → Protect releases**, turn on **Restrict
-   creations**, and add yourself and the app **GitHub Actions** to the bypass list, because
-   `release.yml` pushes the tag with its own token. In **Protect main**, require a pull
-   request, with an exception for the release job in the same way. In **Settings → Actions →
-   General**, set the workflow permissions to read. These three were not tried yet. Do them
-   between two releases, and watch the next one.
+4. Make it harder to get to the key without you. In **Settings → Actions → General**, set the
+   workflow permissions to read. In **Settings → Rules → Rulesets → Protect releases**, turn on
+   **Restrict creations**, and add yourself and the app **GitHub Actions** to the bypass list,
+   because `release.yml` pushes the tag with its own token. These two were not tried yet. Do
+   them between two releases, and watch the next one.
 
 The only copy of the private key is in the owner's vault. Nothing in a release needs it. With
 it, the owner can set the secret again after it was lost on GitHub:

@@ -53,16 +53,26 @@ it('the release builds hand over every file for its signed list', () => {
   }
 });
 
-it('only the signing job can read the key, and it installs nothing', () => {
+it('only the signing job can read the key, and it runs nothing from here or from a package', () => {
   const folder = join(root, '.github/workflows');
   const users = readdirSync(folder).filter((name) => text(`.github/workflows/${name}`).includes('INSTALL_SIGNING_KEY'));
   assert.deepEqual(users, ['sign-install-list.yml']);
   const workflow = text('.github/workflows/sign-install-list.yml');
-  const [sign, upload] = workflow.slice(workflow.indexOf('  sign:')).split('\n  upload:');
-  assert(upload && sign.includes('environment: install-signing') && sign.includes('contents: read'));
-  assert(!upload.includes('environment:') && !upload.includes('secrets.'));
-  assert(!/pnpm|npm |npx|cache/.test(workflow.slice(workflow.indexOf('    steps:'))));
-  for (const [, action] of workflow.matchAll(/uses: (\S+)/g)) assert.match(action, /^actions\/[a-z-]+@[0-9a-f]{40}$/);
+  const jobs = Object.fromEntries(
+    workflow
+      .slice(workflow.indexOf('jobs:\n') + 6)
+      .split(/\n(?= {2}[a-z]+:\n)/)
+      .map((job) => [/^ {2}([a-z]+):$/m.exec(job)[1], job])
+  );
+  assert.deepEqual(Object.keys(jobs), ['list', 'sign', 'upload']);
+  for (const [name, job] of Object.entries(jobs)) {
+    const code = job.replaceAll(/^ *#.*$/gm, '');
+    assert.equal(/environment: install-signing|secrets\./.test(code), name === 'sign', name);
+    assert(!/pnpm|npm |npx|cache/.test(code), name);
+    for (const [, action] of code.matchAll(/uses: (\S+)/g)) assert.match(action, /^actions\/[a-z-]+@[0-9a-f]{40}$/);
+  }
+  assert(jobs.sign.includes('    permissions: {}\n'));
+  assert(!/checkout|node |scripts\/|pattern:|merge-multiple/.test(jobs.sign.replaceAll(/^ *#.*$/gm, '')));
 });
 
 it('the three installers have the same keys', () => {
@@ -98,6 +108,9 @@ it('a release stops while there is no key of the owner', () => {
   const release = text('.github/workflows/release.yml');
   const check = release.indexOf('run: node scripts/install/release-manifest.mjs check-key');
   assert(check > 0 && check < release.indexOf('run: pnpm run release:ci'));
+  // And again when the workflow took the newest state of main.
+  const again = release.indexOf('node scripts/install/release-manifest.mjs check-key', check + 100);
+  assert(again > release.lastIndexOf('git pull') && again < release.indexOf('run: pnpm run release:ci'));
   const { status } = spawnSync(process.execPath, [join(root, 'scripts/install/release-manifest.mjs'), 'check-key']);
   assert.equal(status, publicKeyLists().npm.includes(placeholder) ? 1 : 0);
 });

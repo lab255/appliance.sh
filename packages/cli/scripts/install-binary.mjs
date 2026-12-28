@@ -76,15 +76,7 @@ const destBin = path.join(binDir, `appliance-bin${ext}`);
 fs.mkdirSync(binDir, { recursive: true });
 
 try {
-  await installProgram();
-  console.log(`appliance-cli: installed ${assetName} (v${version}) at ${destBin}`);
-
-  // Windows callers require the typed Credential Manager companion. Keep the
-  // naming/digest tables per-target so adding another helper consumer later is
-  // data-only, while installing only the Windows helper for this card.
-  if (process.platform === 'win32') {
-    await installCredentialHelper({ triple });
-  }
+  await installPrograms();
 } catch (err) {
   console.error(`appliance-cli: installation failed: ${err.message ?? err}`);
   process.exit(1);
@@ -110,71 +102,70 @@ function retryOptions() {
   };
 }
 
-/** For the signed list, which a new release gets last: 5/10/20/40/60/60…s, 20
- *  minutes in all. In docs/release.md is how long the release needs. */
+/** For the signed list, which a new release gets last: 5/10/20/40/60/60…s. The
+ *  waits add up to about 20 minutes. In docs/release.md is how long the release
+ *  needs. */
 function waitForReleaseOptions() {
   return { attempts: 24, delayMs: (n) => Math.min(5000 * 2 ** n, 60_000) };
 }
 
+/** What this computer needs. On Windows, the CLI also needs the helper for the
+ *  Credential Manager. The package has a checksum of that one without its
+ *  signature, which is checked, too. */
+function programs() {
+  const program = { name: assetName, destination: destBin };
+  if (process.platform !== 'win32') return [program];
+  const checksums = JSON.parse(fs.readFileSync(path.join(__dirname, 'credential-helper-checksums.json'), 'utf-8'));
+  const helper = {
+    name: credentialHelperAssetName(triple),
+    destination: credentialHelperInstallPath(pkgDir, process.platform),
+    digest: expectedCredentialHelperDigest(checksums, triple),
+  };
+  return [program, helper];
+}
+
 /**
- * Download the program next to its place, compare it with the signed list of its
- * release, and only then put it there. Otherwise the install fails, and changes
- * nothing.
+ * Download the programs next to their places, compare them with the signed list
+ * of their release, and only when all are right put them there. Otherwise the
+ * install fails, and changes nothing.
  *
- * npm publishes this package before the program is built, so the package can't
- * contain the checksum. It contains the public key for the list instead. This
+ * npm publishes this package before the CLI is built, so the package can't
+ * contain its checksum. It contains the public key for the list instead. This
  * finds a program that somebody changed in the release. It does not protect
  * against somebody who has the signing key, or who can run the release process.
  */
-async function installProgram() {
-  const candidate = `${destBin}.verifying.${process.pid}`;
+async function installPrograms() {
+  const wanted = programs().map((program) => ({
+    ...program,
+    candidate: `${program.destination}.verifying.${process.pid}`,
+  }));
+  const listFile = path.join(binDir, `list.${process.pid}`);
   try {
-    const read = async (name, limit, options) => {
-      await downloadWithRetry(`${releaseUrl}/${name}`, candidate, { ...options, limit });
-      return fs.readFileSync(candidate);
+    const read = async (name, file, limit, options) => {
+      await downloadWithRetry(`${releaseUrl}/${name}`, file, { ...options, limit });
+      return fs.readFileSync(file);
     };
-    const manifest = await read(manifestAssetName('cli'), MANIFEST_LIMIT, waitForReleaseOptions());
-    const signature = await read(signatureAssetName('cli'), SIGNATURE_LIMIT, retryOptions());
+    const manifest = await read(manifestAssetName('cli'), listFile, MANIFEST_LIMIT, waitForReleaseOptions());
+    const signature = await read(signatureAssetName('cli'), listFile, SIGNATURE_LIMIT, retryOptions());
     if (!isSigned(manifest, signature)) {
       throw new Error(`the list of files of version ${version} does not have a valid signature`);
     }
     // Nothing in the list is read before this point.
     const files = readManifest(manifest, { part: 'cli', version });
-    const expected = files.get(assetName);
-    if (!expected) throw new Error(`the signed list of files does not contain ${assetName}`);
-    verifyListed(files, assetName, await read(assetName, expected.size, retryOptions()));
-    if (process.platform !== 'win32') fs.chmodSync(candidate, 0o755);
-    fs.renameSync(candidate, destBin);
+    for (const { name } of wanted) {
+      if (!files.has(name)) throw new Error(`the signed list of files does not contain ${name}`);
+    }
+    for (const { name, candidate, digest } of wanted) {
+      verifyListed(files, name, await read(name, candidate, files.get(name).size, retryOptions()));
+      if (digest) verifyDownloadedSha256(candidate, digest);
+      if (process.platform !== 'win32') fs.chmodSync(candidate, 0o755);
+    }
+    for (const { name, candidate, destination } of wanted) {
+      fs.renameSync(candidate, destination);
+      console.log(`appliance-cli: installed ${name} (v${version}) at ${destination}`);
+    }
   } finally {
-    fs.rmSync(candidate, { force: true });
-  }
-}
-
-async function installCredentialHelper({ triple }) {
-  const destination = credentialHelperInstallPath(pkgDir, process.platform);
-  const candidate = `${destination}.verifying.${process.pid}`;
-
-  fs.rmSync(candidate, { force: true });
-  try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'credential-helper-checksums.json'), 'utf-8'));
-    const expectedDigest = expectedCredentialHelperDigest(manifest, triple);
-    const helperAsset = credentialHelperAssetName(triple);
-    const helperUrl = `${releaseUrl}/${helperAsset}`;
-    await downloadWithRetry(helperUrl, candidate, retryOptions());
-    verifyDownloadedSha256(candidate, expectedDigest);
-    // The candidate is verified before the canonical helper is replaced. On
-    // any later failure, remove both paths so install remains fail-closed.
-    fs.rmSync(destination, { force: true });
-    fs.renameSync(candidate, destination);
-    console.log(`appliance-cli: installed ${helperAsset} (sha256 ${expectedDigest}) at ${destination}`);
-  } catch (error) {
-    fs.rmSync(candidate, { force: true });
-    fs.rmSync(destination, { force: true });
-    console.warn(
-      `appliance-cli: credential helper is not yet available (${error.message ?? error}); ` +
-        'continuing without it. Credential operations will fail until the helper is installed.'
-    );
-    return;
+    for (const file of [listFile, ...wanted.map(({ candidate }) => candidate)]) fs.rmSync(file, { force: true });
   }
 }
 

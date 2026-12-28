@@ -143,6 +143,7 @@ describe('the key of the owner', { skip: process.platform === 'win32' }, () => {
     const checked = command('sh', [CHECK, copy]);
     assert.match(checked, /^[0-9a-f]{64}\n$/);
     assert(run.output.includes(`\nFingerprint:\n${checked}`));
+    assert.equal(command('sh', [CHECK, '/dev/stdin'], { input: secret() }), checked);
 
     const [, publicKey] = /to be committed:\n([A-Za-z0-9+/=]{124})\n/.exec(run.output);
     const fingerprint = command('openssl', ['dgst', '-sha256', '-r'], { input: Buffer.from(publicKey, 'base64') });

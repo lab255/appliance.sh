@@ -22,7 +22,8 @@
 # is installed. The macOS app also needs the signature of Lab255 and the check by
 # Apple. This finds files that somebody changed in the release. It does not protect
 # against somebody who can change the website that you got this script from, who has
-# the signing key, or who can run the release process of the repository. Somebody
+# the signing key, or who can run the release process of the repository or change
+# code that runs in it, such as the packages that a build uses. Somebody
 # who can choose which release GitHub shows as the latest one can offer an older
 # signed version, but not one below `minimum`.
 #
@@ -95,6 +96,7 @@ cleanup() {
         warn "Your previous app is back in its place."
       else
         warn "Your previous app could not be put back. It is here: $stage/old/Appliance.app"
+        warn "Move it to $app_dir before you run this again."
         exit 1
       fi
     fi
@@ -115,9 +117,21 @@ make_stage() {
   mkdir -p "$1" 2>/dev/null || cannot_write "$1"
   if ! mkdir -m 700 "$1/.appliance-install" 2>/dev/null; then
     if [ ! -e "$1/.appliance-install" ]; then cannot_write "$1"; fi
-    fail "Another installation is running, or an earlier one was cut off. If none is running, delete this folder and run this again: $1/.appliance-install. Nothing was changed."
+    left_over "$1/.appliance-install"
   fi
   stage="$1/.appliance-install"
+}
+
+# Stops because this folder is there. The only copy of the previous app can be in it.
+left_over() {
+  reason="Another installation is running, or an earlier one was cut off."
+  kept="$1/old/Appliance.app"
+  if [ ! -e "$kept" ] && [ ! -L "$kept" ]; then
+    fail "$reason If none is running, look into this folder, move what you need to another place, delete the folder, and run this again: $1. Nothing was changed."
+  elif [ ! -e "$app" ] && [ ! -L "$app" ]; then
+    fail "$reason Do not delete $1: your previous app is in it. If no installation is running, put the app back with this command: mv \"$kept\" \"$app\". Then delete the folder and run this again. Nothing was changed."
+  fi
+  fail "$reason Your previous app is still here: $kept. If no installation is running, check that $app works. Only then delete the folder $1 and run this again. Nothing was changed."
 }
 
 # get <url> <curl options>: only over HTTPS, also after a redirect. -q, which has
@@ -255,7 +269,8 @@ list_is_signed() {
 # single byte in the list is not as expected.
 read_list() {
   # Only printable ASCII and line feeds, with one at the end.
-  if [ "$(LC_ALL=C tr -cd '\n -~' <"$list" | wc -c)" -ne "$(wc -c <"$list")" ] ||
+  LC_ALL=C tr -cd '\n -~' <"$list" >"$list.text" || return 1
+  if [ "$(size "$list.text")" -ne "$(size "$list")" ] ||
     [ "$(tail -c 1 "$list" | wc -l)" -ne 1 ]; then return 1; fi
   # 1 means that every line is one of these. 2 means that grep did not work.
   result=0
@@ -296,8 +311,22 @@ command_place_is_ours() {
   grep -Fx "$(sha256 "$command_file")  appliance" "$receipt" >/dev/null
 }
 
+# Whether there is no receipt yet, or one that this script wrote.
+receipt_place_is_ours() {
+  if [ -L "$receipt" ]; then return 1; fi
+  if [ ! -e "$receipt" ]; then return 0; fi
+  if [ ! -f "$receipt" ] || [ "$(head -n 1 "$receipt" 2>/dev/null)" != "$receipt_label" ]; then return 1; fi
+  # 1 means that every line is one of these. 2 means that grep did not work.
+  result=0
+  LC_ALL=C grep -Evx "$receipt_label|[0-9a-f]{64}  appliance" "$receipt" >/dev/null 2>&1 || result=$?
+  [ "$result" -eq 1 ]
+}
+
 # Runs before anything is downloaded, and again before the command is replaced.
 check_command_place() {
+  if [ "$system" = linux ] && ! receipt_place_is_ours; then
+    fail "$receipt already exists, and it is not from this installer. Move it to another place, or set APPLIANCE_BIN_DIR to another folder. Nothing was changed."
+  fi
   if command_place_is_ours; then return; fi
   fail "$command_file already exists. It is not from this installer, or it was changed. Remove it, or set APPLIANCE_BIN_DIR to another folder. Nothing was changed."
 }
@@ -305,9 +334,9 @@ check_command_place() {
 app_is_open() {
   # The folder without links in its path, as the system shows it.
   real=$(cd "$app_dir" 2>/dev/null && pwd -P) || return 1
-  # shellcheck disable=SC2009 # pgrep takes a pattern, and this is a path
-  # Not `grep -q`: it stops early, and then ps reports a broken pipe.
-  ps -axo comm= | grep -Fx "$real/Appliance.app/Contents/MacOS/appliance-desktop" >/dev/null
+  programs=$(ps -axo comm=) ||
+    fail "The program ps does not work here, so this script cannot see whether Appliance is open. Run it in another terminal. Nothing was changed."
+  printf '%s\n' "$programs" | grep -Fx "$real/Appliance.app/Contents/MacOS/appliance-desktop" >/dev/null
 }
 
 wait_until_app_is_closed() {
@@ -334,12 +363,15 @@ app_is_genuine() {
   codesign --verify --deep --strict -R "=$signer and notarized" "$1" >/dev/null 2>&1
 }
 
+# Also when an installation was cut off while the app was not in its place.
+has_app() { [ -e "$1/Appliance.app" ] || [ -e "$1/.appliance-install/old/Appliance.app" ]; }
+
 find_app_folder() {
   if [ -n "${APPLIANCE_APP_DIR:-}" ]; then
     app_dir=${APPLIANCE_APP_DIR%/}
-  elif [ -e /Applications/Appliance.app ]; then
+  elif has_app /Applications; then
     app_dir=/Applications
-  elif [ -e "$HOME/Applications/Appliance.app" ] || [ ! -w /Applications ]; then
+  elif has_app "$HOME/Applications" || [ ! -w /Applications ]; then
     app_dir="$HOME/Applications"
   else
     app_dir=/Applications
@@ -433,9 +465,12 @@ install_linux() {
   # too, in case this script stops before the program is replaced.
   old=''
   if [ -f "$command_file" ]; then old=$(sha256 "$command_file"); fi
-  if ! printf '%s  appliance\n' "$checksum" ${old:+"$old"} >"$stage/receipt" ||
-    ! mv -f "$stage/receipt" "$receipt" || ! mv -f "$stage/$file" "$command_file"; then
+  if ! { echo "$receipt_label" && printf '%s  appliance\n' "$checksum" ${old:+"$old"}; } >"$stage/receipt" ||
+    ! mv -f "$stage/receipt" "$receipt"; then
     cannot_write "$bin_dir"
+  fi
+  if ! mv -f "$stage/$file" "$command_file"; then
+    fail "The new command could not be moved to $command_file. The disk may be full, or you may not have access. Run this again."
   fi
   say "Installed the appliance command $version in $bin_dir."
 }
@@ -555,6 +590,7 @@ main() {
 
   command_file="$bin_dir/appliance"
   receipt="$bin_dir/.appliance.sha256"
+  receipt_label=appliance-install-receipt-v1
   check_command_place
   find_version
   "install_$system"

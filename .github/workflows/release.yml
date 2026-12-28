@@ -65,6 +65,8 @@ jobs:
           # Do not rebase again between this gate and versioning/publishing.
           git pull --rebase origin main
           pnpm install --frozen-lockfile
+          # Again, because main may have changed since the checkout.
+          node scripts/install/release-manifest.mjs check-key
       - name: Gate release on UI packed smoke
         run: |
           pnpm exec nx run @appliance.sh/ui:build
