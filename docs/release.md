@@ -58,6 +58,21 @@ private.
 before it makes a version, and `release-cli-binaries.yml` runs it for the image of
 the new version after the signed release file is uploaded.
 
+## The pinned cryptography of the signature envelope
+
+`packages/signature-envelope` pins its cryptography to exact versions, so no fix
+arrives by itself. Before a release, look for published advisories:
+
+```sh
+cargo install cargo-audit --version 0.23.0 --locked   # once
+bash scripts/audit-signature-envelope.sh
+```
+
+It fails if one reports a fault in any package of the crate's `Cargo.lock`, also
+in those that only its tests use, or if a version was withdrawn. A package that is
+only no longer maintained is listed. It needs the network, and the pull request
+checks do not run it.
+
 ## Regenerating the Windows credential-helper digest
 
 The npm package pins the normalized Windows credential helper's SHA-256. The

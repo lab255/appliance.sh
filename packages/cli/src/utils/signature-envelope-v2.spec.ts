@@ -6,6 +6,9 @@ import { keyIdForPublicKey, signEnvelope, verifyEnvelope } from './bundle-sign.j
 import { canonicalizeJson } from './bundle-digest.js';
 import { readSignedDocumentV2, SignatureEnvelopeV2Error, type PublicKeyPair } from './signature-envelope-v2.js';
 
+if (process.versions.bun && !('runIf' in it))
+  throw new Error('In Bun these tests need the version of .github/actions/bun/install.mjs, or a newer one.');
+
 // The reader in Rust runs the same files (packages/signature-envelope/tests).
 const testdata = new URL('../../../signature-envelope/testdata/', import.meta.url);
 const read = (name: string) => JSON.parse(fs.readFileSync(new URL(name, testdata), 'utf8'));
@@ -13,12 +16,12 @@ const read = (name: string) => JSON.parse(fs.readFileSync(new URL(name, testdata
 interface VectorKey {
   ed25519: string;
   'ml-dsa-65': string;
-  ed25519Seed: string;
-  'ml-dsa-65Seed': string;
 }
+/** The other pairs are made from A, and have no private keys. */
+type SeededPair = 'A' | 'B';
 type DocumentRole = 'index' | 'blacklist';
 const vectors: {
-  keys: Record<string, VectorKey>;
+  keys: Record<string, VectorKey> & Record<SeededPair, { ed25519Seed: string; 'ml-dsa-65Seed': string }>;
   preimage: { role: DocumentRole; payloadText: string; signingInputHex: string; ed25519SignatureHex: string };
   cases: Array<{
     name: string;
@@ -50,10 +53,10 @@ function answer(check: () => unknown): string {
 // Test keys, from the published seeds.
 const privateKeyOf = (prefix: string, seed: string) =>
   createPrivateKey({ key: Buffer.from(prefix + seed, 'hex'), format: 'der', type: 'pkcs8' });
-const ed25519KeyOf = (name: string) =>
-  privateKeyOf('302e020100300506032b657004220420', vectors.keys[name]!.ed25519Seed);
-const mlDsa65KeyOf = (name: string) =>
-  privateKeyOf('3034020100300b060960864801650304031204228020', vectors.keys[name]!['ml-dsa-65Seed']);
+const ed25519KeyOf = (name: SeededPair) =>
+  privateKeyOf('302e020100300506032b657004220420', vectors.keys[name].ed25519Seed);
+const mlDsa65KeyOf = (name: SeededPair) =>
+  privateKeyOf('3034020100300b060960864801650304031204228020', vectors.keys[name]['ml-dsa-65Seed']);
 const keyId = JSON.parse(vectors.cases[0]!.envelopeText).keyId as string;
 
 /** An envelope by pair A that is right for these bytes, whatever they are. */
@@ -86,7 +89,7 @@ describe('signature envelope version 2', () => {
   });
 
   it('makes the keys and the signed bytes of the vectors', () => {
-    for (const name of ['A', 'B']) {
+    for (const name of ['A', 'B'] as const) {
       const { ed25519, mlDsa65 } = pairOf(name);
       const der = { format: 'der', type: 'spki' } as const;
       expect(createPublicKey(ed25519KeyOf(name)).export(der).subarray(-32)).toEqual(Buffer.from(ed25519));
@@ -209,21 +212,189 @@ describe('signature envelope version 2', () => {
   });
 });
 
-// What the reader is built on, with the vectors of the standards.
-describe('the algorithms in Node.js', () => {
-  const hex = (text: string) => Buffer.from(text, 'hex');
-  const publicKeyOf = (prefix: string, key: string) =>
-    createPublicKey({ key: hex(prefix + key), format: 'der', type: 'spki' });
+// Whatever comes in, the reader answers with one of its reasons: `answer`
+// throws every other error again.
+describe('signature envelope version 2, with damage', { timeout: 30_000 }, () => {
+  const pair = pairOf('A');
+  const check = (keys: PublicKeyPair, document: Uint8Array, envelope: Uint8Array) =>
+    answer(() => readSignedDocumentV2('document', keys, 'index', document, envelope));
 
-  it.each(read('rfc8032-ed25519.json').cases)('Ed25519, RFC 8032: $name', ({ key, message, signature }) => {
-    const publicKey = publicKeyOf('302a300506032b6570032100', key);
-    expect(verify(null, hex(message), publicKey, hex(signature))).toBe(true);
-    expect(verify(null, hex(`${message}00`), publicKey, hex(signature))).toBe(false);
+  it('refuses every change of one byte, and every shorter text', () => {
+    const document = Buffer.from('{"a":[1,"\\n"]}');
+    const envelope = envelopeFor(document, 'index');
+    expect(check(pair, document, envelope)).toBe('accept');
+    const next = randomBytes(1);
+    const accepted: string[] = [];
+    const changed = (bytes: Buffer, at: number, bit: number) => {
+      const copy = Buffer.from(bytes);
+      copy[at]! ^= 1 << bit;
+      return copy;
+    };
+    for (let at = 0; at < document.length; at += 1) {
+      if (check(pair, document.subarray(0, at), envelope) === 'accept') accepted.push(`document to ${at}`);
+      for (let bit = 0; bit < 8; bit += 1)
+        if (check(pair, changed(document, at, bit), envelope) === 'accept') accepted.push(`document ${at}, ${bit}`);
+    }
+    for (let at = 0; at < envelope.length; at += 1) {
+      if (check(pair, document, envelope.subarray(0, at)) === 'accept') accepted.push(`envelope to ${at}`);
+      if (check(pair, document, changed(envelope, at, next(1)[0]! % 8)) === 'accept') accepted.push(`envelope ${at}`);
+    }
+    expect(accepted).toEqual([]);
   });
 
-  // Bun takes no context, and the reader never gives one.
-  it.skipIf(process.versions.bun).each(read('acvp-ml-dsa-65.json').cases)('ML-DSA-65, ACVP $tcId: $reason', (test) => {
-    const key = publicKeyOf('308207b2300b0609608648016503040312038207a100', test.key);
-    expect(verify(null, hex(test.message), { key, context: hex(test.context) }, hex(test.signature))).toBe(test.valid);
+  it('refuses random bytes', () => {
+    const next = randomBytes(2);
+    const document = Buffer.from('1');
+    const envelope = envelopeFor(document, 'index');
+    for (let count = 0; count < 1000; count += 1) {
+      const bytes = next(next(1)[0]!);
+      expect(check(pair, bytes, envelope)).toBe('document-not-canonical');
+      expect(check(pair, document, bytes)).toBe('envelope-not-canonical');
+    }
+  });
+
+  it('refuses keys and signatures of every length', () => {
+    const next = randomBytes(3);
+    const document = Buffer.from('1');
+    const members = JSON.parse(envelopeFor(document, 'index').toString());
+    const lengths = (right: number) => [0, 1, right - 1, right, right + 1, 100_000];
+    for (const [name, right] of [
+      ['ed25519', 64],
+      ['ml-dsa-65', 3309],
+    ] as const) {
+      for (const length of lengths(right)) {
+        const sigs = { ...members.sigs, [name]: next(length).toString('base64url') };
+        const envelope = Buffer.from(canonicalizeJson({ ...members, sigs }));
+        expect(check(pair, document, envelope)).toBe(length === right ? 'signature' : 'signature-encoding');
+      }
+    }
+    // Also with an envelope that names these keys.
+    const checkKeys = (keys: PublicKeyPair) => {
+      const hash = createHash('sha256').update('\0\x11ed25519+ml-dsa-65');
+      for (const key of [keys.ed25519, keys.mlDsa65]) {
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(key.byteLength);
+        hash.update(length).update(key);
+      }
+      const named = { ...members, keyId: `pair:sha256:${hash.digest('hex')}` };
+      return check(keys, document, Buffer.from(canonicalizeJson(named)));
+    };
+    expect(checkKeys(pair)).toBe('accept');
+    for (const length of lengths(32))
+      expect(checkKeys({ ...pair, ed25519: next(length) })).toBe(length === 32 ? 'signature' : 'key');
+    for (const length of lengths(1952))
+      expect(checkKeys({ ...pair, mlDsa65: next(length) })).toBe(length === 1952 ? 'signature' : 'key');
+    for (let count = 0; count < 200; count += 1) {
+      expect(checkKeys({ ed25519: next(32), mlDsa65: next(1952) })).toBe('signature');
+      expect(checkKeys({ ed25519: next(32), mlDsa65: pair.mlDsa65 })).toBe('signature');
+      expect(checkKeys({ ed25519: pair.ed25519, mlDsa65: next(1952) })).toBe('signature');
+    }
+  });
+
+  /** The same bytes in every run. */
+  function randomBytes(seed: number) {
+    let count = 0;
+    return (length: number): Buffer => {
+      const blocks: Buffer[] = [];
+      for (let size = 0; size < length; size += 64)
+        blocks.push(
+          createHash('sha512')
+            .update(`${seed} ${(count += 1)}`)
+            .digest()
+        );
+      return Buffer.concat(blocks).subarray(0, length);
+    };
+  }
+});
+
+// What the reader is built on, with published cases. In Bun that is not the
+// cryptography of Node.js. Bun takes no context for ML-DSA, and the reader never
+// gives one, so the cases with a context are left out there.
+describe('the algorithms of the runtime', () => {
+  const hex = (text: string) => Buffer.from(text, 'hex');
+  const ED25519 = '302a300506032b6570032100';
+  const ML_DSA_65 = '308207b2300b0609608648016503040312038207a100';
+
+  function isValid(spki: string, message: string, signature: string, context = ''): boolean {
+    try {
+      const key = createPublicKey({ key: hex(spki), format: 'der', type: 'spki' });
+      return verify(null, hex(message), context ? { key, context: hex(context) } : key, hex(signature));
+    } catch (error) {
+      // Never let a case pass because the runtime cannot run it.
+      if (error instanceof Error && error.message.includes('unsupported')) throw error;
+      return false;
+    }
+  }
+
+  it.each(read('rfc8032-ed25519.json').cases)('Ed25519, RFC 8032: $name', ({ key, message, signature }) => {
+    expect(isValid(ED25519 + key, message, signature)).toBe(true);
+    expect(isValid(ED25519 + key, `${message}00`, signature)).toBe(false);
+  });
+
+  const canRun = (context = '') => !process.versions.bun || context === '';
+
+  for (const { tcId, reason, key, message, context, signature, valid } of read('acvp-ml-dsa-65.json').cases) {
+    it.skipIf(!canRun(context))(`ML-DSA-65, ACVP ${tcId}: ${reason}`, () => {
+      expect(isValid(ML_DSA_65 + key, message, signature, context)).toBe(valid);
+    });
+  }
+
+  interface Wycheproof {
+    numberOfTests: number;
+    testGroups: Array<{
+      publicKey: string | { pk: string };
+      publicKeyDer: string;
+      tests: Array<{
+        tcId: number;
+        comment: string;
+        flags: string[];
+        msg: string;
+        ctx?: string;
+        sig: string;
+        result: 'valid' | 'invalid' | 'acceptable';
+      }>;
+    }>;
+  }
+  const wycheproof = (name: string) => {
+    const file: Wycheproof = read(`wycheproof/${name}`);
+    const tests = file.testGroups.flatMap(({ publicKey, publicKeyDer, tests }) => {
+      const key = typeof publicKey === 'string' ? publicKey : publicKey.pk;
+      return tests.map((test) => ({ ...test, key, publicKeyDer }));
+    });
+    expect(tests).toHaveLength(210);
+    expect(file.numberOfTests).toBe(210);
+    return tests;
+  };
+
+  it('ML-DSA-65 agrees with Wycheproof', () => {
+    const tests = wycheproof('mldsa_65_verify_test.json');
+    const run = tests.filter((test) => canRun(test.ctx));
+    expect(run).toHaveLength(process.versions.bun ? 203 : 210);
+    for (const { tcId, comment, key, publicKeyDer, msg, sig, ctx, result } of run) {
+      // This one says its length, also where that is wrong.
+      if (key.length === 2 * 1952) expect(publicKeyDer).toBe(ML_DSA_65 + key);
+      expect(isValid(publicKeyDer, msg, sig, ctx), `${tcId}: ${comment}`).toBe(result === 'valid');
+    }
+  });
+
+  // The file leaves 29 cases open. Eight have a key of small order, which the
+  // reader refuses before it asks, as the runtimes do not agree there. The
+  // others have a key of mixed order, and every runtime accepts them.
+  it('Ed25519 agrees with Wycheproof', () => {
+    const open = { small: 0, mixed: 0 };
+    for (const { tcId, comment, flags, key, msg, sig, result } of wycheproof('ed25519_test.json')) {
+      const name = `${tcId}: ${comment}`;
+      const pair = { ed25519: hex(key), mlDsa65: pairOf('A').mlDsa65 };
+      const refused = answer(() => readSignedDocumentV2('document', pair, 'index', hex('31'), hex('')));
+      if (flags.includes('SmallOrderPublicKey')) {
+        expect([result, refused], name).toEqual(['acceptable', 'key']);
+        open.small += 1;
+        continue;
+      }
+      expect(refused, name).toBe('envelope-not-canonical');
+      if (result === 'acceptable') open.mixed += 1;
+      expect(isValid(ED25519 + key, msg, sig), name).toBe(result !== 'invalid');
+    }
+    expect(open).toEqual({ small: 8, mixed: 21 });
   });
 });
