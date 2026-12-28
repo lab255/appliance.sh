@@ -2,19 +2,21 @@
 
 ## With the install script
 
-The scripts are files of each release, from the first release that contains them.
-
 macOS and Linux:
 
 ```sh
-curl -fsSL https://github.com/lab255/appliance.sh/releases/latest/download/install.sh | sh
+curl -fsSL https://appliance.sh/install | sh
 ```
 
 Windows, in PowerShell:
 
 ```powershell
-irm https://github.com/lab255/appliance.sh/releases/latest/download/install.ps1 | iex
+irm https://appliance.sh/install.ps1 | iex
 ```
+
+The website serves [`install.sh`](../scripts/install/install.sh) and
+[`install.ps1`](../scripts/install/install.ps1) from this repository. They install
+version 1.69.2 or later.
 
 | System                            | What it installs                                                                                      | VMs            |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------- | -------------- |
@@ -29,6 +31,11 @@ Run the script again to update. It asks you to close the app, and never closes i
 itself. It needs no sudo and no administrator, sends no data, and does not touch
 your VMs, apps, logins or settings in `~/.appliance`. On Windows it only tells you
 when WSL2 is missing.
+
+It replaces only what it knows: the Appliance app of Lab255, and a command that it
+put there itself. On Linux it remembers the checksum of that command in
+`~/.local/bin/.appliance.sha256`. If something else has the place, or the command was
+changed, it stops and says so.
 
 The command has to be in your `PATH`. If its folder is not, the script adds one
 line to the file of your shell, or on Windows the folder to the `PATH` of your
@@ -50,7 +57,7 @@ before the command in PowerShell.
 ### Remove it
 
 - macOS: delete `Appliance.app`, `~/.local/bin/appliance`, and the line in your shell file.
-- Linux: delete `~/.local/bin/appliance` and the line in your shell file.
+- Linux: delete `~/.local/bin/appliance`, `~/.local/bin/.appliance.sha256`, and the line in your shell file.
 - Windows: uninstall Appliance in the Windows settings, and take the folder out of your `PATH`.
 
 Your VMs and settings stay in `~/.appliance`.
@@ -62,14 +69,27 @@ for the commands and for what a VM needs.
 
 ## What is checked
 
-|                      | SHA-256 checksum of the release | Signature                                                |
-| -------------------- | ------------------------------- | -------------------------------------------------------- |
-| macOS app            | Yes                             | Developer ID of Lab255, and that Apple notarized the app |
-| Windows installer    | Yes                             | Authenticode, signed by Lab255                           |
-| Linux program        | Yes                             | None yet                                                 |
-| CLI from npm or pnpm | Yes                             | None yet, except for the package itself (npm provenance) |
+|                      | Signed list of the release | Second signature                                         |
+| -------------------- | -------------------------- | -------------------------------------------------------- |
+| macOS app            | Yes                        | Developer ID of Lab255, and that Apple notarized the app |
+| Windows installer    | Yes                        | Authenticode, by Lab255 with Microsoft Trusted Signing   |
+| Linux program        | Yes                        | None                                                     |
+| CLI from npm or pnpm | Yes                        | None                                                     |
 
-Without a match, nothing is installed. A checksum finds a damaged or incomplete
-download. It comes from the same release as the file, so it does **not** protect
-against somebody who can change the release. Only a signature does that. The
-scripts themselves come from the release too, over HTTPS.
+Each release has a list with the size and the SHA-256 checksum of its files, and a
+signature for the list. The scripts and the npm package contain the public key for it.
+They check the signature first, then that the list is for the right version, and then
+the file. If anything does not match, they install nothing.
+
+This finds files that somebody changed in the release. It does **not** protect against
+somebody who
+
+- can change the website that the scripts come from, or the npm package. The package has
+  npm provenance, which `npm audit signatures` can check; the install does not check it.
+- has the signing key, or can run the release process: push a `v*` tag, or run the
+  release workflows.
+- can choose which release GitHub shows as the latest one. They can offer an older
+  signed version, but not one below the minimum that is built into the scripts.
+
+When a key is replaced, new copies of the scripts and new versions of the npm package
+no longer accept the old one. npm versions from before still do, each for its own version.

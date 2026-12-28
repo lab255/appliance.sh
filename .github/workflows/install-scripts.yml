@@ -5,6 +5,8 @@ on:
       - 'scripts/install/**'
       - '.github/workflows/install-scripts.yml'
       - '.github/workflows/release*.yml'
+      - '.github/workflows/sign-install-list.yml'
+      - 'packages/cli/scripts/install-manifest.mjs'
 
 permissions:
   contents: read # for checkout
@@ -29,7 +31,7 @@ jobs:
         if: ${{ runner.os == 'Linux' && runner.arch == 'X64' }}
         run: |
           shellcheck --version
-          shellcheck scripts/install/install.sh
+          shellcheck scripts/install/*.sh
       - name: Check the PowerShell script
         if: ${{ runner.os == 'Windows' }}
         shell: pwsh
@@ -39,7 +41,7 @@ jobs:
           $found | Format-List
           if ($found.Count) { exit 1 }
       - name: Test with a release on this computer
-        run: node --test scripts/install/release-files.test.mjs scripts/install/install-sh.test.mjs scripts/install/install-ps1.test.mjs
+        run: node --test scripts/install/release-files.test.mjs scripts/install/create-install-key.test.mjs scripts/install/install-sh.test.mjs scripts/install/install-ps1.test.mjs
       - name: Test with the real files
         if: ${{ !cancelled() }}
         env:

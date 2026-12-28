@@ -797,6 +797,8 @@ jobs:
     if: inputs.publish
     needs: [build, build-windows]
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -861,3 +863,15 @@ jobs:
           ASSETS=$(find dist-artifacts -type f)
           # latest.json must be present for the updater endpoint to resolve.
           gh release upload "${TAG}" --clobber latest.json $ASSETS
+
+  # After the upload, so that the list is compared with the published files.
+  sign-install-list:
+    name: Signed desktop list
+    needs: publish
+    uses: ./.github/workflows/sign-install-list.yml
+    permissions:
+      contents: write
+    with:
+      part: desktop
+      tag: ${{ needs.publish.outputs.tag }}
+      artifacts: desktop-*

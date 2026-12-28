@@ -51,7 +51,7 @@ export function upgradeInstructions(channel: UpgradeChannel): string[] {
         'Installed with npm or pnpm:',
         ...PACKAGE_COMMANDS,
         'Installed with the install script or by hand on Linux:',
-        '  curl -fsSL https://github.com/lab255/appliance.sh/releases/latest/download/install.sh | sh',
+        '  curl -fsSL https://appliance.sh/install | sh',
         'All downloads: https://github.com/lab255/appliance.sh/releases',
       ];
   }

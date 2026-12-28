@@ -1,5 +1,6 @@
 // Runs install.sh against a release on this computer. The script has no switch
-// for tests: a .curlrc in the test's own home folder sends curl here.
+// for tests: a `curl` that comes first in the PATH sends the requests here, and
+// the public key in the text of the script is the one of the test.
 // Needs openssl and a C compiler.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -21,11 +22,15 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
-import { command, sha256, startFakeRelease } from './fake-release.mjs';
+import { command, shellCurl, shellKeys, startFakeRelease, withLines } from './fake-release.mjs';
+import { badManifests, testKey } from './manifest-cases.mjs';
 
 const script = join(import.meta.dirname, 'install.sh');
-const source = readFileSync(script, 'utf8');
+const original = readFileSync(script, 'utf8');
 const mac = process.platform === 'darwin';
+const part = mac ? 'desktop' : 'cli';
+const list = `appliance-install-${part}.txt`;
+const SYSTEM = '/usr/bin:/bin:/usr/sbin:/sbin';
 const NEW = '9.8.7';
 const OLD = '9.8.6';
 
@@ -38,9 +43,12 @@ let commandFile;
 let appDir;
 let app;
 let file;
-let checksums;
+let source;
 let stubs;
+let net;
 const builds = {};
+
+const withKeys = (...keys) => withLines(original, shellKeys(...keys));
 
 /** A program that prints its version, or waits when it is started as the app. */
 function buildProgram(version) {
@@ -91,12 +99,15 @@ before(async () => {
   for (const version of [OLD, NEW]) builds[version] = buildFile(version);
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
   file = mac ? `Appliance_${arch}.app.tar.gz` : `appliance-${arch}-unknown-linux-gnu`;
-  checksums = mac ? `checksums-${arch}.txt` : 'checksums-cli.txt';
   // The test can't sign as Lab255. The real app is tested in install-real.sh,
   // and that a wrong signature is refused is tested here without this.
   stubs = join(root, 'stubs');
   mkdirSync(stubs);
   writeFileSync(join(stubs, 'codesign'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  net = join(root, 'net');
+  mkdirSync(net);
+  shellCurl(net, release);
+  source = withKeys(release.key.publicKey);
 });
 after(() => {
   if (process.platform === 'win32') return;
@@ -111,23 +122,16 @@ beforeEach(() => {
   appDir = join(home, 'Apps');
   app = join(appDir, 'Appliance.app');
   mkdirSync(home);
-  writeFileSync(
-    join(home, '.curlrc'),
-    `connect-to = "github.com:443:127.0.0.1:${release.port}"\ncacert = "${release.certificate}"\n`
-  );
+  // The script must not use this.
+  writeFileSync(join(home, '.curlrc'), 'connect-to = "github.com:443:127.0.0.1:1"\ninsecure\n');
   release.latest = NEW;
   release.requests.length = 0;
   release.files = {};
-  for (const version of [OLD, NEW]) {
-    release.files[`v${version}/${file}`] = builds[version];
-    release.files[`v${version}/${checksums}`] = `${'0'.repeat(64)}  other\n${sha256(builds[version])}  ${
-      mac ? './' : ''
-    }${file}\n`;
-  }
+  for (const version of [OLD, NEW]) release.publish(version, part, [[file, builds[version]]]);
 });
 
 function start({ text = source, env = {}, genuine = true, shell = 'sh', before = '' } = {}) {
-  const path = `${genuine ? `${stubs}:` : ''}/usr/bin:/bin:/usr/sbin:/sbin`;
+  const path = `${net}:${genuine ? `${stubs}:` : ''}${SYSTEM}`;
   // As in `curl … | sh`: the script comes from the standard input, and there is
   // no terminal, because the process gets its own session.
   const child = spawn(shell, before ? ['-c', `${before}; exec ${shell}`] : [], {
@@ -189,13 +193,13 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
     else assert.equal(lstatSync(commandFile).mode & 0o777, 0o755);
   });
 
-  it('asks only for the version, the checksums and the file', async () => {
+  it('asks only for the version, the signed list and the file', async () => {
     await install();
     const base = '/lab255/appliance.sh/releases';
     assert.deepEqual(release.requests, [
       `HEAD ${base}/latest`,
       `HEAD ${base}/tag/v${NEW}`,
-      ...[checksums, file].flatMap((name) => [
+      ...[list, `${list}.sig`, file].flatMap((name) => [
         `GET ${base}/download/v${NEW}/${name}`,
         `GET /files/download/v${NEW}/${name}`,
       ]),
@@ -229,6 +233,14 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
     assert(!release.requests.some((request) => request.endsWith(file)));
   });
 
+  it('accepts each key in its list', async () => {
+    const other = testKey().publicKey;
+    await install({ text: withKeys(other, release.key.publicKey), env: { APPLIANCE_VERSION: OLD } });
+    await install({ text: withKeys(release.key.publicKey, other) });
+    release.publish('9.8.8', part, [[file, builds[NEW]]]);
+    await refuses(/does not have a valid signature/, { text: withKeys(other), env: { APPLIANCE_VERSION: '9.8.8' } });
+  });
+
   it('installs the version that is asked for, with or without the v', async () => {
     await install({ env: { APPLIANCE_VERSION: OLD } });
     keepsOld();
@@ -256,18 +268,21 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
 
   describe('refuses, and keeps the installed version', () => {
     const cases = [
-      ['a file with a wrong checksum', /wrong checksum/, () => (release.files[`v${NEW}/${file}`] = 'another file')],
+      ['another file', /not the one in the signed list/, () => (release.files[`v${NEW}/${file}`] = 'another file')],
       [
-        'a release without this checksum',
-        /no valid checksum/,
-        () => (release.files[`v${NEW}/${checksums}`] = 'x  y\n'),
+        'another file of the same size',
+        /not the one in the signed list/,
+        () => (release.files[`v${NEW}/${file}`] = Buffer.alloc(builds[NEW].length, 'x')),
       ],
       [
-        'a list with two checksums for the file',
-        /no valid checksum/,
-        () => (release.files[`v${NEW}/${checksums}`] += `${'1'.repeat(64)}  ${file}\n`),
+        'a file that is larger than in the list',
+        /larger than it should be/,
+        () => (release.files[`v${NEW}/${file}`] = Buffer.concat([builds[NEW], Buffer.from('x')])),
       ],
       ['a release that is not complete yet', /still being published/, () => delete release.files[`v${NEW}/${file}`]],
+      ['a release without a list', /still being published/, () => delete release.files[`v${NEW}/${list}`]],
+      ['a list without a signature', /still being published/, () => delete release.files[`v${NEW}/${list}.sig`]],
+      ['a latest version that is too old', /shows 1\.69\.1 as the latest version/, () => (release.latest = '1.69.1')],
       [
         'a download that is cut off',
         /interrupted/,
@@ -296,30 +311,72 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       });
     }
 
-    it('a version that does not exist', async () => {
+    it('a version that does not exist, or is too old', async () => {
       await installOld();
-      await refuses(/Version 1\.2\.3 does not have the file/, { env: { APPLIANCE_VERSION: '1.2.3' } });
+      await refuses(/Version 9\.9\.9 does not have the file/, { env: { APPLIANCE_VERSION: '9.9.9' } });
+      release.requests.length = 0;
+      for (const version of ['1.69.1', '1.9.10', '0.70.3', 'v1.69.2-beta.1']) {
+        await refuses(/installs version 1\.69\.2 and later/, { env: { APPLIANCE_VERSION: version } });
+      }
+      for (const version of ['1.69.2', '1.70.0-beta.1', '2.0.0', '1.69.10']) {
+        await refuses(/does not have the file/, { env: { APPLIANCE_VERSION: version } });
+      }
       keepsOld();
     });
 
     it('a version that is not a version', async () => {
-      for (const version of ['latest', '../../x', '1.2.3/../x', '1.2']) {
+      for (const version of ['latest', '../../x', '9.2.3/../x', '9.2', '9.8.7.6', '9.8.7x', '9.8.7\n9.8.7']) {
         await refuses(/must be a version/, { env: { APPLIANCE_VERSION: version } });
       }
       assert.deepEqual(release.requests, []);
     });
 
+    it('every list that is not exactly right', async () => {
+      const content = 'the file';
+      const cases = (at) => badManifests({ part, version: `9.1.${at}`, name: file, content, key: release.key })[at];
+      const results = [];
+      const work = async (from) => {
+        for (let at = from; cases(at); at += 8) {
+          const [what, text, signature] = cases(at);
+          const version = `9.1.${at}`;
+          release.files[`v${version}/${file}`] = content;
+          release.sign(version, part, text, signature);
+          const place = join(home, `case ${at}`);
+          const { code, output } = await run({
+            env: { APPLIANCE_VERSION: version, APPLIANCE_APP_DIR: place, APPLIANCE_BIN_DIR: place },
+          });
+          assert.equal(code, 1, `${what}: ${output}`);
+          assert.match(
+            output,
+            signature
+              ? /does not have a valid signature|larger than it should be/
+              : /signed list of files is not valid|larger than it should be|not the one in the signed list/,
+            what
+          );
+          assert.match(output, /Nothing was changed/);
+          assert.deepEqual(readdirSync(place), [], what);
+          if (signature) assert(!release.requests.includes(`GET /files/download/v${version}/${file}`), what);
+          results.push(what);
+        }
+      };
+      await Promise.all(Array.from({ length: 8 }, (_, from) => work(from)));
+      assert(results.length > 40);
+    });
+
+    it('every list without the signature of the owner', async () => {
+      await refuses(/does not have a valid signature/, { text: original });
+    });
+
     it('to go on without a connection', async () => {
       await installOld();
-      writeFileSync(join(home, '.curlrc'), 'connect-to = "github.com:443:127.0.0.1:1"\n');
-      await refuses(/Cannot reach GitHub/);
+      await refuses(/Cannot reach GitHub/, { env: { TEST_PORT: '1' } });
       keepsOld();
     });
 
     it('to go on when the disk is full', async () => {
       await installOld();
       // A limit for the size of a file gives curl the same kind of error.
-      release.files[`v${NEW}/${file}`] = Buffer.alloc(3_000_000);
+      release.publish(NEW, part, [[file, Buffer.alloc(3_000_000)]]);
       await refuses(/disk may be full/, { before: "trap '' XFSZ; ulimit -f 1000" });
       keepsOld();
     });
@@ -356,6 +413,38 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       }
       assert.deepEqual(release.requests, []);
     });
+
+    it('to run twice at the same time in the same place', async () => {
+      await installOld();
+      let answer;
+      const reached = new Promise((resolve) => {
+        release.files[`v${NEW}/${file}`] = (_request, response) => {
+          answer = () => response.end(builds[NEW]);
+          resolve();
+        };
+      });
+      const first = start().result;
+      await reached;
+      const second = await run();
+      assert.match(second.output, /Another installation is running[^]*Nothing was changed/);
+      assert.equal(second.code, 1);
+      answer();
+      const { code, output } = await first;
+      assert.equal(code, 0, output);
+      noTemporaryFiles();
+      assert.equal(installedVersion(), `v${NEW}`);
+    });
+
+    it('to go on without openssl', async () => {
+      const tools = join(home, 'tools');
+      mkdirSync(tools);
+      for (const name of ['uname', 'id', 'sysctl', 'sw_vers', 'awk', 'tar']) {
+        const folder = SYSTEM.split(':').find((folder) => existsSync(join(folder, name)));
+        if (folder) symlinkSync(join(folder, name), join(tools, name));
+      }
+      await refuses(/The program openssl is missing/, { shell: '/bin/sh', env: { PATH: `${net}:${tools}` } });
+      assert.deepEqual(release.requests, []);
+    });
   });
 
   describe('the PATH', () => {
@@ -376,12 +465,14 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
     });
 
     it('does not get a line when it has the folder', async () => {
-      await install({ env: { PATH: `${stubs}:/usr/bin:/bin:/usr/sbin:/sbin:${binDir}` } });
+      await install({ env: { PATH: `${net}:${stubs}:${SYSTEM}:${binDir}` } });
       assert(!existsSync(shellFile()));
     });
 
     it('does not get a line with APPLIANCE_NO_PATH, but the user sees it', async () => {
-      assert((await install({ env: { APPLIANCE_NO_PATH: '1' } })).includes(line));
+      const output = await install({ env: { APPLIANCE_NO_PATH: '1' } });
+      assert(output.includes(`Add this line to ${shellFile()}`) && output.includes(line), output);
+      assert(!output.includes('new terminal window'), output);
       assert(!existsSync(shellFile()));
     });
 
@@ -407,7 +498,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       const other = join(home, 'first');
       mkdirSync(other);
       writeFileSync(join(other, 'appliance'), '#!/bin/sh\n', { mode: 0o755 });
-      const output = await install({ env: { PATH: `${other}:${stubs}:/usr/bin:/bin:/usr/sbin:/sbin:${binDir}` } });
+      const output = await install({ env: { PATH: `${other}:${net}:${stubs}:${SYSTEM}:${binDir}` } });
       assert(output.includes(`is first in your PATH: ${join(other, 'appliance')}`), output);
     });
 
@@ -427,8 +518,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
     });
 
     it('refuses an app of another version', async () => {
-      release.files[`v${NEW}/${file}`] = builds[OLD];
-      release.files[`v${NEW}/${checksums}`] = `${sha256(builds[OLD])}  ./${file}\n`;
+      release.publish(NEW, part, [[file, builds[OLD]]]);
       await refuses(/is not version 9\.8\.7/);
       assert(!existsSync(app));
     });
@@ -457,25 +547,116 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       await refuses(/is a link/);
     });
 
+    /** A `mv` that runs some lines first, with `$1` as the thing to move. */
+    function withMove(lines) {
+      const folder = join(home, 'stubs');
+      mkdirSync(folder);
+      writeFileSync(join(folder, 'mv'), `#!/bin/sh\n${lines}\nexec /bin/mv "$@"\n`, { mode: 0o755 });
+      return { env: { PATH: `${folder}:${net}:${stubs}:${SYSTEM}` } };
+    }
+
     it('puts the old app back when the new one cannot be moved', async () => {
       await installOld();
-      const broken = join(home, 'stubs');
-      mkdirSync(broken);
-      // Fails only for the new app.
-      writeFileSync(join(broken, 'mv'), '#!/bin/sh\ncase $1 in */new/*) exit 1 ;; esac\nexec /bin/mv "$@"\n');
-      chmodSync(join(broken, 'mv'), 0o755);
-      await refuses(/Cannot write to/, { env: { PATH: `${broken}:${stubs}:/usr/bin:/bin:/usr/sbin:/sbin` } });
+      const { code, output } = await run(withMove('case $1 in */new/*) exit 1 ;; esac'));
+      assert.match(output, /could not be moved[^]*previous app is back in its place/);
+      assert.equal(code, 1);
+      noTemporaryFiles();
       keepsOld();
+    });
+
+    it('keeps the old app and says where, when it cannot be put back', async () => {
+      await installOld();
+      const kept = join(appDir, '.appliance-install/old/Appliance.app');
+      const { code, output } = await run(withMove('case $1 in */new/* | */old/*) exit 1 ;; esac'));
+      assert(output.includes(`could not be put back. It is here: ${kept}`), output);
+      assert(!output.includes('Nothing was changed'), output);
+      assert.equal(code, 1);
+      assert.equal(command(join(kept, 'Contents/MacOS/appliance'), ['--version']).trim(), `v${OLD}`);
+      // The next run does not delete it.
+      assert.match((await run()).output, /an earlier one was cut off/);
+      assert(existsSync(kept));
+    });
+
+    it('moves nothing into an app that another program puts there', async () => {
+      await installOld();
+      const { code, output } = await run(
+        withMove(`case $1 in */Apps/Appliance.app) /bin/mv "$@"; mkdir "$1"; exit 0 ;; esac`)
+      );
+      assert(output.includes('could not be put back. It is here: '), output);
+      assert.equal(code, 1);
+      assert.deepEqual(readdirSync(app), []);
+    });
+
+    it('refuses to replace something that is not the Appliance app', async () => {
+      mkdirSync(appDir);
+      for (const place of [
+        () => writeFileSync(app, 'a file'),
+        () => mkdirSync(app),
+        () => {
+          makeApp(app, OLD, join(root, `program-${OLD}`));
+          const info = join(app, 'Contents/Info.plist');
+          writeFileSync(info, readFileSync(info, 'utf8').replace('sh.appliance.desktop', 'com.example.other'));
+        },
+      ]) {
+        rmSync(app, { recursive: true, force: true });
+        place();
+        const { ino } = lstatSync(app);
+        await refuses(/is not the Appliance app of Lab255/);
+        assert.equal(lstatSync(app).ino, ino);
+      }
+      assert(!release.requests.some((request) => request.includes('/download/')));
     });
   });
 
   describe('on Linux', { skip: mac }, () => {
     it('refuses a program that does not start here', async () => {
       await installOld();
-      release.files[`v${NEW}/${file}`] = 'not a program';
-      release.files[`v${NEW}/${checksums}`] = `${sha256('not a program')}  ${file}\n`;
+      release.publish(NEW, part, [[file, 'not a program']]);
       await refuses(/does not run on this computer/);
       keepsOld();
+    });
+
+    it('refuses a program that it did not install, or that was changed since', async () => {
+      const other = join(root, `program-${OLD}`);
+      mkdirSync(binDir, { recursive: true });
+      cpSync(other, commandFile);
+      await refuses(/is not from this installer, or it was changed/);
+      assert.deepEqual(readFileSync(commandFile), readFileSync(other));
+      rmSync(commandFile);
+      await install();
+      cpSync(other, commandFile);
+      await refuses(/is not from this installer, or it was changed/);
+      assert.deepEqual(readFileSync(commandFile), readFileSync(other));
+    });
+
+    it('refuses a program that another one puts there during the download', async () => {
+      await installOld();
+      release.files[`v${NEW}/${file}`] = (_request, response) => {
+        writeFileSync(commandFile, 'another program');
+        response.end(builds[NEW]);
+      };
+      await refuses(/is not from this installer, or it was changed/);
+      assert.equal(readFileSync(commandFile, 'utf8'), 'another program');
+    });
+
+    it('updates after it was stopped just before the program was replaced', async () => {
+      await installOld();
+      const folder = join(home, 'stubs');
+      mkdirSync(folder);
+      writeFileSync(join(folder, 'mv'), `#!/bin/sh\ncase $2 in */appliance-*) exit 1 ;; esac\nexec /bin/mv "$@"\n`, {
+        mode: 0o755,
+      });
+      await refuses(/Cannot write to/, { env: { PATH: `${folder}:${net}:${SYSTEM}` } });
+      keepsOld();
+      await install();
+      assert.equal(installedVersion(), `v${NEW}`);
+    });
+
+    it('makes the program executable again', async () => {
+      await install();
+      chmodSync(commandFile, 0o644);
+      assert.match(await install(), /already installed/);
+      assert.equal(installedVersion(), `v${NEW}`);
     });
   });
 
@@ -505,7 +686,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       [
         'a shell on Windows',
         { uname: 'case $1 in -s) echo MINGW64_NT-10.0-26100 ;; -m) echo x86_64 ;; esac' },
-        'This script is for macOS and Linux. On Windows, open PowerShell and run this command: irm https://github.com/lab255/appliance.sh/releases/latest/download/install.ps1 | iex',
+        'This script is for macOS and Linux. On Windows, open PowerShell and run this command: irm https://appliance.sh/install.ps1 | iex',
       ],
     ];
     for (const [what, programs, message] of cases) {
@@ -515,7 +696,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
         for (const [name, text] of Object.entries(programs)) {
           writeFileSync(join(folder, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
         }
-        const { code, output } = await run({ env: { PATH: `${folder}:/usr/bin:/bin:/usr/sbin:/sbin` } });
+        const { code, output } = await run({ env: { PATH: `${folder}:${SYSTEM}` } });
         assert.equal(output, `Error: ${message}\n`);
         assert.equal(code, 1);
         assert.deepEqual(readdirSync(home), ['.curlrc']);
@@ -542,7 +723,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
     mkdirSync(folder);
     writeFileSync(join(folder, 'id'), '#!/bin/sh\necho 0\n', { mode: 0o755 });
     await refuses(/without sudo/, {
-      env: { SUDO_USER: 'somebody', PATH: `${folder}:/usr/bin:/bin:/usr/sbin:/sbin` },
+      env: { SUDO_USER: 'somebody', PATH: `${folder}:${SYSTEM}` },
     });
     assert.deepEqual(release.requests, []);
   });

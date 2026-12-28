@@ -49,47 +49,60 @@ function sameContent(a: string, b: string): boolean {
   }
 }
 
-/** Put the app's engine into `~/.appliance/bin`, as the app does before it
- *  starts a VM. So the CLI works before the app was opened once, and uses the
- *  engine of its own version after an update. A running VM keeps the file that
- *  it was started from. Returns false when the engine could not be put there,
- *  for example on Windows while a VM uses the old one. */
-export function installEngine(source: string, destination: string): boolean {
+/** Put the app's engine into `~/.appliance/bin`, where the app looks for it, too.
+ *  With `replace`, the one that is there is exchanged for a new file, so a
+ *  running VM keeps the one that it was started from. Returns whether the engine
+ *  there is now this one. It is not on Windows, for example, while a VM uses the
+ *  old one. */
+export function installEngine(source: string, destination: string, replace: boolean): boolean {
   if (sameContent(source, destination)) return true;
+  if (!replace && fs.existsSync(destination)) return false;
   const candidate = `${destination}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
     fs.copyFileSync(source, candidate);
     fs.chmodSync(candidate, 0o755);
-    fs.renameSync(candidate, destination);
-    return true;
+    // Unlike a rename, a link never replaces what is there by now.
+    if (replace) fs.renameSync(candidate, destination);
+    else fs.linkSync(candidate, destination);
   } catch {
-    fs.rmSync(candidate, { force: true });
-    return false;
+    // Compared below: another command may have done the same at the same time.
   }
+  fs.rmSync(candidate, { force: true });
+  return sameContent(source, destination);
 }
 
-let engineInstalled = false;
+/** The engine for a CLI that is part of the app: always the one of that app, so
+ *  that both have the same version.
+ *
+ *  On macOS it runs from the app. There can be more than one copy of the app, so
+ *  the shared engine is only added when there is none, and never replaced: an old
+ *  copy must not put its engine in the place of a newer one. The app replaces it
+ *  before it starts a VM.
+ *
+ *  On Windows there is one app per user, and an update can't replace a file that
+ *  a VM runs from. So the engine runs from `~/.appliance/bin`, and from the app
+ *  only when it could not be put there. */
+export function engineOfApp(bundled: string, managed: string, platform = process.platform): string {
+  const replace = platform === 'win32';
+  return installEngine(bundled, managed, replace) && replace ? managed : bundled;
+}
 
 /** Resolve the appliance-vm binary that `runVm` would invoke, or null
- *  when none is runnable. Resolution order: explicit override → managed
- *  install → the app this CLI is part of → PATH → the repo build. The
- *  desktop app and its CLI install into ~/.appliance/bin; the repo paths
- *  keep `pnpm`-checkout workflows working.
+ *  when none is runnable. Resolution order: explicit override → the app
+ *  this CLI is part of → managed install (~/.appliance/bin) → PATH → the
+ *  repo build, which keeps `pnpm`-checkout workflows working.
  *  Returns the path without exiting so callers that only want to inspect
  *  the binary (e.g. the dev-signing preflight) can probe it safely.
  *  `timeLeft` is asked anew before each candidate. */
 export function resolveVmBinary(timeLeft?: () => number): string | null {
   const managed = path.join(os.homedir(), '.appliance', 'bin', 'appliance-vm');
   const bundled = bundledEngine();
-  if (bundled && !process.env.APPLIANCE_VM && !engineInstalled) {
-    engineInstalled = true;
-    installEngine(bundled, path.join(path.dirname(managed), path.basename(bundled)));
-  }
+  const override = process.env.APPLIANCE_VM;
   const candidates = [
-    process.env.APPLIANCE_VM,
+    override,
+    !override && bundled && engineOfApp(bundled, path.join(path.dirname(managed), path.basename(bundled))),
     managed,
-    bundled,
     'appliance-vm',
     // Repo-checkout fallbacks: relative to this module first (works
     // from any cwd), then the working directory (legacy behavior).
@@ -111,7 +124,7 @@ export function engineMissing(platform = process.platform): string {
   return platform === 'linux'
     ? 'VMs do not run on Linux yet. Use `appliance login` to work with a server instead.'
     : 'The VM engine (appliance-vm) is not installed. It comes with the Appliance desktop app: ' +
-        'https://github.com/lab255/appliance.sh/releases/latest. Open the app once and set up the local runtime.\n' +
+        'https://github.com/lab255/appliance.sh/releases/latest. Open the app and choose Set up hosting.\n' +
         'In a source checkout, run `cargo build && ./scripts/sign-dev.sh` in packages/vm, or set APPLIANCE_VM.';
 }
 

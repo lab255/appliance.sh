@@ -45,33 +45,112 @@ AP-226 provisioning checklist (production public key pinned and signature defaul
 5. As the final AP-226 step, change the workflow input `require_signature`
    default to `true`; thereafter a missing secret stops the release.
 
-## Checksums and install scripts
+## Signed lists for the installers
 
-| Release file                                    | Covers                                           | Read by                              |
-| ----------------------------------------------- | ------------------------------------------------ | ------------------------------------ |
-| `checksums-cli.txt`                             | The CLI for every system, and the Windows helper | The npm install script, `install.sh` |
-| `checksums-aarch64.txt`, `checksums-x86_64.txt` | The macOS app                                    | `install.sh`                         |
-| `checksums-windows-x86_64.txt`                  | The Windows installer                            | `install.ps1`                        |
-| `SHA256SUMS`                                    | The guest files only                             | Released CLIs, for `vm update`       |
+`install.sh`, `install.ps1` and the npm package install only files that are in a signed
+list of the release. There are two, because the files are ready at different times:
 
-Don't add other files to `SHA256SUMS`, and don't rename any of these.
+| Release file                            | Covers                                           | Read by                              |
+| --------------------------------------- | ------------------------------------------------ | ------------------------------------ |
+| `appliance-install-cli.txt`, `.sig`     | The CLI for every system, and the Windows helper | The npm install script, `install.sh` |
+| `appliance-install-desktop.txt`, `.sig` | The macOS apps and the Windows installer         | `install.sh`, `install.ps1`          |
 
-npm gets a new version before its CLI is built, so the package can't contain the
-checksum. The install script reads it from the release, tries again for about two and
-a half minutes when it is not there yet, and installs nothing without a match. `release-cli-binaries.yml`
-uploads `checksums-cli.txt` after the files that it names. After a second upload
-of the CLI, let the workflow upload the list too.
-
-`install.sh` and `install.ps1` are files of every release, because the website
-sends people to the ones of the latest release. `release.yml` uploads them right
-after it starts the builds. If that step fails, or if you make a release by hand:
-
-```sh
-gh release upload v<version> --clobber scripts/install/install.sh scripts/install/install.ps1
+```
+appliance-install-v1
+part cli
+version 1.69.2
+file <SHA-256> <size in bytes> <name>
 ```
 
-Until the builds are done, a script says that the version is still being
-published. See [install.md](install.md) for what the scripts do and check.
+The signature is ECDSA P-256 with SHA-256, in DER form, over exactly these bytes. macOS
+can check that with its own `openssl`; it can't check Ed25519, so this is not the key of
+the control-plane release above. [`manifest-cases.mjs`](../scripts/install/manifest-cases.mjs)
+has bad lists that the tests give to all three readers.
+
+`sign-install-list.yml` makes both. One small job signs: it is the only one in the
+environment `install-signing`, takes the files that the build made, installs no packages
+and uses no cache. Another job without the key compares the list with the published files
+and uploads it. If the key is missing, or does not belong to the public key in the
+installers, the workflow fails and the installers refuse the version. `SHA256SUMS` and the
+`checksums-*.txt` files stay as they are; released versions read `SHA256SUMS`.
+
+**Timing.** npm has a new version before its CLI is built. In 8 releases from 1.65.0 to
+1.69.1 the CLI was built 3 to 5.5 minutes after npm had the version. Signing and checking
+add about 2 minutes (not measured in a release yet), so the list is there after about 7.5
+minutes at most. The npm install script waits for it for 20 minutes. The desktop list comes
+about 35 minutes after the release. Until then, `install.sh` on a Mac and `install.ps1` say
+that the version is still being published.
+
+### Make the key (owner, once)
+
+These steps change settings on GitHub, so only the owner does them, on their own computer.
+
+1. Make the environment, and allow only version tags in it:
+
+   ```sh
+   gh api -X PUT repos/lab255/appliance.sh/environments/install-signing --input - <<'JSON'
+   {"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+   JSON
+   gh api -X POST repos/lab255/appliance.sh/environments/install-signing/deployment-branch-policies \
+     -f name='v*' -f type=tag
+   ```
+
+   Don't add a required reviewer: every npm install of a new version would wait for the approval.
+
+2. Make the key. This sends the private key straight to the secret
+   `APPLIANCE_INSTALL_SIGNING_KEY` in that environment. It writes no file, and shows only
+   the public key and its fingerprint:
+
+   ```sh
+   sh scripts/install/create-install-key.sh
+   ```
+
+3. Put the public key in the three places that have the placeholder:
+   `packages/cli/scripts/install-manifest.mjs`, `scripts/install/install.sh` and
+   `scripts/install/install.ps1`. `node scripts/install/release-manifest.mjs check-key`
+   says whether they are right. `release.yml` runs it first, and releases nothing while the
+   placeholder is there. Write the fingerprint here: _not made yet_.
+
+4. Decide who can sign. Whoever can push a `v*` tag can run a workflow of their own with
+   the key. In **Settings → Rules → Rulesets → Protect releases**, turn on **Restrict
+   creations**, and add yourself and the app **GitHub Actions** to the bypass list, because
+   `release.yml` pushes the tag with its own token. In **Protect main**, require a pull
+   request, with an exception for the release job in the same way. In **Settings → Actions →
+   General**, set the workflow permissions to read. These three were not tried yet. Do them
+   between two releases, and watch the next one.
+
+There is no copy of the private key. A lost key is replaced.
+
+### Replace the key
+
+1. Delete the secret: `gh secret delete APPLIANCE_INSTALL_SIGNING_KEY --env install-signing --repo lab255/appliance.sh`.
+2. Run step 2 above, and put the new public key in the three places.
+3. Take the old key out when it may be known to somebody. Otherwise it can stay in the list,
+   so that the scripts also install the versions that it signed.
+4. Release, and deploy the scripts on the website.
+
+npm versions that are out keep the old key, each for its own version.
+
+### Raise the minimum
+
+`minimum` in `install.sh` and `install.ps1` is the oldest version that they install. Raise it
+in **every release that fixes a security problem**, to that version, and deploy the scripts
+after its files are out. Otherwise somebody who can choose the latest release on GitHub can
+offer the version with the problem.
+
+### The scripts on the website
+
+The website serves the bytes of `scripts/install/install.sh` and `install.ps1` at
+<https://appliance.sh/install> and <https://appliance.sh/install.ps1>. They are not files of
+the release. Deploy the website after a change to them, but not before a release that they
+can install.
+
+### The certificate of the Windows installer
+
+`install.ps1` also wants the identity number that Microsoft gave Lab255 for Trusted Signing.
+It was the same in 1.65.0, 1.68.0, 1.69.0 and 1.69.1, with three different certificates. If Lab255
+goes through the check of its identity again, the number can change. Then compare the new
+installer with `Test-Signature` in `install.ps1` before the release.
 
 ## The server image
 
