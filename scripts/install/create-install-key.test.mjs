@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { after, before, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { isSigned } from '../../packages/cli/scripts/install-manifest.mjs';
 import { command } from './fake-release.mjs';
 import { PARTS, createManifest } from './release-manifest.mjs';
@@ -27,6 +27,7 @@ describe('the key of the owner', { skip: process.platform === 'win32' }, () => {
   let home;
   let sent;
   let number = 0;
+  let last;
 
   before(() => {
     root = mkdtempSync(join(tmpdir(), 'create-install-key-'));
@@ -57,6 +58,9 @@ describe('the key of the owner', { skip: process.platform === 'win32' }, () => {
     );
   });
   after(() => rmSync(root, { recursive: true, force: true }));
+  // Without this, a test that fails would leave the command waiting for an answer,
+  // and the whole run with it.
+  afterEach(() => last?.stdin.end());
   beforeEach(() => {
     home = join(root, `home ${++number}`);
     sent = join(root, `sent ${number}`);
@@ -74,6 +78,7 @@ describe('the key of the owner', { skip: process.platform === 'win32' }, () => {
         ...{ TEST_SENT: sent, TEST_RULES: rules, TEST_NAMES: names, TEST_SET: set },
       },
     });
+    last = child;
     const state = { output: '', child };
     child.stdout.on('data', (data) => (state.output += data));
     child.stderr.on('data', (data) => (state.output += data));
@@ -143,7 +148,10 @@ describe('the key of the owner', { skip: process.platform === 'win32' }, () => {
     const checked = command('sh', [CHECK, copy]);
     assert.match(checked, /^[0-9a-f]{64}\n$/);
     assert(run.output.includes(`\nFingerprint:\n${checked}`));
-    assert.equal(command('sh', [CHECK, '/dev/stdin'], { input: secret() }), checked);
+    // Through a pipe, as in the docs. Node itself gives a program a socket, which
+    // Linux does not open again as /dev/stdin.
+    const piped = command('sh', ['-c', 'cat "$1" | sh "$2" /dev/stdin', 'sh', copy, CHECK]);
+    assert.equal(piped, checked);
 
     const [, publicKey] = /to be committed:\n([A-Za-z0-9+/=]{124})\n/.exec(run.output);
     const fingerprint = command('openssl', ['dgst', '-sha256', '-r'], { input: Buffer.from(publicKey, 'base64') });

@@ -100,10 +100,22 @@ These steps change settings on GitHub, so only the owner does them, on their own
      -f name='v*' -f type=tag
    ```
 
+   GitHub lets administrators skip an approval. The command above can't change that. So open
+   **Settings → Environments → install-signing**, turn off **Allow administrators to bypass
+   configured protection rules**, and save. This has to show `false`:
+
+   ```sh
+   gh api repos/lab255/appliance.sh/environments/install-signing --jq .can_admins_bypass
+   ```
+
    **Each release then needs your approval again.** After the approval of the release itself
    come two more: for the CLI about 6 minutes after npm has the version, and for the desktop
-   app about half an hour later. Approve only the runs **Release CLI binaries** and
-   **Release desktop app**, for the tag that you just released.
+   app about half an hour later. Approve only when all of this is right,
+   because another workflow can have the same name:
+
+   - The run is **Release CLI binaries** or **Release desktop app**.
+   - It runs for the tag that you just released.
+   - Its commit is `chore(release): publish <version>`, and that commit is on `main`.
 
    Approve the one for the CLI soon. Until then, for people who install the new version:
 

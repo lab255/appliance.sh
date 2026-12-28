@@ -375,7 +375,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
         'tail',
         'openssl',
         'fold',
-        ...(mac ? ['codesign', 'ps'] : ['sha256sum', 'head']),
+        ...(mac ? ['codesign', 'ps'] : ['sha256sum']),
       ]) {
         writeFileSync(join(folder, tool), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
         const { code, output } = await run({ env: { PATH: `${folder}:${net}:${stubs}:${SYSTEM}` } });
@@ -619,7 +619,7 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       const { code, output } = await run();
       assert.equal(code, 1);
       assert(output.includes(`Do not delete ${appDir}/.appliance-install: your previous app is in it.`), output);
-      const [, restore] = /put the app back with this command: (mv .*?)\. Then delete the folder/.exec(output);
+      const [, restore] = /put the app back with this command:\n {2}(mv .*)\n/.exec(output);
       command('sh', ['-c', restore]);
       keepsOld();
       assert.match((await run()).output, /look into this folder, move what you need/);
@@ -636,6 +636,14 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
       assert.equal(child.signalCode, 'SIGKILL');
       assert(!existsSync(app));
       await restoresByHand(join(appDir, '.appliance-install/old/Appliance.app'));
+    });
+
+    it('shows a command that works for every folder', async () => {
+      const folder = join(home, `Apps $2026 "it's" \\n \`id\``);
+      makeApp(join(folder, '.appliance-install/old/Appliance.app'), OLD, join(root, `program-${OLD}`));
+      const { output } = await run({ env: { APPLIANCE_APP_DIR: folder } });
+      command('sh', ['-c', /^ {2}(mv .*)$/m.exec(output)[1]]);
+      assert(existsSync(join(folder, 'Appliance.app/Contents/Info.plist')), output);
     });
 
     it('keeps the old app after it was killed when the new one was in its place', async () => {
@@ -710,6 +718,10 @@ describe('install.sh', { skip: process.platform === 'win32' }, () => {
         () => writeFileSync(receipt, ''),
         () => writeFileSync(receipt, `${sum}  appliance\n`),
         () => writeFileSync(receipt, `appliance-install-receipt-v1\n${sum}  appliance\nmy notes\n`),
+        () => writeFileSync(receipt, 'appliance-install-receipt-v1\n'),
+        () => writeFileSync(receipt, `appliance-install-receipt-v1\n`.repeat(2)),
+        () => writeFileSync(receipt, `appliance-install-receipt-v1\n${`${sum}  appliance\n`.repeat(3)}`),
+        () => writeFileSync(receipt, `appliance-install-receipt-v1\n${'g'.repeat(64)}  appliance\n`),
         () => mkdirSync(receipt),
         () => symlinkSync(join(home, 'elsewhere'), receipt),
       ];

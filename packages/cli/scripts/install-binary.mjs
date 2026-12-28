@@ -127,7 +127,7 @@ function programs() {
 /**
  * Download the programs next to their places, compare them with the signed list
  * of their release, and only when all are right put them there. Otherwise the
- * install fails, and changes nothing.
+ * install fails, and puts none of them there.
  *
  * npm publishes this package before the CLI is built, so the package can't
  * contain its checksum. It contains the public key for the list instead. This
@@ -238,12 +238,17 @@ function downloadFollowingRedirects(srcUrl, dest, limit, redirectsLeft = 5) {
       }
       const tmp = `${dest}.partial.${process.pid}`;
       // Unlike `pipe`, this also fails when the connection ends too early.
-      pipeline(res, atMost(limit), fs.createWriteStream(tmp))
+      const file = fs.createWriteStream(tmp);
+      const closed = new Promise((done) => file.once('close', done));
+      pipeline(res, atMost(limit), file)
         .then(() => fs.renameSync(tmp, dest))
-        .then(resolve, (err) => {
+        .catch(async (err) => {
+          // It can still be about to make the file.
+          await closed;
           fs.rmSync(tmp, { force: true });
-          reject(err);
-        });
+          throw err;
+        })
+        .then(resolve, reject);
     });
     req.on('error', reject);
   });

@@ -55,11 +55,24 @@ beforeAll(async () => {
   fs.writeFileSync(
     path.join(root, 'preload.mjs'),
     `import http from 'node:http';
+     import fs from 'node:fs';
      import https from 'node:https';
      import { syncBuiltinESMExports } from 'node:module';
      https.get = (url, done) => {
        if (!url.startsWith('https://github.com/lab255/appliance.sh/releases/download/v9.8.7/')) throw new Error(url);
        return http.get(url.replace('https://github.com', 'http://127.0.0.1:${server.address().port}'), done);
+     };
+     // A slow disk: a download can fail before its file is open. The system
+     // still makes the file then, also when the script has ended.
+     const { open, openSync } = fs;
+     const wait = setTimeout;
+     fs.open = (file, ...options) => {
+       const late = () => openSync(file, 'w');
+       process.once('exit', late);
+       wait(() => {
+         process.off('exit', late);
+         open(file, ...options);
+       }, 20);
      };
      syncBuiltinESMExports();
      if (process.env.TEST_WINDOWS) {

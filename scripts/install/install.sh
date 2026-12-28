@@ -122,6 +122,9 @@ make_stage() {
   stage="$1/.appliance-install"
 }
 
+# A path as it has to be written in a command.
+quoted() { printf "'%s'" "$(printf '%s\n' "$1" | sed "s/'/'\\\\''/g")"; }
+
 # Stops because this folder is there. The only copy of the previous app can be in it.
 left_over() {
   reason="Another installation is running, or an earlier one was cut off."
@@ -129,7 +132,11 @@ left_over() {
   if [ ! -e "$kept" ] && [ ! -L "$kept" ]; then
     fail "$reason If none is running, look into this folder, move what you need to another place, delete the folder, and run this again: $1. Nothing was changed."
   elif [ ! -e "$app" ] && [ ! -L "$app" ]; then
-    fail "$reason Do not delete $1: your previous app is in it. If no installation is running, put the app back with this command: mv \"$kept\" \"$app\". Then delete the folder and run this again. Nothing was changed."
+    warn "Error: $reason Do not delete $1: your previous app is in it."
+    warn "If no installation is running, put the app back with this command:"
+    warn "  mv $(quoted "$kept") $(quoted "$app")"
+    warn "Check that $app works. Only then delete the folder and run this again. Nothing was changed."
+    exit 1
   fi
   fail "$reason Your previous app is still here: $kept. If no installation is running, check that $app works. Only then delete the folder $1 and run this again. Nothing was changed."
 }
@@ -315,11 +322,13 @@ command_place_is_ours() {
 receipt_place_is_ours() {
   if [ -L "$receipt" ]; then return 1; fi
   if [ ! -e "$receipt" ]; then return 0; fi
-  if [ ! -f "$receipt" ] || [ "$(head -n 1 "$receipt" 2>/dev/null)" != "$receipt_label" ]; then return 1; fi
-  # 1 means that every line is one of these. 2 means that grep did not work.
-  result=0
-  LC_ALL=C grep -Evx "$receipt_label|[0-9a-f]{64}  appliance" "$receipt" >/dev/null 2>&1 || result=$?
-  [ "$result" -eq 1 ]
+  if [ ! -f "$receipt" ]; then return 1; fi
+  # The label, and then one or two checksums.
+  [ "$(LC_ALL=C awk -v label="$receipt_label" '
+    NR == 1 { if ($0 != label) bad = 1; next }
+    NR > 3 || length($0) != 75 || substr($0, 65) != "  appliance" || substr($0, 1, 64) ~ /[^0-9a-f]/ { bad = 1 }
+    END { print (bad || NR < 2) ? "not ours" : "ours" }
+  ' "$receipt" 2>/dev/null)" = ours ]
 }
 
 # Runs before anything is downloaded, and again before the command is replaced.
