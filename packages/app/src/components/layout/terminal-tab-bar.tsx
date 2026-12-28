@@ -238,12 +238,12 @@ export function TerminalTabBar() {
           session.agent
             ? {
                 title: 'End this agent?',
-                description: "The agent's session and its running process will be terminated.",
+                description: "This ends the agent's session and its running process.",
                 confirmLabel: 'End agent',
               }
             : {
                 title: 'End this shell?',
-                description: 'The running process will be terminated.',
+                description: 'This ends the running process.',
                 confirmLabel: 'End shell',
               }
         );

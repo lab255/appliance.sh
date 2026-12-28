@@ -94,7 +94,7 @@ test('its command has a shortcut, but never one of Appliance’s', async () => {
 test('one that fails is kept to itself, and says why', async () => {
   assert.ok(!has('half'), 'nothing is left of one that did not start');
   go('ext:workspace:c-wrong/x');
-  await until('no page', () => has('This page could not be drawn. Plugins says why.'));
+  await until('no page', () => has('This page could not be drawn. See Plugins for the reason.'));
   go('plugins');
   await until('why', () => has('It did not start: no luck') && has('It could not draw: bad page'));
   assert.ok(has('Watching 1'), 'the others go on');

@@ -140,7 +140,7 @@ function CloudRow({ cluster, isSelected }: { cluster: Cluster; isSelected: boole
     const ok = await confirm({
       title: `Remove "${cluster.name}"?`,
       description:
-        'Forgets this cloud’s saved server address and access key on this computer. Its cloud resources keep running, and you can pair it again later.',
+        'Forgets this cloud’s saved server address and access key on this computer. Its cloud resources keep running; you can pair it again later.',
       confirmLabel: 'Remove cloud',
       destructive: false,
     });

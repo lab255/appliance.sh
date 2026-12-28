@@ -245,8 +245,8 @@ export function EnvironmentDetailPage() {
               <div className="space-y-2 rounded-md border border-[var(--color-border)] p-4">
                 <div className="text-sm font-semibold">Deploy your first build</div>
                 <p className="text-xs text-[var(--color-muted-foreground)]">
-                  This environment has no build yet. Run this from your application directory — it builds, uploads, and
-                  deploys in one step. Redeploys are available here afterwards.
+                  This environment has no build yet. Run this from your application directory. It builds, uploads and
+                  deploys in one step. After that, you can redeploy from here.
                 </p>
                 <CommandSnippet command={`appliance deploy ${projectQuery.data?.name ?? env.projectId} ${env.name}`} />
               </div>

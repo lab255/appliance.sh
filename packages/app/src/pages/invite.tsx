@@ -138,7 +138,7 @@ export function InvitePage() {
               Joining your team…
             </h1>
             <p className="text-sm text-[var(--color-muted-foreground)]">
-              Your invite is creating your own sign-in for this team. This usually takes a few seconds.
+              Creating your own sign-in for this team. This usually takes a few seconds.
             </p>
             <Loader2 className="mx-auto mt-4 h-6 w-6 animate-spin text-[var(--color-muted-foreground)]" aria-hidden />
           </div>
@@ -219,8 +219,8 @@ export function BootstrapHandoffPage() {
         {consoleUrl ? (
           <>
             <p className="text-sm text-[var(--color-muted-foreground)]">
-              This page only handles sign-up. Your team&apos;s console lives at its own address — bookmark it and sign
-              in there.
+              This page only handles sign-up. Your team&apos;s console has its own address. Bookmark it and sign in
+              there.
             </p>
             <Button asChild>
               <a href={consoleUrl}>Continue to the console</a>
@@ -228,8 +228,8 @@ export function BootstrapHandoffPage() {
           </>
         ) : (
           <p className="text-sm text-[var(--color-muted-foreground)]">
-            This page only handles sign-up. Ask your administrator where your team&apos;s console lives, or use the
-            desktop app.
+            This page only handles sign-up. Ask your administrator for the address of your team&apos;s console, or use
+            the desktop app.
           </p>
         )}
       </div>

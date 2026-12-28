@@ -60,7 +60,7 @@ export function AgentPosture({ type }: { type?: string }) {
       : type === 'codex'
         ? 'Your OpenAI key stays on this computer; the VM only sees a placeholder.'
         : type === 'copilot'
-          ? 'Your GitHub token stays on this computer. A short-lived Copilot session token derived from it does enter the VM. A prompt-injected agent could read that token and spend against your GitHub account until it expires.'
+          ? 'Your GitHub token stays on this computer. A short-lived Copilot session token derived from it enters the VM. A prompt-injected agent could read that token and spend against your GitHub account until it expires.'
           : 'Credential handling depends on the agent adapter; this workspace record does not identify it.';
   return (
     <div>

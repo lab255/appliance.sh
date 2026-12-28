@@ -438,7 +438,7 @@ export function RuntimeDetail({ name, clusterId }: { name: string; clusterId: st
                 App hosting is on. Technical target: <code className="font-mono">{clusterId}</code>.
               </>
             ) : (
-              'The Sandbox is ready for agents and shells. Set up App hosting when you want to deploy apps here.'
+              'The Sandbox is ready for agents and shells. Set up App hosting to deploy apps here.'
             )}
           </p>
 

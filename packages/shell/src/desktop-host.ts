@@ -75,7 +75,7 @@ export class DesktopHost implements Host {
   }
 
   private file(name: string): string {
-    if (!NAME.test(name)) throw new Error(`“${name}” is not an appliance name`);
+    if (!NAME.test(name)) throw new Error(`“${name}” is not a project’s name`);
     return join(this.home, 'shell', `${name}.json`);
   }
 
@@ -155,11 +155,11 @@ export class DesktopHost implements Host {
   async save(name: string, board: Board): Promise<void> {
     const path = this.file(name);
     if ((await readText(path)) !== (this.seen.get(name) ?? null)) {
-      throw new Error('the board was changed outside this app. Restart to see it.');
+      throw new Error('the board was changed outside Appliance. Restart to see it.');
     }
     const machine = machineOf(name, board);
     const known = this.machines.get(name);
-    if (known !== undefined && known !== machine) throw new Error('an appliance cannot move to another machine.');
+    if (known !== undefined && known !== machine) throw new Error('a project cannot move to another machine.');
     if (known === undefined && machine === name && existsSync(join(this.home, 'vm', name))) {
       throw new Error(`this computer already has a machine called “${name}”.`);
     }
@@ -187,7 +187,7 @@ export class DesktopHost implements Host {
 
   private machine(name: string): string {
     const machine = this.machines.get(name);
-    if (machine === undefined) throw new Error(`“${name}” is not a listed appliance`);
+    if (machine === undefined) throw new Error(`“${name}” is not a listed project`);
     return machine;
   }
 
@@ -296,7 +296,7 @@ export class DesktopHost implements Host {
     const app = installedApp(address);
     if (!app && !isLocal(address)) return address;
     const url = new URL(app ? await this.installed(app) : address);
-    if (url.protocol !== 'http:') throw new Error('A server in an appliance is reached over http, not https.');
+    if (url.protocol !== 'http:') throw new Error('A server in a project is reached over http, not https.');
     const port = Number(url.port || 80);
     const machine = this.machine(name);
     const upstream: Upstream = app ? published(port) : { host: url.host, connect: () => this.reachPort(machine, port) };

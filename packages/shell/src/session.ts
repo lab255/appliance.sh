@@ -169,9 +169,9 @@ export class Session {
     if (!sink) return;
     if (!this.ready) {
       sink.write(this.early);
-      sink.status({ is: 'failed', why: why ?? 'The shell did not start.' });
+      sink.status({ is: 'failed', why: why ?? 'The terminal did not start.' });
     } else {
-      sink.write('\nThe shell ended. The next command starts a new one.\n');
+      sink.write('\nThe terminal session ended. The next command starts a new one.\n');
       sink.status({ is: 'done', code: -1 });
     }
   }

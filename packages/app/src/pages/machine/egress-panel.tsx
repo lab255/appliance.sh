@@ -552,7 +552,7 @@ function DeniedAttempts({
     <div className="space-y-1.5">
       {denied.length === 0 ? (
         <p className="rounded-md border border-dashed border-[var(--color-border)] px-2 py-1.5 text-xs text-[var(--color-muted-foreground)]">
-          Nothing blocked yet. Traffic the boundary denies will show up here — allow a host in one click.
+          Nothing blocked yet. Blocked traffic shows up here, and you can allow its host.
         </p>
       ) : (
         <ScrollArea

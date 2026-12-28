@@ -210,7 +210,9 @@ export class Extensions {
   page(place: string, instead: (why: string) => Child): Child {
     const page = this.pages.get().find((p) => p.place === place);
     if (!page) return instead('This page came with a plugin that is off or gone.');
-    return this.draw(ownerOf(place), page.view, () => instead('This page could not be drawn. Plugins says why.'));
+    return this.draw(ownerOf(place), page.view, () =>
+      instead('This page could not be drawn. See Plugins for the reason.')
+    );
   }
   /** Tracked. */
   strips(): Child[] {

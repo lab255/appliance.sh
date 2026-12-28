@@ -124,9 +124,9 @@ function InviteComposer() {
     try {
       await navigator.clipboard.writeText(link);
       setCopyMessage(`Invite link for ${invitedName} copied`);
-      toast(`Invite link for ${invitedName} copied — send it to them`);
+      toast(`Invite link for ${invitedName} copied. Send it to them.`);
     } catch {
-      setCopyError('Couldn’t copy the link. It is still shown below so you can copy it manually.');
+      setCopyError('Couldn’t copy the link. It is shown below so you can copy it manually.');
     }
   };
 

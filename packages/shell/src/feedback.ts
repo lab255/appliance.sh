@@ -29,7 +29,7 @@ export const spotAt = (path: string[], page: string): Spot => ({
 const OWN: [RegExp, string][] = [
   [/^window\./, 'The window’s buttons'],
   [/^sidebar$/, 'The sidebar'],
-  [/^(page\.new$|new\.)/, 'New Appliance'],
+  [/^(page\.new$|new\.)/, 'New Project'],
   [/^(page\.agents$|agents\.)/, 'The Agents page'],
   [/^(page\.customize$|customize\.|item\.|add\.|edit\.)/, 'The Customize panel'],
   [/^comments\./, 'Comments'],
@@ -37,7 +37,7 @@ const OWN: [RegExp, string][] = [
   [/^(page\.review$|review\.)/, 'The review page'],
   [/^(block\.|board)/, 'How cards look'],
   [/^(run\.|toolbar$)/, 'How the toolbar looks'],
-  [/^shell/, 'The shell'],
+  [/^shell/, 'The terminal'],
 ];
 export const spotName = ({ element }: Spot) => OWN.find(([is]) => is.test(element))?.[1] ?? 'The window';
 
@@ -50,7 +50,7 @@ export function partName(board: Board, part: string): string {
   const [kind, id] = part.split('.');
   if (kind === 'run') return `Button “${board.toolbar.find((a) => a.id === id)?.title ?? id}”`;
   if (kind === 'block') return `Card “${board.blocks.find((b) => b.id === id)?.title ?? id}”`;
-  return { board: 'The board', toolbar: 'The toolbar', shell: 'The shell' }[part] ?? part;
+  return { board: 'The board', toolbar: 'The toolbar', shell: 'The terminal' }[part] ?? part;
 }
 
 const quote = (text: string) => text.replace(/^/gm, '> ');
@@ -77,8 +77,8 @@ const outsideText = (reach?: string) =>
     ? `
 ## Getting to the project
 
-It is not on the computer you run on. It is inside an appliance, a Linux
-machine, and so is every path below. Run commands in its folder like this:
+It is not on the computer you run on. It is on a Linux machine that Appliance
+runs, and so is every path below. Run commands in its folder like this:
 
     ${reach}
 
@@ -106,7 +106,7 @@ ${board.notes.map((note) => noteText(board, note)).join('\n')}
 - Node runs the files as they are: no build step, no packages, and only
   TypeScript that can be erased. Files in \`src/\` are flat and named like \`a-b.ts\`.
 - Do what was asked and little else. A person reads every changed line before
-  it runs, as the app has full access to their computer.
+  it runs, as Appliance has full access to their computer.
 - Check it with \`npm install\` once and then \`npm run check\`. It can't be opened
   here: it needs a desktop.
 - If a comment asks for something this can't do, say so.
@@ -118,8 +118,8 @@ export function brief(board: Board, reach?: string): string {
   return `# Comments on “${board.name}”
 
 Someone pointed at parts of this project's board and left the comments below.
-The board is a toolbar of buttons, each typing a command into a shell in the
-project's folder, and cards that keep things in view, called \`blocks\` in its file.
+The board is a toolbar of buttons, each typing a command into a terminal in
+the project's folder, and cards that keep things in view, called \`blocks\` in its file.
 ${outsideText(reach)}
 ## Comments
 

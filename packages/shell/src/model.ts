@@ -127,7 +127,7 @@ export function parseContent(item: unknown, more: string[]): { from: Fields; blo
 export function parseBoard(json: string): Board {
   const top = fields(JSON.parse(json), 'the board', ['version', 'name', 'isolation', 'toolbar', 'blocks', 'notes']);
   if (top.version !== VERSION) {
-    throw new Error(`version ${String(top.version)} is not supported (this app reads version ${VERSION})`);
+    throw new Error(`version ${String(top.version)} is not supported (Appliance reads version ${VERSION})`);
   }
   const board = newBoard(text(top, 'name', 'the board'));
   // The words appliance manifests use. An unknown policy must not pass for none.

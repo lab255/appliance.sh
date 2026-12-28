@@ -73,7 +73,7 @@ export const BUILT_IN: Plugin = {
   blocks: [
     { title: 'Command', hint: 'Run it, see if it passed', kind: 'command', source: '' },
     { title: 'Service', hint: 'Keep a server or log running', kind: 'service', source: '' },
-    { title: 'Preview', hint: 'Show your app, or any page', kind: 'preview', source: '' },
+    { title: 'Preview', hint: 'Show your project, or any page', kind: 'preview', source: '' },
     { title: 'Note', hint: 'Write something down', kind: 'note', source: '' },
   ],
   agents: [],
@@ -183,7 +183,7 @@ export const agentsOf = (plugin: Plugin): AgentKind[] =>
   plugin.agents.map(({ id, name, about, run }) => ({
     id: `${plugin.id}/${id}`,
     name,
-    about: about || 'Works inside the appliance, where it can run any command.',
+    about: about || 'Works inside the project, where it can run any command.',
     inside: true,
     run,
     from: plugin.name,

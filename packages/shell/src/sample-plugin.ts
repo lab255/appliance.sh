@@ -16,7 +16,7 @@ export default function start(shell) {
         ...shell.appliances().map((appliance) =>
           Row(
             Text(appliance.title).grow(),
-            Text(appliance.running ? 'Running' : 'Off'),
+            Text(appliance.running ? 'Running' : 'Not ready'),
             Button('Open').onClick(() => shell.open(appliance.name))
           ).gap(12).align('center')
         )

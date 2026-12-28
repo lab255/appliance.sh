@@ -88,7 +88,7 @@ const ranOn = (text: string) => ({
   },
 });
 /** Only then does the shell read what was typed to end it: control characters, which it takes for a command, and `exit`. */
-const LEFT = 'bash: command not found\nexit\n\nThe shell ended. The next command starts a new one.\n';
+const LEFT = 'bash: command not found\nexit\n\nThe terminal session ended. The next command starts a new one.\n';
 
 before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-')));
@@ -210,7 +210,7 @@ test('a board is kept, and never written over an edit made elsewhere', async () 
   await writeFile(path, '{"version":9}');
   assert.match((await host.list())[0].problem ?? '', /version 9/);
   await rm(path);
-  await assert.rejects(host.save('../shop', board), /not an appliance name/);
+  await assert.rejects(host.save('../shop', board), /not a project’s name/);
 });
 
 test('appliances share a machine unless their policy says otherwise', async () => {

@@ -280,8 +280,8 @@ function review(desk: Desk, plugin: Plugin, reading: Signal<Plugin | null>, done
   };
   const access =
     plugin.code === undefined
-      ? 'Read the commands. They run with full access to the appliance you use them in, and on the shared machine to the others there.'
-      : 'Read the code. It runs as part of Appliance, with all your access to this computer. Add it only if you trust who made it.';
+      ? 'Read the commands. They have full access to the project you use them in. On a shared machine, that includes the other projects there.'
+      : 'Read the code. It runs as part of Appliance, with all your access to this computer. Add it only if you trust the author.';
   const again = before ? ' This takes the place of the one you have. Boards that use it stay as they are.' : '';
   return card(
     heading(`${before ? 'Replace' : 'Add'} “${plainly(plugin.name)}”?`),

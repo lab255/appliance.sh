@@ -19,8 +19,8 @@ const args = process.argv.slice(2);
 const wanted = args.filter((arg) => APPLETS.includes(arg));
 if (args.some((arg) => ![...APPLETS, '--demo', '--original', '--no-plugins'].includes(arg)) || wanted.length > 1) {
   console.log(`Usage: appliance-shell [catalogue | workspace] [--demo] [--original] [--no-plugins]
-  catalogue   only get and use appliances
-  workspace   only build them
+  catalogue   only get and use apps
+  workspace   only build projects
   --demo      sample data, runs nothing
   --original  undo every edit made to Appliance's own source
   --no-plugins  open without running the code of plugins, for this time`);
