@@ -900,7 +900,7 @@ export class Desk {
     if (live.name === SELF) return this.checkEdits(live);
     try {
       const text = await this.host.read(live.name, PROPOSAL);
-      if (text === null) return toast('No new board. Any code changes are already made.');
+      if (text === null) return toast('No new board. Agents edit code directly.');
       const { name, toolbar, blocks } = parseBoard(text);
       live.proposal.set({ ...newBoard(name), toolbar, blocks });
       if (this.now() === live) {

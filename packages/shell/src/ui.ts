@@ -362,7 +362,7 @@ function workspaceRows(desk: Desk) {
       title: live.board.get().name,
       icon: live.name === SELF ? 'edit' : live.machine.name === live.name ? 'lock' : 'grid',
       badge: badge[live.machine.power.get()],
-      section: live.name === SELF ? 'This App' : 'Projects',
+      section: live.name === SELF ? 'Appliance' : 'Projects',
     })),
     footer: [
       { key: NEW, title: 'New Project', icon: 'add' },
