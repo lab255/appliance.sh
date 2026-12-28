@@ -7,7 +7,7 @@ use ed25519_dalek::{Signer, Verifier};
 use ml_dsa::MlDsa65;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
-use std::{fs, path::PathBuf};
+use std::{collections::HashSet, fs, path::PathBuf};
 
 const ALGS: &str = "ed25519+ml-dsa-65";
 
@@ -280,6 +280,7 @@ fn refuses_an_ed25519_key_of_small_order() {
         .map(|key| hex(key).try_into().unwrap())
         .collect();
     assert_eq!(list.len(), 14);
+    assert_eq!(list.iter().collect::<HashSet<_>>().len(), 14);
     for key in &list {
         assert!(is_refused(key), "{key:02x?}");
     }

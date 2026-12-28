@@ -117,7 +117,7 @@ function parseCanonical(bytes: Uint8Array): { value: JsonValue } | undefined {
  * it is exact. It refuses what the comparison does not find: nesting that is
  * too deep for some reader, and half a surrogate pair as an escape.
  *
- * It does not rely on JSON.parse for the names of members; see the test.
+ * It reads each member name as a separate string.
  */
 class Parser {
   private at = 0;
