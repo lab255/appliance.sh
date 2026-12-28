@@ -531,7 +531,7 @@ function power(desk: Desk, live: Live) {
   const error = live.machine.error.get();
   const name = live.board.get().name;
   const words = {
-    starting: ['Starting', 'Its terminal opens when it’s ready.'],
+    starting: ['Starting', 'You can use its terminal when it’s ready.'],
     stopping: ['Stopping', 'Its files are kept.'],
     stopped: ['Stopped', `Start ${name} to use its terminal and cards. Its files are as you left them.`],
     missing: ['Not Set Up', 'Setup did not finish. Nothing has been built in it yet.'],
@@ -883,7 +883,7 @@ function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
   return scroll(
     title('Changes to Appliance'),
     Text(
-      'Read them first. Appliance has full access to your computer, and so will this code. When you use it, Appliance opens again, and what runs in terminals and cards stops.'
+      'Read them first. Appliance has full access to your computer, and so will this code. When you use it, Appliance opens again, and commands running in terminals and cards stop.'
     ).wrap(),
     Row(
       // It ends what is running, so as in a question the way out is the default.

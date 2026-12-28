@@ -900,7 +900,7 @@ export class Desk {
     if (live.name === SELF) return this.checkEdits(live);
     try {
       const text = await this.host.read(live.name, PROPOSAL);
-      if (text === null) return toast('There is no new board. Changes to the project’s code are already made.');
+      if (text === null) return toast('No new board. Any code changes are already made.');
       const { name, toolbar, blocks } = parseBoard(text);
       live.proposal.set({ ...newBoard(name), toolbar, blocks });
       if (this.now() === live) {
@@ -950,7 +950,7 @@ export class Desk {
   restoreSelf(): void {
     ask(
       'Go back to the original Appliance?',
-      'Every change you made to Appliance itself is undone. Your apps, projects and boards stay. Appliance opens again, and what is running in terminals and cards stops.',
+      'Every change you made to Appliance itself is undone. Your apps, projects and boards stay. Appliance opens again, and commands running in terminals and cards stop.',
       { title: 'Use Original', destructive: true },
       () =>
         void this.host
