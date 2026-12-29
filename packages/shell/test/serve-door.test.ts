@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { createServer, connect, Server, type ListenOptions } from 'node:net';
+import { createServer, connect, Server, Socket, type ListenOptions } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 import { MAX_MESSAGE, SOCKET, type Call } from '../src/serve/api.ts';
 import { headersOf, MOST, MOST_NEW, openDoor, PortTaken } from '../src/serve/door.ts';
 import { readFiles } from '../src/serve/files.ts';
-import type { Line } from '../src/serve/socket.ts';
+import { MAX_UNREAD, type Line, type Welcome } from '../src/serve/socket.ts';
 import { PORT, thisComputer, type Way } from '../src/serve/ways.ts';
 import {
   freePort,
@@ -28,10 +28,12 @@ const call: Call = { is: 'call', id: 1, name: 'catalogue.browse', args: {} };
 test('the address is this one, as the sign-in returns to it', () => {
   assert.equal(PORT, 43105);
   assert.deepEqual(thisComputer(), {
+    name: 'this computer',
     addresses: ['127.0.0.1', '::1'],
     port: 43105,
     host: 'localhost:43105',
     origin: 'http://localhost:43105',
+    needsTicket: true,
   });
 });
 
@@ -104,6 +106,12 @@ test('a request for another host gets nothing', async (t) => {
   nothing(await send(way, 'GET / HTTP/1.0\r\n\r\n'), 'an old one without');
   nothing(await get(way, `http://${host}/`), 'an absolute request line');
   nothing(await get(way, 'http://a.example/'), 'a request for a proxy');
+  const connects = `GET ${SOCKET} HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nOrigin: ${way.origin}\r\n`;
+  const its = 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n';
+  assert.equal((await send(way, `${connects}Host: ${host}\r\n${its}`))?.status, 101);
+  const refused = await send(way, `${connects}${twice}${its}`);
+  assert.equal(refused?.status, 421, 'twice, to connect');
+  assert.equal(refused.headers.connection, 'close');
   assert.equal(await send(way, `CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`), null);
 });
 
@@ -145,6 +153,19 @@ test('only the page itself can open the connection', async (t) => {
   ];
   for (const wrong of ways) assert.equal((await knock(way, wrong))?.status, 400, JSON.stringify(wrong));
   assert.equal((await knock(way, {}, SOCKET, 'POST'))?.status, 400);
+});
+
+test('one that is gone before it is refused does no harm', async (t) => {
+  const { way } = await serve(t);
+  const headers = 'Connection: Upgrade\r\nUpgrade: websocket\r\nOrigin: http://a.example';
+  const gone = () =>
+    new Promise((done) => {
+      const socket = connect({ host: '127.0.0.1', port: way.port }).on('error', () => undefined);
+      socket.on('close', done);
+      socket.write(`GET ${SOCKET} HTTP/1.1\r\nHost: ${way.host}\r\n${headers}\r\n\r\n`, () => socket.resetAndDestroy());
+    });
+  for (let n = 0; n < 20; n++) await Promise.all(Array.from({ length: 10 }, gone));
+  assert.equal((await get(way, '/'))?.status, 200);
 });
 
 test('every answer has these headers, and none sets a cookie', async (t) => {
@@ -226,12 +247,16 @@ test('it is the same at either address that a browser may try', { skip: !hasTwo 
 test('the second address is not needed if this computer does not have it', async (t) => {
   const way = thisComputer(await freePort());
   const files = readFiles(writePage(t));
-  // Kept for examples, so no computer has it.
-  const none = '2001:db8::1';
-  const door = await openDoor({ way: { ...way, addresses: ['127.0.0.1', none] }, files, ...nobody });
+  const { listen } = Server.prototype;
+  t.mock.method(Server.prototype, 'listen', function (this: Server, ...[its, ...rest]: Parameters<typeof listen>) {
+    const { host } = its as ListenOptions;
+    // Kept for examples, so no computer has it.
+    return listen.apply(this, [{ ...(its as ListenOptions), host: host === '::1' ? '2001:db8::1' : host }, ...rest]);
+  });
+  const door = await openDoor({ way, files, ...nobody });
   assert.equal((await get(way, '/'))?.status, 200);
   await door.close();
-  for (const addresses of [[none], [none, '127.0.0.1']])
+  for (const addresses of [['::1'], ['::1', '127.0.0.1']])
     await assert.rejects(openDoor({ way: { ...way, addresses }, files, ...nobody }), { code: 'EADDRNOTAVAIL' });
 });
 
@@ -247,11 +272,15 @@ test('it hands out nothing before it has both addresses, and has both or none', 
   });
   const opened = openDoor({ way, files, ...nobody });
   const server = await reached;
+  // Also if something below is not so, or it would be open for good.
+  t.after(() => server.listenerCount('error') && server.emit('error', new Error('over')));
+  opened.catch(() => undefined);
   const early = connect({ host: '127.0.0.1', port: way.port });
   const said: string[] = [];
   early.on('data', (some) => said.push(String(some))).on('error', () => undefined);
   early.write(`GET / HTTP/1.1\r\nHost: ${way.host}\r\n\r\n`);
-  await new Promise((done) => setTimeout(done, 100));
+  // The browser hears it at once, and can try again.
+  await new Promise((closed) => early.on('close', closed));
   assert.deepEqual(said, []);
 
   // Another program was faster.
@@ -349,10 +378,8 @@ test('so many connections can be open and no more, at both addresses together', 
 });
 
 test('whoever holds them all and does no more with them keeps nobody out for long', async (t) => {
-  const file = { type: 'application/wasm', body: Buffer.alloc(16 * 1024 * 1024) };
-  const files = { build: 'build-1', at: new Map([['/', file]]) };
   const holds = async (name: string, method = '', headers = '', again = '') => {
-    const { way } = await serve(t, { files, requestWithin: 400 });
+    const { way } = await serve(t, { requestWithin: 400 });
     const page = new Page(way);
     await page.next('challenge');
     page.send(hello);
@@ -363,8 +390,7 @@ test('whoever holds them all and does no more with them keeps nobody out for lon
     const timer = setInterval(() => again && sockets.forEach((one) => one.writable && one.write(again)), 20);
     t.after(() => clearInterval(timer));
     assert.equal(await get(way, '/a'), null, `${name}: all are held`);
-    // Windows can take all of an answer at once. Then it is Node that ends the connection, after 6 seconds without use.
-    const until = Date.now() + 10_000;
+    const until = Date.now() + 5000;
     while (Date.now() < until && !(await get(way, '/a'))) await new Promise((done) => setTimeout(done, 50));
     assert.equal((await get(way, '/a'))?.status, 404, name);
     assert.equal(page.socket.readyState, WebSocket.OPEN, `${name}: a page that is connected stays`);
@@ -373,8 +399,23 @@ test('whoever holds them all and does no more with them keeps nobody out for lon
     holds('nothing'),
     holds('headers without an end', 'GET', '', 'a: b\r\n'),
     holds('a request without an end', 'POST', 'Content-Length: 999999\r\n\r\n', 'a'),
-    holds('an answer that is not read', 'GET', '\r\n'),
   ]);
+});
+
+// Windows can take all of an answer at once. Then it is Node that ends the connection, after some seconds without use.
+test('an answer that nobody reads is given up', { skip: process.platform === 'win32' }, async (t) => {
+  const body = Buffer.alloc(16 * 1024 * 1024);
+  const files = { build: 'build-1', at: new Map([['/', { type: 'application/wasm', body }]]) };
+  const { way } = await serve(t, { files, requestWithin: 100 });
+  // One only: what is not read takes room that all programs on this computer share.
+  const socket = connect({ host: '127.0.0.1', port: way.port }).on('error', () => undefined);
+  t.after(() => socket.destroy());
+  socket.write(`GET / HTTP/1.1\r\nHost: ${way.host}\r\n\r\n`);
+  await new Promise((done) => setTimeout(done, 1500));
+  let got = 0;
+  socket.on('data', (some) => (got += some.length));
+  await new Promise((closed) => socket.on('close', closed));
+  assert.ok(got < body.length, `${got} bytes came`);
 });
 
 test('only a few of them can be for a page that has not said hello', async (t) => {
@@ -386,14 +427,23 @@ test('only a few of them can be for a page that has not said hello', async (t) =
   await refused();
   assert.equal((await get(way, '/'))?.status, 200, 'the page itself still comes');
   // One that did is not counted, and neither is one that went.
+  const comes = async () => {
+    const until = Date.now() + 5000;
+    // The server can hear a moment later that one went.
+    for (;;) {
+      const page = new Page(way);
+      const is = await page.next('challenge').catch(() => null);
+      if (is) return pages.push(page);
+      assert.ok(Date.now() < until, 'no room');
+      await new Promise((done) => setTimeout(done, 20));
+    }
+  };
   pages[0].send(hello);
-  await new Promise((done) => setTimeout(done, 50));
-  pages.push(new Page(way));
-  await pages.at(-1)!.next('challenge');
+  await comes();
   await refused();
   pages[1].socket.close();
-  await pages[1].closed;
-  assert.equal((await knock(way))?.status, 101);
+  await comes();
+  await refused();
 });
 
 test('turned off, it holds the port and nothing is there', async (t) => {
@@ -438,6 +488,14 @@ test('it does not start on a port that is taken', async (t) => {
     await new Promise((done) => other.close(done));
     await (await openDoor({ way, files, ...nobody })).close();
   }
+});
+
+test('a port that does not answer whether it is taken is', async (t) => {
+  const way = thisComputer(await freePort());
+  t.mock.method(Socket.prototype, 'connect', function (this: Socket) {
+    return this;
+  });
+  await assert.rejects(openDoor({ way, files: readFiles(writePage(t)), ...nobody }), PortTaken);
 });
 
 test('of two that start at once, one has the port', async (t) => {
@@ -498,7 +556,7 @@ test('each connection starts with its own number', async (t) => {
   const { way } = await serve(t, {
     welcome: (said, nonce, line) => {
       heard.push([said, nonce]);
-      return { call: ({ id }) => line.send({ is: 'result', id, value: null }), gone: () => heard.push('gone') };
+      return { call: (id) => line.send({ is: 'result', id, value: null }), gone: () => heard.push('gone') };
     },
   });
   const [one, two] = [new Page(way), new Page(way)];
@@ -540,6 +598,8 @@ test('a page that does not start with hello is closed', async (t) => {
   // Later too: this is no page of ours.
   assert.deepEqual(await says(first, first, asks), [1000, ['hello']], 'says hello twice');
   assert.deepEqual(await says(first, '{}', asks), [1000, ['hello']], 'says something else');
+  const stale = JSON.stringify({ ...hello, build: 'build-2' });
+  assert.deepEqual(await says(first, stale, asks), [1000, ['hello']], 'says it is of another build now');
   assert.deepEqual(await says(first, asks, Buffer.from(asks), asks), [1000, ['hello', 'call']], 'in bytes');
 });
 
@@ -568,19 +628,198 @@ test('a page of another build is told so, whatever else it says', async (t) => {
   }
 });
 
+test('a call is looked at before it is passed on', async (t) => {
+  const got: unknown[] = [];
+  const { way } = await serve(t, { welcome: () => ({ call: (...its) => got.push(its), gone() {} }) });
+  const page = new Page(way);
+  await page.next('challenge');
+  page.send(hello);
+  const deep = `${'['.repeat(30_000)}${']'.repeat(30_000)}`;
+  page.send(call);
+  page.socket.send(JSON.stringify({ ...call, id: 2 }).replace('{}', deep));
+  page.socket.send(JSON.stringify({ ...call, id: 3, name: 'shell' }).replace('{}', deep));
+  while (got.length < 3) await new Promise((done) => setTimeout(done, 5));
+  assert.deepEqual(got, [
+    [1, { name: call.name, args: {} }],
+    [2, 'bad-request'],
+    [3, 'not-allowed'],
+  ]);
+});
+
+test('what goes wrong for one page ends its connection, and nothing else', async (t) => {
+  const errors: unknown[] = [];
+  const oops = (what: string) => () => {
+    throw new Error(what);
+  };
+  const visit: ReturnType<Welcome> = { call: oops('call'), gone: oops('gone') };
+  let welcome: Welcome = () => visit;
+  const servers: Server[] = [];
+  const { listen } = Server.prototype;
+  const listens = t.mock.method(Server.prototype, 'listen', function (this: Server, ...its: Parameters<typeof listen>) {
+    servers.push(this);
+    return listen.apply(this, its);
+  });
+  const { way } = await serve(t, {
+    welcome: (...its) => welcome(...its),
+    planted: oops('planted'),
+    broke: (error) => errors.push((error as Error).message),
+  });
+  listens.mock.restore();
+  const comes = async (...messages: unknown[]) => {
+    const page = new Page(way);
+    await page.next('challenge');
+    for (const message of messages) page.send(message);
+    return page;
+  };
+  const other = await comes();
+  assert.equal(await (await comes(hello, call, call)).closed, 1000);
+  while (errors.length < 2) await new Promise((done) => setTimeout(done, 5));
+  assert.deepEqual(errors.splice(0), ['call', 'gone']);
+  welcome = oops('welcome');
+  assert.equal(await (await comes(hello, hello)).closed, 1000);
+  assert.deepEqual(errors.splice(0), ['welcome']);
+
+  const planted = await get(way, '/a', { 'Service-Worker': 'script' });
+  assert.equal(planted?.headers['clear-site-data'], '"storage"');
+  assert.deepEqual(errors.splice(0), ['planted']);
+  // As when the computer has no room for one more connection.
+  for (const n of [1, 2]) servers.at(-1)!.emit('error', new Error(`accept ${n}`));
+  assert.deepEqual(errors, ['accept 1', 'accept 2']);
+  assert.equal(other.socket.readyState, WebSocket.OPEN);
+  assert.equal((await get(way, '/'))?.status, 200);
+});
+
+/** A page, and the wire that it reads from. */
+async function wired(t: TestContext, way: Way) {
+  const page = new Page(way);
+  t.after(() => page.socket.terminate());
+  await page.next('challenge');
+  return Object.assign(page, { wire: (page.socket as unknown as { _socket: Socket })._socket });
+}
+/** Wait until this is so, or not for ever. */
+async function until(is: () => unknown) {
+  const end = Date.now() + 5000;
+  while (!is() && Date.now() < end) await new Promise((done) => setTimeout(done, 5));
+  assert.ok(is());
+}
+const big = (id: number, size: number) => ({ is: 'result', id, value: 'a'.repeat(size) }) as const;
+/** Windows takes two writes of any size before one has to wait here, and what is sent at once can be one write. */
+async function fill(line: Line) {
+  for (const id of [1, 2, 3, 4]) {
+    line.send(big(id, 1.5 * MAX_UNREAD));
+    await new Promise((done) => setTimeout(done, 20));
+  }
+}
+
+test('a page that reads gets all of it, however much is sent at once', async (t) => {
+  let its!: Line;
+  const heard: number[] = [];
+  const { way } = await serve(t, {
+    welcome: (_hello, _nonce, line) => ((its = line), { call: (id) => heard.push(id), gone() {} }),
+    requestWithin: 300,
+  });
+  const page = await wired(t, way);
+  page.send(hello);
+  await until(() => its);
+  const sizes = [...Array(6).fill(900 * 1024), MAX_UNREAD + 1, 2 * MAX_UNREAD];
+  sizes.forEach((size, id) => its.send(big(id, size)));
+  await until(() => page.said.length === sizes.length);
+  assert.deepEqual(
+    page.said.map((one) => 'value' in one && (one.value as string).length),
+    sizes
+  );
+  await new Promise((done) => setTimeout(done, 500));
+  page.send(call);
+  await until(() => heard.length);
+  assert.equal(page.socket.readyState, WebSocket.OPEN);
+});
+
+test('a page that does not read is not heard, and is cut off if that goes on', async (t) => {
+  let its!: Line;
+  const heard: number[] = [];
+  let gone = 0;
+  const { way } = await serve(t, {
+    welcome: (_hello, _nonce, line) => ((its = line), { call: (id) => heard.push(id), gone: () => gone++ }),
+    requestWithin: 600,
+  });
+  const page = await wired(t, way);
+  page.send(hello);
+  await until(() => its);
+  page.wire.pause();
+  await fill(its);
+  page.send(call);
+  await new Promise((done) => setTimeout(done, 200));
+  assert.deepEqual(heard, [], 'or it could ask for more and more');
+  page.wire.resume();
+  await until(() => heard.length);
+  assert.equal(gone, 0);
+
+  page.wire.pause();
+  await fill(its);
+  await until(() => gone);
+});
+
+test('only a page that takes nothing is cut off, whatever else is sent to it', async (t) => {
+  const lines: Line[] = [];
+  let gone = 0;
+  const { way } = await serve(t, {
+    welcome: (_hello, _nonce, line) => (lines.push(line), { call() {}, gone: () => gone++ }),
+    requestWithin: 600,
+  });
+  const slow = await wired(t, way);
+  slow.send(hello);
+  await until(() => lines.length === 1);
+  slow.wire.pause();
+  slow.socket.on('message', () => slow.wire.pause());
+  lines[0].send(big(0, 2 * MAX_UNREAD));
+  // It takes one of them in each half of the time that it has, and there is always one more.
+  for (let n = 1; n <= 4; n++) {
+    lines[0].send(big(n, 2 * MAX_UNREAD));
+    await new Promise((done) => setTimeout(done, 300));
+    slow.wire.resume();
+    await until(() => slow.said.length >= n);
+  }
+  assert.equal(gone, 0);
+  slow.socket.terminate();
+  await until(() => gone === 1);
+
+  const deaf = await wired(t, way);
+  deaf.send(hello);
+  await until(() => lines.length === 2);
+  deaf.wire.pause();
+  await fill(lines[1]);
+  const more = setInterval(() => lines[1].send(big(9, 1)), 50);
+  t.after(() => clearInterval(more));
+  await until(() => gone === 2);
+});
+
+test('a page that does not close is cut off', async (t) => {
+  const { way } = await serve(t, { helloWithin: 200 });
+  // All there can be before their hello. None of them answers that it is over.
+  for (let n = 0; n < MOST_NEW; n++) (await wired(t, way)).wire.pause();
+  assert.equal(await knock(way), null);
+  const end = Date.now() + 5000;
+  let back = await knock(way);
+  while (!back && Date.now() < end) {
+    await new Promise((done) => setTimeout(done, 50));
+    back = await knock(way);
+  }
+  assert.equal(back?.status, 101);
+});
+
 test('a message can only be so long', async (t) => {
   const got: number[] = [];
   const { way } = await serve(t, {
-    welcome: () => ({ call: ({ args }) => got.push((args as string).length), gone() {} }),
+    welcome: () => ({ call: (id) => got.push(id), gone() {} }),
   });
   const page = new Page(way);
   await page.next('challenge');
   page.send(hello);
   const room = MAX_MESSAGE - JSON.stringify({ ...call, args: '' }).length;
   page.send({ ...call, args: 'a'.repeat(room) });
-  page.send({ ...call, args: 'a'.repeat(room + 1) });
+  page.send({ ...call, id: 2, args: 'a'.repeat(room + 1) });
   assert.equal(await page.closed, 1009);
-  assert.deepEqual(got, [room]);
+  assert.deepEqual(got, [1]);
 });
 
 test('after the end nothing more is said or heard', async (t) => {

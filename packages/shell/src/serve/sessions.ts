@@ -1,0 +1,352 @@
+/**
+ * Who a page is, and whether it may ask for anything: it has a key, somebody signed
+ * in with it as the account of this computer, and the person here said yes to it.
+ *
+ * All of it is in memory only. When Appliance closes, every browser starts again.
+ */
+
+import { createHash, randomBytes } from 'node:crypto';
+import type { Store } from '../shelf.ts';
+import type { Asked, CallError, CallName, EndWhy, FromServer, Hello, NotAsked } from './api.ts';
+import { Calls } from './calls.ts';
+import { fingerprintOf, provenKey, type Browser } from './key.ts';
+import type { Log } from './log.ts';
+import type { Line, Visit } from './socket.ts';
+import { Tickets } from './tickets.ts';
+import type { Way } from './ways.ts';
+import { Yes, type Ask } from './yes.ts';
+
+export const LASTS = 12 * 60 * 60_000;
+export const IDLE = 30 * 60_000;
+/** How long before its end a page is told. */
+export const WARN = 5 * 60_000;
+/** How long a connection can be open without a session. A sign-in takes no longer, and its code comes over another. */
+export const WAITS = 5 * 60_000;
+/** How many browsers can have a session at once. */
+export const MOST = 4;
+/** After so many calls that are not there, whoever asks is not our page. */
+export const WRONG = 3;
+
+/** Signing in to the account of this computer. */
+export interface SignIn {
+  /**
+   * Where a browser with this key signs in, and what comes back with it, or null if it can’t now.
+   * `ticket` is what its page was opened with. It is not in the address.
+   */
+  begin(key: string, ticket?: string): Promise<{ url: string; state: string } | null>;
+  /** What came of it, after a `begin` with this key and ticket. Only `good` is the account of this computer. */
+  finish(key: string, its: { code: string; state: string }, ticket?: string): Promise<SignedIn>;
+}
+export type SignedIn = 'good' | 'another account' | 'not good';
+
+/** A call that went wrong, and whose it was. */
+export interface FailedCall {
+  browser: Browser;
+  /** The browser's, as the person sees it. */
+  code: string;
+  name: CallName;
+  /** What the page was told. */
+  told: CallError['code'];
+}
+
+export interface SessionsOptions {
+  way: Way;
+  store: Store;
+  signIn: SignIn;
+  ask: Ask;
+  log: Log;
+  /**
+   * Something went wrong. The error is for the person at the computer, and not to be written down:
+   * it can name a folder, or an address that is good for a while.
+   */
+  broke(error: unknown, call?: FailedCall): void;
+}
+
+/** One browser that is let in, as the person sees it. */
+export interface Guest {
+  browser: Browser;
+  code: string;
+  since: Date;
+}
+
+interface Session {
+  /** The hash of its token. The token itself is not kept. */
+  readonly id: string;
+  readonly key: string;
+  readonly browser: Browser;
+  readonly since: number;
+  /** When it was last used: a call, or the answer to one. */
+  used: number;
+  line: Line | null;
+  wrong: number;
+  timer?: NodeJS.Timeout;
+}
+/** One connection. */
+interface Visitor {
+  readonly line: Line;
+  readonly key: string;
+  readonly browser: Browser;
+  /** It is closed, or about to be. */
+  readonly gone: AbortController;
+  session: Session | null;
+  wrong: number;
+  timer?: NodeJS.Timeout;
+}
+
+const NOT_LET_IN = { no: 'refused', 'no answer': 'no-answer', later: 'try-later' } as const;
+
+const hash = (token: string) => createHash('sha256').update(token).digest('base64url');
+
+export class Sessions {
+  private readonly way: Way;
+  private readonly signIn: SignIn;
+  private readonly log: Log;
+  private readonly broke: SessionsOptions['broke'];
+  private readonly yes: Yes;
+  private readonly calls: Calls;
+  private readonly tickets = new Tickets();
+  private readonly visitors = new Set<Visitor>();
+  private readonly byId = new Map<string, Session>();
+  /** A key has one at most. */
+  private readonly byKey = new Map<string, Session>();
+
+  constructor({ way, store, signIn, ask, log, broke }: SessionsOptions) {
+    this.way = way;
+    this.signIn = signIn;
+    this.log = log;
+    this.broke = broke;
+    this.yes = new Yes(ask);
+    this.calls = new Calls({
+      store,
+      port: way.port,
+      tell: (id, name, data) => {
+        for (const { line } of id === null ? this.byId.values() : [this.byId.get(id)].filter((one) => !!one))
+          line?.send({ is: 'event', name, data } as Extract<FromServer, { is: 'event' }>);
+      },
+    });
+  }
+
+  /** For the address, when the person here opens it in a browser. No browser can ask for one. */
+  ticket(): string {
+    return this.tickets.make();
+  }
+
+  /** Those that are let in now. */
+  guests(): Guest[] {
+    return [...this.byKey.values()].map(({ key, browser, since }) => ({
+      ...{ browser, code: fingerprintOf(key), since: new Date(since) },
+    }));
+  }
+
+  /** The person sends a browser away. It needs a new yes to come back. */
+  end(code: string): void {
+    for (const key of this.keys()) if (fingerprintOf(key) === code) this.sendAway(key, 'ended');
+  }
+  /** Send all of them away: the person does, or the computer signed out, or this is turned off. */
+  endAll(why: 'ended' | 'signed-out' | 'off'): void {
+    for (const key of this.keys()) this.sendAway(key, why);
+  }
+  /** Another program had a browser keep something of its own here. Who is let in may not be who it was. */
+  readonly planted = (browser: Browser): void => {
+    this.log({ what: 'worker of another program', browser, way: this.way.name });
+    this.endAll('ended');
+  };
+  private keys(): Set<string> {
+    return new Set([...this.yes.keys(), ...this.byKey.keys(), ...[...this.visitors].map(({ key }) => key)]);
+  }
+  private sendAway(key: string, why: EndWhy): void {
+    this.yes.takeBack(key);
+    const session = this.byKey.get(key);
+    if (session) this.close(session, why);
+    // Those that wait for something, too.
+    for (const one of this.visitors) if (one.key === key) this.leave(one, why);
+  }
+
+  /** A page said hello. */
+  readonly welcome = (hello: Hello, nonce: string, line: Line, browser: Browser): Visit => {
+    const key = provenKey(hello, this.way.origin, nonce);
+    if (!key) {
+      this.log({ what: 'bad proof', browser });
+      line.drop();
+      return { call() {}, gone() {} };
+    }
+    const visitor: Visitor = { line, key, browser, gone: new AbortController(), session: null, wrong: 0 };
+    this.visitors.add(visitor);
+    const failed = (error: unknown) => {
+      this.broke(error);
+      visitor.gone.abort();
+      line.drop();
+    };
+    visitor.timer = setTimeout(() => this.leave(visitor, 'idle'), WAITS).unref();
+    const { needsTicket } = this.way;
+    if (!needsTicket || this.tickets.take(hello.open, key))
+      void this.enter(visitor, hello.with, needsTicket ? hello.open : undefined).catch(failed);
+    else {
+      this.note('not opened from Appliance', visitor);
+      this.leave(visitor, 'open-from-app');
+    }
+    return {
+      call: (id, asked) => void this.call(visitor, id, asked).catch(failed),
+      gone: () => {
+        this.visitors.delete(visitor);
+        clearTimeout(visitor.timer);
+        visitor.gone.abort();
+        if (visitor.session?.line === line) visitor.session.line = null;
+      },
+    };
+  };
+
+  private note(what: Parameters<Log>[0]['what'], { browser, key }: Pick<Visitor, 'browser' | 'key'>, why?: EndWhy) {
+    this.log({ what, browser, code: fingerprintOf(key), ...(why && { why }) });
+  }
+
+  /** Say why, and close. */
+  private leave(visitor: Visitor, why: EndWhy): void {
+    clearTimeout(visitor.timer);
+    visitor.line.end(why);
+    visitor.gone.abort();
+  }
+
+  private async enter(visitor: Visitor, its: Hello['with'], ticket?: string): Promise<void> {
+    const { key, line } = visitor;
+    if (!its) {
+      const begun = await this.signIn.begin(key, ticket).catch(() => null);
+      if (!begun) return this.leave(visitor, 'try-later');
+      this.note('sent to sign in', visitor);
+      return line.send({ is: 'signin', ...begun });
+    }
+    if ('session' in its) {
+      const session = this.byId.get(hash(its.session));
+      // Whatever is wrong with it, the answer is the same.
+      if (session?.key !== key || !this.lasts(session)) return this.leave(visitor, 'expired');
+      return this.attach(visitor, session, its.session);
+    }
+
+    const signedIn = await this.signIn.finish(key, its, ticket).catch(() => 'not good');
+    if (visitor.gone.signal.aborted) return;
+    if (signedIn === 'another account') {
+      this.note('another account', visitor);
+      // Somebody else has this key, too.
+      this.yes.takeBack(key);
+      return this.leave(visitor, 'other-account');
+    }
+    if (signedIn !== 'good') {
+      this.note('sign-in not good', visitor);
+      return this.leave(visitor, 'try-later');
+    }
+    if (!this.hasRoom(visitor)) return;
+    if (!this.yes.has(key) && !(await this.asked(visitor))) return;
+    // Others came in while the person was thinking, or it was sent away.
+    if (visitor.gone.signal.aborted || !this.hasRoom(visitor)) return;
+
+    // Two tabs of a browser have one key. The page of the other says so, and does not take this one's place by itself.
+    const before = this.byKey.get(key);
+    if (before) this.close(before, 'elsewhere');
+    const token = randomBytes(32).toString('base64url');
+    const now = Date.now();
+    const session: Session = {
+      ...{ id: hash(token), key, browser: visitor.browser, since: now, used: now, line: null, wrong: 0 },
+    };
+    this.byId.set(session.id, session);
+    this.byKey.set(key, session);
+    this.note('session', visitor);
+    this.watch(session);
+    this.attach(visitor, session, token);
+  }
+
+  private hasRoom(visitor: Visitor): boolean {
+    if (this.byKey.has(visitor.key) || this.byKey.size < MOST) return true;
+    this.note('too many browsers', visitor);
+    this.leave(visitor, 'try-later');
+    return false;
+  }
+
+  /** Have the person asked, and return whether it was a yes. */
+  private async asked(visitor: Visitor): Promise<boolean> {
+    const { key, browser, line, gone } = visitor;
+    if (!this.yes.isQuiet()) {
+      line.send({ is: 'wait', fingerprint: fingerprintOf(key) });
+      this.note('asked for a yes', visitor);
+    }
+    const answer = await this.yes.ask(key, browser, gone.signal);
+    this.note(answer === 'later' ? 'nothing asked for a while' : answer, visitor);
+    if (answer === 'yes') return true;
+    this.leave(visitor, NOT_LET_IN[answer]);
+    return false;
+  }
+
+  private attach(visitor: Visitor, session: Session, token: string): void {
+    // The page connects again when it thinks that the last connection is gone.
+    session.line?.drop();
+    session.line = visitor.line;
+    clearTimeout(visitor.timer);
+    visitor.session = session;
+    visitor.line.send({ is: 'ready', session: token, endsAt: new Date(session.since + LASTS).toISOString() });
+  }
+
+  private close(session: Session, why: EndWhy): void {
+    clearTimeout(session.timer);
+    this.byId.delete(session.id);
+    this.byKey.delete(session.key);
+    this.calls.forget(session.id);
+    session.line?.end(why);
+    session.line = null;
+    this.note('session over', session, why);
+  }
+
+  /** When it ends, unless it is used before, and why. */
+  private endOf({ since, used }: Session): [number, EndWhy] {
+    const last = since + LASTS;
+    return used + IDLE < last ? [used + IDLE, 'idle'] : [last, 'expired'];
+  }
+  /** Returns whether it is still one. A timer can be late: it does not run while a computer sleeps. */
+  private lasts(session: Session): boolean {
+    if (this.byId.get(session.id) !== session) return false;
+    const [end, why] = this.endOf(session);
+    if (Date.now() < end) return true;
+    this.close(session, why);
+    return false;
+  }
+  /** Tell the page some time before the end, and then end it. */
+  private watch(session: Session): void {
+    clearTimeout(session.timer);
+    const left = this.endOf(session)[0] - Date.now();
+    const after = (time: number, what: () => void) => (session.timer = setTimeout(what, time).unref());
+    const end = () => {
+      if (this.lasts(session)) this.watch(session);
+    };
+    if (left <= WARN) return void after(left, end);
+    after(left - WARN, () => {
+      session.line?.send({ is: 'event', name: 'session.ending', data: { minutes: WARN / 60_000 } });
+      after(WARN, end);
+    });
+  }
+  private use(session: Session): void {
+    session.used = Date.now();
+    this.watch(session);
+  }
+
+  private async call(visitor: Visitor, id: number, asked: Asked | NotAsked): Promise<void> {
+    const { session, line } = visitor;
+    if (!session) {
+      // The page waits until it is let in. This one does not.
+      if (++visitor.wrong >= WRONG) return line.drop();
+      return line.send({ is: 'result', id, error: { code: 'not-allowed' } });
+    }
+    if (!this.lasts(session)) return;
+    this.use(session);
+    const outcome = await this.calls.answer(session.id, asked, (told, error) => {
+      const { browser, key } = session;
+      this.broke(error, { browser, code: fingerprintOf(key), name: (asked as Asked).name, told });
+    });
+    line.send({ is: 'result', id, ...outcome });
+    if (!this.lasts(session)) return;
+    this.use(session);
+    if ('error' in outcome) {
+      if (outcome.error.code !== 'not-allowed' || ++session.wrong < WRONG) return;
+      // Our page never does this, so something else has its session, and could sign in again with its yes.
+      this.note('calls that are not there', session);
+      this.sendAway(session.key, 'ended');
+    } else if (typeof asked === 'object' && asked.name === 'session.end') this.close(session, 'signed-out');
+  }
+}

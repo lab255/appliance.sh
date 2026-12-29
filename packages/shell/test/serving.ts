@@ -1,6 +1,6 @@
 /** A server for a browser to try things on: on a free port of this computer, with a page that is only a few lines. */
 
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type AddressInfo } from 'node:net';
@@ -11,7 +11,9 @@ import { WebSocket } from 'ws';
 import { SOCKET, type FromServer, type Hello } from '../src/serve/api.ts';
 import { openDoor, type Door, type Options } from '../src/serve/door.ts';
 import { readFiles } from '../src/serve/files.ts';
+import { fingerprintOf, toSign } from '../src/serve/key.ts';
 import { thisComputer, type Way } from '../src/serve/ways.ts';
+import type { Listing, Owned, Store } from '../src/shelf.ts';
 
 export const BUILD = 'build-1';
 const HTML = 'text/html; charset=utf-8';
@@ -49,7 +51,13 @@ export async function freePort(): Promise<number> {
 }
 
 /** For a door that nobody comes in by. */
-export const nobody = { welcome: () => ({ call() {}, gone() {} }), planted() {} };
+export const nobody = {
+  welcome: () => ({ call() {}, gone() {} }),
+  planted() {},
+  broke(error: unknown) {
+    throw error;
+  },
+};
 
 export interface Served {
   way: Way;
@@ -129,6 +137,35 @@ export const hello: Hello = {
   proof: `${'C'.repeat(85)}A`,
 };
 
+/** The number of a call, as a page makes it. */
+export const op = (n: number) => `${String(n).padStart(21, '0')}A`;
+export const token = (text: string) => createHash('sha256').update(text).digest('base64url');
+
+/** What a browser has on its disk. */
+export class Key {
+  private readonly secret: KeyObject;
+  readonly jwk: Hello['key'];
+  constructor() {
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    this.secret = privateKey;
+    const { x, y } = createPublicKey(privateKey).export({ format: 'jwk' }) as { x: string; y: string };
+    this.jwk = { kty: 'EC', crv: 'P-256', x, y };
+  }
+  get name() {
+    const { crv, kty, x, y } = this.jwk;
+    return createHash('sha256').update(`{"crv":"${crv}","kty":"${kty}","x":"${x}","y":"${y}"}`).digest('base64url');
+  }
+  get code() {
+    return fingerprintOf(this.name);
+  }
+  hello(nonce: string, its?: Hello['with'], origin = thisComputer().origin, open?: string): Hello {
+    const said = { build: BUILD, ...(its && { with: its }) };
+    const signed = Buffer.from(toSign(origin, nonce, said));
+    const proof = sign('sha256', signed, { key: this.secret, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+    return { is: 'hello', api: 1, key: this.jwk, proof, ...said, ...(open && { open }) };
+  }
+}
+
 /** A page that is connected. */
 export class Page {
   readonly socket: WebSocket;
@@ -158,5 +195,67 @@ export class Page {
         void this.closed.then((code) => reject(new Error(`closed with ${code}, without ${is}`)));
       });
     }
+  }
+}
+
+export const journal: Listing = {
+  ...{ id: 'journal', name: 'Journal', version: '1.2.0', about: 'A diary.', license: 'MIT', publisher: 'Someone' },
+  ...{ tier: 'known', categories: ['Writing'], source: 'https://downloads.example/journal-1.2.0.zip' },
+  digest: `sha256:${'ab'.repeat(32)}`,
+};
+export const own = (id: string, more: Partial<Owned> = {}): Owned => ({
+  ...{ id, name: id, version: '1.2.0', license: 'MIT', publisher: 'Someone', tier: 'known', digest: journal.digest },
+  ...{ running: false, opens: true },
+  ...more,
+});
+
+/** Installs and runs nothing, and keeps all that it was asked to. */
+export class Recorder implements Store {
+  readonly asked: unknown[][] = [];
+  listings = [journal];
+  stale = false;
+  /** The last list could not be verified. */
+  isRefused = false;
+  owned = [own('journal'), own('notes')];
+  question: Awaited<ReturnType<Store['install']>> = null;
+  page: Awaited<ReturnType<Store['open']>> = 'http://127.0.0.1:8081/';
+  /** Before anything is answered. */
+  first: (what: string) => Promise<unknown> = async () => undefined;
+
+  private async note(...asked: unknown[]) {
+    this.asked.push(asked);
+    await this.first(asked[0] as string);
+  }
+  async browse() {
+    await this.note('browse');
+    return { listings: this.listings, stale: this.stale };
+  }
+  refused() {
+    return this.isRefused;
+  }
+  async installed() {
+    await this.note('installed');
+    return this.owned;
+  }
+  async install(...its: unknown[]) {
+    await this.note('install', ...its);
+    return this.question;
+  }
+  async open(...its: unknown[]) {
+    await this.note('open', ...its);
+    return this.page;
+  }
+  async stop(...its: unknown[]) {
+    await this.note('stop', ...its);
+  }
+  async permissions(...its: unknown[]) {
+    await this.note('permissions', ...its);
+    return { can: [], less: false };
+  }
+  async takeBack(...its: unknown[]) {
+    await this.note('takeBack', ...its);
+  }
+  async uninstall(...its: unknown[]) {
+    await this.note('uninstall', ...its);
   }
 }
