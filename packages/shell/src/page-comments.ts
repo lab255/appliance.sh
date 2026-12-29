@@ -114,9 +114,13 @@ export function commentLayer(bridge: Bridge, roles: string): void {
     .pin { position: absolute; pointer-events: auto; border-radius: 9px 9px 9px 2px; cursor: pointer; }
     .pin:focus-visible { outline-offset: 2px;
       box-shadow: 0 0 0 1px var(--alu-on-mark), 0 0 0 2px var(--alu-label), 0 0 0 5px var(--alu-on-mark); }
-    /* More can be pressed than is drawn. */
-    .pin::before, .stop::before { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-      width: max(100%, var(--target)); height: max(100%, var(--target)); }
+    /* More can be pressed than is drawn. It is behind every mark, so that none takes a press on another. */
+    .pin::before, .stop::before { --size: max(100%, var(--target)); content: ''; position: absolute; z-index: -1;
+      left: calc(50% - var(--size) / 2); top: calc(50% - var(--size) / 2); width: var(--size); height: var(--size); }
+    /* At the edge of the window, all of it stays inside. */
+    .pin { left: var(--x); top: var(--y); }
+    .pin::before { left: min(50% - var(--size) / 2, 100vw - var(--x) - var(--size));
+      top: max(50% - var(--size) / 2, -1 * var(--y)); }
     .box { position: absolute; border: 2px solid var(--alu-mark); border-radius: 4px; background: var(--alu-info-background); }
     .box span { position: absolute; left: -2px; bottom: 100%; margin-bottom: 4px; max-width: 260px; padding: 2px 7px;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px;
@@ -329,8 +333,8 @@ export function commentLayer(bridge: Bridge, roles: string): void {
       if (!element || !at?.width) continue;
       const pin = make('button', 'pin', String(count));
       pin.setAttribute('aria-label', `${count} ${count === 1 ? 'comment' : 'comments'} here`);
-      pin.style.left = `${Math.min(at.right - 9, innerWidth - 24)}px`;
-      pin.style.top = `${Math.max(0, at.top - 9)}px`;
+      pin.style.setProperty('--x', `${Math.min(at.right - 9, innerWidth - 24)}px`);
+      pin.style.setProperty('--y', `${Math.max(0, at.top - 9)}px`);
       pin.onclick = () => open(element, at.left, at.bottom);
       pins.append(pin);
     }

@@ -73,7 +73,7 @@ import { active, BUILT_IN, type Plugin } from './plugins.ts';
 import { pluginsPage } from './plugins-ui.ts';
 import { guarded, remoteSettings } from './remote-ui.ts';
 import { banner, empty, failed, loading, trouble, ways } from './states.ts';
-import { colors } from './tokens.ts';
+import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
 
 /** Below this width the customize panel takes the board's place. */
@@ -908,9 +908,11 @@ function toolbar(desk: Desk, live: Live, width: () => number, mac: boolean) {
           })
         ).gap(8)
       );
+    // A mark can be pressed above and below its line, and a line is 25 high at the least.
+    const room = Math.max(8, target - 25);
     return Surface(...lines)
-      .padding([12, 8])
-      .gap(8)
+      .padding([12, room])
+      .gap(room)
       .testId('toolbar');
   }).shrink(0);
 }

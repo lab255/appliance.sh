@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { BroadcastChannel } from 'node:worker_threads';
 import { after, before, test } from 'node:test';
-import { target } from '../src/tokens.ts';
+import { target, TARGETS } from '../src/tokens.ts';
 import { click, finish, start, ui, until, widgets } from './driver.ts';
 
 const go = new BroadcastChannel('shell-go');
@@ -20,6 +20,10 @@ function large(...names: RegExp[]): void {
       assert.ok(Math.min(frame[2], frame[3]) >= target, `${a11yLabel} is ${frame[2]} by ${frame[3]}, not ${target}`);
   }
 }
+
+test('each system has the size that it asks for', () => {
+  assert.deepEqual(TARGETS, { mac: 20, windows: 32, linux: 34 });
+});
 
 test('the buttons over the board, a mark of comments, and those of the panels', async () => {
   go.postMessage('appliance:corner-shop');
