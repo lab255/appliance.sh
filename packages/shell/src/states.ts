@@ -38,9 +38,16 @@ export const ways = (all: Way[], stands = true, more: Parameters<typeof buttons>
     ...more,
   ]);
 
+const warning = {
+  icon: 'warning',
+  says: words.states.warning,
+  color: colors.warning,
+  background: colors.warningBackground,
+};
 const KINDS = {
   failed: { icon: 'error', says: words.states.problem, color: colors.danger, background: colors.dangerBackground },
-  offline: { icon: 'warning', says: words.states.warning, color: colors.warning, background: colors.warningBackground },
+  offline: warning,
+  warning,
   unavailable: { icon: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
   note: { icon: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
 };

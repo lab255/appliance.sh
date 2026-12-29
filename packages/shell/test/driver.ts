@@ -17,6 +17,7 @@ interface Widget {
   a11yLabel: string | null;
   placeholder: string;
   enabled: boolean;
+  checked?: boolean | null;
   items?: string[];
   /** x, y, width and height, in what it is in. */
   frame: number[];

@@ -1,6 +1,6 @@
 /** The appliances there are to get, and the ones that are installed. No views here. */
 
-import { batch, computed, signal } from 'aluminium';
+import { batch, computed, signal, type Signal } from 'aluminium';
 import { CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
 import { ask, toast } from './parts.ts';
 import { words } from './words.ts';
@@ -74,6 +74,14 @@ export interface Permissions {
 export type Question =
   | { about: 'publisher'; name: string; publisher: string; signed: boolean }
   | { about: 'needs'; name: string; needs: Need[] };
+
+/** `chosen`: what is allowed so far. What it can't do without is, from the start. */
+export interface Asking {
+  source: string;
+  consent: Consent;
+  name: string;
+  needs: (Need & { chosen: Signal<boolean> })[];
+}
 
 export interface Consent {
   /** Install it although nobody vouches for who made it. */
@@ -160,7 +168,8 @@ export class Shelf {
   readonly cleared = signal(0);
   /** What is being installed, opened or removed, by id or source. */
   readonly busy = signal<string | null>(null);
-  readonly asking = signal<{ source: string; consent: Consent; question: Question } | null>(null);
+  /** What has to be allowed before the app from `source` is installed. */
+  readonly asking = signal<Asking | null>(null);
   /** The page of the appliance that is open. */
   readonly page = signal<string | null>(null);
   readonly pageTrouble = signal<string | null>(null);
@@ -352,19 +361,33 @@ export class Shelf {
         return 'stopped' as const;
       });
       if (question === 'stopped') return;
-      if (question) return this.asking.set({ source, consent, question });
       this.asking.set(null);
+      if (question?.about === 'publisher') return this.askAnyway(source, consent, question);
+      if (question) {
+        const needs = question.needs.map((need) => ({ ...need, chosen: signal(need.required) }));
+        return this.asking.set({ source, consent, name: question.name, needs });
+      }
       await this.list();
       toast(words.installed.isInstalled);
     });
   }
 
   /** The question was agreed to: carry on. */
-  agree(needs?: string[]): void {
+  agree(): void {
     const now = this.asking.peek();
     if (!now) return;
-    const more: Consent = now.question.about === 'publisher' ? { unknown: true } : { needs };
-    void this.install(now.source, { ...now.consent, ...more });
+    const needs = now.needs.filter(({ chosen }) => chosen.peek()).map(({ id }) => id);
+    void this.install(now.source, { ...now.consent, needs });
+  }
+
+  /** As if it could do harm: Return is no. */
+  private askAnyway(source: string, consent: Consent, { name, publisher, signed }: Question & { about: 'publisher' }) {
+    ask(
+      words.asks.unknown(name),
+      words.asks.unknownHelp(publisher, signed),
+      { title: words.asks.anyway, destructive: true },
+      () => void this.install(source, { ...consent, unknown: true })
+    );
   }
 
   async open(id: string, accepted?: Accepted): Promise<void> {
