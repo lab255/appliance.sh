@@ -601,21 +601,75 @@
       ]
     },
     "event": {
-      "is": "fields",
-      "all": {
-        "is": {
-          "is": "one",
-          "of": ["event"]
+      "is": "either",
+      "of": [
+        {
+          "is": "fields",
+          "all": {
+            "is": {
+              "is": "one",
+              "of": ["event"]
+            },
+            "name": {
+              "is": "one",
+              "of": ["installed.changed"]
+            },
+            "data": {
+              "is": "fields",
+              "all": {},
+              "some": {}
+            }
+          },
+          "some": {}
         },
-        "name": {
-          "is": "one",
-          "of": ["installed.changed", "op.done", "session.ending"]
+        {
+          "is": "fields",
+          "all": {
+            "is": {
+              "is": "one",
+              "of": ["event"]
+            },
+            "name": {
+              "is": "one",
+              "of": ["op.done"]
+            },
+            "data": {
+              "is": "fields",
+              "all": {
+                "op": {
+                  "is": "text",
+                  "like": "[A-Za-z0-9_-]{21}[AQgw]"
+                }
+              },
+              "some": {}
+            }
+          },
+          "some": {}
         },
-        "data": {
-          "is": "any"
+        {
+          "is": "fields",
+          "all": {
+            "is": {
+              "is": "one",
+              "of": ["event"]
+            },
+            "name": {
+              "is": "one",
+              "of": ["session.ending"]
+            },
+            "data": {
+              "is": "fields",
+              "all": {
+                "minutes": {
+                  "is": "whole"
+                }
+              },
+              "some": {}
+            }
+          },
+          "some": {}
         }
-      },
-      "some": {}
+      ]
     },
     "end": {
       "is": "fields",

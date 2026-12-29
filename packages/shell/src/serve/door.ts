@@ -12,7 +12,7 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { MAX_MESSAGE, SOCKET } from './api.ts';
 import type { Files } from './files.ts';
-import { converse, type Line, type Welcome } from './socket.ts';
+import { converse, type Broke, type Line, type Welcome } from './socket.ts';
 import type { Way } from './ways.ts';
 
 /**
@@ -100,6 +100,7 @@ export interface Options {
   welcome: Welcome;
   /** A browser has a worker that is not from here. Whoever has a key or a session may not be who it was. */
   planted: () => void;
+  broke: Broke;
   /** Whether it is on from the start. */
   on?: boolean;
   /** How long a page has for its `hello`, in milliseconds. */
@@ -110,9 +111,11 @@ export interface Options {
 
 /** Listen. Throws `PortTaken` if another program does. */
 export async function openDoor(options: Options): Promise<Door> {
-  const { way, files, welcome, planted, on = true, helloWithin, requestWithin = 10_000 } = options;
+  const { way, files, welcome, planted, broke, on = true, helloWithin, requestWithin = 10_000 } = options;
   const headers = headersOf(way);
   let isOn = on;
+  /** It has every address. No request is taken before. */
+  let isReady = false;
   const talks = new Set<Line['end']>();
   const open = new Set<Socket>();
   const unknown = new Set<WebSocket>();
@@ -131,7 +134,11 @@ export async function openDoor(options: Options): Promise<Door> {
     // else that the browser kept.
     // No other page can ask in this way: a browser would first ask if it may, and is never told so.
     if (request.method === 'GET' && request.headers['service-worker'] === 'script') {
-      planted();
+      try {
+        planted();
+      } catch (error) {
+        broke(error);
+      }
       return reply(404, { 'Clear-Site-Data': '"storage"' });
     }
     // What the sign-in returns with is for the page. It is not read here.
@@ -155,7 +162,7 @@ export async function openDoor(options: Options): Promise<Door> {
   sockets.on('wsClientError', (_error, stream) => refuse(stream, 400));
   const serve = (server: Server) => {
     server.on('connection', (socket) => {
-      if (open.size >= MOST) return socket.destroy();
+      if (!isReady || open.size >= MOST) return socket.destroy();
       open.add(socket);
       socket.on('close', () => open.delete(socket));
     });
@@ -177,7 +184,7 @@ export async function openDoor(options: Options): Promise<Door> {
           unknown.delete(socket);
           return welcome(...hello);
         };
-        const end = converse(socket, files.build, known, helloWithin);
+        const end = converse(socket, { build: files.build, welcome: known, broke, within: helloWithin });
         talks.add(end);
         socket.on('close', () => {
           talks.delete(end);
@@ -196,8 +203,6 @@ export async function openDoor(options: Options): Promise<Door> {
     const closed = servers.map((server) => new Promise((done) => server.close(done)));
     turn(false);
     for (const server of servers) server.closeAllConnections();
-    // One that does not close by itself.
-    setTimeout(() => sockets.clients.forEach((socket) => socket.terminate()), 1000).unref();
     await Promise.all(closed);
   };
 
@@ -217,12 +222,16 @@ export async function openDoor(options: Options): Promise<Door> {
       });
       // Nor may one that asks for a file and does not read it. A browser with much to do can be slow at that.
       server.timeout = 3 * requestWithin;
-      if (await listen(server, address, port, n > 0)) servers.push(server);
+      serve(server);
+      if (!(await listen(server, address, port, n > 0))) continue;
+      // An error that nobody hears ends the program.
+      server.on('error', broke);
+      servers.push(server);
     }
   } catch (error) {
     await close();
     throw error;
   }
-  servers.forEach(serve);
+  isReady = true;
   return { turn, close };
 }

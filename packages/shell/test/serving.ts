@@ -49,7 +49,13 @@ export async function freePort(): Promise<number> {
 }
 
 /** For a door that nobody comes in by. */
-export const nobody = { welcome: () => ({ call() {}, gone() {} }), planted() {} };
+export const nobody = {
+  welcome: () => ({ call() {}, gone() {} }),
+  planted() {},
+  broke(error: unknown) {
+    throw error;
+  },
+};
 
 export interface Served {
   way: Way;

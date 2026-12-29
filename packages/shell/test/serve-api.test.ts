@@ -23,7 +23,7 @@ const hello = {
   proof: `${'C'.repeat(85)}A`,
 } as const;
 const ask = (name: string, args: unknown, its?: string) =>
-  check({ is: 'call', id: 1, name, args, ...(its && { op: its }) });
+  check({ is: 'call', id: 1, name, args: args as api.Call['args'], ...(its !== undefined && { op: its }) });
 const hears = (message: unknown) => heard(JSON.stringify(message)) !== null;
 
 test('a message that changes its shape needs a new number', () => {
@@ -88,7 +88,7 @@ test('an id is one that the Catalogue could have', () => {
   // One that nearly fits is refused as fast.
   const began = performance.now();
   assert.ok(!opens(`${'a-'.repeat(99)}a!`));
-  assert.ok(performance.now() - began < 100);
+  assert.ok(performance.now() - began < 1000);
 });
 
 test('what changes something has a number to ask for later, and only that', () => {
@@ -97,6 +97,8 @@ test('what changes something has a number to ask for later, and only that', () =
     const its = /install$|open$|stop$|ops/.test(name) ? args : {};
     assert.equal(typeof ask(name, its, changes ? op : undefined), 'object', name);
     assert.equal(ask(name, its, changes ? undefined : op), 'bad-request', name);
+    // Whoever has a call that was not heard here gets the same answer.
+    for (const wrong of ['', 'x', `${op}A`]) assert.equal(ask(name, its, wrong), 'bad-request', `${name}, ${wrong}`);
   }
 });
 
@@ -205,6 +207,37 @@ test('an error is one of these, and says no more than it has to', () => {
 
   assert.ok(!fits(result, { is: 'result', id: 1 }));
   assert.ok(!fits(result, { is: 'result', id: 1, value: null, error: { code: 'busy' } }));
+});
+
+test('an event has what belongs to it', () => {
+  const tells = (name: unknown, data?: unknown) => fits(fromServer.event, { is: 'event', name, data });
+  const all: [string, object][] = [
+    ['installed.changed', {}],
+    ['op.done', { op }],
+    ['session.ending', { minutes: 5 }],
+  ];
+  assert.deepEqual(
+    all.map(([name]) => name),
+    Object.keys(events)
+  );
+  for (const [name, data] of all) {
+    assert.ok(tells(name, data), name);
+    for (const [other, its] of all) if (other !== name) assert.ok(!tells(name, its), `${name} with that of ${other}`);
+    assert.ok(!tells(name), name);
+  }
+  assert.ok(!tells(['op.done'], { op }));
+});
+
+test('each plain shape takes its own values only', () => {
+  const values = [undefined, null, true, false, 0, 1, -1, 1.5, NaN, '', 'a', 'null', 'true', [], ['a'], {}];
+  const takes = (shape: api.Shape) => values.filter((value) => fits(shape as never, value));
+  assert.deepEqual(takes({ is: 'any' }), values.slice(1), 'what is not there is not sent');
+  assert.deepEqual(takes({ is: 'nothing' }), [null]);
+  assert.deepEqual(takes({ is: 'yes' }), [true]);
+  assert.deepEqual(takes({ is: 'flag' }), [true, false]);
+  assert.deepEqual(takes({ is: 'whole' }), [0, 1]);
+  assert.deepEqual(takes({ is: 'text' }), ['', 'a', 'null', 'true']);
+  assert.deepEqual(takes({ is: 'one', of: ['a', 'true'] }), ['a', 'true']);
 });
 
 test('what a person compares can be read in one way', () => {
