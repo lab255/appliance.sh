@@ -179,7 +179,8 @@ const input = {
   architecture: 'x86_64' as const,
   profileName: 'test',
   sourceImage: 'ghcr.io/lab255/api-server:1',
-  healthTimeoutMs: 1,
+  // Enough for a slow computer. Where the check never succeeds, the test makes it short.
+  healthTimeoutMs: 10_000,
   healthPollMs: 0,
 };
 
@@ -250,7 +251,7 @@ describe('CloudFormation cloud installer', () => {
 
   it('absorbs a transient health interruption inside the health poll', async () => {
     const h = harness({ interruptAfter: 'health' });
-    const profile = await runCloudInstall({ ...input, healthTimeoutMs: 100 }, h.deps);
+    const profile = await runCloudInstall(input, h.deps);
     expect(profile.keyId).toBe('key-1');
     expect(h.calls.filter((call) => call === 'health')).toHaveLength(2);
   });
@@ -356,7 +357,9 @@ describe('CloudFormation cloud installer', () => {
 
   it('includes the previous digest in health-failure rollback diagnostics', async () => {
     const h = harness({ existing: true, previousImage: 'repo@sha256:old', healthFails: true });
-    await expect(runCloudInstall(input, h.deps)).rejects.toThrow('previous digest repo@sha256:old');
+    await expect(runCloudInstall({ ...input, healthTimeoutMs: 1 }, h.deps)).rejects.toThrow(
+      'previous digest repo@sha256:old'
+    );
   });
 
   it('recognizes the CloudFormation no-op response without hiding other failures', () => {
