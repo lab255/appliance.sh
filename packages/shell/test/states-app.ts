@@ -11,7 +11,7 @@ const { setTimeout: wait } = globalThis;
 Object.assign(globalThis, { setTimeout: (run: () => void, ms?: number) => wait(run, ms === 10_000 ? 500 : ms) });
 
 const host = new DemoHost();
-const { browse, installed } = host.store;
+const { browse, installed, open } = host.store;
 const never = () => new Promise<never>(() => undefined);
 let store = 'works';
 const answer = async <T>(works: () => Promise<T>): Promise<T> => {
@@ -32,7 +32,13 @@ Object.assign(host.store, {
           ? { listings, stale: false, refused: true }
           : { listings: store === 'none' ? [] : listings, stale: false };
     }),
-  installed: () => answer(() => (store === 'empty' ? Promise.resolve([]) : installed.call(host.store))),
+  open: (id: string) => answer(() => open.call(host.store, id)),
+  installed: () =>
+    answer(async () => {
+      if (store === 'empty') return [];
+      const owned = await installed.call(host.store);
+      return store === 'crashed' ? owned.map((each) => ({ ...each, trouble: { exit: 137 } })) : owned;
+    }),
 });
 Object.assign(host, {
   start: async (_name: string, sink: Sink) => {

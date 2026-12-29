@@ -10,7 +10,7 @@
 
 import { Button, Column, Composite, onCleanup, Row, Show, signal, Surface, Text, type Child } from 'aluminium';
 import type { Trouble } from './host.ts';
-import { caption, heading, mono, title } from './parts.ts';
+import { buttons, caption, heading, mono, title } from './parts.ts';
 import { colors, systemOf } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -23,17 +23,20 @@ export interface Way {
   enabled?: () => boolean;
 }
 
-/** The first is the one we would take, and the only one that stands out. */
-export const ways = (all: Way[], stands = true) =>
-  Row(
-    ...all.map(({ title, id, run, enabled = () => true }, n) =>
-      Button(title)
-        .role(stands && n === 0 ? 'default' : 'normal')
-        .testId(id)
-        .enabled(enabled)
-        .onClick(run)
-    )
-  ).gap(8);
+/** The first is the one we would take, and the only one that stands out. `more`: what comes after them. */
+export const ways = (all: Way[], stands = true, more: Parameters<typeof buttons>[0] = []) =>
+  buttons([
+    ...all.map(({ title, id, run, enabled = () => true }, n) => ({
+      title,
+      draw: () =>
+        Button(title)
+          .role(stands && n === 0 ? 'default' : 'normal')
+          .testId(id)
+          .enabled(enabled)
+          .onClick(run),
+    })),
+    ...more,
+  ]);
 
 const KINDS = {
   failed: { icon: 'error', says: words.states.problem, color: colors.danger, background: colors.dangerBackground },
@@ -136,16 +139,30 @@ export function empty({
     .testId(id);
 }
 
-/** What few people need to read, folded until someone wants it. */
-export function details(id: string, said: string, small = false) {
+/**
+ * What few people need to read, folded until someone wants it. `row` draws the
+ * buttons it is under, with the one that opens it. `of`: what it is about, where there are more.
+ */
+export function details(
+  id: string,
+  said: string,
+  row: (open: Parameters<typeof buttons>[0][number]) => Child,
+  of?: string
+): Child {
   const open = signal(false);
+  const label = () => (open.get() ? words.states.hide : words.states.show);
   return Column(
-    Row(
-      Button(() => (open.get() ? words.states.hide : words.states.show))
-        .controlSize(small ? 'small' : 'regular')
-        .testId(`${id}.details`)
-        .onClick(() => open.update((on) => !on))
-    ),
+    row({
+      title: words.states.show,
+      draw: () => {
+        const button = Button(label)
+          .controlSize(of ? 'small' : 'regular')
+          .testId(`${id}.details`)
+          .onClick(() => open.update((on) => !on));
+        return of ? button.accessibilityLabel(() => words.choice(label(), of)) : button;
+      },
+    }),
+    // No gap, as that would be there while it is folded too.
     Show(
       () => open.get(),
       () =>
@@ -155,12 +172,11 @@ export function details(id: string, said: string, small = false) {
           .borderWidth(1)
           .cornerRadius(8)
           .padding(12)
+          .margin({ top: 8 })
           .align('stretch')
           .testId(`${id}.said`)
     )
-  )
-    .gap(8)
-    .align('stretch');
+  ).align('stretch');
 }
 
 /**
@@ -181,8 +197,7 @@ export const failed = ({
 }) =>
   Column(
     banner('failed', { id, ...what }),
-    ...(actions.length ? [ways(actions)] : []),
-    ...(said ? [details(id, said)] : [])
+    ...(said ? [details(id, said, (more) => ways(actions, true, [more]))] : actions.length ? [ways(actions)] : [])
   )
     .gap(12)
     .align('stretch');
@@ -225,12 +240,9 @@ export function trouble(
 ): Child {
   const actions = [{ title: words.tryAgain, id: `${id}.again`, run: again }];
   if (is === 'unavailable')
-    return unavailable({
-      id,
-      title: says.unavailable,
-      message: packaged ? words.states.broken : says.unavailableHelp,
-      actions,
-    });
+    return packaged
+      ? failed({ id, title: words.states.broken, message: words.states.brokenHelp, said: why, actions })
+      : unavailable({ id, title: says.unavailable, message: says.unavailableHelp, actions });
   const [title = says.failed, message = says.failedHelp] =
     is === 'unverified'
       ? [says.unverified, says.unverifiedHelp]

@@ -3,6 +3,7 @@
 import {
   Column,
   Composite,
+  computed,
   Dyn,
   onAppEvent,
   Row,
@@ -12,6 +13,7 @@ import {
   signal,
   Surface,
   Text,
+  useWindowSize,
   type Child,
   type Color,
   type Signal,
@@ -19,6 +21,50 @@ import {
 import type { Transcript } from './output.ts';
 import { colors, text } from './tokens.ts';
 import { words } from './words.ts';
+
+/** Where the sidebar folds away, and what it takes when it does not. */
+export const NARROW = 700;
+export const SIDEBAR = 240;
+
+/** Deal buttons to rows by a generous guess of their widths: rows do not wrap. */
+export function dealRows(titles: string[], room: number, small = false): number[] {
+  const rows = [0];
+  let used = 0;
+  for (const text of titles) {
+    const wide = small ? [...text].length * 7 + 24 : [...text].length * 8 + 36;
+    if (used > 0 && used + wide > room) {
+      rows.push(0);
+      used = 0;
+    }
+    used += wide;
+    rows[rows.length - 1]++;
+  }
+  return rows;
+}
+
+/** Buttons beside each other, on more rows where there is no room. `titles`: the longest that each says. */
+export function buttons(all: { title: string; draw: () => Child }[], small = false): Child {
+  const size = useWindowSize();
+  const rows = computed(() => {
+    const { width } = size.get();
+    // What pages and cards leave free on both sides.
+    const room = width - (width < NARROW ? 0 : SIDEBAR) - 72;
+    return dealRows(
+      all.map(({ title }) => title),
+      room,
+      small
+    ).join();
+  });
+  return Dyn(() => {
+    let nth = 0;
+    return Column(
+      ...rows
+        .get()
+        .split(',')
+        .map((count) => Row(...all.slice(nth, (nth += Number(count))).map(({ draw }) => draw())).gap(8))
+    ).gap(8);
+  });
+}
 
 type Says = string | (() => string);
 // The text roles of tokens.ts. Body is plain `Text`, whose size is the system's

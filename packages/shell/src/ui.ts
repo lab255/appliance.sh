@@ -49,6 +49,9 @@ import {
 import {
   caption,
   chip,
+  dealRows,
+  NARROW,
+  SIDEBAR,
   fill,
   heading,
   hearShellEvents,
@@ -71,9 +74,6 @@ import { banner, empty, failed, loading, trouble, ways } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
-/** Where the sidebar folds away, and what it takes when it does not. */
-const NARROW = 700;
-const SIDEBAR = 240;
 /** Below this width the customize panel takes the board's place. */
 const BESIDE = 860;
 /** Below this height there is no room for the comments between the shell and the top of the window. */
@@ -789,22 +789,6 @@ function body(desk: Desk, live: Live, { id, kind, title: name, source }: Block):
 
 /** With an ellipsis when the button asks before it runs. */
 const buttonTitle = (action: Action) => `${action.title}${action.confirm ? '…' : ''}`;
-
-/** Deal buttons to rows by a generous guess of their widths: rows do not wrap. */
-export function dealRows(titles: string[], room: number): number[] {
-  const rows = [0];
-  let used = 0;
-  for (const text of titles) {
-    const wide = [...text].length * 8 + 36;
-    if (used > 0 && used + wide > room) {
-      rows.push(0);
-      used = 0;
-    }
-    used += wide;
-    rows[rows.length - 1]++;
-  }
-  return rows;
-}
 
 function toolbar(desk: Desk, live: Live, width: () => number, mac: boolean) {
   const actions = computed(() => JSON.stringify(live.board.get().toolbar));

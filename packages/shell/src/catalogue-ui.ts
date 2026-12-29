@@ -19,7 +19,7 @@ import {
 } from 'aluminium';
 import { BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { caption, chip, fill, heading, own, scroll, title } from './parts.ts';
+import { buttons, caption, chip, fill, heading, own, scroll, title } from './parts.ts';
 import type { Listing, Owned, Question, Tier } from './shelf.ts';
 import { details, empty, failed, loading, offline, trouble } from './states.ts';
 import { colors } from './tokens.ts';
@@ -274,13 +274,22 @@ function installed(desk: Desk) {
 function ownedCard(desk: Desk, item: Owned) {
   const { shelf } = desk;
   const free = () => !shelf.busy.get();
-  const small = (label: string, id: string, run: () => void) =>
-    Button(label)
-      .controlSize('small')
-      .accessibilityLabel(words.does(label, item.name))
-      .testId(`installed.${item.id}.${id}`)
-      .enabled(free)
-      .onClick(run);
+  const small = (title: string, id: string, run: () => void) => ({
+    title,
+    draw: () =>
+      Button(title)
+        .controlSize('small')
+        .accessibilityLabel(words.does(title, item.name))
+        .testId(`installed.${item.id}.${id}`)
+        .enabled(free)
+        .onClick(run),
+  });
+  const ways = [
+    ...(item.opens ? [small(words.open, 'open', () => desk.go(PLAYER + item.id))] : []),
+    ...(item.running ? [small(words.stop, 'stop', () => void shelf.stop(item.id))] : []),
+    small(words.installed.uninstall, 'uninstall', () => shelf.uninstall(item)),
+  ];
+  const exit = item.trouble?.exit;
   return card(
     `installed.${item.id}`,
     Row(
@@ -293,12 +302,9 @@ function ownedCard(desk: Desk, item: Owned) {
       .align('center'),
     ...(item.trouble ? [Text(words.app.itself).wrap()] : []),
     caption(words.installed.facts(item.version, item.publisher, item.opens)).wrap(),
-    Row(
-      ...(item.opens ? [small(words.open, 'open', () => desk.go(PLAYER + item.id))] : []),
-      ...(item.running ? [small(words.stop, 'stop', () => void shelf.stop(item.id))] : []),
-      small(words.installed.uninstall, 'uninstall', () => shelf.uninstall(item))
-    ).gap(8),
-    ...(item.trouble?.exit ? [details(`installed.${item.id}`, words.app.exit(item.trouble.exit), true)] : [])
+    exit
+      ? details(`installed.${item.id}`, words.app.exit(exit), (more) => buttons([...ways, more], true), item.name)
+      : buttons(ways, true)
   );
 }
 

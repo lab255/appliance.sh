@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { button, click, finish, has, start, ui, until, widgets } from './driver.ts';
+import { button, click, finish, has, says, start, ui, until, widgets } from './driver.ts';
 
 const go = new BroadcastChannel('shell-go');
 before(() => start(undefined, undefined, './states-app.ts'));
@@ -18,6 +18,8 @@ const starts = (text: string) => widgets().some((w) => w.text.startsWith(text));
 const bar = () => widgets().some((w) => w.kind === 'ProgressBar');
 /** What fails its check, or for a reason nobody knows, may not read like a bad connection. */
 const NETWORK = /reach|offline|down|connect|network|internet|checked now/i;
+/** How far down a button is, in what it is in. */
+const row = (label: string) => widgets().find((w) => says(w.text, label) || says(w.a11yLabel, label))?.frame[1];
 const listed = () => has('Journal') && has('Recipe Box');
 
 test('loading: nothing at first, then what is on its way, then a way out', async () => {
@@ -135,9 +137,42 @@ test('not available: it says so, and what to do', async () => {
   // What a packaged app needs is inside it.
   tell('packaged=yes');
   tell('browse');
-  await until('what to do', () => has('Part of Appliance is missing. Install it again.'));
+  await until('what to do', () => has('Appliance needs to be installed again'));
+  assert.ok(starts('Part of it is missing. What you have saved is still there.'));
+  assert.ok(button('Show Details'));
   assert.ok(!widgets().some((w) => w.text.includes('“appliance” command')));
   tell('packaged=no');
+});
+
+test('an app that stopped unexpectedly says so, with its code beside its other buttons', async () => {
+  tell('installed');
+  tell('store=crashed');
+  await until('that it did', () => has('It stopped unexpectedly') && has('Failed'));
+  assert.ok(!has('Exit code: 137'));
+  assert.equal(row('Show Details: Journal'), row('Open Journal'));
+  await click('Show Details: Journal');
+  await until('the code', () => has('Exit code: 137'));
+  assert.ok(has('Hide Details: Journal'));
+});
+
+test('the ways out are side by side, on more rows where there is no room', async () => {
+  const last = ['Try Again', 'Back to Installed', 'Show Details'];
+  tell('now=fails');
+  tell('open:journal');
+  await until('that it did not open', () => has('Journal didn’t open') && last.every(has));
+  assert.equal(new Set(last.map(row)).size, 1);
+  await ui.act({ cmd: 'resize', window: 1, width: 380, height: 760 });
+  await until('more rows', () => new Set(last.map(row)).size > 1);
+  for (const label of last) {
+    const [x, , width] = button(label)!.frame;
+    assert.ok(x >= 0 && x + width <= 380, `“${label}” is from ${x} to ${x + width}`);
+  }
+  await click('Show Details');
+  await until('what it said', () => has('it did not say why'));
+  await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
+  await until('one row, and still open', () => new Set(['Try Again', 'Hide Details'].map(row)).size === 1);
+  assert.ok(has('it did not say why'));
+  tell('installed');
 });
 
 test('empty: what belongs there, and where it comes from', async () => {

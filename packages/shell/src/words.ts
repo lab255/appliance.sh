@@ -93,8 +93,9 @@ export function wordsFor(system: System) {
       note: 'Note',
       checked: (when: string) => `Last checked ${when}.`,
       cancelled: 'Cancelled.',
-      /** In a packaged app, which has the command inside. */
-      broken: 'Part of Appliance is missing. Install it again.',
+      /** In a packaged app, which has the command inside. What people save is not in the app. */
+      broken: 'Appliance needs to be installed again',
+      brokenHelp: 'Part of it is missing. What you have saved is still there.',
       noCommand: 'The appliance command was not found on this computer.',
     },
 
@@ -138,7 +139,7 @@ export function wordsFor(system: System) {
       offline: 'The Catalogue can’t be checked now',
       offlineHelp: 'You can look at this list, but not get anything from it. What you have installed still works.',
       unverifiedOld:
-        'Appliance didn’t use the new list, because it may have been changed by someone else. This is the one from before, and nothing can be got from it now. What you have installed still works.',
+        'Appliance didn’t use the new list, because it may have been changed by someone else. You can look at the one from before, but not get anything from it. What you have installed still works.',
       offlineEmpty: 'It had no apps when it was last checked. What you have installed still works.',
       empty: 'The Catalogue has no apps yet',
       emptyHelp: 'New apps show here once they are published. If you have an app file, you can add it yourself.',
