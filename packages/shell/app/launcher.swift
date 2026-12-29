@@ -16,8 +16,21 @@ var arguments = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_"
 var bb: [String: String] = [:]
 for (option, variable) in told {
   guard let at = arguments.firstIndex(of: option), at + 1 < arguments.count else { continue }
-  bb[variable] = arguments[at + 1]
+  let value = arguments[at + 1]
+  if isGood(value, for: option) { bb[variable] = value }
   arguments.removeSubrange(at...at + 1)
+}
+
+/// A program by its full path, and a server on this computer or reached safely.
+func isGood(_ value: String, for option: String) -> Bool {
+  if option == "--bb" {
+    var isFolder: ObjCBool = false
+    let files = FileManager.default
+    return value.hasPrefix("/") && files.fileExists(atPath: value, isDirectory: &isFolder) && !isFolder.boolValue
+      && files.isExecutableFile(atPath: value)
+  }
+  guard let url = URLComponents(string: value), let host = url.host, !host.isEmpty else { return false }
+  return url.scheme == "https" || url.scheme == "http" && ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host)
 }
 
 /// The same however it was opened: of the variables it gets, only those that say

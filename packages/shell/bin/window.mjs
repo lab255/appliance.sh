@@ -3,10 +3,12 @@
 
 import { Worker } from 'node:worker_threads';
 
+const isCheck = process.argv[3] === '--check';
 const keeper = Number(process.env.APPLIANCE_SHELL_KEEPER);
-// A window that an edit is checked with has the same variable, but another parent.
-if (keeper && process.ppid === keeper) {
+if (keeper && !isCheck) {
+  // It ended before this one began.
+  if (process.ppid !== keeper) process.exit(1);
   new Worker(new URL('./keeper-gone.mjs', import.meta.url), { workerData: keeper }).unref();
 }
 const { run } = await import('../.aluminium/packages/aluminium-node/index.js');
-process.exit(await run(process.argv[2], { headless: process.argv[3] === '--check' }));
+process.exit(await run(process.argv[2], { headless: isCheck }));

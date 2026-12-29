@@ -111,27 +111,33 @@ async function download(url, file, sha256) {
 /** The released app of this version, once it is known to be that. */
 async function released() {
   let app = options.app && resolve(options.app);
+  let archive;
+  // One that is no good is got again the next time.
+  const refuse = (why) => {
+    if (archive) rmSync(archive, { force: true });
+    fail(why);
+  };
   if (!app) {
     const base = `https://github.com/lab255/appliance.sh/releases/download/v${version}`;
     const file = 'Appliance_aarch64.app.tar.gz';
-    const archive = await download(`${base}/${file}`, `v${version}-${file}`);
+    archive = await download(`${base}/${file}`, `v${version}-${file}`);
     const folder = join(cache, `v${version}`);
     rmSync(folder, { recursive: true, force: true });
     mkdirSync(folder);
-    run('tar', '-xzf', archive, '-C', folder);
+    if (spawnSync('tar', ['-xzf', archive, '-C', folder]).status !== 0) refuse(`${archive} can’t be unpacked`);
     app = join(folder, 'Appliance.app');
   }
   try {
     run('codesign', '--verify', '--deep', '--strict', `-R=identifier "${TAKEN[0]}" and ${RELEASED}`, app);
   } catch {
-    fail(`${app} is not a released Appliance`);
+    refuse(`${app} is not a released Appliance`);
   }
   const is = run('plutil', '-extract', 'CFBundleShortVersionString', 'raw', join(app, 'Contents/Info.plist')).trim();
-  if (is !== version) fail(`${app} is version ${is}, not ${version}`);
+  if (is !== version) refuse(`${app} is version ${is}, not ${version}`);
   // There is one for Intel too, of the same version and signed in the same way.
   for (const program of PROGRAMS) {
     const { status } = spawnSync('lipo', [join(app, 'Contents', program), '-verify_arch', 'arm64']);
-    if (status !== 0) fail(`${program} in ${app} is not for Apple silicon`);
+    if (status !== 0) refuse(`${program} in ${app} is not for Apple silicon`);
   }
   return app;
 }

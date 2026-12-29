@@ -24,7 +24,7 @@ export function readBuild(folder = join(import.meta.dirname, '..')): Build {
   try {
     json = readFileSync(join(folder, 'build.json'), 'utf8');
   } catch (error) {
-    const isPackaged = /\.app[\\/]Contents[\\/]/.test(folder);
+    const isPackaged = /\.app[\\/]Contents[\\/]/i.test(folder);
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !isPackaged) return { packaged: false, changeable: true };
     throw error;
   }

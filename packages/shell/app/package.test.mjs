@@ -6,7 +6,8 @@
 // for CI's own screens. It needs no secrets, and keeps to a home of its own.
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import {
   existsSync,
   mkdirSync,
@@ -99,8 +100,12 @@ test('each program in it is signed, with only the rights it needs', () => {
 });
 
 test('its programs run, and are of this version', () => {
-  assert.equal(start(inside('MacOS/appliance'), ['--version']).stdout.trim(), `v${version}`);
-  assert.equal(start(node, ['--version']).stdout.trim(), `v${readFileSync(here('../../../.nvmrc'), 'utf8').trim()}`);
+  const says = (program) => {
+    const { status, stdout } = start(program, ['--version']);
+    return [status, stdout.trim()];
+  };
+  assert.deepEqual(says(inside('MacOS/appliance')), [0, `v${version}`]);
+  assert.deepEqual(says(node), [0, `v${readFileSync(here('../../../.nvmrc'), 'utf8').trim()}`]);
   const engine = start(inside('Resources/vm-bin/appliance-vm'), ['capabilities', '--json']);
   assert.equal(engine.status, 0, engine.stderr);
   // Those up to 1.70.0 don't say which version they are from.
@@ -267,11 +272,20 @@ test(
       // Node would open a port for a debugger.
       process.kill(each, 'SIGUSR1');
     }
+    // As this Node does, which was not told otherwise.
+    const plain = spawn(node, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    await once(plain.stdout, 'data');
+    plain.kill('SIGUSR1');
     await wait(1000);
+    const ports = (of) =>
+      spawnSync('lsof', ['-a', '-nP', '-iTCP', '-sTCP:LISTEN', '-p', String(of)], { encoding: 'utf8' }).stdout;
+    assert.match(ports(plain.pid), /:9229 /);
+    plain.kill('SIGKILL');
     for (const each of [pid, keeper]) {
       assert.ok(isThere(each));
-      const ports = spawnSync('lsof', ['-a', '-nP', '-iTCP', '-sTCP:LISTEN', '-p', String(each)], { encoding: 'utf8' });
-      assert.equal(ports.stdout, '');
+      assert.equal(ports(each), '');
     }
 
     // Opened again while it is hidden behind another app.
@@ -309,8 +323,17 @@ test(
       assert.ok(isThere(launcher));
       await wait(1000);
       run('screencapture', '-x', join(screens, 'ended.png'));
-      process.kill(launcher, 'SIGKILL');
-      await gone([launcher]);
+      const button = `button "Open Again" of window 1 of (first process whose unix id is ${launcher})`;
+      run('osascript', '-e', `tell application "System Events" to click ${button}`);
+      const [again] = (await until('a window again', (list) => list.some((each) => each.windows > 0))).filter(
+        (each) => each.inDock
+      );
+      assert.equal(parent(parent(again.pid)), launcher, 'by the same launcher');
+      assert.notEqual(parent(again.pid), keeps);
+      await wait(2000);
+      run('screencapture', '-x', join(screens, 'open-again.png'));
+      running('quit-launcher');
+      await gone([launcher, again.pid]);
     }
 
     assert.ok(!existsSync(loaded));

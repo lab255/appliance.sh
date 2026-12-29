@@ -334,3 +334,35 @@ test('the windows close when what opened them is gone', unix, async () => {
   ]);
   assert.ok(Date.now() - began < 5000);
 });
+
+/** What `args` prints, started by a program that ends at once. `variable` names that program. */
+async function orphan(args: string[], variable: string): Promise<string> {
+  const script = `const child = require('node:child_process').spawn(process.execPath, ${JSON.stringify(args)}, {
+  detached: true, stdio: ['ignore', 1, 1], env: { ...process.env, ${variable}: String(process.pid) } });
+child.on('spawn', () => process.exit(0));`;
+  const child = spawn(process.execPath, ['-e', script], { env: { ...process.env, HOME: home } });
+  let out = '';
+  child.stdout.on('data', (data) => (out += data));
+  // Only when the last one that can print has ended.
+  await new Promise((resolve) => child.stdout.on('close', resolve));
+  return out;
+}
+
+test('nothing opens if what asked for it ended before', unix, async () => {
+  const root = await mkdtemp(join(home, 'root-'));
+  const source = fileURLToPath(new URL('..', import.meta.url));
+  await cp(join(source, 'bin'), join(root, 'bin'), { recursive: true });
+  for (const file of ['build', 'self-files', 'applets', 'windows'])
+    await cp(join(source, `src/${file}.ts`), join(root, `src/${file}.ts`));
+  await mkdir(join(root, '.aluminium/packages/aluminium-node'), { recursive: true });
+  await writeFile(
+    join(root, '.aluminium/packages/aluminium-node/index.js'),
+    `export const run = () => { console.log('opened'); return new Promise((done) => setTimeout(done, 3000, 0)); };`
+  );
+  await writeFile(join(root, 'package.json'), '{"type":"module"}');
+  const keeper = join(root, 'bin/appliance-shell.mjs');
+  assert.equal(await orphan([join(root, 'bin/window.mjs'), 'x.ts'], 'APPLIANCE_SHELL_KEEPER'), '');
+  assert.equal(await orphan([keeper, 'catalogue'], 'APPLIANCE_SHELL_LAUNCHER'), '');
+  // It is this that stops them.
+  assert.equal(await orphan([keeper, 'catalogue'], 'NOTHING'), 'opened\n');
+});
