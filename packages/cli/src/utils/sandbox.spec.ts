@@ -27,6 +27,11 @@ it.skipIf(process.platform === 'win32')('says at once that a VM has given up on 
     await expect(waitForDocker('mine', 0)).rejects.toThrow('never became ready');
     standIn(0, 'exit 1');
     await waitForDocker('mine', 0);
+    // The VM does not answer.
+    standIn(1, 'exec sleep 20');
+    const began = Date.now();
+    expect(dockerFailure('mine', 300)).toBeUndefined();
+    expect(Date.now() - began).toBeLessThan(5_000);
   } finally {
     log.mockRestore();
     vi.unstubAllEnvs();

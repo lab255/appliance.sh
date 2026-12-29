@@ -618,8 +618,13 @@ export async function waitForAgentRuntime(vm: string, timeoutMs: number): Promis
 }
 
 /** Why a VM has no Docker and what to do, when the VM has given up starting it. */
-export function dockerFailure(vm: string): string | undefined {
-  const { status, stdout } = vmShellCapture(vm, ['cat', '/run/appliance-docker-failed', '2>/dev/null']);
+export function dockerFailure(vm: string, timeout = 5_000): string | undefined {
+  // A VM that is marked as ready can still not answer. Then this has nothing to say.
+  const { status, stdout } = spawnSync(
+    vmBinary(),
+    ['shell', vm, '--', 'cat', '/run/appliance-docker-failed', '2>/dev/null'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout, killSignal: 'SIGKILL' }
+  );
   if (status !== 0 || !stdout.trim()) return undefined;
   return (
     `Docker is not running in VM '${vm}'. It failed several times and is not started again. ` +

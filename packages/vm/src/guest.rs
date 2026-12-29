@@ -1229,7 +1229,7 @@ appliance_amd64_images() {
           case "$code" in 0|130|143) echo "appliance-docker: dockerd was stopped"; exit 0 ;; esac
           failed=$((failed + 1))
           echo "appliance-docker: dockerd failed ($code), $failed of 10" | tee -a /var/log/appliance-docker.log
-          sleep 2
+          [ "$failed" -ge 10 ] || sleep 2
         done
         echo "Docker is not running in this VM. It failed 10 times and is not started again. Stop the VM and start it again. The log is /var/log/appliance-docker.log in the VM." \
           | tee /run/appliance-docker-failed
@@ -4963,7 +4963,7 @@ mod tests {
         {
             let dir = std::env::temp_dir().join(format!("appliance-docker-starts-{}-{n}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            for (name, text) in [("dockerd", format!("echo start >> \"$0.starts\"\n{does}")), ("sleep", String::new())] {
+            for (name, text) in [("dockerd", format!("echo start >> \"$0.starts\"\n{does}")), ("sleep", "echo >> \"$0.starts\"".into())] {
                 std::fs::write(dir.join(name), format!("#!/bin/sh\n{text}\n")).unwrap();
                 std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
             }
@@ -4978,7 +4978,8 @@ mod tests {
                 .status()
                 .unwrap();
             assert!(status.success(), "{does}");
-            assert_eq!(std::fs::read_to_string(dir.join("dockerd.starts")).unwrap().lines().count(), starts, "{does}");
+            let count = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_default().lines().count();
+            assert_eq!((count("dockerd.starts"), count("sleep.starts")), (starts, starts - 1), "{does}");
             let said = std::fs::read_to_string(said).unwrap_or_default();
             assert_eq!(said.contains("Docker is not running in this VM") && said.contains("Stop the VM and start it again"), starts == 10, "{does}");
             std::fs::remove_dir_all(&dir).unwrap();
