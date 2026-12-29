@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   runCloudBaselineUpdate,
   runCloudRouteUpdate,
@@ -83,6 +83,8 @@ function dependencies(stackOverride: StackSnapshot = stack): CloudLifecycleDepen
 }
 
 describe('CloudFormation lifecycle', () => {
+  afterEach(() => void vi.useRealTimers());
+
   it('starts and watches the in-server route while reporting before/after server versions', async () => {
     const terminal = selfUpdateJob('succeeded');
     const client = {
@@ -186,9 +188,13 @@ describe('CloudFormation lifecycle', () => {
   it('documents the previous digest when post-update health fails', async () => {
     const deps = dependencies();
     vi.mocked(deps.getBootstrapStatus).mockRejectedValue(new Error('offline'));
+    // The time is over after the first check, and not before it.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.mocked(deps.sleep).mockImplementation(async () => void vi.advanceTimersByTime(1));
     await expect(
       runCloudSystemUpdate({ profile, installationName: 'prod', healthTimeoutMs: 1, healthPollMs: 0 }, deps)
-    ).rejects.toThrow(/repo@sha256:old/);
+    ).rejects.toThrow(/offline.*repo@sha256:old/);
+    expect(deps.getBootstrapStatus).toHaveBeenCalledOnce();
   });
 
   it('system image updates preserve an explicit admin escape hatch', async () => {
@@ -272,9 +278,13 @@ describe('CloudFormation lifecycle', () => {
   it('baseline update reports the admin recovery command when post-update health fails', async () => {
     const deps = dependencies();
     vi.mocked(deps.getBootstrapStatus).mockRejectedValue(new Error('AccessDenied'));
+    // The time is over after the first check, and not before it.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.mocked(deps.sleep).mockImplementation(async () => void vi.advanceTimersByTime(1));
     await expect(
       runCloudBaselineUpdate({ profile, installationName: 'prod', healthTimeoutMs: 1, healthPollMs: 0 }, deps)
-    ).rejects.toThrow('baseline-update --system-role-mode admin --yes');
+    ).rejects.toThrow(/AccessDenied.*baseline-update --system-role-mode admin --yes/);
+    expect(deps.getBootstrapStatus).toHaveBeenCalledOnce();
     expect(deps.deployStack).toHaveBeenCalledOnce();
   });
 
