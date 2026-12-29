@@ -1,0 +1,255 @@
+/**
+ * What a page shows when it can't show what it is for: it is loading, there is
+ * nothing yet, it failed, what it has is old, or this computer can't do it. Each
+ * is drawn here once, so that they look and work alike everywhere.
+ *
+ * The bar is Aluminium's own `ProgressView`. Its `EmptyState` and `Banner` are
+ * not used: they have an icon on some systems only, one button at most, and a
+ * title that is cut off in a narrow window.
+ */
+
+import { Button, Column, Composite, onCleanup, Row, Show, signal, Surface, Text, type Child } from 'aluminium';
+import type { Trouble } from './host.ts';
+import { buttons, caption, heading, mono, title } from './parts.ts';
+import { colors, systemOf } from './tokens.ts';
+import { words } from './words.ts';
+
+/** What a person can do about it. */
+export interface Way {
+  title: string;
+  /** For tests. */
+  id: string;
+  run: () => void;
+  enabled?: () => boolean;
+}
+
+/** The first is the one we would take, and the only one that stands out. `more`: what comes after them. */
+export const ways = (all: Way[], stands = true, more: Parameters<typeof buttons>[0] = []) =>
+  buttons([
+    ...all.map(({ title, id, run, enabled = () => true }, n) => ({
+      title,
+      draw: () =>
+        Button(title)
+          .role(stands && n === 0 ? 'default' : 'normal')
+          .testId(id)
+          .enabled(enabled)
+          .onClick(run),
+    })),
+    ...more,
+  ]);
+
+const KINDS = {
+  failed: { icon: 'error', says: words.states.problem, color: colors.danger, background: colors.dangerBackground },
+  offline: { icon: 'warning', says: words.states.warning, color: colors.warning, background: colors.warningBackground },
+  unavailable: { icon: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
+  note: { icon: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
+};
+
+/** Something about all that is below it. It stays as long as it is so. */
+export function banner(
+  kind: keyof typeof KINDS,
+  { id, title, message, actions = [] }: { id: string; title?: string; message: string; actions?: Way[] }
+): Child {
+  const { icon, says, color, background } = KINDS[kind];
+  return Surface(
+    Row(
+      Composite('Icon', { icon, size: 16, color, a11yLabel: says }).shrink(0),
+      Column(
+        Column(...(title ? [heading(title).wrap()] : []), Text(message).wrap()).gap(4),
+        ...(actions.length ? [ways(actions, false)] : [])
+      )
+        .gap(8)
+        .grow()
+        .width(0)
+        .minWidth(0)
+    )
+      .gap(8)
+      .align('start')
+  )
+    .background(background)
+    .borderColor(systemOf(navigator.platform) === 'windows' ? colors.groupBorder : color)
+    .borderWidth(1)
+    .cornerRadius(8)
+    .padding(12)
+    .align('stretch')
+    .testId(id);
+}
+
+/** When it is shown at all, and when it says that it is slow. In milliseconds. */
+const [SHOWN, SLOW] = [300, 10_000];
+
+/**
+ * Something is on its way. Most of it is there at once, so at first this is
+ * nothing. `what` names it. `cancel`: how to stop waiting, offered once it is slow.
+ */
+export function loading(
+  what: string,
+  { slow = words.states.slow, cancel }: { slow?: string; cancel?: () => void } = {}
+) {
+  const now = signal<'new' | 'shown' | 'slow'>('new');
+  const timers = [setTimeout(() => now.set('shown'), SHOWN), setTimeout(() => now.set('slow'), SLOW)];
+  onCleanup(() => timers.forEach(clearTimeout));
+  return Column(
+    Show(
+      () => now.get() !== 'new',
+      () => Composite('ProgressView', { indeterminate: true, label: what })
+    ),
+    Show(
+      () => now.get() === 'slow',
+      () =>
+        Column(
+          caption(slow).wrap(),
+          ...(cancel ? [ways([{ title: words.cancel, id: 'loading.cancel', run: cancel }], false)] : [])
+        ).gap(12)
+    )
+  )
+    .gap(12)
+    .maxWidth(420)
+    .align('stretch');
+}
+
+/** There is nothing yet. `page`: it is all there is on the page, so its title is the page's. `calm`: nothing has to be done. */
+export function empty({
+  id,
+  icon,
+  title: name,
+  message,
+  actions = [],
+  page = false,
+  calm = false,
+}: {
+  id: string;
+  icon: string;
+  title: string;
+  message: string;
+  actions?: Way[];
+  page?: boolean;
+  calm?: boolean;
+}) {
+  return Surface(
+    Composite('Icon', { icon, size: 40, color: colors.secondaryLabel }).shrink(0),
+    (page ? title(name) : heading(name)).textAlign('center').wrap(),
+    Text(message).color(colors.secondaryLabel).textAlign('center').wrap().maxWidth(420),
+    ...(actions.length ? [ways(actions, !calm)] : [])
+  )
+    .gap(12)
+    .padding(24)
+    .align('center')
+    .justify('center')
+    .testId(id);
+}
+
+/**
+ * What few people need to read, folded until someone wants it. `row` draws the
+ * buttons it is under, with the one that opens it. `of`: what it is about, where there are more.
+ */
+export function details(
+  id: string,
+  said: string,
+  row: (open: Parameters<typeof buttons>[0][number]) => Child,
+  of?: string
+): Child {
+  const open = signal(false);
+  const label = () => (open.get() ? words.states.hide : words.states.show);
+  return Column(
+    row({
+      title: words.states.show,
+      draw: () => {
+        const button = Button(label)
+          .controlSize(of ? 'small' : 'regular')
+          .testId(`${id}.details`)
+          .onClick(() => open.update((on) => !on));
+        return of ? button.accessibilityLabel(() => words.choice(label(), of)) : button;
+      },
+    }),
+    // No gap, as that would be there while it is folded too.
+    Show(
+      () => open.get(),
+      () =>
+        Surface(mono(said).wrap().selectable())
+          .background(colors.controlBackground)
+          .borderColor(colors.border)
+          .borderWidth(1)
+          .cornerRadius(8)
+          .padding(12)
+          .margin({ top: 8 })
+          .align('stretch')
+          .testId(`${id}.said`)
+    )
+  ).align('stretch');
+}
+
+/**
+ * It did not work. It says what happened and what is safe, then what can be
+ * done, the best first. `said`: what the program that failed said, as it did.
+ */
+export const failed = ({
+  id,
+  said,
+  actions,
+  ...what
+}: {
+  id: string;
+  title: string;
+  message: string;
+  said?: string | null;
+  actions: Way[];
+}) =>
+  Column(
+    banner('failed', { id, ...what }),
+    ...(said ? [details(id, said, (more) => ways(actions, true, [more]))] : actions.length ? [ways(actions)] : [])
+  )
+    .gap(12)
+    .align('stretch');
+
+/** What is below is from a while ago. `checked`: when it was still right. */
+export const offline = ({
+  id,
+  checked,
+  again,
+  busy,
+  ...what
+}: {
+  id: string;
+  title: string;
+  message: string;
+  checked?: string;
+  again: () => void;
+  /** It is being checked now. */
+  busy: () => boolean;
+}) =>
+  banner('offline', {
+    id,
+    title: what.title,
+    message: checked ? `${what.message} ${words.states.checked(checked)}` : what.message,
+    actions: [{ title: words.tryAgain, id: `${id}.again`, run: again, enabled: () => !busy() }],
+  });
+
+/** This computer can't do it. `message` says what does work. */
+export const unavailable = (what: { id: string; title?: string; message: string; actions?: Way[] }) =>
+  banner('unavailable', what);
+
+/** Whatever it is that keeps something from being shown, and trying again. `packaged`: see `Host`. */
+export function trouble(
+  id: string,
+  { is, why }: Trouble,
+  says: Record<'failed' | 'failedHelp' | 'unavailable' | 'unavailableHelp', string> &
+    Partial<Record<'unreachable' | 'unreachableHelp' | 'unverified' | 'unverifiedHelp', string>>,
+  again: () => void,
+  packaged = false
+): Child {
+  const actions = [{ title: words.tryAgain, id: `${id}.again`, run: again }];
+  if (is === 'unavailable')
+    return packaged
+      ? failed({ id, title: words.states.broken, message: words.states.brokenHelp, said: why, actions })
+      : unavailable({ id, title: says.unavailable, message: says.unavailableHelp, actions });
+  const [title = says.failed, message = says.failedHelp] =
+    is === 'unverified'
+      ? [says.unverified, says.unverifiedHelp]
+      : is === 'unreachable'
+        ? [says.unreachable, says.unreachableHelp]
+        : is === 'cancelled'
+          ? [says.failed, words.states.cancelled]
+          : [];
+  return failed({ id, title, message, said: why, actions });
+}

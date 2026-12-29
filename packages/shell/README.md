@@ -1,14 +1,14 @@
-# Appliance shell
+# Appliance desktop
 
 An early slice of the next Appliance desktop, in TypeScript on
 [Aluminium](https://github.com/lab255/aluminium). It has two applets: the
-**Catalogue**, to get and use appliances, and the **Workspace**, to build them
-with a board of cards and a toolbar over a shell. The design is in
+**Catalogue**, to get and use apps, and the **Workspace**, to build them in
+projects, each with a board of cards and a toolbar over a terminal. The design is in
 [`docs/desktop-ia.md`](../../docs/desktop-ia.md).
 
 One UI definition runs in two places:
 
-- **Desktop**: native controls, on Node. Commands run inside your appliances
+- **Desktop**: native controls, on Node. Commands run inside your projects
   through the `appliance` command.
 - **Web**: DOM controls, with Aluminium's core as WebAssembly. It shows sample
   data and runs nothing; there is no server behind it yet.
@@ -30,11 +30,11 @@ Then:
 
 ```sh
 node bin/appliance-shell.mjs              # as chosen in Settings
-node bin/appliance-shell.mjs catalogue    # only get and use appliances
+node bin/appliance-shell.mjs catalogue    # only get and use apps
 node bin/appliance-shell.mjs workspace    # only build them
 node bin/appliance-shell.mjs --demo       # sample data, runs nothing
-node bin/appliance-shell.mjs --original   # undo every change made to the shell itself
-pnpm run web                              # the web shell
+node bin/appliance-shell.mjs --original   # undo every change made to Appliance itself
+pnpm run web                              # in a browser
 ```
 
 If `appliance` is not on your `PATH`, say how to run it:
@@ -58,9 +58,11 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | `src/applets.ts`            | The two applets, and which windows they open in                  |
 | `src/comments-ui.ts`        | The floating toolbar, the comment box and the list of comments   |
 | `src/catalogue-ui.ts`       | The Catalogue's pages and Settings; `shelf.ts` is their state    |
-| `src/desktop-store.ts`      | Installed appliances, over `appliance runtime`; `demo-store.ts`  |
+| `src/desktop-store.ts`      | Installed apps, over `appliance runtime`; `demo-store.ts`        |
 | `src/windows.ts`            | What a window asks of `bin/appliance-shell.mjs`                  |
-| `src/parts.ts`              | Icons, logs, alerts, toasts and commands, over Aluminium         |
+| `src/parts.ts`              | Icons, state chips, logs, alerts and commands, over Aluminium    |
+| `src/states.ts`             | Loading, empty, failed, offline and not available                |
+| `src/words.ts`              | Every word the window shows, with its capitals. Only here        |
 | `src/tokens.ts`             | The colours and text sizes of each system, by role. Only here    |
 | `src/model.ts`              | The board file                                                   |
 | `src/feedback.ts`           | Comments, what an agent is told, and what its board would change |
@@ -68,8 +70,8 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | `src/host.ts`               | What the UI can reach; `desktop-host.ts` and `demo-host.ts`      |
 | `src/desktop-pages.ts`      | Passes an app's pages through, with comments; `tunnel.ts`        |
 | `src/page-comments.ts`      | What is put in those pages                                       |
-| `src/desktop-self.ts`       | Changing the shell itself; `self-files.ts`, `diff.ts`            |
-| `src/session.ts`            | A shell inside an appliance, over `appliance vm dev shell`       |
+| `src/desktop-self.ts`       | Changing Appliance itself; `self-files.ts`, `diff.ts`            |
+| `src/session.ts`            | A terminal inside a project, over `appliance vm dev shell`       |
 | `src/terminal.ts`           | A terminal emulator; nothing uses it yet                         |
 | `src/terminal-input.ts`     | Keys, mouse and paste, as its program reads them                 |
 | `src/cell-widths.ts`        | How many cells a character takes                                 |
@@ -92,6 +94,16 @@ To change the patch, edit `.aluminium` and write it out again:
 (cd .aluminium && git diff -- crates packages > ../aluminium/aluminium.patch)
 ```
 
+## Words and states
+
+`src/words.ts` starts with a table of what things are called. `test/words.test.ts`
+fails for a word that is written in another file of the window, and for one that
+people should not see, like "VM" or "shell". It lists the files it leaves alone, and
+why.
+
+A place that waits, is empty or went wrong uses `src/states.ts`, and what has a
+state shows it with `chip` from `src/parts.ts`.
+
 ## The two applets
 
 What was chosen in Settings is in `~/.appliance/shell-window.json`:
@@ -106,7 +118,22 @@ is a process, as Aluminium opens windows only at startup.
 close another by leaving a file for it and sending `SIGUSR2`.
 
 The Catalogue reads `appliance runtime search --json`, so the `appliance`
-command has to be at least as new as this package.
+command has to be at least as new as this package. If there is no list, that
+command says why in a code, and only that code decides what the page says:
+
+| `error.code`  | Meaning                                                 |
+| ------------- | ------------------------------------------------------- |
+| `unverified`  | A list came, but it failed its check and was not used   |
+| `unreachable` | Nobody answered, or the server is in trouble            |
+| `unknown`     | Anything else, also a bad certificate or a sign-in page |
+
+If there is a saved list it prints that, with the same code as its `problem`.
+`fetchedAt` is when a list came from the Catalogue. After `unverified` nothing
+is installed from the Catalogue until a later check works. So that this holds in
+every window and when Appliance is opened again, each refusal is an empty file in
+`~/.appliance/shell-catalogue-refused`. A check that worked removes those that
+were there when it began. `DesktopStore.install` looks each time, and the buttons
+only show it. The files have no say in what is trusted.
 
 On the web each applet is also a page of its own, `catalogue.html` and
 `workspace.html`, with a manifest and icon so that it can go on a home screen.
@@ -140,7 +167,7 @@ export default function start(shell) {
 ```
 
 `Shell` in `src/extend.ts` is all that a plugin is given. It also has `current`,
-`places`, `press`, `run` (in the appliance's shell), `toast`, `read` and `write` for
+`places`, `press`, `run` (in the project's terminal), `toast`, `read` and `write` for
 a text of its own, and `onStop`.
 
 - The code is one file. It can import Node's modules, but not other files of its
@@ -166,13 +193,13 @@ a text of its own, and `onStop`.
 
 `blocks` are cards, with the fields they have on a board but no `id`. One with an
 empty command, address or text asks for it when it is added. An agent's `run` is
-typed into the appliance's shell, with `{task}` replaced by one quoted sentence that
+typed into the project's terminal, with `{task}` replaced by one quoted sentence that
 names the file with the comments. It has to end by itself, and be installed and
 signed in there already.
 
-## Changing the shell itself
+## Changing Appliance itself
 
-A comment on the window goes to an appliance called `appliance-desktop`, which
+A comment on the window goes to a project called `appliance-desktop`, which
 is made with the first one. Sending puts a copy of `src/` there for an agent to
 change. Its edits are shown line by line. Using them writes a copy to
 `~/.appliance/shell-desktop`, but only if it builds its first window with sample
@@ -186,7 +213,7 @@ undone with `--original`.
 
 ## Previews
 
-A preview of `http://localhost:5173` shows that port inside the appliance, never
+A preview of `http://localhost:5173` shows that port inside the project, never
 one of your computer's. `app:journal` starts and shows an app installed with
 `appliance runtime install`. Both go through a server on `127.0.0.1` that adds
 one script to their pages, and reach into the machine through a shell in it, so
@@ -216,10 +243,10 @@ opened as it is, without comments inside it.
 }
 ```
 
-`isolation` is `shared` unless it says `vm`. Shared appliances are folders in
+`isolation` is `shared` unless it says `vm`. Shared projects are folders in
 `/persist/workspace/appliances` on the `appliance` machine, and can read each
 other's files. `notes` are the comments. One is `on` `run.<id>`, `block.<id>`, `board`, `toolbar`,
-`shell`, or `desktop` for the shell itself. `spot` says where on a page or in the
+`shell`, or `desktop` for Appliance itself. `spot` says where on a page or in the
 window it was made.
 
 ## Test it
@@ -229,7 +256,7 @@ pnpm test
 pnpm run typecheck
 ```
 
-The tests drive the whole shell on Aluminium's headless backend, over a stand-in
+The tests drive the whole window on Aluminium's headless backend, over a stand-in
 for `appliance` whose shell is a real terminal, except on Windows. They start no
 virtual machine.
 
@@ -253,26 +280,26 @@ draft: marking it as ready runs it.
 
 ## Known limits
 
-- An appliance built in the Workspace can't be installed from there yet. Package
+- A project built in the Workspace can't be installed from there yet. Package
   it with `appliance package`, then use **Add from a File** in the Catalogue.
 - Turning the Workspace off, or going back to one window, closes the other window
   and ends what runs in it.
 - There is no native phone app. On a phone, use the web pages.
-- The shell is not a full terminal: programs that draw the screen or ask
+- The terminal is not a full one: programs that draw the screen or ask
   questions, like `vim` or a login prompt, do not work in it.
-- Appliances can't be deleted here. For one with its own machine use
+- Projects can't be deleted here. For one with its own machine use
   `appliance vm delete`. For a shared one remove its folder and board file:
   deleting the shared machine would delete them all.
-- An appliance can't change its isolation after it is made.
+- A project can't change its isolation after it is made.
 - If you already have an `appliance` machine for deploys, setting up the first
-  shared appliance adds developer tools and a workspace to it, for good. The
-  shell asks first.
+  shared project adds developer tools and a workspace to it, for good.
+  Appliance asks first.
 - Running the CLI from this checkout, set `APPLIANCE_VM` to
   `packages/vm/target/release/appliance-vm` if the engine is not found.
 - A page can be commented on if it is an app's own, over http. One whose security
   policy allows neither its own scripts nor a nonce shows no comments.
 - Comments on a page can't be sent to an app installed from somewhere else: the
-  agent needs its source, in the appliance whose board shows it. An installed
+  agent needs its source, in the project whose board shows it. An installed
   app shows a change once it is packaged and installed again.
 - Apps with a native window can't be commented on.
 - The macOS window's own title bar and menus can't be right-clicked. Comment on
@@ -280,7 +307,12 @@ draft: marking it as ready runs it.
 - On Windows, stopping a command may do nothing until it ends by itself. The tests
   show this over a stand-in; it was not tried with a real machine.
 - On Linux, Ctrl+Enter does not add a comment. Press the button.
-- On the web, changing the shell itself is shown with sample data only.
+- On the web, changing Appliance itself is shown with sample data only.
 - Signing in with a Claude account needs a terminal:
   `appliance agent login --oauth`.
+- Only the words in `src/words.ts` get the capitals of the system. What comes from
+  the `appliance` command or an agent is shown as it is.
+- Starting a machine can't be cancelled.
+- Offline means that the list could not be checked. Whether the computer has a
+  connection is not looked at.
 - macOS and Linux only.

@@ -1,7 +1,7 @@
 # Desktop information architecture
 
 This page describes two things: the desktop app that ships today, and the
-board-based shell meant to replace it. The shell is an early slice in
+board-based desktop meant to replace it. The new one is an early slice in
 [`packages/shell`](../packages/shell/README.md); nothing below "Shipping app"
 has changed.
 
@@ -10,15 +10,15 @@ has changed.
 Appliance is two applets that share one runtime, split as Java's runtime and
 developer kit are.
 
-|                   | Catalogue                              | Workspace                                 |
-| ----------------- | -------------------------------------- | ----------------------------------------- |
-| For               | Getting and using appliances           | Building them                             |
-| Who has it        | Everyone                               | Those who turn it on                      |
-| Pages             | Browse, Installed, an appliance in use | Boards, New Appliance, Agents, Plugins    |
-| Its machine       | `appliance-runtime`                    | `appliance`, or one of an appliance's own |
-| Without the other | Works fully                            | Always has the Catalogue too              |
+|                   | Catalogue                        | Workspace                              |
+| ----------------- | -------------------------------- | -------------------------------------- |
+| For               | Getting and using apps           | Building them                          |
+| Who has it        | Everyone                         | Those who turn it on                   |
+| Pages             | Browse, Installed, an app in use | Boards, New Project, Agents, Plugins   |
+| Its machine       | `appliance-runtime`              | `appliance`, or one of a project's own |
+| Without the other | Works fully                      | Always has the Catalogue too           |
 
-A new computer opens the Catalogue alone. Boards, shells, agents and comments
+A new computer opens the Catalogue alone. Boards, terminals, agents and comments
 are nowhere in it, not even switched off. **Build Your Own**, at the foot of its
 sidebar, says what the Workspace is and turns it on. Settings turns it off
 again, which hides it and deletes nothing. If you had boards before this choice
@@ -48,36 +48,65 @@ phone app yet.
 
 ### The Catalogue
 
-- **Browse** lists the signed catalogue: who publishes each appliance, whether
+- **Browse** lists the signed catalogue: who publishes each app, whether
   they are known, its version and license. **Get** becomes **Open**.
 - **Before installing** it asks about an unknown publisher, then lists what the
-  appliance wants to reach. What it can do without starts unticked.
-- **Installed** opens, stops and uninstalls, and adds an appliance from a file.
-- **An appliance in use** fills the window with its own page.
+  app wants to reach. What it can do without starts unticked.
+- **Installed** opens, stops and uninstalls, and adds an app from a file.
+- **An app in use** fills the window with its own page.
 
-If the catalogue can't be reached, Browse says why. What is installed keeps
+If there is no list, Browse says which of these it is. What is installed keeps
 working, and adding from a file does too.
+
+- **It can't be reached.** Nobody answered, or the server is in trouble.
+- **It couldn't be verified.** A list came, but its signature or key is wrong, or
+  it is older than one seen before. It is not used, and this never reads like a
+  bad connection. A list from before stays in view, and nothing can be got from it.
+- **It can't be shown.** Anything else. It is not guessed which of the two it is.
+
+### States
+
+Every place says what is going on in the same five ways, drawn by `states.ts`:
+
+| State         | What it shows                                                                                                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Loading       | Nothing for a moment, then what it waits for. After ten seconds, that it takes longer than usual, and **Cancel** if it can stop |
+| Empty         | What belongs there, and the way to put it there                                                                                 |
+| Failed        | What failed, and **Try Again**. What the program said is under **Show Details**                                                 |
+| Offline       | What could not be checked and when it last was. What was there stays, but nothing new can be got from it                        |
+| Not available | What this computer, or a browser, can't do here, and what to do instead                                                         |
+
+An app, a project, a card and a terminal show their state as a chip: an icon and
+one word, never a colour alone.
 
 ### Words
 
-- An **appliance** is one thing in both applets. The Workspace makes it, the
-  Catalogue installs it.
+Every word the window shows is in `src/words.ts`, and a test finds the ones that
+are not. It also refuses words that are ours and not people's, like "VM" or
+"shell". The code keeps those names: an app and a project are both an
+`Appliance` there.
+
+- An **app** is what you get from the Catalogue. A **project** is what you make in
+  the Workspace. A project becomes an app once it is packaged.
 - **Get** and **Installed** belong to the Catalogue. **New**, **board** and
   **Send** belong to the Workspace.
+- A project has a **terminal**, and runs on a **machine**.
+- They are written as a sentence is. Titles, buttons and commands get their
+  capitals for macOS and Linux as they are shown, and stay as written on Windows.
 
-## The Workspace: build inside an appliance
+## The Workspace: build inside a project
 
-You don't build an app in Appliance itself. You make a **new appliance** and
+You don't build an app in Appliance itself. You make a **new project** and
 build the app inside it. Its code, tools and servers live there, not among your
 computer's own files.
 
-Each appliance opens as a **board**, made of three things:
+Each project opens as a **board**, made of three things:
 
 - **Cards** hold what you want to keep in view: a command and whether it
   worked, a service and its log, a web preview, a note.
-- **The toolbar** sits directly over the shell. Each button types a command
-  into the shell for you, where you can see it run.
-- **The shell** is inside the appliance and keeps its folder and variables. A
+- **The toolbar** sits directly over the terminal. Each button types a command
+  into the terminal for you, where you can see it run.
+- **The terminal** is inside the project and keeps its folder and variables. A
   command worth repeating is pinned, and becomes a button.
 
 ```
@@ -89,8 +118,8 @@ Each appliance opens as a **board**, made of three things:
 |                 +----------------------------------+
 |                 |  [Dev] [Test] [Deploy...]        |  toolbar
 |                 +----------------------------------+
-|                 |  corner-shop:/persist/workspace  |  shell,
-| + New Appliance |  > type a command                |  inside it
+|                 |  corner-shop:~                   |  terminal,
+| + New Project   |  > type a command                |  inside it
 |   Agents        |                                  |
 |   Plugins       |                                  |
 |   Settings      |                                  |
@@ -99,31 +128,31 @@ Each appliance opens as a **board**, made of three things:
 
 ### The path
 
-1. **New Appliance** asks for a name, and whether it needs a machine of its
+1. **New Project** asks for a name, and whether it needs a machine of its
    own. By default it doesn't.
 2. If its machine is already running, the board opens at once. If not, setup
    shows its progress there, says why if it fails, and offers to try again.
 3. The board opens empty. Run a command, pin it, add a card.
-4. **Shut Down** stops the appliance's machine and keeps its files. On the
-   shared machine it first names the other appliances that stop with it.
+4. **Shut Down** stops the project's machine and keeps its files. On the
+   shared machine it first names the other projects that stop with it.
 
 ### Machines and isolation
 
-An appliance's isolation policy uses the manifest's own words:
+A project's isolation policy uses the manifest's own words:
 
 | Policy             | Machine                            | Kept apart by                              |
 | ------------------ | ---------------------------------- | ------------------------------------------ |
 | `shared` (default) | The one `appliance` machine        | A folder each. This is not a security wall |
 | `vm`               | One of its own, a lock in the list | The virtual machine                        |
 
-Appliances on the shared machine run as the same user, so they can read each
+Projects on the shared machine run as the same user, so they can read each
 other's files and reach each other's servers. Deploys and agents run there too.
-Use `vm` for code you don't trust. The policy is chosen when an appliance is
+Use `vm` for code you don't trust. The policy is chosen when a project is
 made: changing it later would mean moving its files, which isn't built.
 
 If the `appliance` machine was made only for deploys, the first shared
-appliance adds developer tools and a workspace to it. That can't be undone, so
-the shell asks first, and says so if the machine has to restart. Installed apps
+project adds developer tools and a workspace to it. That can't be undone, so
+Appliance asks first, and says so if the machine has to restart. Installed apps
 run on a machine of their own, `appliance-runtime`, which boards never use.
 
 ### Comments
@@ -131,11 +160,11 @@ run on a machine of their own, `appliance-runtime`, which boards never use.
 Right-click anything, on the desktop or on the web, to say what should change.
 It works in three places:
 
-| Where                  | For example                   | What an agent changes            | You see it                  |
-| ---------------------- | ----------------------------- | -------------------------------- | --------------------------- |
-| Your board             | A button, a card, the toolbar | The board                        | As a list, before it's used |
-| Your app, in a preview | A price, a form, a heading    | The app's code, in its appliance | In the app                  |
-| Appliance's own window | The sidebar, the Agents page  | A copy of Appliance's source     | Line by line, before use    |
+| Where                  | For example                   | What an agent changes          | You see it                  |
+| ---------------------- | ----------------------------- | ------------------------------ | --------------------------- |
+| Your board             | A button, a card, the toolbar | The board                      | As a list, before it's used |
+| Your app, in a preview | A price, a form, a heading    | The app's code, in its project | In the app                  |
+| Appliance's own window | The sidebar, the Agents page  | A copy of Appliance's source   | Line by line, before use    |
 
 Where one spot could mean two of these, the comment has a choice: the board, or
 Appliance itself.
@@ -161,20 +190,20 @@ Text fields keep their own right-click menu.
 
 ### Your app's own pages
 
-A preview of `http://localhost:5173` shows the server inside that appliance.
+A preview of `http://localhost:5173` shows the server inside that project.
 **Enlarge** gives it the whole board. Its pages get a small script that shows
 the comment box and a count on each element that has comments. The page can add
 comments and see its own. It can't send them, so nothing reaches an agent until
 you press **Send** on the board, where all of them are listed.
 
 `app:journal` shows an app installed on this computer, on the board of the
-appliance that holds its source.
+project that holds its source.
 
 ### Appliance itself
 
-The first comment on the window makes an appliance called **Appliance Desktop**,
-under **This App** in the sidebar. It is an appliance like any other: it has a
-board, a shell and comments to send. Its project is a copy of the app's source.
+The first comment on the window makes a project called **Appliance Desktop**,
+under **This App** in the sidebar. It is a project like any other: it has a
+board, a terminal and comments to send. Its code is a copy of the app's source.
 
 1. The agent changes the copy. The app you are using stays as it is.
 2. You read every changed line. This code will run with your access to your
@@ -190,23 +219,23 @@ new original is used, as the edits were made for the version before.
 **Agents**, at the foot of the sidebar, is where they are connected and one is
 chosen.
 
-| Agent       | Works                                         | Connected by                                          |
-| ----------- | --------------------------------------------- | ----------------------------------------------------- |
-| Claude Code | Inside the appliance, in its shell            | An API key, or your Claude account from a terminal    |
-| Codex       | Inside the appliance, in its shell            | An API key                                            |
-| bb          | On your computer, reaching into the appliance | Being installed; you pick the project                 |
-| herdr       | On your computer, reaching into the appliance | Being installed and running; you pick Claude or Codex |
+| Agent       | Works                                       | Connected by                                          |
+| ----------- | ------------------------------------------- | ----------------------------------------------------- |
+| Claude Code | Inside the project, in its terminal         | An API key, or your Claude account from a terminal    |
+| Codex       | Inside the project, in its terminal         | An API key                                            |
+| bb          | On your computer, reaching into the project | Being installed; you pick the project                 |
+| herdr       | On your computer, reaching into the project | Being installed and running; you pick Claude or Codex |
 
 Keys go to the `appliance` command's own store on your computer. They are added
 to requests on their way out of the machine and never enter it. On the shared
-machine every appliance's requests go out the same way, so another appliance
+machine every project's requests go out the same way, so another project
 there could use a connected key, though not read it.
 
 **Send** then does this:
 
 1. The comments and the board are written to `.appliance/shell/feedback.md` in
-   the appliance and the agent starts in its shell, in plain view. bb and herdr
-   are given the same text, and how to run commands in the appliance.
+   the project and the agent starts in its terminal, in plain view. bb and herdr
+   are given the same text, and how to run commands in the project.
 2. The agent may change the app's code there directly. For the board it can
    only propose one, in `.appliance/shell/board.json`.
 3. The proposal is listed change by change, commands included. Nothing is used
@@ -217,11 +246,11 @@ for. Codex runs without limits of its own inside the machine.
 
 ### Plugins
 
-A plugin changes Appliance itself: its window, not the appliances in it. **Plugins**
+A plugin changes Appliance itself: its window, not what is in it. **Plugins**
 in the sidebar, or in Settings, adds, turns off and removes them. They work in the
-Catalogue as well, for people who only use appliances.
+Catalogue as well, for people who only use apps.
 
-What appliances are built with is something else: see
+What projects are built with is something else: see
 [building blocks](building-blocks.md).
 
 | A plugin can            | For example                                               |
@@ -237,7 +266,7 @@ what you are told before you add one:
 
 - **Code** runs as part of Appliance, with all your access to your computer. You
   see all of it first, as with edits to Appliance.
-- **Commands** run inside the appliance they are used in, and only once you ask.
+- **Commands** run inside the project they are used in, and only once you ask.
 
 These principles are bb's:
 
@@ -266,18 +295,18 @@ changed. The functions a plugin is given may still change until then.
 | Up to nine destinations, one per part of the platform    | A list of what you are building                                            |
 | User and developer modes with different navigation       | Two applets, and the second is only there once you ask for it              |
 | Pages are fixed                                          | Cards and buttons are added, reordered and removed (Customize, Cmd/Ctrl+E) |
-| The terminal is a dock, separate from the page's buttons | Buttons run in the shell below them, so the command is always visible      |
+| The terminal is a dock, separate from the page's buttons | Buttons run in the terminal below them, so the command is always visible   |
 | One shared local machine                                 | One shared machine, and a separate one where the isolation policy asks     |
 
 ### Where today's screens go
 
-The slice has appliances and their boards only. Everything else stays in the
+The slice has apps, projects and their boards only. Everything else stays in the
 shipping app, which should not be retired until each row here has a home.
 
 | Screen                    | Planned home                                       |
 | ------------------------- | -------------------------------------------------- |
-| Projects, Deploy          | Buttons and cards on the appliance's own board     |
-| Machine                   | Each appliance's page; the rest on a Machine board |
+| Projects, Deploy          | Buttons and cards on the project's own board       |
+| Machine                   | Each project's page; the rest on a Machine board   |
 | Installed Apps, Catalogue | The Catalogue applet, built                        |
 | Agents                    | The Agents page connects them; sessions undecided  |
 | Cloud, workspace switcher | A Targets board                                    |
@@ -289,9 +318,9 @@ shipping app, which should not be retired until each row here has a home.
 
 - **Using never shows building.** Whoever has not turned the Workspace on sees none
   of it: no page, menu item, shortcut or right-click comment.
-- **Commands run inside the appliance.** The shell has no way to run one on
+- **Commands run inside the project.** The window has no way to run one on
   your computer. It uses the `appliance` command there to list, start, stop
-  and enter appliances and to keep agents' keys. It starts bb or herdr only
+  and enter projects and to keep agents' keys. It starts bb or herdr only
   when you send them comments, an installed app only when you load its preview,
   and an edited Appliance only when you have read the edits and chosen them.
 - **A board never acts on its own.** It may be someone else's. Opening it runs
@@ -300,7 +329,7 @@ shipping app, which should not be retired until each row here has a home.
   shown first. Boards don't depend on plugins.
 - **An agent proposes, you decide.** No board an agent writes is used unseen,
   and no line of Appliance itself.
-- **A preview stays in its appliance.** A board may be someone else's, so a local
+- **A preview stays in its project.** A board may be someone else's, so a local
   address on it never means a server on your computer.
 - **A button can ask first.** Its title then ends in an ellipsis and the alert
   shows the command.
@@ -316,16 +345,16 @@ shipping app, which should not be retired until each row here has a home.
 ### Open questions
 
 - **From the Workspace to the Catalogue.** There is no **Install** on a board yet.
-  An appliance you built is packaged in a terminal, then added from its file.
+  A project you built is packaged in a terminal, then added from its file.
   Publishing it to the catalogue is not designed.
 - **Edits across updates.** An update puts your edits to Appliance aside. Plugins are
   kept, so an agent should write one of those where it can.
 - **Sharing edits.** An edited Appliance is on one computer only.
-- **Where the files live.** They are kept only in the appliance.
+- **Where the files live.** They are kept only in the project.
   `appliance vm dev up --mount` could share a folder of yours instead, which
   suits an editor on your computer and gives up some of the separation.
 - **Where the board lives.** It is on your computer, in
-  `~/.appliance/shell/<name>.json`, so it can be read while the appliance is
+  `~/.appliance/shell/<name>.json`, so it can be read while the project is
   off. To be shared with the code it would have to move inside.
 
 ## Shipping app

@@ -1,4 +1,5 @@
 import { loadCatalogueIndex } from './utils/catalogue-index.js';
+import { catalogueProblem, type CatalogueProblem } from './utils/catalogue-problem.js';
 import { runtimeRoot } from './utils/runtime-registry.js';
 import {
   PINNED_CATALOGUE_TRUST,
@@ -21,9 +22,18 @@ function catalogueOrigin(): string {
 export async function searchCatalogue(
   query: string,
   options: { root?: string; origin?: string; fetch?: typeof fetch; policy?: CatalogueTrustPolicy; now?: Date } = {}
-): Promise<{ entries: CatalogueEntry[]; stale: boolean; verifiedAt: string }> {
+): Promise<{
+  entries: CatalogueEntry[];
+  stale: boolean;
+  /** When its signature was last checked. For a saved list that is now. */
+  verifiedAt: string;
+  /** When the list came from the catalogue, if that is known. */
+  fetchedAt?: string;
+  problem?: CatalogueProblem['code'];
+}> {
   const origin = (options.origin ?? catalogueOrigin()).replace(/\/$/, '');
   const fetcher = options.fetch ?? fetch;
+  let problem: CatalogueProblem['code'] | undefined;
   const verified = await loadCatalogueIndex({
     root: options.root ?? runtimeRoot(),
     origin,
@@ -31,6 +41,7 @@ export async function searchCatalogue(
     policy: options.policy ?? PINNED_CATALOGUE_TRUST,
     now: options.now ?? new Date(),
     allowExpired: true,
+    onSaved: (why) => (problem = catalogueProblem(why).code),
   });
   const needle = query.trim().toLocaleLowerCase();
   const entries = freeCatalogueEntries(verified.payload).filter((entry) => {
@@ -40,18 +51,25 @@ export async function searchCatalogue(
       .toLocaleLowerCase()
       .includes(needle);
   });
-  return { entries, stale: verified.stale, verifiedAt: verified.verifiedAt };
+  const { stale, verifiedAt, fetchedAt } = verified;
+  return { entries, stale, verifiedAt, ...(fetchedAt && { fetchedAt }), ...(problem && { problem }) };
 }
 
 export async function runRuntimeSearch(argv = process.argv.slice(2)): Promise<void> {
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log('Usage: appliance runtime search <query> [--json]');
     console.log('Search the verified free-app catalogue. APPLIANCE_CATALOGUE_URL overrides the origin.');
+    console.log('With --json, a failure is {"error":{"code","reason"}} on standard output, and exit code 1.');
+    console.log('The code is "unverified", "unreachable" or "unknown". If a saved list is shown, it is its "problem".');
     return;
   }
   const query = argv.filter((argument) => !argument.startsWith('-')).join(' ');
-  const result = await searchCatalogue(query);
-  if (argv.includes('--json')) {
+  const json = argv.includes('--json');
+  const result = await searchCatalogue(query).catch((error) => {
+    if (json) console.log(JSON.stringify({ error: catalogueProblem(error) }));
+    throw error;
+  });
+  if (json) {
     console.log(JSON.stringify(result));
     return;
   }

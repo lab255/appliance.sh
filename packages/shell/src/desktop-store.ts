@@ -1,8 +1,14 @@
 /** Appliances installed on this computer, through `appliance runtime`. */
 
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { lstatSync, readdirSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Unavailable, Unreachable, Unverified } from './host.ts';
 import { spawnProblem } from './session.ts';
-import type { Accepted, Consent, Listing, Need, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
+import type { Accepted, Browsed, Consent, Listing, Need, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
+import { words } from './words.ts';
 
 interface Entry {
   appId: string;
@@ -29,26 +35,26 @@ type Grant = { id: string } & (
 export function needText(grant: Grant): string {
   switch (grant.control) {
     case 'egress-host':
-      return `Connect to ${grant.value.host}`;
+      return words.asks.connect(grant.value.host);
     case 'mount': {
       const { name, source, access } = grant.value;
-      if (source !== 'host') return `Keep files of its own (${name})`;
-      return `${access === 'read-only' ? 'Read' : 'Read and change'} a folder on this computer (${name})`;
+      if (source !== 'host') return words.asks.ownFiles(name);
+      return words.asks.folder(name, access === 'read-only');
     }
     case 'published-port':
-      return `Be reached from this computer (${grant.value.name})`;
+      return words.asks.reached(grant.value.name);
     case 'resources': {
       const { cpus, memoryMib, diskGib } = grant.value;
       const parts = [
-        cpus && `${cpus} ${cpus === 1 ? 'processor' : 'processors'}`,
-        memoryMib && `${memoryMib} MB of memory`,
-        diskGib && `${diskGib} GB of disk`,
+        cpus && words.asks.processors(cpus),
+        memoryMib && words.asks.memory(memoryMib),
+        diskGib && words.asks.disk(diskGib),
       ];
-      return `Use up to ${parts.filter(Boolean).join(', ')}`;
+      return words.asks.upTo(parts.filter((part) => typeof part === 'string'));
     }
     default:
       // A newer `appliance` than this. Say what it is called, not that it is nothing.
-      return `Something this version can’t explain: ${(grant as Grant).id}`;
+      return words.asks.unclear((grant as Grant).id);
   }
 }
 
@@ -97,10 +103,75 @@ export function unvouchedIn(out: string): Unvouched | null {
   }
 }
 
+/**
+ * Why there is no Catalogue, by the code of `appliance runtime search --json`.
+ * One without a code is about something else, or from a command that has none yet.
+ */
+function noCatalogue(error: unknown): unknown {
+  if (!(error instanceof CommandError)) return error;
+  try {
+    const { code } = JSON.parse(error.out).error;
+    if (code === 'unverified') return new Unverified(error.message);
+    if (code === 'unreachable') return new Unreachable(error.message);
+  } catch {
+    // Then it is not known why.
+  }
+  return error;
+}
+
+/** What `appliance runtime install` downloads, and not a file. Only the Catalogue says what may come from there. */
+const DOWNLOADED = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+/** What a refusal is called. Any other file beside them is not ours, so it says nothing and stays. */
+const REFUSAL = /^refused-[0-9a-f-]{36}$/;
+
 export class DesktopStore implements Store {
   private readonly cli: string[];
-  constructor(cli: string[]) {
+  /**
+   * A folder with an empty file for each time that a list could not be
+   * verified, for every window and after a restart. A check that worked removes
+   * those that were there when it began, and no other. While one is left,
+   * nothing is got from the Catalogue. What is trusted does not depend on it.
+   */
+  private readonly refusals: string;
+  /** One could not be kept, so only this window knows. */
+  private unkept = false;
+  private browsing = 0;
+  constructor(cli: string[], refusals: string) {
     this.cli = cli;
+    this.refusals = refusals;
+  }
+
+  /** Read each time, as another window may have been told. */
+  refused(): boolean {
+    return this.unkept || this.kept()?.length !== 0;
+  }
+  /** Null if that can't be read or is no folder, which counts as refused. A link is none, wherever it leads. */
+  private kept(): string[] | null {
+    try {
+      if (!lstatSync(this.refusals).isDirectory()) return null;
+      return readdirSync(this.refusals).filter((name) => REFUSAL.test(name));
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null;
+    }
+  }
+
+  private async refuse(): Promise<void> {
+    try {
+      if (!this.kept()) await rm(this.refusals, { force: true });
+      await mkdir(this.refusals, { recursive: true, mode: 0o700 });
+      await writeFile(join(this.refusals, `refused-${randomUUID()}`), '', { flag: 'wx' });
+    } catch {
+      this.unkept = true;
+    }
+  }
+
+  /** A check has worked. `before`: what was kept when it began. What can't be removed stays refused. */
+  private async accept(before: string[] | null): Promise<void> {
+    this.unkept = false;
+    // Or the link or file in its place. This removes no folder, so nothing that was refused since.
+    const old = before ? before.map((name) => join(this.refusals, name)) : [this.refusals];
+    await Promise.all(old.map((path) => rm(path, { force: true }).catch(() => undefined)));
   }
 
   private run(...args: string[]): Promise<string> {
@@ -116,15 +187,28 @@ export class DesktopStore implements Store {
       const child = execFile(command, [...rest, 'runtime', ...args], options, (error, out, err) => {
         if (!error) return resolve(out);
         if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-          return reject(new Error(spawnProblem(error as NodeJS.ErrnoException)));
-        reject(new CommandError(err.trim() || out.trim() || 'it did not say why', out));
+          return reject(new Unavailable(spawnProblem(error as NodeJS.ErrnoException)));
+        reject(new CommandError(err.trim() || out.trim() || words.app.noReason, out));
       });
       child.stdin?.on('error', () => undefined).end(input);
     });
   }
 
-  async browse(): Promise<{ listings: Listing[]; stale: boolean }> {
-    const { entries, stale } = JSON.parse(await this.run('search', '--json')) as { entries: Entry[]; stale: boolean };
+  async browse(): Promise<Browsed> {
+    const [turn, before] = [++this.browsing, this.kept()];
+    const said = await this.run('search', '--json').catch(async (error) => {
+      const why = noCatalogue(error);
+      if (why instanceof Unverified && turn === this.browsing) await this.refuse();
+      throw why;
+    });
+    const { entries, stale, fetchedAt, problem } = JSON.parse(said) as {
+      entries: Entry[];
+      stale: boolean;
+      /** When it came from the catalogue. Its signature is checked each time, so that says nothing. */
+      fetchedAt?: string;
+      /** It is a saved list, as this was wrong with the one that should have come. */
+      problem?: string;
+    };
     const listings = entries.map(
       (e): Listing => ({
         id: e.appId,
@@ -138,7 +222,19 @@ export class DesktopStore implements Store {
         source: e.bundle.url,
       })
     );
-    return { listings, stale };
+    // An answer that was overtaken by a later one is not shown, and does not count here either.
+    if (turn === this.browsing) {
+      if (!problem) await this.accept(before);
+      else if (problem === 'unverified') await this.refuse();
+    }
+    const checked = Date.parse(fetchedAt ?? '');
+    return {
+      listings,
+      stale,
+      saved: !!problem,
+      refused: problem === 'unverified' || this.refused(),
+      ...(Number.isNaN(checked) ? {} : { checked: new Date(checked) }),
+    };
   }
 
   async installed(): Promise<Owned[]> {
@@ -151,14 +247,19 @@ export class DesktopStore implements Store {
       tier: tier(app.publisher.tier),
       running: ['starting', 'running', 'degraded'].includes(state),
       ...(state === 'failed' || (state === 'exited' && exitCode)
-        ? { trouble: `It stopped by itself${exitCode ? ` · exit ${exitCode}` : ''}` }
+        ? { trouble: exitCode ? { exit: exitCode } : {} }
         : {}),
       opens: ui.type === 'web',
     }));
   }
 
   async install(source: string, { unknown, needs }: Consent): Promise<Question | null> {
-    if (source.startsWith('-')) throw new Error('that is not a file');
+    if (source.startsWith('-')) throw new Error(words.app.notAFile);
+    // Here, as everything that gets an app comes by: each window, and each answer to a question.
+    const allowed = () => {
+      if (DOWNLOADED.test(source) && this.refused()) throw new Unverified(words.browse.unverified);
+    };
+    allowed();
     const agreed = [
       ...(unknown ? ['--accept-unknown-publisher'] : []),
       ...(needs ? ['--grant-selection', ...needs.flatMap((id) => ['--grant-id', id])] : []),
@@ -168,8 +269,10 @@ export class DesktopStore implements Store {
       return null;
     } catch (error) {
       const question = questionIn((error as Error).message);
-      if (question) return question;
-      throw error;
+      if (!question) throw error;
+      // It may have been refused while this was being read.
+      allowed();
+      return question;
     }
   }
 
@@ -186,7 +289,7 @@ export class DesktopStore implements Store {
       throw error;
     }
     const url = said.trim().split('\n').pop() ?? '';
-    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) throw new Error('It has no page to show.');
+    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) throw new Error(words.app.noPage);
     return url;
   }
   async stop(id: string): Promise<void> {

@@ -40,8 +40,11 @@ let held: { step: string; reached: boolean; answer?: () => void } | null;
 /** The VM runs, but until it is up it does not say what runs in it. */
 let isBooting: boolean;
 let blockList: { json: string; signature: string } | null;
+/** What the site answers to a search. */
+let index: { status: number; json?: string; signature?: string } | 'nothing';
 let downloads: number;
 let site: http.Server;
+let port: number;
 
 function publishBlockList(generation: number, entries: Array<Record<string, string>>) {
   const payload = {
@@ -92,13 +95,17 @@ async function answer(request: http.IncomingMessage, response: http.ServerRespon
     return response.end(JSON.stringify(await engine(args)));
   }
   downloads += 1;
+  if (url.pathname.startsWith('/catalogue/index.json')) {
+    if (index === 'nothing') return request.socket.destroy();
+    response.writeHead(index.status, { 'X-Appliance-Catalogue-Snapshot': 'a'.repeat(64) });
+    return response.end(url.pathname.endsWith('.sig') ? index.signature : index.json);
+  }
   if (!blockList || !url.pathname.includes('blacklist')) return response.writeHead(404).end();
   response.setHeader('X-Appliance-Catalogue-Snapshot', 'a'.repeat(64));
   return response.end(url.pathname.endsWith('.sig') ? blockList.signature : blockList.json);
 }
 
 function command(args: string[], input = '') {
-  const { port } = site.address() as AddressInfo;
   const child = spawn(inFolder('appliance'), ['runtime', ...args], {
     cwd: home,
     env: {
@@ -189,8 +196,10 @@ describe.skipIf(isWindows)('the shipped program', { timeout: 60_000 }, () => {
     fs.writeFileSync(inHome('vm/appliance-runtime/vm.json'), '{}');
     [runs, told, held, downloads, isBooting] = [{}, [], null, 0, false];
     publishBlockList(3, []);
+    index = { status: 404 };
     site = http.createServer((request, response) => void answer(request, response));
     await new Promise<void>((done) => site.listen(0, '127.0.0.1', done));
+    ({ port } = site.address() as AddressInfo);
     expect(await run(...install('1.0.0'))).toEqual({
       code: 0,
       out: expect.stringContaining('journal'),
@@ -279,6 +288,31 @@ describe.skipIf(isWindows)('the shipped program', { timeout: 60_000 }, () => {
     expect(await run('stop', 'journal')).toMatchObject({ code: 0, out: expect.stringContaining('stopped journal') });
     expect(noted()).toEqual({ installed: ['1.0.0'], running: [] });
     expect(told).toEqual(['prepare 1.0.0', 'start 1.0.0', 'stop 1.0.0']);
+  });
+
+  it('says in codes why there is no catalogue, and in words as before', async () => {
+    const sig = Buffer.alloc(64).toString('base64url');
+    const signature = JSON.stringify({ alg: 'ed25519', keyId, role: 'index', sig });
+    const cases: Array<[typeof index, object, string]> = [
+      ['nothing', { code: 'unreachable', reason: 'no-answer' }, ''],
+      [{ status: 503 }, { code: 'unreachable', reason: 'server-error' }, 'catalogue request failed (503)\n'],
+      [
+        { status: 200, json: '{}', signature },
+        { code: 'unverified', reason: 'bad-signature' },
+        'catalogue signature could not be verified\n',
+      ],
+      [{ status: 404 }, { code: 'unknown', reason: 'request-refused' }, 'catalogue request failed (404)\n'],
+    ];
+    for (const [answers, error, words] of cases) {
+      index = answers;
+      const [json, plain] = await Promise.all([run('search', '--json'), run('search')]);
+      expect(json).toEqual({ code: 1, out: `${JSON.stringify({ error })}\n`, err: plain.err });
+      expect(plain).toEqual({ code: 1, out: '', err: words || expect.stringMatching(/./) });
+    }
+    site.closeAllConnections();
+    await new Promise((done) => site.close(done));
+    const refused = await run('search', '--json');
+    expect(JSON.parse(refused.out)).toEqual({ error: { code: 'unreachable', reason: 'no-answer' } });
   });
 
   /** The saved block list is due for a refresh, and the new one has the app. */

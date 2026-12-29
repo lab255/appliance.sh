@@ -11,6 +11,7 @@ import { batch, computed, createScope, signal, type Child, type Scope } from 'al
 import type { Applet } from './applets.ts';
 import type { Command } from './parts.ts';
 import { active, PARTS, type Installed, type Part, type Picks, type Plugin } from './plugins.ts';
+import { words } from './words.ts';
 
 /** An appliance, as a plugin sees it. */
 export interface View {
@@ -124,12 +125,12 @@ export class Extensions {
     this.problem(plugin.id, null);
     try {
       const start = await this.reach.load(plugin);
-      if (typeof start !== 'function') throw new Error('main.ts has no default export to start it with');
+      if (typeof start !== 'function') throw new Error(words.plugins.noExport);
       await added.scope.run(() => start(this.shell(added)));
       this.running.update((all) => [...all, added].sort((a, b) => a.plugin.id.localeCompare(b.plugin.id)));
     } catch (error) {
       this.clean(added);
-      this.problem(plugin.id, `It did not start: ${words(error)}`);
+      this.problem(plugin.id, words.plugins.noStart(why(error)));
     }
   }
   private stop(added: Added): void {
@@ -140,7 +141,7 @@ export class Extensions {
     try {
       scope.dispose();
     } catch (error) {
-      this.problem(plugin.id, `It did not stop cleanly: ${words(error)}`);
+      this.problem(plugin.id, words.plugins.noStop(why(error)));
     }
   }
   close(): void {
@@ -156,8 +157,8 @@ export class Extensions {
     const { plugin, scope } = added;
     const { reach } = this;
     const named = (id: string, taken: { id: string }[]) => {
-      if (!NAME.test(id)) throw new Error(`“${id}” is not an id: use lower case letters, numbers and dashes`);
-      if (taken.some((other) => other.id === id)) throw new Error(`the id “${id}” is used twice`);
+      if (!NAME.test(id)) throw new Error(words.plugins.badId(id));
+      if (taken.some((other) => other.id === id)) throw new Error(words.plugins.usedId(id));
       return id;
     };
     const ids: { page: { id: string }[]; command: { id: string }[] } = { page: [], command: [] };
@@ -177,15 +178,15 @@ export class Extensions {
           try {
             run();
           } catch (error) {
-            this.problem(plugin.id, `“${title}” failed: ${words(error)}`);
-            reach.toast(`“${title}” failed: ${words(error)}`);
+            this.problem(plugin.id, words.plugins.commandFailed(title, why(error)));
+            reach.toast(words.plugins.commandFailed(title, why(error)));
           }
         };
         added.commands.push({ id: `${plugin.id}/${id}`, title, group, key, shift, run: safely });
       },
       strip: (view) => void added.strips.push(view),
       replace: (part, view) => {
-        if (!Object.hasOwn(PARTS, part)) throw new Error(`there is no part “${part}”`);
+        if (!Object.hasOwn(PARTS, part)) throw new Error(words.plugins.noPart(part));
         added.parts.set(part, view);
       },
       open: (place) => reach.open(placeOf(place) ?? place),
@@ -201,7 +202,7 @@ export class Extensions {
       return view();
     } catch (error) {
       // Not while drawing: what shows the problems would be drawn within this.
-      queueMicrotask(() => batch(() => this.problem(id, `It could not draw: ${words(error)}`)));
+      queueMicrotask(() => batch(() => this.problem(id, words.plugins.noDraw(why(error)))));
       return instead();
     }
   }
@@ -209,10 +210,8 @@ export class Extensions {
   /** The page at a place, or null if its plugin is gone. Tracked. */
   page(place: string, instead: (why: string) => Child): Child {
     const page = this.pages.get().find((p) => p.place === place);
-    if (!page) return instead('This page came with a plugin that is off or gone.');
-    return this.draw(ownerOf(place), page.view, () =>
-      instead('This page could not be drawn. See Plugins for the reason.')
-    );
+    if (!page) return instead(words.plugins.gone);
+    return this.draw(ownerOf(place), page.view, () => instead(words.plugins.notDrawn));
   }
   /** Tracked. */
   strips(): Child[] {
@@ -247,4 +246,4 @@ export class Extensions {
 }
 
 const ownerOf = (place: string) => place.split(':')[2].split('/')[0];
-const words = (error: unknown) => (error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 300);
+const why = (error: unknown) => (error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 300);

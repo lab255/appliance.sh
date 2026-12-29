@@ -14,6 +14,8 @@ interface IndexCache {
   signatureJson: string;
   highestGeneration: number;
   maxSeenWallClock: string;
+  /** When it came from the catalogue. The file of the command has no such field: it is as old as its clock. */
+  fetchedAt?: string;
 }
 
 function read(file: string): IndexCache | undefined {
@@ -29,9 +31,11 @@ function caches(root: string) {
   const directory = path.join(path.dirname(root), 'catalogue');
   const file = path.join(directory, 'verified-cli-index.json');
   // Keep native storage and its monotonic writer intact; inherit its upgrade floor.
-  const values = [read(file), read(path.join(directory, 'verified-pair.json'))].filter(
-    (value): value is IndexCache => !!value
-  );
+  const own = read(file);
+  const values = [
+    own && { ...own, fetchedAt: own.maxSeenWallClock },
+    read(path.join(directory, 'verified-pair.json')),
+  ].filter((value): value is IndexCache => !!value);
   return { directory, file, values };
 }
 
@@ -53,13 +57,14 @@ export async function cachedCatalogueIndex(root: string, policy: CatalogueTrustP
   const effective = policyFor(values, policy, now);
   for (const cache of values.sort((a, b) => b.highestGeneration - a.highestGeneration)) {
     try {
-      return await verifyCatalogueIndexPair({
+      const verified = await verifyCatalogueIndexPair({
         indexBytes: Buffer.from(cache.indexJson),
         envelopeBytes: Buffer.from(cache.signatureJson),
         policy: effective,
         now,
         allowExpired: true,
       });
+      return { ...verified, fetchedAt: cache.fetchedAt };
     } catch {
       /* A retired signer never resets the persisted high-water mark. */
     }
@@ -74,6 +79,8 @@ export async function loadCatalogueIndex(options: {
   policy: CatalogueTrustPolicy;
   now: Date;
   allowExpired?: boolean;
+  /** Told why the saved index is what this returns. */
+  onSaved?: (why: unknown) => void;
 }) {
   const { directory, file, values } = caches(options.root);
   const policy = policyFor(values, options.policy, options.now);
@@ -102,10 +109,13 @@ export async function loadCatalogueIndex(options: {
       );
       fs.renameSync(temporary, file);
     });
-    return pair.verified;
+    return { ...pair.verified, fetchedAt: options.now.toISOString() };
   } catch (error) {
     const cached = await cachedCatalogueIndex(options.root, policy, options.now);
-    if (cached && (!cached.stale || options.allowExpired)) return cached;
+    if (cached && (!cached.stale || options.allowExpired)) {
+      options.onSaved?.(error);
+      return cached;
+    }
     throw error;
   }
 }

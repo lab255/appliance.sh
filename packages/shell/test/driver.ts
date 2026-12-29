@@ -6,6 +6,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { systemOf } from '../src/tokens.ts';
+import { titled } from '../src/words.ts';
 
 interface Widget {
   id: number;
@@ -33,19 +35,29 @@ interface Session {
   close(): Promise<void>;
 }
 
+const WINDOWS = systemOf(navigator.platform) === 'windows';
+/** Whether it says this. The tests have it in Title Case, which Windows does not. */
+export const says = (text: string | null, label: string) =>
+  text === label || (WINDOWS && text !== null && titled(text) === label);
+
 /** Where the test's computer keeps its files. */
 export let home: string;
 export let ui: Session;
 
 export const widgets = () => ui.command({ cmd: 'dump' }).widgets;
-/** The question on screen. */
-export const alert = (): Alert | undefined => ui.command({ cmd: 'dump' }).alerts[0];
+/** The question on screen, with its buttons in Title Case. */
+export const alert = (): Alert | undefined => {
+  const [now] = ui.command({ cmd: 'dump' }).alerts;
+  return now && { ...now, buttons: now.buttons.map(({ title, role }) => ({ title: titled(title), role })) };
+};
+/** The button that says this. */
+export const button = (label: string) => widgets().find((w) => w.kind === 'Button' && says(w.text, label));
 /** The test id of what has the keyboard. */
 export const focused = () => {
   const tree = ui.command({ cmd: 'a11y' }) as unknown as string;
   return / id="([^"]*)".* focused$/m.exec(tree)?.[1];
 };
-export const has = (text: string) => widgets().some((w) => w.text === text || w.a11yLabel === text);
+export const has = (text: string) => widgets().some((w) => says(w.text, text) || says(w.a11yLabel, text));
 export const log = () =>
   widgets()
     .filter((w) => w.kind === 'LogView')
@@ -66,9 +78,9 @@ export async function until(what: string, ready: () => boolean): Promise<void> {
   );
 }
 export function click(label: string): Promise<unknown> {
-  const button = widgets().find((w) => (w.kind === 'Button' && w.text === label) || w.a11yLabel === label);
-  assert.ok(button, `no button “${label}”`);
-  return ui.act({ cmd: 'clickId', id: button.id });
+  const found = widgets().find((w) => (w.kind === 'Button' && says(w.text, label)) || says(w.a11yLabel, label));
+  assert.ok(found, `no button “${label}”`);
+  return ui.act({ cmd: 'clickId', id: found.id });
 }
 /** The page scrolls in no more than `room`: what doesn't fit is scrolled to, not drawn over the rest. */
 export function fits(room: number): void {
@@ -77,11 +89,23 @@ export function fits(room: number): void {
   const tallest = Math.max(...pages.map((w) => w.frame[3]));
   assert.ok(tallest > 0 && tallest <= room, `scrolls in ${tallest}, with room for ${room}`);
 }
+/** The top and bottom, in the window, of what can be seen of this: no more than what it scrolls in shows. */
+export function seen(what: Widget): [number, number] {
+  const all = new Map(widgets().map((w) => [w.id, w]));
+  let [top, bottom] = [what.frame[1], what.frame[1] + what.frame[3]];
+  for (let { surface, scroll, split } = what.parent; ; ) {
+    const at = all.get((surface ?? scroll ?? split)!);
+    if (!at) return [top, bottom];
+    if (scroll !== undefined) [top, bottom] = [Math.max(top, 0), Math.min(bottom, at.frame[3])];
+    [top, bottom] = [top + at.frame[1], bottom + at.frame[1]];
+    ({ surface, scroll, split } = at.parent);
+  }
+}
 /** The top and bottom, in the window, of what holds the button called this. */
 export function around(label: string): [number, number] {
   const all = new Map(widgets().map((w) => [w.id, w]));
   const within = ({ parent: { surface, scroll, split } }: Widget) => all.get((surface ?? scroll ?? split)!);
-  const button = [...all.values()].find((w) => w.text === label || w.a11yLabel === label);
+  const button = [...all.values()].find((w) => says(w.text, label) || says(w.a11yLabel, label));
   assert.ok(button, `no button “${label}”`);
   const box = within(button)!;
   let top = 0;
@@ -111,6 +135,8 @@ export async function start(
 ): Promise<void> {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-ui-')));
   process.env.HOME = process.env.USERPROFILE = home;
+  // Nx sets it, and then Node warns about NO_COLOR in what `appliance` says.
+  delete process.env.FORCE_COLOR;
   // Never this computer's own.
   process.env.BB_CLI = join(home, 'no-bb');
   process.env.APPLIANCE_CLI = JSON.stringify([

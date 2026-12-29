@@ -62,6 +62,11 @@ test('a plugin with code is listed, not run, and left as it is for an Appliance 
   assert.equal(new DesktopHost({ home: folder, changeable: false }).self, undefined);
 });
 
+test('only a packaged app says that what is missing comes back by installing it again', () => {
+  assert.equal(new DesktopHost({ home: folder, packaged: true, changeable: false }).packaged, true);
+  assert.equal(new DesktopHost({ home: folder }).packaged, false);
+});
+
 test('its window offers neither', async () => {
   await start(undefined, null, './fixed-app.ts');
   const go = new BroadcastChannel('shell-go');

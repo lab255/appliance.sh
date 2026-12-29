@@ -28,13 +28,13 @@ import {
   useWindowSize,
   type Child,
 } from 'aluminium';
-import { appletOf, PLUGINS, SETTINGS, TITLES, type Applet } from './applets.ts';
+import { appletOf, PLUGINS, SETTINGS, type Applet } from './applets.ts';
 import type { AgentKind, AgentState } from './agents.ts';
 import { floating, notesOn, pin, popover } from './comments-ui.ts';
 import { cataloguePage, catalogueRows, settingsPage, switcher } from './catalogue-ui.ts';
 import { AGENTS_PAGE, Desk, NEW, type Live } from './desk.ts';
 import { hunks, plainly, type Edit, type Run } from './diff.ts';
-import { SELF, statusLabel, type Host, type Status } from './host.ts';
+import { SELF, type Host, type Status } from './host.ts';
 import {
   addAction,
   addBlock,
@@ -48,6 +48,10 @@ import {
 } from './model.ts';
 import {
   caption,
+  chip,
+  dealRows,
+  NARROW,
+  SIDEBAR,
   fill,
   heading,
   hearShellEvents,
@@ -59,20 +63,20 @@ import {
   scroll,
   setCommands,
   setCommandState,
+  stateWord,
   title,
   type Command,
+  type State,
 } from './parts.ts';
-
 import { active, BUILT_IN, type Plugin } from './plugins.ts';
 import { pluginsPage } from './plugins-ui.ts';
+import { banner, empty, failed, loading, trouble, ways } from './states.ts';
 import { colors } from './tokens.ts';
+import { words } from './words.ts';
 
-/** Where the sidebar folds away, and what it takes when it does not. */
-const NARROW = 700;
-const SIDEBAR = 240;
 /** Below this width the customize panel takes the board's place. */
 const BESIDE = 860;
-/** Below this height there is no room for the comments between the shell and the top of the window. */
+/** Below this height there is little room between the terminal and the top of the window. */
 const LOW = 750;
 const GAP = 12;
 const KIND_ICON: Record<BlockKind, string> = {
@@ -96,7 +100,7 @@ export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
     // Appliance's design system is dark only (DS v2, rule 4).
     // Both open in the middle, so apart they differ in shape: neither hides the other.
     {
-      title: 'Appliance',
+      title: words.product,
       ...(host.only === 'catalogue' ? { width: 860, height: 820 } : { width: 1120, height: 760 }),
       minWidth: 380,
       minHeight: 520,
@@ -194,14 +198,14 @@ function windowButtons(desk: Desk, mac: boolean, narrow: boolean) {
     if (!live || live.problem.get()) return Row();
     return Row(
       button(
-        () => (desk.shellShown.get() ? 'Hide Terminal' : 'Show Terminal'),
+        () => (desk.shellShown.get() ? words.window.hideTerminal : words.window.showTerminal),
         'window.shell',
         'j',
         () => desk.toggleShell()
       ),
-      ...(narrow ? [] : [button('Clear Terminal', 'window.clear', 'k', () => desk.clear())]),
-      button('Customize', 'window.customize', 'e', () => desk.toggleCustomize()),
-      Button('Shut Down…')
+      ...(narrow ? [] : [button(words.window.clearTerminal, 'window.clear', 'k', () => desk.clear())]),
+      button(words.window.customize, 'window.customize', 'e', () => desk.toggleCustomize()),
+      Button(words.window.shutDown)
         .controlSize('small')
         .testId('window.shut-down')
         .enabled(() => live.machine.power.get() === 'running')
@@ -211,47 +215,52 @@ function windowButtons(desk: Desk, mac: boolean, narrow: boolean) {
 }
 
 function commands(desk: Desk, mac: boolean, native: boolean): void {
-  const Run = { Custom: 'Appliance' };
+  const Run = { Custom: words.product };
   const go = (applet: Applet, key: string): Command => ({
     id: applet,
-    title: TITLES[applet],
+    title: words[applet],
     group: 'View',
     key,
     run: () => desk.switchTo(applet),
   });
   const settings: Command = {
     id: 'settings',
-    title: 'Settings…',
+    title: words.window.settingsMenu,
     group: 'File',
     icon: 'Settings',
     key: ',',
     run: () => desk.go(SETTINGS),
   };
-  const plugins: Command = { id: 'plugins', title: 'Plugins…', group: 'File', run: () => desk.go(PLUGINS) };
+  const plugins: Command = {
+    id: 'plugins',
+    title: words.window.pluginsMenu,
+    group: 'File',
+    run: () => desk.go(PLUGINS),
+  };
   const workspace: Command[] = [
-    { id: 'new', title: 'New Project', group: 'File', icon: 'Add', key: 'n', run: () => desk.go(NEW) },
+    { id: 'new', title: words.window.newProject, group: 'File', icon: 'Add', key: 'n', run: () => desk.go(NEW) },
     {
       id: 'customize',
-      title: 'Customize',
+      title: words.window.customize,
       group: 'View',
       icon: 'Edit',
       key: 'e',
-      help: 'Change this board’s toolbar and cards',
+      help: words.window.customizeHelp,
       run: () => desk.toggleCustomize(),
     },
     {
       id: 'comment',
-      title: 'Comment',
+      title: words.window.comment,
       group: 'View',
       icon: 'Chat',
       key: 'a',
       shift: true,
-      help: 'Pick something and say what should change. Or right-click it.',
+      help: words.window.commentHelp,
       run: () => desk.pick(!desk.picking.peek()),
     },
     {
       id: 'shell',
-      title: 'Show Terminal',
+      title: words.window.showTerminal,
       group: 'View',
       icon: 'Terminal',
       key: 'j',
@@ -259,21 +268,21 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     },
     {
       id: 'stop',
-      title: 'Stop Command',
+      title: words.window.stopCommand,
       group: Run,
       icon: 'Stop',
       key: '.',
-      help: 'Interrupt the command in the terminal. Press again to end the terminal session.',
+      help: words.window.stopCommandHelp,
       run: () => desk.stop(),
     },
-    { id: 'agents', title: 'Agents', group: 'View', icon: 'User', run: () => desk.go(AGENTS_PAGE) },
-    { id: 'clear', title: 'Clear Terminal', group: Run, key: 'k', run: () => desk.clear() },
+    { id: 'agents', title: words.window.agents, group: 'View', icon: 'User', run: () => desk.go(AGENTS_PAGE) },
+    { id: 'clear', title: words.window.clearTerminal, group: Run, key: 'k', run: () => desk.clear() },
     {
       id: 'shut-down',
-      title: 'Shut Down…',
+      title: words.window.shutDown,
       group: Run,
       icon: 'Power',
-      help: 'Shut down the machine this project is on. Files are kept.',
+      help: words.window.shutDownHelp,
       run: () => desk.shutDown(),
     },
   ];
@@ -313,7 +322,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     state('shut-down', live?.machine.power.get() === 'running');
   });
   effect(() =>
-    sendOp({ SetWindowTitle: { window: 1, title: desk.current()?.board.get().name ?? TITLES[desk.applet.get()] } })
+    sendOp({ SetWindowTitle: { window: 1, title: desk.current()?.board.get().name ?? words[desk.applet.get()] } })
   );
 }
 
@@ -325,13 +334,13 @@ function sidebar(desk: Desk, wide: () => boolean, chosen: () => void) {
     const pages = desk.extensions.pages
       .get()
       .filter((page) => page.applet === applet)
-      .map(({ place, title, icon }) => ({ key: place, title, icon, section: 'From Plugins' }));
+      .map(({ place, title, icon }) => ({ key: place, title, icon, section: words.window.fromPlugins }));
     return { items: [...items, ...pages], footer };
   });
   effect(() => desk.rows.set([...rows.get().items, ...rows.get().footer].map(({ key, title }) => ({ key, title }))));
   const list = () =>
     Composite('Sidebar', {
-      label: () => TITLES[desk.applet.get()],
+      label: () => words[desk.applet.get()],
       items: () => rows.get().items,
       footer: () => rows.get().footer,
       selected: () => desk.place.get(),
@@ -348,27 +357,28 @@ function sidebar(desk: Desk, wide: () => boolean, chosen: () => void) {
     .testId('sidebar');
 }
 
+/** What failed to start says so until it is tried again. */
+const projectState = ({ machine }: Live): State => {
+  const power = machine.power.get();
+  return machine.error.get() && power !== 'running' ? 'failed' : power;
+};
+
 function workspaceRows(desk: Desk) {
-  const badge = {
-    running: undefined,
-    stopped: 'Stopped',
-    missing: 'Not set up',
-    starting: 'Starting',
-    stopping: 'Stopping',
-  };
+  // A row has room for a word only, and most of them run.
+  const badge = (state: State) => (state === 'running' ? undefined : stateWord(state));
   return {
     items: desk.all.get().map((live) => ({
       key: `appliance:${live.name}`,
       title: live.board.get().name,
       icon: live.name === SELF ? 'edit' : live.machine.name === live.name ? 'lock' : 'grid',
-      badge: badge[live.machine.power.get()],
-      section: live.name === SELF ? 'Appliance' : 'Projects',
+      badge: badge(projectState(live)),
+      section: live.name === SELF ? words.product : words.window.projects,
     })),
     footer: [
-      { key: NEW, title: 'New Project', icon: 'add' },
-      { key: AGENTS_PAGE, title: 'Agents', icon: 'user' },
-      { key: PLUGINS, title: 'Plugins', icon: 'attachment' },
-      { key: SETTINGS, title: 'Settings', icon: 'settings' },
+      { key: NEW, title: words.window.newProject, icon: 'add' },
+      { key: AGENTS_PAGE, title: words.window.agents, icon: 'user' },
+      { key: PLUGINS, title: words.window.plugins, icon: 'attachment' },
+      { key: SETTINGS, title: words.window.settings, icon: 'settings' },
     ],
   };
 }
@@ -386,17 +396,11 @@ function page(desk: Desk, width: () => number, small: () => boolean, mac: boolea
       );
     }
     if (appletOf(place) === 'catalogue') return cataloguePage(desk, place, width);
-    if (!desk.loaded.get()) return Column(caption('Looking for your projects…')).padding(20);
+    if (!desk.loaded.get())
+      return Column(loading(words.project.loading, { cancel: () => desk.stopLoading() })).padding(20);
     const problem = desk.problem.get();
     if (problem) {
-      return scroll(
-        Composite('Banner', {
-          severity: 'Error',
-          title: 'Your projects can’t be listed',
-          message: problem,
-          action: 'Try Again',
-        }).onInvoke(() => void desk.load())
-      );
+      return scroll(trouble('projects.trouble', problem, words.project, () => void desk.load(), desk.host.packaged));
     }
     if (place === AGENTS_PAGE) return own('agents', agentsPage(desk));
     const live = desk.current();
@@ -435,19 +439,15 @@ function newAppliance(desk: Desk) {
   };
   return scroll(
     Column(
-      title('New Project'),
-      Text(
-        'A place for what you’re building. Its code, tools and servers stay inside it, apart from this computer’s own files.'
-      )
-        .color(colors.secondaryLabel)
-        .wrap(),
+      title(words.window.newProject),
+      Text(words.project.about).color(colors.secondaryLabel).wrap(),
       Column(
-        caption('Name'),
+        caption(words.project.name),
         Row(
           TextInput()
             .bind(name)
-            .placeholder('Corner Shop')
-            .accessibilityLabel('Name')
+            .placeholder(words.project.nameExample)
+            .accessibilityLabel(words.project.name)
             .testId('new.name')
             .onSubmit(create)
             .grow()
@@ -456,22 +456,20 @@ function newAppliance(desk: Desk) {
         .gap(6)
         .align('stretch'),
       Column(
-        Checkbox('Give it a machine of its own').bind(isolated).testId('new.isolated'),
-        caption(
-          'Without this it shares a machine with your other projects, and they can reach each other’s files and servers. With it they can’t, but it uses more memory and disk. This can’t be changed later.'
-        ).wrap()
+        Checkbox(words.project.isolated).bind(isolated).testId('new.isolated'),
+        caption(words.project.isolatedHelp).wrap()
       )
         .gap(6)
         .align('stretch'),
       message(error, 'new.error'),
       Row(
-        Button('Create Project')
+        Button(words.project.create)
           .role('default')
           .enabled(() => !busy.get() && name.get().trim() !== '')
           .testId('new.create')
           .onClick(create)
       ),
-      caption('Setting up a machine takes a few minutes the first time, while its tools are downloaded.').wrap()
+      caption(words.project.firstTime).wrap()
     )
       .gap(16)
       .maxWidth(460)
@@ -483,10 +481,13 @@ function main(desk: Desk, live: Live, width: () => number): Child {
   const problem = live.problem.get();
   if (problem) {
     return scroll(
-      Composite('Banner', { severity: 'Error', title: 'This board can’t be read', message: problem }).testId(
-        'board.problem'
-      ),
-      caption('Fix the file and restart. Nothing in it has been changed.').wrap()
+      failed({
+        id: 'board.problem',
+        title: words.board.problem,
+        message: words.board.problemHelp,
+        said: problem,
+        actions: [],
+      })
     );
   }
   const edits = live.edits.get();
@@ -496,14 +497,35 @@ function main(desk: Desk, live: Live, width: () => number): Child {
       live.machine.power.get() === 'running'
         ? desk.extensions.part('board', () => blocks(desk, live, width))
         : own('power', power(desk, live));
-    if (live.name !== SELF || !desk.host.self?.edited) return board;
+    const above: Child[] = [];
+    const why = live.machine.error.get();
+    if (why && live.machine.power.get() === 'running') {
+      above.push(
+        banner('failed', {
+          id: 'board.failed',
+          title: words.project.stopFailed(live.board.get().name),
+          message: why,
+          actions: [{ title: words.tryAgain, id: 'board.failed.again', run: () => desk.shutDown() }],
+        })
+      );
+    }
+    if (live.name === SELF && desk.host.self?.edited) {
+      above.push(
+        banner('note', {
+          id: 'board.edited',
+          title: words.board.edited,
+          message: words.board.editedHelp,
+          actions: [{ title: words.board.original, id: 'board.original', run: () => desk.restoreSelf() }],
+        })
+      );
+    }
+    if (!above.length) return board;
     return Column(
-      Composite('Banner', {
-        severity: 'Info',
-        title: 'You’re using Appliance with your changes',
-        message: 'To undo every change, go back to the original.',
-        action: 'Use Original…',
-      }).onInvoke(() => desk.restoreSelf()),
+      Column(...above)
+        .gap(12)
+        .padding({ left: 16, top: 16, right: 16, bottom: 0 })
+        .align('stretch')
+        .shrink(0),
       board
     )
       .align('stretch')
@@ -530,34 +552,73 @@ function power(desk: Desk, live: Live) {
   const now = live.machine.power.get();
   const error = live.machine.error.get();
   const name = live.board.get().name;
-  const words = {
-    starting: ['Starting', 'You can use its terminal when it’s ready.'],
-    stopping: ['Stopping', 'Its files are kept.'],
-    stopped: ['Stopped', `Start ${name} to use its terminal and cards. Its files are as you left them.`],
-    missing: ['Not Set Up', 'Setup did not finish. Nothing has been built in it yet.'],
-    running: ['', ''],
-  }[now];
-  const still = now === 'stopped' || now === 'missing';
-  return Column(
-    title(words[0]),
-    Text(words[1]).color(colors.secondaryLabel).wrap(),
-    ...(error ? [Text(error).color(colors.danger).wrap().testId('power.error')] : []),
-    ...(still
-      ? [
-          Row(
-            Button(now === 'missing' ? 'Set Up' : 'Start')
-              .role('default')
-              .testId('power.start')
-              .onClick(() => void desk.start(live)),
-            ...(now === 'missing' ? [Button('Remove from List').onClick(() => void desk.forget(live))] : [])
-          ).gap(8),
-        ]
-      : [Composite('ProgressView', { indeterminate: true, label: words[0] })]),
-    // The progress so far, or what led to the error.
-    ...(still && !error ? [] : [log(live.machine.setup, 2000, 'Progress').grow()])
+  const head = Row(
+    title(name).truncation('end').minWidth(0),
+    chip(() => projectState(live), name, { id: 'power.state' })
   )
-    .padding(20)
     .gap(12)
+    .align('center');
+  const start = { id: 'power.start', run: () => void desk.start(live) };
+  const forget = { title: words.project.forget, id: 'power.forget', run: () => void desk.forget(live) };
+  const others = now === 'missing' ? [forget] : [];
+  const moves = now === 'starting' || now === 'stopping';
+  const parts = (): Child[] => {
+    if (moves) {
+      const starts = now === 'starting';
+      return [
+        Text(starts ? words.project.starting : words.project.stopping)
+          .color(colors.secondaryLabel)
+          .wrap(),
+        loading(starts ? words.project.startingBar(name) : words.project.stoppingBar(name), {
+          ...(starts ? { slow: words.project.firstTime } : {}),
+        }),
+      ];
+    }
+    if (error) {
+      return [
+        failed({
+          id: 'power.error',
+          title: words.project.startFailed(name),
+          message: words.project.startFailedHelp,
+          said: error,
+          actions: [{ ...start, title: words.tryAgain }, ...others],
+        }),
+      ];
+    }
+    return [
+      Text(now === 'missing' ? words.project.missing : words.project.stopped)
+        .color(colors.secondaryLabel)
+        .wrap(),
+      ways([{ ...start, title: now === 'missing' ? words.project.setUp : words.project.start }, ...others]),
+    ];
+  };
+  // What it does, or what led to the error: in the room that is left, or below the rest where that is too little.
+  const size = useWindowSize();
+  const low = computed(() => size.get().height < LOW);
+  const progress = () => Column(log(live.machine.setup, 2000, words.project.progress).grow()).align('stretch');
+  const said = moves || !!error;
+  return Column(
+    Scroll(
+      Column(
+        Column(head, ...parts())
+          .gap(12)
+          .align('stretch'),
+        Show(
+          () => said && low.get(),
+          () => progress().height(120).margin({ top: 12 })
+        )
+      )
+        .padding({ left: 20, top: 20, right: 20, bottom: 12 })
+        .align('stretch')
+    ).grow(0),
+    Show(
+      () => said && !low.get(),
+      () => progress().padding({ left: 20, top: 0, right: 20, bottom: 20 }).grow()
+    )
+      .grow()
+      .height(0)
+      .minHeight(0)
+  )
     .align('stretch')
     .grow();
 }
@@ -573,15 +634,14 @@ function blocks(desk: Desk, live: Live, width: () => number) {
     const all = JSON.parse(shown.get()) as Block[];
     if (all.length === 0) {
       return Surface(
-        Composite('EmptyState', {
-          title: 'Build This Board',
-          message:
-            'Run a command below, then pin it to the toolbar. Add cards for what you want to keep in view, like tests, a server or a page.',
-          action: 'Add Cards',
-        })
-          .onInvoke(() => desk.customize(null))
-          .testId('board.empty')
-          .grow()
+        empty({
+          id: 'board.empty',
+          icon: 'grid',
+          title: words.board.empty,
+          message: words.board.emptyHelp,
+          actions: [{ title: words.board.addCards, id: 'board.add', run: () => desk.customize(null) }],
+          page: true,
+        }).grow()
       )
         .testId('board')
         .grow();
@@ -630,37 +690,41 @@ function blocks(desk: Desk, live: Live, width: () => number) {
   }).grow();
 }
 
-const statusColor = (status: Status) => {
-  if (status.is === 'running') return colors.info;
-  if (status.is === 'failed' || (status.is === 'done' && status.code > 0)) return colors.danger;
-  return status.is === 'done' && status.code === 0 ? colors.success : colors.secondaryLabel;
+/** How a command went. `stays`: it is meant to run until it is stopped. */
+const commandState = (status: Status, stays = false): State => {
+  if (status.is === 'running') return stays ? 'running' : 'working';
+  if (status.is !== 'done') return status.is;
+  return status.code === 0 ? 'done' : status.code < 0 ? 'stopped' : 'failed';
 };
+const commandSays = (status: Status) =>
+  status.is === 'done' && status.code > 0 ? words.state.exit(status.code) : stateWord(commandState(status));
 
 function card(desk: Desk, live: Live, block: Block) {
   const now = live.runs.get(block.id)!;
   const { id, kind, source } = block;
   const active = () => (kind === 'preview' ? now.page.get() !== null : now.status.get().is === 'running');
-  const loading = () => kind === 'preview' && now.status.get().is === 'running';
+  const loads = () => kind === 'preview' && now.status.get().is === 'running';
   const label = () => {
-    if (loading()) return 'Loading…';
-    if (kind === 'preview') return active() ? 'Close' : 'Load';
-    if (active()) return 'Stop';
-    return now.status.get().is === 'idle' ? 'Run' : 'Run Again';
+    if (loads()) return words.board.loading;
+    if (kind === 'preview') return active() ? words.close : words.board.load;
+    if (active()) return words.stop;
+    return now.status.get().is === 'idle' ? words.board.run : words.board.runAgain;
   };
   const head: Child[] = [icon(KIND_ICON[kind]), heading(block.title).truncation('end').grow().minWidth(0)];
   head.push(pin(desk, live, `block.${id}`));
   if (runs(kind)) {
     head.push(
-      caption(() => statusLabel(now.status.get()))
-        .color(() => statusColor(now.status.get()))
-        .testId(`block.${id}.status`)
+      chip(() => commandState(now.status.get(), kind === 'service'), block.title, {
+        id: `block.${id}.status`,
+        says: () => commandSays(now.status.get()),
+      })
     );
   }
   if (kind === 'preview') {
     const large = () => desk.enlarged.get() === id;
     head.push(
       Show(active, () =>
-        Button(() => (large() ? 'Shrink' : 'Enlarge'))
+        Button(() => (large() ? words.board.shrink : words.board.enlarge))
           .controlSize('small')
           .testId(`block.${id}.enlarge`)
           .onClick(() => desk.enlarged.set(large() ? null : id))
@@ -672,9 +736,9 @@ function card(desk: Desk, live: Live, block: Block) {
       Button(label)
         .controlSize('small')
         .tooltip(source)
-        .accessibilityLabel(() => `${label()} ${block.title}`)
+        .accessibilityLabel(() => words.does(label(), block.title))
         .testId(`block.${id}.run`)
-        .enabled(() => !loading())
+        .enabled(() => !loads())
         .onClick(() => (active() ? desk.stopBlock(live, id) : desk.startBlock(live, block)))
     );
   }
@@ -701,7 +765,7 @@ function card(desk: Desk, live: Live, block: Block) {
     .testId(`block.${id}`);
 }
 
-function body(desk: Desk, live: Live, { id, kind, source }: Block): Child {
+function body(desk: Desk, live: Live, { id, kind, title: name, source }: Block): Child {
   if (kind === 'note') return Text(source).wrap().selectable();
   const now = live.runs.get(id)!;
   if (kind === 'preview') {
@@ -712,19 +776,29 @@ function body(desk: Desk, live: Live, { id, kind, source }: Block): Child {
         return desk.enlarged.get() === id ? view.grow() : view.height(264);
       }
       const status = now.status.get();
+      if (status.is === 'running') return loading(words.board.loadingPage(name));
       return status.is === 'failed'
-        ? Text(status.why).color(colors.danger).wrap().testId(`block.${id}.problem`)
-        : caption(source || 'No address yet. Load opens its settings.').truncation('middle');
+        ? banner('failed', { id: `block.${id}.problem`, message: status.why })
+        : caption(source || words.board.noAddress).truncation('middle');
     }).grow();
   }
   const started = computed(() => now.status.get().is !== 'idle');
+  // The words for it, which a new status of the same command is not.
+  const why = computed(() => {
+    const status = now.status.get();
+    return status.is === 'failed' ? status.why : '';
+  });
   return Dyn(() =>
     started.get()
-      ? Column(log(now.out, 2000, 'Output').grow())
+      ? Column(
+          ...(why.get() ? [banner('failed', { id: `block.${id}.problem`, message: why.get() })] : []),
+          log(now.out, 2000, words.board.output).grow()
+        )
+          .gap(8)
           .height(132)
           .align('stretch')
       : // What Run will do, before it does: the board may be someone else's.
-        (source ? mono(source) : caption('No command yet. Run opens its settings.'))
+        (source ? mono(source) : caption(words.board.noCommand))
           .color(colors.secondaryLabel)
           .wrap()
           .lineLimit(4)
@@ -738,22 +812,6 @@ function body(desk: Desk, live: Live, { id, kind, source }: Block): Child {
 /** With an ellipsis when the button asks before it runs. */
 const buttonTitle = (action: Action) => `${action.title}${action.confirm ? '…' : ''}`;
 
-/** Deal buttons to rows by a generous guess of their widths: rows do not wrap. */
-export function dealRows(titles: string[], room: number): number[] {
-  const rows = [0];
-  let used = 0;
-  for (const text of titles) {
-    const wide = [...text].length * 8 + 36;
-    if (used > 0 && used + wide > room) {
-      rows.push(0);
-      used = 0;
-    }
-    used += wide;
-    rows[rows.length - 1]++;
-  }
-  return rows;
-}
-
 function toolbar(desk: Desk, live: Live, width: () => number, mac: boolean) {
   const actions = computed(() => JSON.stringify(live.board.get().toolbar));
   const rows = computed(() => {
@@ -763,9 +821,7 @@ function toolbar(desk: Desk, live: Live, width: () => number, mac: boolean) {
   return Dyn(() => {
     const all = JSON.parse(actions.get()) as Action[];
     if (all.length === 0) {
-      return Surface(caption('Your toolbar. Run a command below, then pin it here.'))
-        .padding([12, 10])
-        .testId('toolbar');
+      return Surface(caption(words.board.toolbarEmpty)).padding([12, 10]).testId('toolbar');
     }
     let nth = 0;
     const lines = rows
@@ -797,42 +853,51 @@ function toolbar(desk: Desk, live: Live, width: () => number, mac: boolean) {
   }).shrink(0);
 }
 
+/** The folder the terminal is in, from the project's own. Only outside that is it a path. */
+const folderName = ({ name, home, folder }: Live) => {
+  const at = folder.get();
+  return at === home || at.startsWith(`${home}/`) ? name + at.slice(home.length) : at;
+};
+
 function shell(desk: Desk, live: Live) {
   const on = () => live.machine.power.get() === 'running';
   const running = () => live.status.get().is === 'running';
+  const state = (): State => {
+    if (!on()) return 'waiting';
+    return live.status.get().is === 'idle' ? 'ready' : commandState(live.status.get());
+  };
   const pinnable = () => {
     const last = live.last.get();
     return !!last && !live.board.get().toolbar.some((a) => a.run === last);
   };
   const head = Row(
-    caption(() => `${live.name}:${live.folder.get()}`)
+    caption(() => folderName(live))
       .truncation('middle')
       .grow()
       .minWidth(0)
       .testId('shell.folder'),
     pin(desk, live, 'shell'),
-    caption(() => {
-      if (!on()) return 'Not ready';
-      const status = live.status.get();
-      return status.is === 'idle' ? 'Ready' : statusLabel(status);
-    }).testId('shell.status'),
-    Button('Stop')
+    chip(state, words.terminal.title, {
+      id: 'shell.status',
+      says: () => (['ready', 'waiting'].includes(state()) ? stateWord(state()) : commandSays(live.status.get())),
+    }),
+    Button(words.stop)
       .controlSize('small')
-      .tooltip('Interrupt the command. Press again to end the terminal session.')
+      .tooltip(words.terminal.stopHelp)
       .testId('shell.stop')
       .enabled(running)
       .onClick(() => desk.stop()),
-    Button('Pin to Toolbar')
+    Button(words.terminal.pin)
       .controlSize('small')
-      .tooltip('Keep the last command as a toolbar button')
+      .tooltip(words.terminal.pinHelp)
       .testId('shell.pin')
       .enabled(pinnable)
       .onClick(() => void desk.pin())
   );
   const input = TextInput()
     .bind(live.draft)
-    .placeholder('Type a command')
-    .accessibilityLabel('Command')
+    .placeholder(words.terminal.type)
+    .accessibilityLabel(words.terminal.command)
     .testId('shell.input')
     .enabled(on)
     .onSubmit(() => {
@@ -844,7 +909,7 @@ function shell(desk: Desk, live: Live) {
   return Surface(
     Divider(),
     head.gap(8).align('center').padding([12, 6]),
-    log(live.shell, 5000, 'Terminal').grow(),
+    log(live.shell, 5000, words.terminal.title).grow(),
     Row(input.grow()).padding([12, 8])
   )
     .height(220)
@@ -879,25 +944,23 @@ function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
       busy.set(false);
     });
   };
-  const what = ({ before, after }: Edit) => (before === null ? ' (new)' : after === null ? ' (removed)' : '');
+  const what = ({ before, after }: Edit) => (before === null ? 'new' : after === null ? 'removed' : 'changed');
   return scroll(
-    title('Changes to Appliance'),
-    Text(
-      'Read them first. Appliance has full access to your computer, and so will this code. When you use it, Appliance opens again, and commands running in terminals and cards stop.'
-    ).wrap(),
+    title(words.self.title),
+    Text(words.self.read).wrap(),
     Row(
       // It ends what is running, so as in a question the way out is the default.
-      Button(() => (busy.get() ? 'Checking That It Starts…' : 'Use and Reopen'))
+      Button(() => (busy.get() ? words.self.checking : words.self.use))
         .role('destructive')
         .testId('review.use')
         .enabled(() => !busy.get())
         .onClick(() => void use()),
-      Button('Not Now')
+      Button(words.self.later)
         .role('default')
         .testId('review.later')
         .enabled(() => !busy.get())
         .onClick(() => live.edits.set(null)),
-      Button('Discard')
+      Button(words.discard)
         .testId('review.discard')
         .enabled(() => !busy.get())
         .onClick(() => void desk.dropEdits(live))
@@ -905,9 +968,9 @@ function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
     message(error, 'review.error'),
     ...edits.map((edit) =>
       Surface(
-        heading(`${edit.file}${what(edit)}`),
+        heading(words.self.file(edit.file, what(edit))),
         ...hunks(edit).flatMap(({ line, runs }) => [
-          caption(`Line ${line}`),
+          caption(words.self.line(line)),
           Column(...runs.map(code)).align('stretch'),
         ])
       )
@@ -932,23 +995,25 @@ function agentsPage(desk: Desk) {
     return scroll(
       Column(
         Row(
-          title('Agents').grow(),
-          Button('Done')
+          title(words.agents.title).grow(),
+          Button(words.done)
             .testId('agents.done')
             .onClick(() => desk.goBack())
         ).align('center'),
-        Text('Who can work on your comments. The one you choose here is offered first.')
-          .color(colors.secondaryLabel)
-          .wrap(),
+        Text(words.agents.about).color(colors.secondaryLabel).wrap(),
         ...(states
           ? desk.kinds.get().map((kind) => {
               const state = states.find((s) => s.id === kind.id);
               // How a plugin's agent signs in is its own affair, inside the appliance.
-              return agentCard(desk, kind, state ?? { id: kind.id, ready: true, detail: `From ${kind.from}` });
+              return agentCard(
+                desk,
+                kind,
+                state ?? { id: kind.id, ready: true, detail: words.agents.from(kind.from ?? '') }
+              );
             })
-          : [caption('Looking for your agents…')]),
+          : [loading(words.agents.loading, { cancel: () => desk.goBack() })]),
         Row(
-          Button('Check Again')
+          Button(words.agents.again)
             .testId('agents.check')
             .enabled(() => desk.agents.get() !== null)
             .onClick(() => {
@@ -986,9 +1051,9 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
         .width(0)
         .minWidth(0)
         .testId(`agents.${id}.state`),
-      Button(() => (chosen() ? 'Chosen' : 'Choose'))
+      Button(() => (chosen() ? words.chosen : words.choose))
         .controlSize('small')
-        .accessibilityLabel(() => `${chosen() ? 'Chosen' : 'Choose'}: ${name}`)
+        .accessibilityLabel(() => words.choice(chosen() ? words.chosen : words.choose, name))
         .enabled(() => !chosen() && (inside || state.ready))
         .testId(`agents.${id}.use`)
         .onClick(() => void desk.saveSettings({ use: id }))
@@ -1001,9 +1066,9 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
     rows.push(
       Row(
         caption(pick),
-        Select(['Choose…', ...picks.map((c) => c.title)])
+        Select([words.agents.pick, ...picks.map((c) => c.title)])
           .selected(() => picked() + 1)
-          .accessibilityLabel(`${pick} for ${name}`)
+          .accessibilityLabel(words.agents.pickFor(pick, name))
           .testId(`agents.${id}.pick`)
           .onSelect((n) => {
             const { [id]: _, ...others } = desk.settings.peek().picks;
@@ -1015,11 +1080,11 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
         .align('center')
     );
   }
-  if (run) rows.push(caption(`Runs ${plainly(run)}`).wrap());
+  if (run) rows.push(caption(words.agents.runs(plainly(run))).wrap());
   else if (inside && state.ready) {
     rows.push(
       Row(
-        Button('Remove Key…')
+        Button(words.agents.removeKey)
           .controlSize('small')
           .testId(`agents.${id}.remove`)
           .onClick(() => desk.disconnect(id))
@@ -1033,13 +1098,13 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
               Row(
                 SecureInput()
                   .bind(key)
-                  .placeholder('API key')
-                  .accessibilityLabel(`API key for ${name}`)
+                  .placeholder(words.agents.key)
+                  .accessibilityLabel(words.agents.keyFor(name))
                   .testId(`agents.${id}.key`)
                   .onSubmit(save)
                   .autofocus()
                   .grow(),
-                Button('Save')
+                Button(words.save)
                   .role('default')
                   .enabled(() => key.get().trim() !== '')
                   .testId(`agents.${id}.save`)
@@ -1048,12 +1113,12 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
                 .gap(8)
                 .align('center'),
               message(error, `agents.${id}.error`),
-              caption('It stays on this computer. Projects can use it, but never see it.').wrap()
+              caption(words.agents.keyHelp).wrap()
             )
               .gap(8)
               .align('stretch')
           : Row(
-              Button('Add API Key')
+              Button(words.agents.addKey)
                 .controlSize('small')
                 .testId(`agents.${id}.add`)
                 .onClick(() => adding.set(true))
@@ -1061,11 +1126,7 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
       )
     );
     if (id === 'claude-code') {
-      rows.push(
-        caption(
-          'To use your Claude account instead, run “appliance agent login --oauth” in this computer’s own terminal, then check again.'
-        ).wrap()
-      );
+      rows.push(caption(words.agents.account).wrap());
     }
   }
   return Surface(...rows)
@@ -1107,7 +1168,11 @@ function customize(desk: Desk, live: Live) {
         Column(Text(plainly(title)).truncation('end'), caption(plainly(does)).truncation('end'))
           .grow()
           .minWidth(0),
-        Button('Add').controlSize('small').accessibilityLabel(`Add ${title}`).testId(id).onClick(onAdd)
+        Button(words.customize.add)
+          .controlSize('small')
+          .accessibilityLabel(words.does(words.customize.add, title))
+          .testId(id)
+          .onClick(onAdd)
       )
         .gap(8)
         .align('center');
@@ -1132,60 +1197,60 @@ function customize(desk: Desk, live: Live) {
     };
     return scroll(
       Row(
-        title('Customize').grow(),
-        Button('Done')
+        title(words.customize.title).grow(),
+        Button(words.done)
           .testId('customize.done')
           .onClick(() => desk.customizing.set(false))
       ).align('center'),
       items(
         desk,
         live,
-        'Toolbar',
+        words.customize.toolbar,
         board.toolbar.map((a) => ({ ...a, icon: 'terminal' }))
       ),
       Row(
-        Button('Add Button')
+        Button(words.customize.addButton)
           .testId('customize.add-button')
-          .onClick(() => void add((made) => (b) => made(addAction(b, 'New Button', '')), true))
+          .onClick(() => void add((made) => (b) => made(addAction(b, words.customize.newButton, '')), true))
       ),
       items(
         desk,
         live,
-        'Cards',
+        words.customize.cards,
         board.blocks.map((b) => ({ ...b, icon: KIND_ICON[b.kind] }))
       ),
-      offers('Add a Card', BUILT_IN),
+      offers(words.customize.addCard, BUILT_IN),
       ...active(desk.plugins.get() ?? [])
         .filter((plugin) => plugin.buttons.length + plugin.blocks.length > 0)
-        .map((plugin) => offers(`From ${plainly(plugin.name)}`, plugin))
+        .map((plugin) => offers(words.customize.from(plainly(plugin.name)), plugin))
     );
   }).grow();
 }
 
 /** Rows to open, reorder and remove what the board has. */
 function items(desk: Desk, live: Live, name: string, all: { id: string; title: string; icon: string }[]) {
-  const small = (label: string, what: string, item: { id: string; title: string }) =>
+  const small = (label: string, what: string, id: string, item: { id: string; title: string }) =>
     Button(label)
       .controlSize('small')
       .buttonStyle('plain')
-      .accessibilityLabel(`${what} ${item.title}`)
+      .accessibilityLabel(words.does(what, item.title))
       .tooltip(what)
-      .testId(`item.${item.id}.${what.toLowerCase().replace(' ', '-')}`);
+      .testId(`item.${item.id}.${id}`);
   return Column(
     heading(name),
-    ...(all.length ? [] : [caption('Nothing here yet.')]),
+    ...(all.length ? [] : [caption(words.customize.nothing)]),
     ...all.map((item, n) =>
       Row(
         icon(item.icon),
         Text(item.title).truncation('end').grow().minWidth(0).margin([8, 2]),
-        small('Edit', 'Edit', item).onClick(() => desk.editing.set(item.id)),
-        small('↑', 'Move up', item)
+        small(words.customize.edit, words.customize.edit, 'edit', item).onClick(() => desk.editing.set(item.id)),
+        small('↑', words.customize.up, 'move-up', item)
           .enabled(() => n > 0)
           .onClick(() => void desk.edit((b) => shiftItem(b, item.id, -1), live)),
-        small('↓', 'Move down', item)
+        small('↓', words.customize.down, 'move-down', item)
           .enabled(() => n + 1 < all.length)
           .onClick(() => void desk.edit((b) => shiftItem(b, item.id, 1), live)),
-        small('✕', 'Remove', item).onClick(() => void desk.remove(item.id, item.title))
+        small('✕', words.remove, 'remove', item).onClick(() => void desk.remove(item.id, item.title))
       ).align('center')
     )
   )
@@ -1196,18 +1261,18 @@ function items(desk: Desk, live: Live, name: string, all: { id: string; title: s
 /** The details of one button or block, saved together. */
 function editor(desk: Desk, live: Live, action?: Action, block?: Block) {
   const id = (action ?? block)!.id;
-  const label = block ? SOURCE[block.kind].label : 'Command';
+  const field = block ? SOURCE[block.kind] : 'run';
+  const label = words.customize[field];
   const name = signal((action ?? block)!.title);
   const source = signal(action?.run ?? block!.source);
   const confirm = signal(!!action?.confirm);
   const error = signal('');
   const save = async () => {
-    const [text, value] = [name.peek().trim(), label === 'Text' ? source.peek() : source.peek().trim()];
+    const [text, value] = [name.peek().trim(), field === 'text' ? source.peek() : source.peek().trim()];
     const asks = confirm.peek();
-    if (!text) return error.set('Give it a title.');
-    if (label === 'Command' && !value) return error.set('Enter the command to run.');
-    if (label === 'Address' && !isAddress(value))
-      return error.set('Enter an address starting with http:// or https://, or app: and an installed app’s name.');
+    if (!text) return error.set(words.customize.needsTitle);
+    if (field === 'run' && !value) return error.set(words.customize.needsCommand);
+    if (field === 'url' && !isAddress(value)) return error.set(words.customize.needsAddress);
     const saved = await desk.edit((b) => {
       const button = b.toolbar.find((a) => a.id === id);
       if (button) Object.assign(button, { title: text, run: value, confirm: asks || undefined });
@@ -1216,28 +1281,25 @@ function editor(desk: Desk, live: Live, action?: Action, block?: Block) {
     }, live);
     if (saved) desk.editing.set(null);
   };
-  const field = (what: string, control: Child) => Column(caption(what), control).gap(6).align('stretch');
+  const labelled = (what: string, control: Child) => Column(caption(what), control).gap(6).align('stretch');
   return Column(
-    title(action ? 'Edit Button' : 'Edit Card'),
-    field('Title', Row(TextInput().bind(name).accessibilityLabel('Title').testId('edit.title').grow())),
-    field(
+    title(action ? words.customize.editButton : words.customize.editCard),
+    labelled(
+      words.customize.name,
+      Row(TextInput().bind(name).accessibilityLabel(words.customize.name).testId('edit.title').grow())
+    ),
+    labelled(
       label,
-      label === 'Text'
+      field === 'text'
         ? Row(TextArea().bind(source).accessibilityLabel(label).testId('edit.source').height(120).grow())
         : Row(TextInput().bind(source).accessibilityLabel(label).testId('edit.source').onSubmit(save).grow())
     ),
-    ...(action ? [Checkbox('Ask before running').bind(confirm).testId('edit.confirm')] : []),
-    ...(label === 'Address'
-      ? [
-          caption(
-            'http://localhost:5173 is a server inside this project. app:journal is an app installed on this computer.'
-          ).wrap(),
-        ]
-      : []),
+    ...(action ? [Checkbox(words.customize.ask).bind(confirm).testId('edit.confirm')] : []),
+    ...(field === 'url' ? [caption(words.customize.addressHelp).wrap()] : []),
     message(error, 'edit.error'),
     Row(
-      Button('Save').role('default').testId('edit.save').onClick(save),
-      Button('Cancel')
+      Button(words.save).role('default').testId('edit.save').onClick(save),
+      Button(words.cancel)
         .role('cancel')
         .testId('edit.cancel')
         .onClick(() => desk.editing.set(null))

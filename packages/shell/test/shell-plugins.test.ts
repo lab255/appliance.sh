@@ -40,7 +40,7 @@ after(finish);
 test('a plugin is read before it is added, and adding it runs nothing', async () => {
   await until('the board', () => has('Build This Board'));
   go('plugins');
-  await until('the page', () => has('You have no plugins yet.'));
+  await until('the page', () => has('No plugins yet'));
   fits(760);
   await paste('{"version":1}');
   await click('Review…');

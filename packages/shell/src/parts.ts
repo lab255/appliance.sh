@@ -3,30 +3,130 @@
 import {
   Column,
   Composite,
+  computed,
   Dyn,
   onAppEvent,
+  Row,
   Scroll,
   sendOp,
   Show,
   signal,
   Surface,
   Text,
+  useWindowSize,
   type Child,
+  type Color,
   type Signal,
 } from 'aluminium';
 import type { Transcript } from './output.ts';
 import { colors, text } from './tokens.ts';
+import { words } from './words.ts';
 
-type Words = string | (() => string);
+/** Where the sidebar folds away, and what it takes when it does not. */
+export const NARROW = 700;
+export const SIDEBAR = 240;
+
+/** Deal buttons to rows by a generous guess of their widths: rows do not wrap. */
+export function dealRows(titles: string[], room: number, small = false): number[] {
+  const rows = [0];
+  let used = 0;
+  for (const text of titles) {
+    const wide = small ? [...text].length * 7 + 24 : [...text].length * 8 + 36;
+    if (used > 0 && used + wide > room) {
+      rows.push(0);
+      used = 0;
+    }
+    used += wide;
+    rows[rows.length - 1]++;
+  }
+  return rows;
+}
+
+/** Buttons beside each other, on more rows where there is no room. `titles`: the longest that each says. */
+export function buttons(all: { title: string; draw: () => Child }[], small = false): Child {
+  const size = useWindowSize();
+  const rows = computed(() => {
+    const { width } = size.get();
+    // What pages and cards leave free on both sides.
+    const room = width - (width < NARROW ? 0 : SIDEBAR) - 72;
+    return dealRows(
+      all.map(({ title }) => title),
+      room,
+      small
+    ).join();
+  });
+  return Dyn(() => {
+    let nth = 0;
+    return Column(
+      ...rows
+        .get()
+        .split(',')
+        .map((count) => Row(...all.slice(nth, (nth += Number(count))).map(({ draw }) => draw())).gap(8))
+    ).gap(8);
+  });
+}
+
+type Says = string | (() => string);
 // The text roles of tokens.ts. Body is plain `Text`, whose size is the system's
 // own and follows the person's setting, so a heading takes only its weight.
-export const title = (words: Words) => Text(words).fontSize(text.title.size).fontWeight(text.title.weight!);
-export const heading = (words: Words) => Text(words).fontWeight(text.heading.weight!);
-export const caption = (words: Words) => Text(words).fontSize(text.caption.size).color(colors.secondaryLabel);
-export const mono = (words: Words) => Text(words).fontFamily('mono').fontSize(text.mono.size);
+export const title = (says: Says) => Text(says).fontSize(text.title.size).fontWeight(text.title.weight!);
+export const heading = (says: Says) => Text(says).fontWeight(text.heading.weight!);
+export const caption = (says: Says) => Text(says).fontSize(text.caption.size).color(colors.secondaryLabel);
+export const mono = (says: Says) => Text(says).fontFamily('mono').fontSize(text.mono.size);
 
 export const icon = (name: string) =>
   Composite('Icon', { icon: name, size: 14, color: { token: 'SecondaryLabel' } }).shrink(0);
+
+/** How a project, a card, a service or an app is. */
+export type State =
+  | 'running'
+  | 'working'
+  | 'starting'
+  | 'stopping'
+  | 'stopped'
+  | 'failed'
+  | 'missing'
+  | 'done'
+  | 'idle'
+  | 'ready'
+  | 'waiting';
+/** `working`: what runs to its end, not for as long as it is wanted. */
+const STATES: Record<State, { icon: string; color: Color; says: string }> = {
+  running: { icon: 'play', color: colors.success, says: words.state.running },
+  working: { icon: 'play', color: colors.info, says: words.state.running },
+  starting: { icon: 'clock', color: colors.info, says: words.state.starting },
+  stopping: { icon: 'clock', color: colors.info, says: words.state.stopping },
+  stopped: { icon: 'stop', color: colors.secondaryLabel, says: words.state.stopped },
+  failed: { icon: 'error', color: colors.danger, says: words.state.failed },
+  missing: { icon: 'warning', color: colors.warning, says: words.state.missing },
+  done: { icon: 'success', color: colors.success, says: words.state.done },
+  idle: { icon: 'remove', color: colors.secondaryLabel, says: words.state.idle },
+  ready: { icon: 'check', color: colors.secondaryLabel, says: words.state.ready },
+  waiting: { icon: 'clock', color: colors.secondaryLabel, says: words.state.waiting },
+};
+/** The word for it, where the system draws the rest: a row of the sidebar. */
+export const stateWord = (state: State) => STATES[state].says;
+
+/**
+ * A state, as an icon and a word: its colour is never the only sign. `of` is what
+ * is in that state, for assistive technology. `says`: more than the word, if
+ * there is more. `id` is for tests.
+ */
+export function chip(state: () => State, of: string, { id, says }: { id: string; says?: () => string }) {
+  const word = says ?? (() => stateWord(state()));
+  return Row(
+    Dyn(() => {
+      const { icon, color } = STATES[state()];
+      return Composite('Icon', { icon, size: 12, color });
+    }).shrink(0),
+    caption(word)
+      .accessibilityLabel(() => words.state.of(of, word()))
+      .testId(id)
+  )
+    .gap(4)
+    .align('center')
+    .shrink(0);
+}
 
 /** A button that is an icon. Its name is for assistive technology, and shown when pointed at. */
 export function iconButton(
@@ -87,11 +187,11 @@ export const scroll = (...children: Child[]) =>
 export const own = (name: string, child: Child) =>
   Surface(child).align('stretch').grow().minHeight(0).testId(`page.${name}`);
 
-export const message = (words: { get(): string }, id: string) =>
+export const message = (says: { get(): string }, id: string) =>
   Show(
-    () => words.get() !== '',
+    () => says.get() !== '',
     () =>
-      Text(() => words.get())
+      Text(() => says.get())
         .color(colors.danger)
         .wrap()
         .testId(id)
@@ -172,11 +272,11 @@ export function ask(
         buttons: action.destructive
           ? [
               { title: action.title, role: 'Destructive' },
-              { title: 'Cancel', role: 'Default' },
+              { title: words.cancel, role: 'Default' },
             ]
           : [
               { title: action.title, role: 'Default' },
-              { title: 'Cancel', role: 'Cancel' },
+              { title: words.cancel, role: 'Cancel' },
             ],
         behavior: 'Block',
         presentation: 'Auto',

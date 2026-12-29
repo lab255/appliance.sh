@@ -1,7 +1,9 @@
 /** The appliances there are to get, and the ones that are installed. No views here. */
 
 import { batch, computed, signal } from 'aluminium';
+import { CANCELLED, troubleOf, type Trouble } from './host.ts';
 import { ask, toast } from './parts.ts';
+import { words } from './words.ts';
 
 export type Tier = 'first-party' | 'known' | 'unknown';
 
@@ -27,8 +29,8 @@ export interface Owned {
   publisher: string;
   tier: Tier;
   running: boolean;
-  /** Why it stopped, if it did not mean to. */
-  trouble?: string;
+  /** It stopped, and was not meant to. `exit`: the code it ended with. */
+  trouble?: { exit?: number };
   /** It has a page to show. Others work unseen. */
   opens: boolean;
 }
@@ -65,12 +67,26 @@ export interface Accepted {
   remember: boolean;
 }
 
+/**
+ * What there is to get. `stale`: it was read a while ago, on the day it was `checked`, and can't be installed from.
+ * `refused`: there was a newer one, but it could not be verified, so this is the one before it.
+ * `saved`: it did not come from the catalogue now, but is the one that was kept here.
+ */
+export interface Browsed {
+  listings: Listing[];
+  stale: boolean;
+  refused?: boolean;
+  saved?: boolean;
+  checked?: Date;
+}
+
 /** What installs and runs appliances. It has nothing to do with building them. */
 export interface Store {
-  /** `stale`: it was read a while ago and can't be installed from. */
-  browse(): Promise<{ listings: Listing[]; stale: boolean }>;
+  browse(): Promise<Browsed>;
+  /** The last list could not be verified, whoever read it. Until a later one is, nothing from the Catalogue is installed. */
+  refused(): boolean;
   installed(): Promise<Owned[]>;
-  /** Install it, or return what has to be agreed to first. */
+  /** Install it, or return what has to be agreed to first. Fails for what is `refused`. */
   install(source: string, consent: Consent): Promise<Question | null>;
   /**
    * Start it if it is not running, and return where its page is. If nobody
@@ -85,10 +101,16 @@ export interface Store {
 export class Shelf {
   readonly listings = signal<Listing[] | null>(null);
   readonly stale = signal(false);
+  /** What came last could not be verified, and was not used. Only a new list ends that, not the saved one. */
+  readonly refused = signal(false);
+  /** The day the catalogue was last checked, if that is known. */
+  readonly checked = signal<Date | null>(null);
+  /** The catalogue is being read. */
+  readonly looking = signal(false);
   readonly owned = signal<Owned[] | null>(null);
   /** Why the catalogue, or what is installed, can't be shown. */
-  readonly trouble = signal<string | null>(null);
-  readonly ownTrouble = signal<string | null>(null);
+  readonly trouble = signal<Trouble | null>(null);
+  readonly ownTrouble = signal<Trouble | null>(null);
   readonly query = signal('');
   readonly category = signal('');
   /** What is being installed, opened or removed, by id or source. */
@@ -101,6 +123,7 @@ export class Shelf {
   readonly unvouched = signal<(Unvouched & { again: boolean }) | null>(null);
   private opening = 0;
   private listing = 0;
+  private browsing = 0;
   private readonly store: Store;
 
   constructor(store: Store) {
@@ -119,44 +142,80 @@ export class Shelf {
   });
 
   async refresh(): Promise<void> {
-    this.trouble.set(null);
-    await Promise.all([
-      this.list(),
-      this.store.browse().then(
-        ({ listings, stale }) =>
-          batch(() => {
-            this.listings.set(listings);
-            this.stale.set(stale);
-          }),
-        (error: Error) => this.trouble.set(error.message)
-      ),
-    ]);
+    await Promise.all([this.list(), this.browse()]);
+  }
+
+  /** Read what there is to get. What was read before stays until there is something newer. */
+  async browse(): Promise<void> {
+    const turn = ++this.browsing;
+    batch(() => {
+      this.trouble.set(null);
+      this.looking.set(true);
+    });
+    const [found, trouble] = await this.store.browse().then(
+      (found) => [found, null] as const,
+      (error: Error) => [null, troubleOf(error)] as const
+    );
+    if (turn !== this.browsing) return;
+    batch(() => {
+      this.looking.set(false);
+      if (found) {
+        this.listings.set(found.listings);
+        const refused = !!found.refused || (!!found.saved && this.refused.peek());
+        this.refused.set(refused);
+        this.stale.set(found.stale || refused);
+        this.checked.set(found.checked ?? null);
+        return;
+      }
+      if (trouble.is === 'unverified') this.refused.set(true);
+      if (this.listings.peek()) this.stale.set(true);
+      else this.trouble.set(trouble);
+    });
+  }
+  /** Show what `Store.refused` says now. It is the store that keeps to it. */
+  heed(): void {
+    if (!this.store.refused()) return;
+    batch(() => {
+      this.refused.set(true);
+      this.stale.set(true);
+    });
+  }
+  /** Stop waiting for what there is to get. */
+  stopBrowsing(): void {
+    this.browsing++;
+    batch(() => {
+      this.looking.set(false);
+      this.trouble.set(CANCELLED);
+    });
+  }
+  /** Stop waiting for what is installed. */
+  stopListing(): void {
+    this.listing++;
+    this.ownTrouble.set(CANCELLED);
   }
 
   async list(): Promise<void> {
     // Whatever an earlier one says, late or not, is no longer so.
     const turn = ++this.listing;
+    this.ownTrouble.set(null);
     try {
       const owned = await this.store.installed();
       if (turn !== this.listing) return;
-      batch(() => {
-        this.owned.set(owned);
-        this.ownTrouble.set(null);
-      });
+      this.owned.set(owned);
     } catch (error) {
-      if (turn === this.listing) this.ownTrouble.set((error as Error).message);
+      if (turn === this.listing) this.ownTrouble.set(troubleOf(error as Error));
     }
   }
 
   /** One thing at a time. Says what went wrong, and returns whether nothing did. */
-  private async during(what: string, not: string, work: () => Promise<void>): Promise<boolean> {
+  private async during(what: string, not: (why: string) => string, work: () => Promise<void>): Promise<boolean> {
     if (this.busy.peek()) return false;
     this.busy.set(what);
     try {
       await work();
       return true;
     } catch (error) {
-      toast(`${not}: ${(error as Error).message}`);
+      toast(not((error as Error).message));
       return false;
     } finally {
       this.busy.set(null);
@@ -164,12 +223,18 @@ export class Shelf {
   }
 
   async install(source: string, consent: Consent = {}): Promise<void> {
-    await this.during(source, 'Not installed', async () => {
+    await this.during(source, words.installed.notInstalled, async () => {
+      this.heed();
+      // Also if it was asked about while the list was still good.
+      if (this.stale.peek() && this.listings.peek()?.some((l) => l.source === source)) {
+        this.asking.set(null);
+        throw new Error(this.refused.peek() ? words.browse.unverified : words.browse.offline);
+      }
       const question = await this.store.install(source, consent);
       if (question) return this.asking.set({ source, consent, question });
       this.asking.set(null);
       await this.list();
-      toast('Installed');
+      toast(words.installed.isInstalled);
     });
   }
 
@@ -202,7 +267,7 @@ export class Shelf {
   }
 
   stop(id: string): Promise<boolean> {
-    return this.during(id, 'Not stopped', async () => {
+    return this.during(id, words.installed.notStopped, async () => {
       await this.store.stop(id);
       await this.list();
     });
@@ -210,11 +275,11 @@ export class Shelf {
 
   uninstall({ id, name }: Owned): void {
     ask(
-      `Uninstall ${name}?`,
-      'What it has saved on this computer is deleted too.',
-      { title: 'Uninstall', destructive: true },
+      words.installed.askUninstall(name),
+      words.installed.askUninstallHelp,
+      { title: words.installed.doUninstall, destructive: true },
       () => {
-        void this.during(id, 'Not uninstalled', async () => {
+        void this.during(id, words.installed.notUninstalled, async () => {
           await this.store.uninstall(id);
           await this.list();
         });

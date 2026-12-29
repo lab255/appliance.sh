@@ -15,6 +15,7 @@ import { DesktopStore } from './desktop-store.ts';
 import {
   machineOf,
   SHARED,
+  Unavailable,
   type Appliance,
   type Converts,
   type Host,
@@ -63,13 +64,16 @@ export class DesktopHost implements Host {
   private readonly user: string;
   readonly notice = process.env.APPLIANCE_SHELL_NOTE || undefined;
 
-  /** `changeable`: see build.ts. */
-  constructor(options: { cli?: string[]; home?: string; changeable?: boolean } = {}) {
+  readonly packaged: boolean;
+
+  /** `packaged` and `changeable`: see build.ts. */
+  constructor(options: { cli?: string[]; home?: string; packaged?: boolean; changeable?: boolean } = {}) {
+    this.packaged = options.packaged ?? false;
     this.cli = options.cli ?? ['appliance'];
     const home = options.home ?? homedir();
     this.home = join(home, '.appliance');
     this.user = home;
-    this.store = new DesktopStore(this.cli);
+    this.store = new DesktopStore(this.cli, join(this.home, 'shell-catalogue-refused'));
     this.helpers = new DesktopAgents(this.cli, home);
     const changeable = options.changeable ?? true;
     this.plugins = new DesktopPlugins(home, changeable);
@@ -97,7 +101,8 @@ export class DesktopHost implements Host {
   private async vms(): Promise<{ name: string; running: boolean }[]> {
     const [command, ...rest] = this.cli;
     const { stdout } = await promisify(execFile)(command, [...rest, 'vm', 'list', '--json']).catch((error) => {
-      throw new Error(error.code === 'ENOENT' ? spawnProblem(error) : error.stderr?.trim() || error.message);
+      if (error.code === 'ENOENT') throw new Unavailable(spawnProblem(error));
+      throw new Error(error.stderr?.trim() || error.message);
     });
     return JSON.parse(stdout);
   }

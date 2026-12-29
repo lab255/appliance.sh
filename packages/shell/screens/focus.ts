@@ -232,14 +232,14 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
     await settle();
   };
 
-  /** The middle of what is called this and has nothing over it, once it stays where it is. */
+  /** The middle of what is called this, in the capitals of any system, and has nothing over it, once it stays where it is. */
   const find = async (called: string, tries = 60): Promise<[number, number] | null> => {
     let last = '';
     for (let n = 0; n < tries; n++) {
       const at = await page.run<[number, number] | null>(`(() => {
         const root = document.querySelector('html > div')?.shadowRoot ?? document;
         const all = [...root.querySelectorAll('button, [role], [aria-label], .alu-label, .alu-surface')].filter((e) =>
-          e.checkVisibility() && [e.getAttribute('aria-label'), e.textContent.trim()].includes(${JSON.stringify(called)}));
+          e.checkVisibility() && [e.getAttribute('aria-label'), e.textContent.trim()].some((is) => is?.toLowerCase() === ${JSON.stringify(called.toLowerCase())}));
         for (const e of all.reverse()) {
           const box = e.getBoundingClientRect();
           const at = [box.x + box.width / 2, box.y + box.height / 2];

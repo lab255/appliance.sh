@@ -22,6 +22,7 @@ import {
   type Block,
   type Board,
 } from './model.ts';
+import { words } from './words.ts';
 
 /** The version of this format. A plugin for a later one is refused, and says so. */
 export const PLUGIN_VERSION = 1;
@@ -52,7 +53,7 @@ export interface Plugin {
 
 /** What a plugin can draw instead of Appliance. One plugin at a time has each. */
 export type Part = 'sidebar' | 'board';
-export const PARTS: Record<Part, string> = { sidebar: 'Sidebar list', board: 'Boards' };
+export const PARTS: Record<Part, string> = words.plugins.parts;
 /** The plugin that was picked for a part, or '' for Appliance's own. */
 export type Picks = Partial<Record<Part, string>>;
 
@@ -67,14 +68,14 @@ export interface Installed {
 /** Appliance's own building blocks, by the same rules as anyone's. */
 export const BUILT_IN: Plugin = {
   id: 'appliance',
-  name: 'Appliance',
-  about: 'The cards every board can have.',
+  name: words.product,
+  about: words.cards.about,
   buttons: [],
   blocks: [
-    { title: 'Command', hint: 'Run it, see if it passed', kind: 'command', source: '' },
-    { title: 'Service', hint: 'Keep a server or log running', kind: 'service', source: '' },
-    { title: 'Preview', hint: 'Show your project, or any page', kind: 'preview', source: '' },
-    { title: 'Note', hint: 'Write something down', kind: 'note', source: '' },
+    { ...words.cards.command, kind: 'command', source: '' },
+    { ...words.cards.service, kind: 'service', source: '' },
+    { ...words.cards.preview, kind: 'preview', source: '' },
+    { ...words.cards.note, kind: 'note', source: '' },
   ],
   agents: [],
 };
@@ -140,7 +141,7 @@ export function pluginJson({ id, name, about, buttons, blocks, agents }: Plugin)
     name,
     about: about || undefined,
     buttons: some(buttons),
-    blocks: some(blocks.map(({ title, hint, kind, source }) => ({ title, hint, kind, [SOURCE[kind].field]: source }))),
+    blocks: some(blocks.map(({ title, hint, kind, source }) => ({ title, hint, kind, [SOURCE[kind]]: source }))),
     agents: some(agents.map((agent) => ({ ...agent, about: agent.about || undefined }))),
   };
   return `${JSON.stringify(file, null, 2)}\n`;
@@ -162,22 +163,15 @@ export function pluginFrom(board: Board): Plugin {
 /** Everything it adds, one line each, with every command spelled out. */
 export function contents({ buttons, blocks, agents }: Plugin): string[] {
   return [
-    ...buttons.map((b) => `Button “${b.title}”: ${b.run}${b.confirm ? ' (asks first)' : ''}`),
-    ...blocks.map((b) => `Card “${b.title}”: ${b.kind}${b.source ? `, ${b.source}` : ''}`),
-    ...agents.map((a) => `Agent “${a.name}”: ${a.run}`),
+    ...buttons.map((b) => words.plugins.button(b.title, b.run, !!b.confirm)),
+    ...blocks.map((b) => words.plugins.card(b.title, b.kind, b.source)),
+    ...agents.map((a) => words.plugins.agent(a.name, a.run)),
   ];
 }
 
 /** How many of each, in words. */
-export function summary({ buttons, blocks, agents, code }: Plugin): string {
-  const count = (n: number, what: string) => (n ? [`${n} ${what}${n > 1 ? 's' : ''}`] : []);
-  return [
-    ...(code === undefined ? [] : ['changes this window']),
-    ...count(buttons.length, 'button'),
-    ...count(blocks.length, 'card'),
-    ...count(agents.length, 'agent'),
-  ].join(', ');
-}
+export const summary = ({ buttons, blocks, agents, code }: Plugin): string =>
+  words.plugins.summary(code !== undefined, buttons.length, blocks.length, agents.length);
 
 /** Those that are on and can be read. */
 export const active = (all: Installed[]): Plugin[] => all.flatMap(({ on, plugin }) => (on && plugin ? [plugin] : []));
@@ -186,7 +180,7 @@ export const agentsOf = (plugin: Plugin): AgentKind[] =>
   plugin.agents.map(({ id, name, about, run }) => ({
     id: `${plugin.id}/${id}`,
     name,
-    about: about || 'Works inside the project, where it can run any command.',
+    about: about || words.plugins.agentAbout,
     inside: true,
     run,
     from: plugin.name,

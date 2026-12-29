@@ -2,32 +2,25 @@
 
 import { batch, computed, inspectPresses, signal, type Signal } from 'aluminium';
 import { AGENTS, DEFAULTS, type AgentId, type AgentKind, type AgentSettings, type AgentState } from './agents.ts';
-import {
-  appletOf,
-  BROWSE,
-  INSTALLED,
-  PLAYER,
-  PLUGINS,
-  PREFS,
-  SETTINGS,
-  TITLES,
-  type Applet,
-  type Prefs,
-} from './applets.ts';
+import { appletOf, BROWSE, INSTALLED, PLAYER, PLUGINS, PREFS, SETTINGS, type Applet, type Prefs } from './applets.ts';
 import type { Edit } from './diff.ts';
 import { Extensions, type Reach, type View } from './extend.ts';
 import { brief, FEEDBACK, partAt, PROPOSAL, selfBrief, spotAt, TASK } from './feedback.ts';
 import {
   APPS,
+  CANCELLED,
+  homeOf,
   machineOf,
   SELF,
   SHARED,
+  troubleOf,
   type Appliance,
   type Converts,
   type Host,
   type Power,
   type Sink,
   type Status,
+  type Trouble,
 } from './host.ts';
 import {
   addAction,
@@ -50,6 +43,7 @@ import { Transcript } from './output.ts';
 import { ask, toast, watchClears } from './parts.ts';
 import { active, agentsOf, commandFor, type Installed, type Part, type Plugin } from './plugins.ts';
 import { Shelf } from './shelf.ts';
+import { words } from './words.ts';
 
 /** What one block has run, or the page it shows. */
 export interface Run {
@@ -75,6 +69,8 @@ export interface Live {
   machine: Machine;
   shell: Transcript;
   status: Signal<Status>;
+  /** Where its own files are. */
+  home: string;
   folder: Signal<string>;
   draft: Signal<string>;
   last: Signal<string | null>;
@@ -124,7 +120,8 @@ export class Desk {
   private readonly left: Record<Applet, string> = { catalogue: BROWSE, workspace: NEW };
   readonly shelf: Shelf;
   readonly loaded = signal(false);
-  readonly problem = signal<string | null>(null);
+  readonly problem = signal<Trouble | null>(null);
+  private loads = 0;
   readonly customizing = signal(false);
   /** The next press picks what to comment on. */
   readonly picking = signal(false);
@@ -176,6 +173,7 @@ export class Desk {
 
   /** See what other windows did: the Catalogue's comments go to a board here. */
   async look(): Promise<void> {
+    this.shelf.heed();
     if (!this.loaded.peek() || this.problem.peek()) return;
     if (this.host.self && !this.all.peek().some((l) => l.name === SELF)) await this.findSelf().catch(() => undefined);
     for (const live of this.all.peek()) {
@@ -197,8 +195,7 @@ export class Desk {
   switchTo(applet: Applet): void {
     const only = this.only.peek();
     if (!only) return this.go(this.left[applet]);
-    if (applet !== only && !this.host.show(applet, only))
-      toast(`Open the ${TITLES[applet]} from where you opened this.`);
+    if (applet !== only && !this.host.show(applet, only)) toast(words.window.elsewhere(words[applet]));
   }
 
   private async keep(prefs: Prefs): Promise<boolean> {
@@ -207,7 +204,7 @@ export class Desk {
       this.prefs.set(prefs);
       return true;
     } catch (error) {
-      toast(`Not saved: ${(error as Error).message}`);
+      toast(words.window.notSaved((error as Error).message));
       return false;
     }
   }
@@ -244,32 +241,43 @@ export class Desk {
         this.only.set('workspace');
         this.applet.set('workspace');
       });
-    } else toast('Each has its own window the next time Appliance opens.');
+    } else toast(words.settings.apartLater);
   }
 
   async load(): Promise<void> {
+    const turn = ++this.loads;
+    batch(() => {
+      this.problem.set(null);
+      this.loaded.set(false);
+    });
     this.host.agentSettings().then(
       (settings) => this.settings.set(settings),
-      () => toast('Your agent settings can’t be read, so the usual ones are used.')
+      () => toast(words.agents.settings)
     );
     try {
+      const all = await this.host.list();
+      if (turn !== this.loads) return;
       // Its board stays, for an Appliance that can be changed.
-      const known = (await this.host.list()).filter((a) => a.name !== SELF || this.host.self);
+      const known = all.filter((a) => a.name !== SELF || this.host.self);
       const found = known.map((a) => this.live(a));
       batch(() => {
         this.all.set(found);
-        this.problem.set(null);
         this.loaded.set(true);
         if (!found[0]) return;
         this.left.workspace = `appliance:${found[0].name}`;
         if (this.place.peek() === NEW) this.place.set(this.left.workspace);
       });
     } catch (error) {
-      batch(() => {
-        this.problem.set((error as Error).message);
-        this.loaded.set(true);
-      });
+      if (turn === this.loads) this.stopLoading(troubleOf(error as Error));
     }
+  }
+  /** Stop waiting for the projects. */
+  stopLoading(why = CANCELLED): void {
+    this.loads++;
+    batch(() => {
+      this.problem.set(why);
+      this.loaded.set(true);
+    });
   }
 
   /** The appliance in view. Tracked. */
@@ -297,6 +305,7 @@ export class Desk {
 
   private live({ name, power, board, problem }: Appliance): Live {
     const machine = this.machine(machineOf(name, board), power);
+    const home = homeOf(name, machine.name);
     const live: Live = {
       name,
       board: signal(board),
@@ -304,7 +313,8 @@ export class Desk {
       machine,
       shell: watchClears(new Transcript()),
       status: idle(),
-      folder: signal(`/persist/workspace${machine.name === SHARED ? `/appliances/${name}` : ''}`),
+      home,
+      folder: signal(home),
       draft: signal(''),
       last: signal<string | null>(null),
       proposal: signal<Board | null>(null),
@@ -315,7 +325,7 @@ export class Desk {
       runs: new Map(),
     };
     for (const block of board.blocks) runOf(live, block.id);
-    live.shell.line('Commands run inside this project, not on your computer.');
+    live.shell.line(words.terminal.inside);
     return live;
   }
 
@@ -325,6 +335,7 @@ export class Desk {
     const only = this.only.peek();
     if (only && applet !== only) return this.switchTo(applet);
     this.closeComments();
+    this.shelf.heed();
     if (place === INSTALLED) void this.shelf.list();
     if (place.startsWith(PLAYER)) void this.shelf.open(place.slice(PLAYER.length));
     if (place === AGENTS_PAGE || place === PLUGINS) {
@@ -352,17 +363,17 @@ export class Desk {
   /** Make an appliance to build in. Returns what is wrong with the name, if anything. */
   async create(title: string, isolated: boolean): Promise<string | null> {
     const name = slug(title);
-    if (!name) return 'Give it a name with some letters or numbers.';
-    if (name.length > 40) return 'Use a shorter name.';
-    if ([SHARED, APPS, SELF].includes(name)) return `Appliance uses the name “${name}” itself. Choose another.`;
+    if (!name) return words.project.needsName;
+    if (name.length > 40) return words.project.longName;
+    if ([SHARED, APPS, SELF].includes(name)) return words.project.ownName(name);
     if (this.all.peek().some((l) => l.name === name)) {
-      return `There is already a project called “${name}”.`;
+      return words.project.taken(name);
     }
     const board: Board = { ...newBoard(title.trim()), ...(isolated ? { isolation: 'vm' } : {}) };
     try {
       await this.host.save(name, board);
     } catch (error) {
-      return `It was not made: ${(error as Error).message}`;
+      return words.project.notMade((error as Error).message);
     }
     const made = this.live({ name, power: 'missing', board });
     batch(() => {
@@ -383,14 +394,12 @@ export class Desk {
     }
     if (!from) return this.boot(live, from);
     ask(
-      'Use your existing machine for building too?',
-      `The machine “${live.machine.name}” is there already, for things like deploys. This adds developer tools and a place for projects to it for good. What is on it is kept.${
-        from === 'running' ? ' It is running now, so it restarts, and anything on it stops for a moment.' : ''
-      }`,
+      words.project.askConvert,
+      words.project.askConvertHelp(from === 'running'),
       // Nothing is lost by adding tools, but a restart ends what is running.
       from === 'running'
-        ? { title: 'Add Tools and Restart', destructive: true }
-        : { title: 'Add Tools and Start', destructive: false },
+        ? { title: words.project.convertRestart, destructive: true }
+        : { title: words.project.convertStart, destructive: false },
       () => this.boot(live, from)
     );
   }
@@ -416,11 +425,9 @@ export class Desk {
     const shared = live.machine.name === SHARED;
     const names = this.sharing(live).map((other) => other.board.peek().name);
     ask(
-      shared ? 'Shut down the shared machine?' : `Shut down “${live.board.peek().name}”?`,
-      shared
-        ? `${[live.board.peek().name, ...names].join(', ')} and any deploys or agents on this computer stop. Files are kept.`
-        : 'Whatever is running in it stops. Its files are kept.',
-      { title: 'Shut Down', destructive: true },
+      shared ? words.project.askShutDownShared : words.project.askShutDown(live.board.peek().name),
+      shared ? words.project.askShutDownSharedHelp([live.board.peek().name, ...names]) : words.project.askShutDownHelp,
+      { title: words.project.shutDown, destructive: true },
       () => {
         for (const each of [live, ...this.sharing(live)]) for (const run of each.runs.values()) run.page.set(null);
         this.setPower(live, 'stopping', 'stopped', (sink) => this.host.shutDown(live.name, sink));
@@ -440,7 +447,7 @@ export class Desk {
       batch(() => {
         if (status.is === 'failed') machine.error.set(status.why);
         else if (status.is === 'done' && status.code !== 0) {
-          machine.error.set(during === 'starting' ? 'It did not start.' : 'It did not shut down.');
+          machine.error.set(during === 'starting' ? words.project.noStart : words.project.noStop);
         } else if (status.is === 'done') return machine.power.set(after);
         else return;
         machine.power.set(before);
@@ -452,7 +459,7 @@ export class Desk {
     try {
       await this.host.forget(live.name);
     } catch (error) {
-      return toast(`It was not removed: ${(error as Error).message}`);
+      return toast(words.project.notRemoved((error as Error).message));
     }
     batch(() => {
       this.all.update((all) => all.filter((l) => l !== live));
@@ -467,7 +474,7 @@ export class Desk {
       if (!live) return false;
       // What is on screen is not what the file says: never save over it.
       if (live.problem.peek()) {
-        toast('Not saved: this board’s file can’t be read.');
+        toast(words.board.problemSave);
         return false;
       }
       let next: Board;
@@ -478,7 +485,7 @@ export class Desk {
         change(next);
         await this.host.save(live.name, next);
       } catch (error) {
-        toast(`Not saved: ${(error as Error).message}`);
+        toast(words.window.notSaved((error as Error).message));
         return false;
       }
       this.show(live, next);
@@ -509,8 +516,8 @@ export class Desk {
     const live = this.now();
     const before = live?.board.peek();
     if (!live || !before || !(await this.edit((b) => removeItem(b, id), live))) return;
-    toast(`“${title}” removed`, {
-      title: 'Undo',
+    toast(words.board.removed(title), {
+      title: words.undo,
       run: () => void this.edit((b) => Object.assign(b, structuredClone(before)), live),
     });
   }
@@ -536,7 +543,10 @@ export class Desk {
         status: (status) => {
           live.status.set(status);
           if (status.is === 'done') resolve(status.code);
-          else if (status.is === 'failed') resolve(null);
+          else if (status.is === 'failed') {
+            live.shell.line(status.why);
+            resolve(null);
+          }
         },
         folder: (path) => live.folder.set(path),
       })
@@ -548,9 +558,9 @@ export class Desk {
     if (!action.confirm) return void this.runInShell(live, action.run);
     // What it does is not known here, only that its board says to ask first.
     ask(
-      `Run “${action.title}”?`,
+      words.board.askRun(action.title),
       action.run,
-      { title: 'Run', destructive: true },
+      { title: words.board.run, destructive: true },
       () => void this.runInShell(live, action.run)
     );
   }
@@ -693,18 +703,13 @@ export class Desk {
   private async makeSelf(): Promise<Live | null> {
     const there = this.all.peek().find((l) => l.name === SELF) ?? (await this.findSelf().catch(() => null));
     if (there) return there;
-    const board = newBoard('Appliance Desktop');
-    addAction(board, 'Check', 'npm install && npm run check');
-    addBlock(
-      board,
-      'What this is',
-      'note',
-      'A copy of Appliance’s source, for an agent to change. Right-click any part of the window to say what should be different, then send your comments from here. You see every change before it is used.'
-    );
+    const board = newBoard(words.self.name);
+    addAction(board, words.self.check, 'npm install && npm run check');
+    addBlock(board, words.self.note, 'note', words.self.noteText);
     try {
       await this.host.save(SELF, board);
     } catch (error) {
-      toast(`Not saved: ${(error as Error).message}`);
+      toast(words.window.notSaved((error as Error).message));
       return null;
     }
     return this.addSelf(board);
@@ -724,7 +729,7 @@ export class Desk {
       this.thread.set(null);
     });
     if (own && this.now() !== to) {
-      toast('Kept in Appliance Desktop', { title: 'Open', run: () => this.go(`appliance:${SELF}`) });
+      toast(words.self.kept, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
     }
     return true;
   }
@@ -740,7 +745,7 @@ export class Desk {
       found = await plugins.list();
       this.extensions.picks.set(await plugins.picks());
     } catch (error) {
-      toast(`Your plugins can’t be read: ${(error as Error).message}`);
+      toast(words.plugins.cantRead((error as Error).message));
     }
     this.plugins.set(found);
     if (!plugins.plain) await this.extensions.follow(found, again);
@@ -748,7 +753,7 @@ export class Desk {
   private async startPlugins(): Promise<void> {
     const suspects = await this.host.plugins.suspects().catch(() => []);
     await this.findPlugins();
-    if (suspects.length) toast(`Turned off, as Appliance closed while it was starting: ${suspects.join(', ')}`);
+    if (suspects.length) toast(words.plugins.turnedOff(suspects));
   }
   private async changePlugins(change: Promise<void>): Promise<boolean> {
     const problem = await change.then(
@@ -757,7 +762,7 @@ export class Desk {
     );
     // What is on screen is what there is, also when it did not work.
     await this.findPlugins();
-    if (problem !== null) toast(`Not saved: ${problem}`);
+    if (problem !== null) toast(words.window.notSaved(problem));
     return problem === null;
   }
   addPlugin = (plugin: Plugin): Promise<boolean> => this.changePlugins(this.host.plugins.save(plugin));
@@ -766,9 +771,9 @@ export class Desk {
     this.changePlugins(this.host.plugins.savePicks({ ...this.extensions.picks.peek(), [part]: id }));
   removePlugin(id: string, name: string): void {
     ask(
-      `Remove “${name}”?`,
-      'What it changed in Appliance is undone, and what it kept is deleted. Buttons and cards it put on your boards stay and keep working.',
-      { title: 'Remove', destructive: true },
+      words.plugins.askRemove(name),
+      words.plugins.askRemoveHelp,
+      { title: words.remove, destructive: true },
       () => void this.changePlugins(this.host.plugins.remove(id))
     );
   }
@@ -820,7 +825,7 @@ export class Desk {
       await this.host.saveAgentSettings(next);
       this.settings.set(next);
     } catch (error) {
-      toast(`Not saved: ${(error as Error).message}`);
+      toast(words.window.notSaved((error as Error).message));
     }
   }
 
@@ -838,14 +843,14 @@ export class Desk {
   disconnect(id: AgentId): void {
     const { name } = AGENTS.find((a) => a.id === id)!;
     ask(
-      `Remove the key for ${name}?`,
-      `Projects can’t use ${name} until you connect it again.`,
-      { title: 'Remove', destructive: true },
+      words.agents.askRemove(name),
+      words.agents.askRemoveHelp(name),
+      { title: words.remove, destructive: true },
       () =>
         this.host
           .disconnect(id)
           .then(() => this.findAgents())
-          .catch((error: Error) => toast(`Not removed: ${error.message}`))
+          .catch((error: Error) => toast(words.agents.notRemoved(error.message)))
     );
   }
 
@@ -863,28 +868,28 @@ export class Desk {
     };
     const kind = this.kinds.peek().find((a) => a.id === use);
     // Never another one in its place: they differ in what they may do.
-    if (!kind) return trouble('The agent you chose came with a plugin that is off or gone. Choose another.');
+    if (!kind) return trouble(words.agents.gone);
     const { name, inside, pick, run } = kind;
-    if (inside && live.status.peek().is === 'running') return trouble('The terminal is busy. Stop its command first.');
-    if (pick && !picks[use]) return trouble(`Choose the ${pick.toLowerCase()} ${name} should use first, in Agents.`);
+    if (inside && live.status.peek().is === 'running') return trouble(words.agents.busy);
+    if (pick && !picks[use]) return trouble(words.agents.pickFirst(pick, name));
     live.trouble.set(null);
     live.asked.set(name);
     const own = live.name === SELF ? this.host.self : undefined;
-    const words = own ? selfBrief : brief;
+    const write = own ? selfBrief : brief;
     try {
       if (own) await own.prepare(live.name);
       else await this.host.remove(live.name, PROPOSAL);
       let done: Promise<unknown>;
       if (inside) {
-        await this.host.write(live.name, FEEDBACK, words(board));
+        await this.host.write(live.name, FEEDBACK, write(board));
         const command = run ? commandFor(run, TASK) : await this.host.prepare(live.name, use, TASK);
         done = this.runInShell(live, command, `❯ ${name}: ${TASK}`).then((code) => {
-          if (code !== 0) throw new Error(code === null ? 'it did not start' : 'the terminal says why');
+          if (code !== 0) throw new Error(code === null ? words.agents.notStarted : words.agents.terminalSays);
         });
       } else {
-        const task = words(board, this.host.reach(live.name));
-        ({ done } = await this.host.handOff(live.name, use, picks[use] ?? '', `Comments on ${board.name}`, task));
-        toast(`${name} has your comments`);
+        const task = write(board, this.host.reach(live.name));
+        ({ done } = await this.host.handOff(live.name, use, picks[use] ?? '', words.agents.comments(board.name), task));
+        toast(words.agents.has(name));
       }
       live.sent = new Set(board.notes.map((n) => n.id));
       live.proposal.set(null);
@@ -892,7 +897,7 @@ export class Desk {
       await done;
     } catch (error) {
       live.asked.set(null);
-      return trouble(`${name} did not finish: ${(error as Error).message}`);
+      return trouble(words.agents.unfinished(name, (error as Error).message));
     }
     live.asked.set(null);
     await this.checkProposal(live);
@@ -900,34 +905,33 @@ export class Desk {
 
   /** See whether an agent left a new board. */
   async checkProposal(live: Live): Promise<void> {
-    if (live.machine.power.peek() !== 'running') return toast('Start the project first.');
+    if (live.machine.power.peek() !== 'running') return toast(words.project.startFirst);
     if (live.name === SELF && this.host.self) return this.checkEdits(live);
     try {
       const text = await this.host.read(live.name, PROPOSAL);
-      if (text === null) return toast('No new board. Agents edit code directly.');
+      if (text === null) return toast(words.comments.noBoard);
       const { name, toolbar, blocks } = parseBoard(text);
       live.proposal.set({ ...newBoard(name), toolbar, blocks });
       if (this.now() === live) {
         this.closeComments();
         this.listing.set(true);
-      } else toast(`There is a new board for “${live.board.peek().name}” to look at.`);
+      } else toast(words.comments.newBoard(live.board.peek().name));
     } catch (error) {
-      toast(`The new board can’t be used: ${(error as Error).message}`);
+      toast(words.comments.badBoard((error as Error).message));
     }
   }
 
   private async checkEdits(live: Live): Promise<void> {
     try {
       const edits = await this.host.self!.changes(live.name);
-      if (!edits.length) return toast('Nothing in Appliance’s source was changed.');
+      if (!edits.length) return toast(words.self.nothing);
       live.edits.set(edits);
       if (this.now() === live) {
         this.closeComments();
         this.customizing.set(false);
-      } else
-        toast('There are changes to Appliance to read.', { title: 'Open', run: () => this.go(`appliance:${SELF}`) });
+      } else toast(words.self.toRead, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
     } catch (error) {
-      toast(`The changes can’t be read: ${(error as Error).message}`);
+      toast(words.self.cantRead((error as Error).message));
     }
   }
 
@@ -938,29 +942,29 @@ export class Desk {
     try {
       await this.host.self!.use(edits);
     } catch (error) {
-      return `Not used: ${(error as Error).message}`;
+      return words.self.notUsed((error as Error).message);
     }
     await this.edit((b) => void (b.notes = b.notes.filter((n) => !live.sent.has(n.id))), live);
     live.edits.set(null);
-    this.reopen('Your changes are used the next time Appliance opens.');
+    this.reopen(words.self.nextTime);
     return null;
   }
 
   async dropEdits(live: Live): Promise<void> {
     live.edits.set(null);
-    await this.host.self!.discard(live.name).catch((error: Error) => toast(`Not discarded: ${error.message}`));
+    await this.host.self!.discard(live.name).catch((error: Error) => toast(words.self.notDiscarded(error.message)));
   }
 
   restoreSelf(): void {
     ask(
-      'Go back to the original Appliance?',
-      'Every change you made to Appliance itself is undone. Your apps, projects and boards stay. Appliance opens again, and commands running in terminals and cards stop.',
-      { title: 'Use Original', destructive: true },
+      words.self.askOriginal,
+      words.self.askOriginalHelp,
+      { title: words.self.doOriginal, destructive: true },
       () =>
         void this.host
           .self!.restore()
-          .then(() => this.reopen('The original is used the next time Appliance opens.'))
-          .catch((error: Error) => toast(`Not undone: ${error.message}`))
+          .then(() => this.reopen(words.self.originalNextTime))
+          .catch((error: Error) => toast(words.self.notUndone(error.message)))
     );
   }
 
@@ -984,8 +988,8 @@ export class Desk {
     if (!used) return;
     this.listing.set(false);
     await this.dropProposal(live);
-    toast('The new board is in use', {
-      title: 'Undo',
+    toast(words.comments.inUse, {
+      title: words.undo,
       run: () => void this.edit((b) => Object.assign(b, structuredClone(before)), live),
     });
   }
@@ -1003,8 +1007,8 @@ export class Desk {
     const title = titleFor(command);
     let id = '';
     if (!(await this.edit((b) => (id = addAction(b, title, command)), live))) return;
-    toast(`“${title}” is on the toolbar`, {
-      title: 'Rename',
+    toast(words.board.pinned(title), {
+      title: words.board.rename,
       run: () => {
         this.go(`appliance:${live.name}`);
         this.customize(id);

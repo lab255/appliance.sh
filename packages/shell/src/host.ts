@@ -6,6 +6,33 @@ import type { Board, Note, Spot } from './model.ts';
 import type { Installed, Picks, Plugin } from './plugins.ts';
 import type { Store } from './shelf.ts';
 
+/** This computer can't do it at all, whatever is tried. */
+export class Unavailable extends Error {}
+
+/** What came is not from whom it should be, or is older than what was seen before. It was not used. */
+export class Unverified extends Error {}
+/** Nothing came. */
+export class Unreachable extends Error {}
+
+/** Why something can't be shown. `why`: what the program that was asked said. */
+export interface Trouble {
+  is: 'failed' | 'unverified' | 'unreachable' | 'unavailable' | 'cancelled';
+  why: string;
+}
+export const troubleOf = (error: Error): Trouble => ({
+  is:
+    error instanceof Unavailable
+      ? 'unavailable'
+      : error instanceof Unverified
+        ? 'unverified'
+        : error instanceof Unreachable
+          ? 'unreachable'
+          : 'failed',
+  why: error.message,
+});
+/** The person did not want to wait for it. */
+export const CANCELLED: Trouble = { is: 'cancelled', why: '' };
+
 /** What became of a command. A negative code is a command that was stopped. */
 export type Status = { is: 'idle' } | { is: 'running' } | { is: 'done'; code: number } | { is: 'failed'; why: string };
 
@@ -25,6 +52,10 @@ export const APPS = 'appliance-runtime';
 
 /** The appliance that holds Appliance's own source, for changing it. */
 export const SELF = 'appliance-desktop';
+
+/** Where an appliance's own files are on its machine. */
+export const homeOf = (name: string, machine: string) =>
+  `/persist/workspace${machine === SHARED ? `/appliances/${name}` : ''}`;
 
 export const machineOf = (name: string, board: Board) => (board.isolation === 'vm' ? name : SHARED);
 
@@ -108,6 +139,8 @@ export interface Plugins {
 export interface Host {
   /** Set when nothing here is real, to be shown for as long as it is so. */
   readonly notice?: string;
+  /** Everything it needs came with it, so what is missing can only come back by installing it again. */
+  readonly packaged?: boolean;
   /** This window is for one applet only. */
   readonly only: Applet | null;
   prefs(): Promise<Prefs>;
@@ -173,11 +206,3 @@ export interface Host {
   /** End everything this host started. Appliances keep running. */
   close(): void;
 }
-
-export const statusLabel = (status: Status): string => {
-  if (status.is === 'idle') return 'Not run yet';
-  if (status.is === 'running') return 'Running';
-  if (status.is === 'failed') return status.why;
-  if (status.code === 0) return 'Done';
-  return status.code < 0 ? 'Stopped' : `Failed · exit ${status.code}`;
-};

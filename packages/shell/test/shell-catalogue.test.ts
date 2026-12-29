@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { click, finish, fits, has, home, start, ui, until, widgets } from './driver.ts';
+import { button, click, finish, fits, has, home, start, ui, until, widgets } from './driver.ts';
 
 before(() => start(undefined, null));
 after(finish);
@@ -17,7 +17,6 @@ const side = (label: string) => {
   return all.find((w, n) => w.kind === 'Surface' && all[n + 1]?.kind === 'Label' && all[n + 1].text === label);
 };
 const switchTo = (label: string) => ui.act({ cmd: 'clickId', id: side(label)!.id });
-const button = (label: string) => widgets().find((w) => w.kind === 'Button' && w.text === label);
 
 test('a new computer opens the Catalogue, with nothing about building', async () => {
   await until('what there is to get', () => has('Journal'));

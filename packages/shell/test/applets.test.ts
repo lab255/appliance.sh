@@ -12,15 +12,19 @@ import { appletOf, parsePrefs, windowsFor } from '../src/applets.ts';
 import { DesktopHost } from '../src/desktop-host.ts';
 import { DesktopStore, needText, questionIn, unvouchedIn } from '../src/desktop-store.ts';
 import { newBoard, addAction } from '../src/model.ts';
+import { troubleOf, type Trouble } from '../src/host.ts';
 import type { Unvouched } from '../src/shelf.ts';
 import { readPrefs, writePrefs } from '../src/windows.ts';
 import { errorsIn, failsOn, NO_SIGNAL, UNKNOWN_SIGNAL } from './known.ts';
 
 const cli = [process.execPath, fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url))];
 let home: string;
+const refusal = () => join(home, '.appliance/shell-catalogue-refused');
 before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-applets-')));
   process.env.HOME = process.env.USERPROFILE = home;
+  // Nx sets it, and then Node warns about NO_COLOR in what `appliance` says.
+  delete process.env.FORCE_COLOR;
 });
 after(() => rm(home, { recursive: true, force: true }));
 
@@ -64,8 +68,57 @@ test('what an appliance asks for is said in plain words', () => {
   assert.equal(questionIn('no space left'), null);
 });
 
+test('why there is no Catalogue goes by the code of the command, and is not guessed', async () => {
+  const store = new DesktopStore(cli, refusal());
+  const is = async (problem: string) => {
+    process.env.CATALOGUE_PROBLEM = problem;
+    return store.browse().then(
+      (found) => found.refused,
+      (error) => troubleOf(error)
+    );
+  };
+  try {
+    assert.deepEqual(await is('unverified'), { is: 'unverified', why: 'it says why' });
+    assert.deepEqual(await is('unreachable'), { is: 'unreachable', why: 'it says why' });
+    for (const other of ['unknown', 'one-from-later']) assert.equal(((await is(other)) as Trouble).is, 'failed');
+    assert.deepEqual(await is('none'), { is: 'failed', why: 'catalogue request failed (503)' });
+    process.env.CATALOGUE_SAVED = 'yes';
+    assert.equal(await is('unverified'), true);
+    // Not until a new list came: also not once the app is opened again.
+    assert.equal(await is('unreachable'), true);
+    const opened = new DesktopStore(cli, refusal());
+    for (const problem of ['unreachable', 'unknown']) {
+      process.env.CATALOGUE_PROBLEM = problem;
+      const { refused, saved } = await opened.browse();
+      assert.deepEqual([refused, saved], [true, true], problem);
+    }
+    delete process.env.CATALOGUE_PROBLEM;
+    assert.deepEqual([(await opened.browse()).refused, (await opened.browse()).saved], [false, false]);
+    assert.equal(await is('unreachable'), false);
+    // The same where there was no saved list to show then.
+    delete process.env.CATALOGUE_SAVED;
+    await is('unverified');
+    process.env.CATALOGUE_SAVED = 'yes';
+    assert.equal(await is('unreachable'), true);
+  } finally {
+    delete process.env.CATALOGUE_PROBLEM;
+    delete process.env.CATALOGUE_SAVED;
+  }
+});
+
+test('the day of a list is when it came, and is left out if that is not known', async () => {
+  const store = new DesktopStore(cli, refusal());
+  assert.equal((await store.browse()).checked, undefined);
+  process.env.CATALOGUE_FETCHED = '2026-12-01T12:00:00.000Z';
+  try {
+    assert.equal((await store.browse()).checked?.toISOString(), process.env.CATALOGUE_FETCHED);
+  } finally {
+    delete process.env.CATALOGUE_FETCHED;
+  }
+});
+
 test('install, open, stop and uninstall, agreeing to each thing first', async () => {
-  const store = new DesktopStore(cli);
+  const store = new DesktopStore(cli, refusal());
   const { listings } = await store.browse();
   assert.deepEqual([listings[0].name, listings[0].tier], ['Journal', 'known']);
   const { source, id } = listings[0];

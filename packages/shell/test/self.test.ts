@@ -48,7 +48,7 @@ test('its source goes in whole, and comes back unchanged', async () => {
 
 test('an agent’s edits come back as edits, and are kept until they are read', async () => {
   const ui = await readFile(there('ui.ts'), 'utf8');
-  await writeFile(there('ui.ts'), ui.replace("title: 'Appliance'", "title: 'My Appliance'"));
+  await writeFile(there('ui.ts'), ui.replace('title: words.product', "title: 'My Appliance'"));
   await writeFile(there('extra.ts'), 'export const extra = 1;\n');
   await host.self!.prepare(SELF);
   const edits = await host.self!.changes(SELF);
