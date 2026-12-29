@@ -708,14 +708,14 @@ export async function promptForUnknownPublisher(
 export async function runRuntimeInstallCommand(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log(
-      'Usage: appliance runtime install <path|https-url> [--expect-digest <sha256:…>] [--accept-unknown-publisher] [--grant-all] [--json]'
+      'Usage: appliance runtime install [--expect-digest <sha256:…>] <path|https-url> [--accept-unknown-publisher] [--grant-all] [--json]'
     );
     console.log('With --expect-digest, nothing but the bundle with that digest is installed. With --json as well,');
     console.log('another one is {"error":{"code":"changed"}} on standard output, and exit code 1.');
     return;
   }
   const expectDigest = expectedDigest(args);
-  const source = firstPositional(args, ['--target', '--grant-id', '--expect-digest']);
+  const source = sourceIn(args);
   if (!source) throw new Error('Usage: appliance runtime install <path|https-url>');
   const target = optionValue(args, '--target');
   let installed: InstalledApp;
@@ -807,6 +807,24 @@ export function runRuntimeListCommand(args: string[]): void {
 function optionValue(args: string[], option: string): string | undefined {
   const index = args.indexOf(option);
   return index >= 0 ? args[index + 1] : undefined;
+}
+
+const INSTALL_FLAGS = ['--accept-unknown-publisher', '--grant-all', '--grant-selection', '--desktop', '--json'];
+const INSTALL_VALUES = ['--target', '--grant-id', '--expect-digest'];
+
+/** The one app to install. All else must be an option it knows, as one that is misspelled may be there to stop it. */
+function sourceIn(args: string[]): string | undefined {
+  const sources: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (INSTALL_VALUES.includes(argument)) {
+      index += 1;
+      if (!args[index] || args[index]!.startsWith('-')) throw new Error(`${argument} needs a value.`);
+    } else if (!argument.startsWith('-')) sources.push(argument);
+    else if (!INSTALL_FLAGS.includes(argument)) throw new Error(`Unknown option: ${argument}`);
+  }
+  if (sources.length > 1) throw new Error(`One app at a time, but there are ${sources.length}: ${sources.join(' ')}`);
+  return sources[0];
 }
 
 /** Written in any way but this one it is an error, as leaving it out would install whatever is there. */

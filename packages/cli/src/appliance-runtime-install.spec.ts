@@ -541,6 +541,26 @@ describe('runtime install --expect-digest', () => {
       [none, '--expect-digest', digest, '--expect-digest', digest],
     ])
       await expect(runRuntimeInstallCommand(args)).rejects.toThrow('--expect-digest takes one digest');
+    for (const [args, why] of [
+      [[none, '--expectDigest', digest], 'Unknown option: --expectDigest'],
+      [[none, '--expect_digest', digest, '--json'], 'Unknown option: --expect_digest'],
+      [['--digest', digest, none], 'Unknown option: --digest'],
+      [[none, '--target=local'], 'Unknown option: --target=local'],
+      [[none, '--expect-digest', digest, `sha256:${'2'.repeat(64)}`], 'One app at a time'],
+      [[none, none], 'One app at a time'],
+      [[none, '--target', '--json'], '--target needs a value'],
+      [[none, '--grant-id'], '--grant-id needs a value'],
+    ] as const)
+      await expect(runRuntimeInstallCommand([...args])).rejects.toThrow(why);
+  });
+
+  it('still takes all that the desktop apps and scripts give it', async () => {
+    for (const home of ['HOME', 'USERPROFILE']) vi.stubEnv(home, directory);
+    expect(os.homedir()).toBe(directory);
+    const missing = path.join(directory, 'missing.appliance.zip');
+    const flags = ['--json', '--accept-unknown-publisher', '--desktop', '--grant-selection', '--grant-all'];
+    const args = [missing, '--target', 'local', ...flags, '--grant-id', 'mount:data', '--grant-id', 'egress:x'];
+    await expect(runRuntimeInstallCommand(args)).rejects.toThrow('ENOENT');
   });
 
   it('says in a code that it is another one', async () => {
