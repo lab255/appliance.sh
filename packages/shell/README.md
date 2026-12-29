@@ -167,6 +167,9 @@ export default function start(shell) {
 }
 ```
 
+The command and the strip are only in the Workspace: who uses apps sees nothing of
+building them. A page can be in the Catalogue, with `in: 'catalogue'`.
+
 `Shell` in `src/extend.ts` is all that a plugin is given. It also has `current`,
 `places`, `press`, `run` (in the project's terminal), `toast`, `read` and `write` for
 a text of its own, and `onStop`.

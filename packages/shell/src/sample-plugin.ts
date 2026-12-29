@@ -23,13 +23,13 @@ export default function start(shell) {
       ).gap(16).padding(20).align('stretch'),
   });
 
-  // A line along the bottom of the window.
+  // A line along the bottom of the Workspace.
   shell.strip(() => {
     const running = shell.appliances().filter((appliance) => appliance.running).length;
     return Text(running + ' of ' + shell.appliances().length + ' running');
   });
 
-  // An entry in the menus.
+  // An entry in the menus of the Workspace.
   shell.command({ id: 'open', title: ${JSON.stringify(`Show ${title}`)}, key: 'o', run: () => shell.open('overview') });
 }
 `;

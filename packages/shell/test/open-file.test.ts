@@ -140,6 +140,23 @@ test('with nothing installed, Browse is what Return does, and a file is the othe
   assert.deepEqual([role('installed.browse'), role('installed.open-file')], ['Default', 'Normal']);
 });
 
+test('plugins are in the menus of who builds, and their commands in those of the Workspace', async () => {
+  const menu = () => ops.findLast((op) => op.SetCommands)!.SetCommands.commands.map(({ id }: { id: string }) => id);
+  const added = () => menu().filter((id: string) => id.includes('/'));
+  desk.switchTo('workspace');
+  await settle();
+  assert.ok(added().length > 0 && menu().includes('plugins'));
+  desk.go('browse');
+  await settle();
+  assert.deepEqual(added(), []);
+  assert.ok(menu().includes('plugins'));
+  await desk.setWorkspace(false);
+  await settle();
+  assert.deepEqual(menu(), ['open-file', 'settings']);
+  await desk.setWorkspace(true);
+  await settle();
+});
+
 test('it is in the menu from everywhere in the Catalogue, and not in that of the Workspace', async () => {
   const menu = () => ops.findLast((op) => op.SetCommands)?.SetCommands.commands.map(({ id }: { id: string }) => id);
   desk.switchTo('workspace');
