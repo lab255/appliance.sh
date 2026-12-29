@@ -1,4 +1,4 @@
-import { PREFS, type Applet, type Prefs } from './applets.ts';
+import { mayChange, PREFS, type Applet, type Changeable, type Prefs } from './applets.ts';
 import { DEFAULTS, type AgentId, type AgentSettings, type AgentState } from './agents.ts';
 import type { Edit } from './diff.ts';
 import { PROPOSAL } from './feedback.ts';
@@ -83,7 +83,6 @@ const SAMPLE_SELF: Self = {
   discard: async () => undefined,
   use: async () => undefined,
   restore: async () => undefined,
-  reopen: () => false,
 };
 
 /** Sample data, for the web preview and `--demo`. It runs nothing. */
@@ -103,11 +102,14 @@ export class DemoHost implements Host {
   private kept: Prefs = { ...PREFS, workspace: true };
   readonly plugins: Plugins;
   readonly self?: Self;
+  readonly asksChanges: boolean;
   /** `changeable`: see build.ts. */
-  constructor(sample?: SamplePage, windows?: DemoWindows, changeable = true) {
-    this.plugins = new DemoPlugins(changeable);
+  constructor(sample?: SamplePage, windows?: DemoWindows, changeable: Changeable = 'always') {
+    this.asksChanges = changeable === 'asked';
+    const may = mayChange(changeable, windows?.prefs() ?? this.kept);
+    this.plugins = new DemoPlugins(may, this.asksChanges);
     // A new one each time: tests change it.
-    if (changeable) this.self = { ...SAMPLE_SELF };
+    if (may) this.self = { ...SAMPLE_SELF };
     this.sample = sample;
     this.windows = windows;
     this.store = new DemoStore(windows?.page);
@@ -117,14 +119,15 @@ export class DemoHost implements Host {
   async prefs(): Promise<Prefs> {
     return this.windows?.prefs() ?? this.kept;
   }
-  async savePrefs(prefs: Prefs): Promise<void> {
-    this.windows?.savePrefs(prefs);
-    this.kept = prefs;
+  async savePrefs(change: Partial<Prefs>): Promise<void> {
+    this.kept = { ...(await this.prefs()), ...change };
+    this.windows?.savePrefs(this.kept);
   }
   show(applet: Applet): boolean {
     return this.windows?.show(applet) ?? false;
   }
   alone(): void {}
+  reopen = () => false;
   async changed(): Promise<null> {
     return null;
   }

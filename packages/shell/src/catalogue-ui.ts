@@ -539,7 +539,25 @@ export function settingsPage(desk: Desk): Child {
               .gap(8)
               .align('center'),
             caption(desk.host.plugins.code ? words.settings.plugins : words.plugins.aboutPlain).wrap()
-          )
+          ),
+          ...(desk.host.asksChanges
+            ? [
+                card(
+                  'settings.changes.card',
+                  Row(
+                    heading(words.settings.changes).grow(),
+                    Button(prefs.changes ? words.settings.doTurnOff : words.settings.doTurnOn)
+                      .controlSize('small')
+                      .accessibilityLabel(words.settings.turnChanges(prefs.changes))
+                      .testId('settings.changes')
+                      .onClick(() => void desk.askChanges())
+                  )
+                    .gap(8)
+                    .align('center'),
+                  caption(prefs.changes ? words.settings.changesOn : words.settings.changesOff).wrap()
+                ),
+              ]
+            : [])
         )
           .gap(16)
           .maxWidth(560)

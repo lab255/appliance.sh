@@ -8,15 +8,13 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { Changeable } from './applets.ts';
 
 export interface Build {
   /** It is an app that was installed, with all its programs in it, and no checkout. */
   packaged: boolean;
-  /**
-   * People can change Appliance itself, and add plugins that have code. Both
-   * run as part of Appliance, with all their access to this computer.
-   */
-  changeable: boolean;
+  /** A checkout is changed anyway. An app asks in Settings, or can't be changed. */
+  changeable: Changeable;
 }
 
 export function readBuild(folder = join(import.meta.dirname, '..')): Build {
@@ -25,8 +23,10 @@ export function readBuild(folder = join(import.meta.dirname, '..')): Build {
     json = readFileSync(join(folder, 'build.json'), 'utf8');
   } catch (error) {
     const isPackaged = /\.app[\\/]Contents[\\/]/i.test(folder);
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !isPackaged) return { packaged: false, changeable: true };
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !isPackaged)
+      return { packaged: false, changeable: 'always' };
     throw error;
   }
-  return { packaged: true, changeable: (JSON.parse(json) as Partial<Build>).changeable === true };
+  const { changeable } = JSON.parse(json) as { changeable?: unknown };
+  return { packaged: true, changeable: changeable === true ? 'asked' : 'never' };
 }

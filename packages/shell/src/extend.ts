@@ -91,6 +91,8 @@ export class Extensions {
   private readonly reach: Reach;
   /** One change at a time, or a plugin could be started twice. */
   private turn: Promise<unknown> = Promise.resolve();
+  private starting: Added | null = null;
+  private closed = false;
   constructor(reach: Reach) {
     this.reach = reach;
   }
@@ -111,6 +113,7 @@ export class Extensions {
       for (const plugin of wanted) {
         const failed = this.problems.peek()[plugin.id] !== undefined;
         if (this.running.peek().some((a) => a.plugin.id === plugin.id) || (failed && plugin.id !== again)) continue;
+        if (this.closed) return;
         await this.start(plugin);
       }
     };
@@ -123,14 +126,19 @@ export class Extensions {
   private async start(plugin: Plugin): Promise<void> {
     const added: Added = { plugin, scope: createScope(), pages: [], commands: [], strips: [], parts: new Map() };
     this.problem(plugin.id, null);
+    this.starting = added;
     try {
       const start = await this.reach.load(plugin);
       if (typeof start !== 'function') throw new Error(words.plugins.noExport);
       await added.scope.run(() => start(this.shell(added)));
+      // The window closed meanwhile. Before it started, this scope refuses it.
+      if (added.scope.disposed) return;
       this.running.update((all) => [...all, added].sort((a, b) => a.plugin.id.localeCompare(b.plugin.id)));
     } catch (error) {
       this.clean(added);
       this.problem(plugin.id, words.plugins.noStart(why(error)));
+    } finally {
+      this.starting = null;
     }
   }
   private stop(added: Added): void {
@@ -144,7 +152,10 @@ export class Extensions {
       this.problem(plugin.id, words.plugins.noStop(why(error)));
     }
   }
+  /** For good: what is about to start does not. */
   close(): void {
+    this.closed = true;
+    if (this.starting) this.clean(this.starting);
     for (const added of this.running.peek()) this.stop(added);
   }
 

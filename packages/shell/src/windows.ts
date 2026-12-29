@@ -3,7 +3,8 @@
  * opened them. Like self-files.ts, it always uses the original of this file.
  */
 
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parsePrefs, type Applet, type Prefs } from './applets.ts';
@@ -26,10 +27,17 @@ export function readPrefs(home = homedir()): Prefs {
   return quietly(() => parsePrefs(json, builds), parsePrefs(null, builds));
 }
 
-export function writePrefs(prefs: Prefs, home = homedir()): void {
+/** Change these, and leave the rest as it is there now. */
+export function writePrefs(change: Partial<Prefs>, home = homedir()): void {
   mkdirSync(join(home, '.appliance'), { recursive: true });
-  writeFileSync(file(home), `${JSON.stringify(prefs, null, 2)}\n`);
+  const made = `${file(home)}.${process.pid}`;
+  writeFileSync(made, `${JSON.stringify({ ...readPrefs(home), ...change }, null, 2)}\n`);
+  // In one go, as another may read it at any time.
+  renameSync(made, file(home));
 }
+
+/** The number of that pipe in a window, after the three that every program has. */
+export const LEAVE = 3;
 
 /** What a window asks of the program that opened it. */
 export interface Request {
@@ -39,16 +47,40 @@ export interface Request {
   applet?: Applet;
   /** What this window is for from now on: one applet, or null for both. */
   self: Applet | null;
+  /** Start the other windows again too. */
+  every?: boolean;
+}
+
+/** The program that opened this window, or null if none did. */
+function keeperOf(): number | null {
+  const keeper = Number(process.env.APPLIANCE_SHELL_KEEPER);
+  return keeper && keeper === process.ppid ? keeper : null;
+}
+
+/**
+ * Hear from it that this window is to end, and do so after `close`. It lets go of
+ * a pipe to say it, which all systems have, and a window's own thread is not there
+ * to hear a signal. A window that does not end by itself is ended soon after.
+ */
+export function whenToEnd(close: () => void): void {
+  if (!keeperOf()) return;
+  const pipe = new Socket({ fd: LEAVE, readable: true, writable: false });
+  pipe.on('error', () => {});
+  pipe.on('end', () => {
+    close();
+    // Not at once: what runs in the appliances is still being told to stop.
+    setTimeout(() => process.kill(process.pid, 'SIGTERM'), 300);
+  });
+  pipe.resume();
+  pipe.unref();
 }
 
 /** Ask it. Returns whether anyone is there to hear. */
-export function request(what: Request, after = 0): boolean {
-  const keeper = Number(process.env.APPLIANCE_SHELL_KEEPER);
+export function request(what: Request): boolean {
+  const keeper = keeperOf();
   const folder = process.env.APPLIANCE_SHELL_REQUESTS;
-  if (!keeper || !folder || keeper !== process.ppid) return false;
-  setTimeout(() => {
-    writeFileSync(join(folder, String(process.pid)), JSON.stringify(what));
-    process.kill(keeper, 'SIGUSR2');
-  }, after);
+  if (!keeper || !folder) return false;
+  writeFileSync(join(folder, String(process.pid)), JSON.stringify(what));
+  process.kill(keeper, 'SIGUSR2');
   return true;
 }
