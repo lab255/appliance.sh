@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ensurePrivateDirectory } from './fs-acl.js';
+import { birthOf, computerId } from './process-identity.js';
 
 const LOCK_TIMEOUT_MS = 20_000;
 const heldLocks = new Set<string>();
@@ -9,28 +11,34 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** Cross-process profiles.json lock. Reentrant within this module so a
- * profile RMW can safely invoke the credential migration it contains. */
-export function withProfilesLock<T>(lockPath: string, fn: () => T): T {
+/**
+ * Cross-process profiles.json lock. Reentrant within this module so a
+ * profile RMW can safely invoke the credential migration it contains.
+ *
+ * Keep the rule the same as in packages/credential-store/src/profiles_lock.rs.
+ * The file has four lines: the number of the process that holds the lock, the
+ * computer it runs on, when it began, and a token. A lock is only taken from a
+ * process that is certainly gone. Its age says nothing: a program can be slow,
+ * stopped, or on a computer that slept. Whoever cannot be checked still has it:
+ * another computer, or a file that does not say all of this, such as those of
+ * Appliance 1.70 and earlier.
+ */
+export function withProfilesLock<T>(lockPath: string, fn: () => T, timeoutMs = LOCK_TIMEOUT_MS): T {
   const resolvedLock = path.resolve(lockPath);
   if (heldLocks.has(resolvedLock)) return fn();
 
   ensurePrivateDirectory(path.dirname(resolvedLock));
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  let fd: number | undefined;
-  for (;;) {
-    try {
-      fd = fs.openSync(resolvedLock, 'wx', 0o600);
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      // Never steal a live native refresh lock or continue unlocked.
-      if (Date.now() > deadline)
-        throw new Error(
-          'Profile credentials are busy; retry. If no Appliance process is running, remove ~/.appliance/profiles.json.lock.'
-        );
-      sleepSync(50);
+  const deadline = Date.now() + timeoutMs;
+  let held: string | undefined;
+  while (!(held = tryLock(resolvedLock))) {
+    // Never continue unlocked.
+    if (Date.now() >= deadline) {
+      const { pid } = ownerOf(resolvedLock) ?? {};
+      throw new Error(
+        `Profile credentials are busy${pid ? ` (process ${pid})` : ''}; retry. If no Appliance process is running, remove ${resolvedLock}.`
+      );
     }
+    sleepSync(50);
   }
 
   heldLocks.add(resolvedLock);
@@ -38,11 +46,95 @@ export function withProfilesLock<T>(lockPath: string, fn: () => T): T {
     return fn();
   } finally {
     heldLocks.delete(resolvedLock);
+    release(resolvedLock, held);
+  }
+}
+
+/** What the file says if this process has the lock now. */
+function tryLock(file: string): string | undefined {
+  const text = `${process.pid}\n${computerId() ?? ''}\n${birthOf(process.pid) ?? ''}\n${randomUUID()}\n`;
+  for (;;) {
     try {
-      fs.closeSync(fd);
-      fs.unlinkSync(resolvedLock);
-    } catch {
-      // Best-effort release; a leftover lock is reaped as stale.
+      create(file, text);
+      return text;
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      // Windows refuses while the last lock is being deleted.
+      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) return undefined;
+      if (code !== 'EEXIST') throw err;
     }
+    if (!removeLeftover(file)) return undefined;
+  }
+}
+
+function create(file: string, text: string): void {
+  const fd = fs.openSync(file, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, text);
+  } catch (err) {
+    fs.closeSync(fd);
+    fs.unlinkSync(file);
+    throw err;
+  }
+  fs.closeSync(fd);
+}
+
+/**
+ * Deletes the lock of a process that is gone, and says whether it did.
+ *
+ * Between the look at it and its deletion, another process could put its own
+ * there. So only the holder of a second lock deletes the first, and looks again
+ * once it has it. That one can be left over too, and is removed the same way.
+ */
+function removeLeftover(file: string): boolean {
+  if (!isLeftover(file)) return false;
+  const guard = `${file}.r`;
+  const held = tryLock(guard);
+  if (!held) return false;
+  try {
+    if (!isLeftover(file)) return false;
+    fs.unlinkSync(file);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    release(guard, held);
+  }
+}
+
+/** True only if the process that made it cannot be running any more. */
+function isLeftover(file: string): boolean {
+  const owner = ownerOf(file);
+  if (!owner?.computer || owner.computer !== computerId()) return false;
+  try {
+    process.kill(owner.pid, 0);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ESRCH') return true;
+  }
+  // The number can belong to another process by now.
+  const present = owner.birth && birthOf(owner.pid);
+  return Boolean(present) && present !== owner.birth;
+}
+
+function ownerOf(file: string): { pid: number; computer: string; birth: string } | undefined {
+  const match = /^([1-9]\d{0,9})\n(.*)\n(.*)\n.+\n$/.exec(read(file) ?? '');
+  return match ? { pid: Number(match[1]), computer: match[2]!, birth: match[3]! } : undefined;
+}
+
+function read(file: string): string | undefined {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+function release(file: string, held: string): void {
+  // A person can have deleted it, and another process made a new one.
+  if ((read(file) ?? held) !== held) return;
+  try {
+    fs.unlinkSync(file);
+  } catch {
+    // It is a leftover as soon as this process ends.
   }
 }
