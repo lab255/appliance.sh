@@ -1,0 +1,62 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const RELEASES = 'https://github.com/lab255/appliance.sh/releases/latest';
+
+export interface MissingEngine {
+  /** What is wrong, without a full stop. */
+  detail: string;
+  remediation: string;
+}
+
+/** The packages folder of the source this runs from, or null for what is released: that is a program of its own. */
+export function sourcePackages(): string | null {
+  if (process.versions.bun) return null;
+  const packages = fileURLToPath(new URL('../../..', import.meta.url));
+  return fs.existsSync(path.join(packages, 'vm', 'Cargo.toml')) ? packages : null;
+}
+
+/** Why no engine was found that runs, and the one thing to do. */
+export function missingEngine(
+  platform: NodeJS.Platform = process.platform,
+  isSource = sourcePackages() !== null
+): MissingEngine {
+  const chosen = process.env.APPLIANCE_VM;
+  if (chosen) {
+    return {
+      detail: `the VM engine that APPLIANCE_VM names does not run: ${chosen}`,
+      remediation: 'Correct APPLIANCE_VM, or remove it to use the installed engine.',
+    };
+  }
+  if (isSource) {
+    return {
+      detail: 'the VM engine (appliance-vm) is not built',
+      remediation: 'In packages/vm, run `cargo build && ./scripts/sign-dev.sh`.',
+    };
+  }
+  if (platform !== 'darwin' && platform !== 'win32') {
+    return {
+      detail: 'this computer cannot run the VM: that needs a Mac or Windows',
+      remediation: 'Use `appliance login` to work with a server that runs elsewhere.',
+    };
+  }
+  const name = platform === 'win32' ? 'appliance-vm.exe' : 'appliance-vm';
+  if (fs.existsSync(path.join(os.homedir(), '.appliance', 'bin', name))) {
+    return {
+      detail: 'the VM engine is installed, but it does not run. The file may be damaged',
+      remediation: 'Open the Appliance desktop app and start the Sandbox, which installs the engine again.',
+    };
+  }
+  return {
+    detail: 'the VM engine is not installed. It comes with the Appliance desktop app, and not with this command',
+    remediation: `Get the desktop app from ${RELEASES}, open it and choose "Set up hosting". Then run this command again.`,
+  };
+}
+
+/** The same for a person whose command cannot go on. */
+export function missingEngineText(missing: MissingEngine = missingEngine()): string {
+  const { detail, remediation } = missing;
+  return `${detail[0]!.toUpperCase()}${detail.slice(1)}.\nNext: ${remediation}`;
+}

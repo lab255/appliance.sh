@@ -366,12 +366,11 @@ verbatim. The vsock channel above already gives it a clean way in.
 
 `appliance-vm` builds as a single static-ish binary per platform:
 
-- The desktop bundles it the same way it bundles the Node sidecar
-  today, and drives it in-process on macOS (library) or as a child
-  process (CLI parity on all platforms).
-- The npm CLI ships it per-platform via optionalDependencies (the
-  standard esbuild/turbo pattern) so `appliance vm up` works without
-  the desktop app.
+- The desktop app bundles it, installs it to `~/.appliance/bin` when it
+  starts the VM, and runs it as a child process.
+- The npm CLI does not bring it. It uses the engine that the desktop app
+  installed, one on the `PATH`, or the one that `APPLIANCE_VM` names. With
+  none of them, `appliance vm up` says where to get the app.
 
 ### Phasing
 

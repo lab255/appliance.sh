@@ -6,6 +6,8 @@ import * as tls from 'node:tls';
 import { spawnSync } from 'node:child_process';
 import { helperBinDir, runInstall, runStatus } from '@appliance.sh/helper';
 import type { StatusEntry } from '@appliance.sh/helper';
+import { missingEngine, sourcePackages } from './engine-missing.js';
+import { resolveVmBinary } from './microvm-up.js';
 
 // Reusable preflight checks shared by `appliance doctor` and any other
 // surface that needs a structured "can this machine run Appliance?"
@@ -85,6 +87,19 @@ function probeVersion(tool: string, args: string[]): string | null {
   } catch {
     return null;
   }
+}
+
+// ---- VM engine ----------------------------------------------------------
+
+/** `appliance-vm`, which every local VM needs. Only a Mac and Windows have one,
+ *  so elsewhere it is no failure: this command can still use a server. */
+export function checkEngine(platform: NodeJS.Platform = process.platform): CheckResult {
+  const label = 'VM engine (appliance-vm)';
+  const engine = resolveVmBinary();
+  if (engine) return pass('engine', label, probeVersion(engine, ['--version']) ?? undefined);
+  const { detail, remediation } = missingEngine(platform);
+  const isExpected = platform === 'darwin' || platform === 'win32';
+  return (isExpected ? fail : warn)('engine', label, detail, remediation);
 }
 
 // ---- toolchain ----------------------------------------------------------
@@ -494,11 +509,11 @@ export async function runPreflight(): Promise<PreflightReport> {
   // should lead the checklist a stuck user reads top-to-bottom.
   const results: CheckResult[] = [
     checkWsl(),
+    checkEngine(),
     ...helperBinaries,
-    checkRust(),
-    checkBun(),
+    // Only who builds Appliance needs these.
+    ...(sourcePackages() ? [checkRust(), checkBun(), checkMacSigning()] : []),
     ...ports,
-    checkMacSigning(),
     checkDiskSpace(),
   ];
 

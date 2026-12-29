@@ -305,6 +305,112 @@ fn pid_alive(pid: i32) -> bool {
     }
 }
 
+/// Whether a live process is the one that hosts this VM. After a crash another
+/// one can have its number. `None` if that is not certain.
+#[cfg(unix)]
+pub fn is_host(name: &str, pid: i32) -> Option<bool> {
+    match arguments(pid) {
+        Some(args) => hosts(&args, name, std::env::current_exe().ok().as_deref()),
+        None if pid_alive(pid) => None,
+        None => Some(false),
+    }
+}
+
+/// An engine can have another file name, and `cargo run two` is none, so an
+/// unknown program is left open. So is what this version does not understand.
+#[cfg_attr(windows, allow(dead_code))]
+fn hosts(args: &[String], name: &str, this: Option<&std::path::Path>) -> Option<bool> {
+    use clap::Parser;
+    let program = std::path::Path::new(args.first()?);
+    let engine = Some(program) == this || program.file_name().is_some_and(|file| file == "appliance-vm");
+    match crate::Cli::try_parse_from(args) {
+        Ok(crate::Cli { command: crate::Cmd::Run { name: vm } }) if vm == name => engine.then_some(true),
+        Ok(_) => Some(false),
+        Err(_) => {
+            let mut given = args.iter().skip(1).take(if engine { usize::MAX } else { 1 });
+            if given.any(|arg| arg == "run") { None } else { Some(false) }
+        }
+    }
+}
+
+/// What a process was started with, one by one.
+#[cfg(target_os = "macos")]
+fn arguments(pid: i32) -> Option<Vec<String>> {
+    let mut what = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size = 0;
+    let mut ask = |to: *mut libc::c_void, size: &mut usize| unsafe {
+        libc::sysctl(what.as_mut_ptr(), what.len() as libc::c_uint, to, size, std::ptr::null_mut(), 0) == 0
+    };
+    if !ask(std::ptr::null_mut(), &mut size) {
+        return None;
+    }
+    let mut bytes = vec![0u8; size];
+    if !ask(bytes.as_mut_ptr().cast(), &mut size) {
+        return None;
+    }
+    bytes.truncate(size);
+    parse_procargs(&bytes)
+}
+
+/// How many there are, the path of the program, some zeros, and then each with
+/// a zero behind it. The environment follows.
+#[cfg(any(target_os = "macos", test))]
+fn parse_procargs(bytes: &[u8]) -> Option<Vec<String>> {
+    let (count, rest) = bytes.split_first_chunk::<4>()?;
+    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
+    let rest = &rest[rest.iter().position(|byte| *byte == 0)?..];
+    let rest = &rest[rest.iter().position(|byte| *byte != 0)?..];
+    let args: Vec<_> = rest.split(|byte| *byte == 0).take(count).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect();
+    (args.len() == count).then_some(args)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn arguments(pid: i32) -> Option<Vec<String>> {
+    let bytes = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let whole = bytes.strip_suffix(&[0])?;
+    Some(whole.split(|byte| *byte == 0).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect())
+}
+
+/// Windows does not tell what another process was started with. But whoever
+/// wrote the pidfile was there before it, and a later process was not.
+#[cfg(windows)]
+pub fn is_host(name: &str, pid: i32) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    /// From 1601, where Windows begins to count, to 1970.
+    const SECONDS_TO_1970: u64 = 11_644_473_600;
+    let written = fs::metadata(VmPaths::for_name(name).pidfile()).ok()?.modified().ok()?;
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    let ok = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, u32::try_from(pid).ok()?);
+        if handle.is_null() {
+            return None;
+        }
+        let ok = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user);
+        CloseHandle(handle);
+        ok
+    };
+    if ok == 0 {
+        return None;
+    }
+    // In steps of 100 ns.
+    let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    let created = std::time::Duration::from_nanos(created.saturating_mul(100));
+    let written = written.duration_since(std::time::UNIX_EPOCH).ok()? + std::time::Duration::from_secs(SECONDS_TO_1970);
+    Some(created <= written)
+}
+
+/// The pidfile of a process that is gone, and whose number another one has.
+pub fn forget_pid(name: &str, pid: i32) -> Result<()> {
+    let pidfile = VmPaths::for_name(name).pidfile();
+    let said = fs::read_to_string(&pidfile).with_context(|| format!("read {}", pidfile.display()))?;
+    if said.trim() != pid.to_string() {
+        anyhow::bail!("another command has started the VM '{name}' just now, so nothing was done. Try again in a moment.");
+    }
+    fs::remove_file(&pidfile).with_context(|| format!("remove {}, which is of a process that has ended", pidfile.display()))
+}
+
 pub fn write_pidfile(name: &str) -> Result<()> {
     let paths = VmPaths::for_name(name);
     fs::create_dir_all(&paths.dir)?;
@@ -367,9 +473,81 @@ pub fn is_held_alone(name: &str) -> Result<bool> {
     }
 }
 
+/// For a command that starts a VM: from before it reads the settings, to when
+/// the others can see that the VM runs. Two at once would start it twice.
+pub fn starting(name: &str) -> Result<Held> {
+    let (file, path) = lock_at(vm_root().join(".locks").join("starting").join(format!("{name}.lock")))?;
+    let deadline = std::time::Instant::now() + PATIENCE * 20;
+    let mut ours = false;
+    loop {
+        ours = ours || try_exclusive(&file, &path)?;
+        // Whoever began the last start can be gone, while its host is still on
+        // the way there.
+        if ours && (read_live_pid(name).is_some() || !has_host(name)?) {
+            return Ok(Held(file));
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!("another command is starting the VM '{name}', so nothing was done. Try again in a moment.");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// For the process that hosts a VM, from its beginning to its end. A second one
+/// would use the same disks, whoever started it.
+pub fn host(name: &str) -> Result<Held> {
+    let (file, path) = host_lock(name)?;
+    let deadline = std::time::Instant::now() + PATIENCE * 20;
+    // The last one can still be ending.
+    while !try_exclusive(&file, &path)? {
+        if let Some(pid) = read_live_pid(name) {
+            anyhow::bail!("the VM '{name}' is already running (pid {pid})");
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!("another process is starting the VM '{name}'. Try again in a moment.");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Ok(Held(file))
+}
+
+/// Until the process that was started for it is its host, which others see even
+/// if this command ends. Also ends when that one has ended, or after a minute.
+pub fn wait_for_host(name: &str, child: &mut std::process::Child) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) && !has_host(name)? {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+fn has_host(name: &str) -> Result<bool> {
+    let (file, path) = host_lock(name)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(error)) => Err(error).with_context(|| format!("lock {}", path.display())),
+    }
+}
+
+fn host_lock(name: &str) -> Result<(fs::File, PathBuf)> {
+    lock_at(vm_root().join(".locks").join("host").join(format!("{name}.lock")))
+}
+
+fn try_exclusive(file: &fs::File, path: &std::path::Path) -> Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(fs::TryLockError::WouldBlock) => Ok(false),
+        Err(fs::TryLockError::Error(error)) => Err(error).with_context(|| format!("lock {}", path.display())),
+    }
+}
+
 fn lock_file(name: &str) -> Result<(fs::File, PathBuf)> {
     // Not in the VM's folder, which a delete removes.
-    let path = vm_root().join(".locks").join(format!("{name}.lock"));
+    lock_at(vm_root().join(".locks").join(format!("{name}.lock")))
+}
+
+fn lock_at(path: PathBuf) -> Result<(fs::File, PathBuf)> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).with_context(|| format!("create {}", folder.display()))?;
     }
@@ -475,6 +653,138 @@ mod tests {
         // One that ends without having started the VM.
         start(child).join().unwrap();
         hold(name, Hold::Alone).unwrap();
+        fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn a_vm_is_hosted_by_what_was_started_for_it() {
+        let hosts = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            hosts(&args, "two", Some("/opt/bin/my-engine".as_ref()))
+        };
+        assert_eq!(hosts(&["/a folder/appliance-vm", "run", "two"]), Some(true));
+        assert_eq!(hosts(&["/opt/bin/my-engine", "run", "two"]), Some(true));
+        // The usual VM needs no name.
+        assert_eq!(hosts(&["/opt/bin/appliance-vm", "run"]), Some(false));
+        let usual = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            super::hosts(&args, crate::DEFAULT_VM, None)
+        };
+        assert_eq!(usual(&["/opt/bin/appliance-vm", "run"]), Some(true));
+        assert_eq!(usual(&["/opt/bin/appliance-vm", "run", "two"]), Some(false));
+        assert_eq!(usual(&["/opt/bin/their-engine", "run"]), None);
+        assert_eq!(hosts(&["/opt/bin/appliance-vm", "run", "--", "two"]), Some(true));
+        // Of a later version.
+        assert_eq!(hosts(&["/opt/bin/appliance-vm", "run", "--new", "two"]), None);
+        assert_eq!(hosts(&["/opt/bin/their-engine", "run", "--new", "two"]), None);
+        assert_eq!(hosts(&[]), None);
+        // Another engine, or none.
+        assert_eq!(hosts(&["/opt/bin/their-engine", "run", "two"]), None);
+        assert_eq!(hosts(&["cargo", "run", "two"]), None);
+        for args in [
+            &["/opt/bin/appliance-vm", "shell", "other", "--", "npm", "run", "two"][..],
+            &["/opt/bin/appliance-vm", "shell", "other", "--", "npm run two"],
+            &["/opt/bin/appliance-vm", "run", "two-b"],
+            &["/opt/bin/appliance-vm run", "two"],
+            &["/opt/bin/appliance-vm", "console", "two"],
+            &["/opt/bin/my-engine", "some_test"],
+            &["node", "/usr/bin/npm", "run", "two"],
+        ] {
+            assert_eq!(hosts(args), Some(false), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn arguments_are_read_one_by_one() {
+        let mut bytes = 3i32.to_ne_bytes().to_vec();
+        bytes.extend(b"/opt/bin/appliance-vm\0\0\0\0appliance-vm\0run\0a b\0HOME=/x\0");
+        assert_eq!(parse_procargs(&bytes).unwrap(), ["appliance-vm", "run", "a b"]);
+        assert_eq!(parse_procargs(&bytes[..3]), None);
+    }
+
+    /// Real processes with the names of an engine.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_host_is_told_from_others() {
+        use std::os::unix::process::CommandExt;
+        let folder = std::env::temp_dir().join(format!("appliance-hosts-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        // `bash run two` runs this and waits for a line.
+        fs::write(folder.join("run"), "read line\n").unwrap();
+        fs::write(folder.join("shell"), "read line\n").unwrap();
+        let ask = |arg0: &str, args: &[&str]| {
+            let mut command = std::process::Command::new("/bin/bash");
+            command.arg0(arg0).args(args).current_dir(&folder).stdin(std::process::Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            // Linux has none yet when it says that the program has started.
+            while arguments(child.id() as i32).is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let said = is_host("two", child.id() as i32);
+            child.kill().unwrap();
+            child.wait().unwrap();
+            (said, is_host("two", child.id() as i32))
+        };
+        assert_eq!(ask("/opt/bin/appliance-vm", &["run", "two"]), (Some(true), Some(false)));
+        assert_eq!(ask("/opt/bin/my-engine", &["run", "two"]).0, None);
+        assert_eq!(ask("/opt/bin/appliance-vm", &["shell", "other", "--", "npm", "run", "two"]).0, Some(false));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn one_command_at_a_time_starts_a_vm() {
+        let first = starting("begun").unwrap();
+        // Not the other lock.
+        hold("begun", Hold::Alone).unwrap();
+        let second = std::thread::spawn(|| starting("begun").map(drop));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!second.is_finished());
+        drop(first);
+        second.join().unwrap().unwrap();
+        assert!(crate::store::list_specs().iter().all(|spec| spec.name != "starting"));
+    }
+
+    /// The command that started it is gone, and nothing tells yet that it runs.
+    #[test]
+    fn a_host_on_its_way_is_waited_for() {
+        let name = "on-its-way";
+        let host_of = host(name).unwrap();
+        let next = std::thread::spawn(move || starting(name).map(drop));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!next.is_finished());
+        // From here on the others see it.
+        write_pidfile(name).unwrap();
+        next.join().unwrap().unwrap();
+        // No second one, whoever starts it.
+        assert!(host(name).unwrap_err().to_string().contains("already running"));
+        clear_pidfile(name);
+        // Or it ends without having started the VM.
+        let next = std::thread::spawn(move || (starting(name).map(drop), host(name).map(drop)));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!next.is_finished());
+        drop(host_of);
+        let (start, host_of) = next.join().unwrap();
+        start.unwrap();
+        host_of.unwrap();
+        fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn a_later_process_with_the_same_number_hosts_no_vm() {
+        let name = "recycled";
+        write_pidfile(name).unwrap();
+        let own = std::process::id() as i32;
+        // On Windows whoever was there first; elsewhere it is known that this one runs tests.
+        assert_eq!(is_host(name, own), Some(cfg!(windows)));
+        let old = fs::File::options().write(true).open(VmPaths::for_name(name).pidfile()).unwrap();
+        old.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(86_400)).unwrap();
+        drop(old);
+        assert_eq!(is_host(name, own), Some(false));
+        assert!(forget_pid(name, own + 1).unwrap_err().to_string().contains("just now"));
+        assert_eq!(read_live_pid(name), Some(own));
+        forget_pid(name, own).unwrap();
+        assert_eq!(read_live_pid(name), None);
+        assert!(forget_pid(name, own).is_err());
         fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
     }
 

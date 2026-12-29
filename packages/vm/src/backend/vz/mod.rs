@@ -80,10 +80,20 @@ fn granted(value: Option<Retained<NSObject>>, failed: bool) -> Option<bool> {
     }
 }
 
+/// Built from the source, and not installed.
+fn is_own_build(program: &std::path::Path) -> bool {
+    program.iter().any(|folder| folder == "target")
+}
+
 /// An error is certain, and the text of `Ok` is a doubt.
 fn vz_state(entitled: Option<bool>, supported: bool) -> Result<Option<&'static str>> {
     if entitled == Some(false) {
-        bail!("this build of the engine may not start VMs: it lacks the {ENTITLEMENT} entitlement. Sign it with packages/vm/scripts/sign-dev.sh");
+        let next = if is_own_build(&std::env::current_exe().unwrap_or_default()) {
+            "Sign it with packages/vm/scripts/sign-dev.sh"
+        } else {
+            "Open the Appliance desktop app and start the Sandbox, which installs the app's own engine"
+        };
+        bail!("this build of the engine may not start VMs: it lacks the {ENTITLEMENT} entitlement. {next}");
     }
     if !supported {
         bail!("Virtualization.framework reports virtualization unsupported on this machine");
@@ -621,6 +631,19 @@ fn vm_state(
     rx.recv().unwrap_or(VZVirtualMachineState::Error)
 }
 
+/// Asks again until it is heard. A question that nobody answers is given up in
+/// time for the next one.
+fn ask_until(deadline: Instant, ask: impl Fn(Duration) -> bool) {
+    const ONE_TRY: Duration = Duration::from_secs(8);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || ask(left.min(ONE_TRY)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500).min(left));
+    }
+}
+
 /// Graceful-then-forceful shutdown. The guest is told to power off over
 /// its shell, because it does not listen for the power button: without
 /// this, everything it had not yet written to the data disk was lost. If
@@ -631,11 +654,15 @@ fn stop_vm(
     vm: &Retained<VZVirtualMachine>,
 ) -> Result<()> {
     let guest = name.to_string();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    // In the first seconds of a start nothing in the guest listens yet, so it
+    // is asked again. Cut off instead, it can lose what it was just writing.
     std::thread::spawn(move || {
-        let _ = crate::shell::run_captured(&guest, "sync; poweroff", true);
+        ask_until(deadline, |limit| {
+            matches!(crate::shell::run_captured_within(&guest, "sync; poweroff", true, limit), Ok((0, _)))
+        });
     });
 
-    let deadline = Instant::now() + Duration::from_secs(25);
     while Instant::now() < deadline {
         if vm_state(queue, vm) == VZVirtualMachineState::Stopped {
             return Ok(());
@@ -683,6 +710,25 @@ fn error_text(error: &NSError) -> String {
 mod tests {
     use super::super::vz_support::support;
     use super::*;
+
+    #[test]
+    fn a_stop_is_asked_for_until_it_is_heard() {
+        let tries = std::cell::RefCell::new(Vec::new());
+        ask_until(Instant::now() + Duration::from_secs(20), |limit| {
+            tries.borrow_mut().push(limit);
+            tries.borrow().len() == 2
+        });
+        assert_eq!(*tries.borrow(), [Duration::from_secs(8); 2]);
+        // Never longer than there is time.
+        let end = Instant::now() + Duration::from_millis(700);
+        tries.borrow_mut().clear();
+        ask_until(end, |limit| {
+            tries.borrow_mut().push(limit);
+            false
+        });
+        assert!(Instant::now() < end + Duration::from_millis(600));
+        assert!(!tries.borrow().is_empty() && tries.borrow().iter().all(|limit| *limit <= Duration::from_millis(700)));
+    }
     use crate::capabilities::{Capability, Capability::*, Support};
     use objc2::msg_send;
 
@@ -699,6 +745,8 @@ mod tests {
         assert_eq!(vz_state(Some(true), true).unwrap(), None);
         assert!(vz_state(None, true).unwrap().is_some());
         assert!(vz_state(Some(false), true).is_err());
+        assert!(is_own_build("/a/packages/vm/target/debug/appliance-vm".as_ref()));
+        assert!(!is_own_build("/Users/me/.appliance/bin/appliance-vm".as_ref()));
         assert!(vz_state(None, false).is_err());
     }
 

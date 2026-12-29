@@ -1027,13 +1027,14 @@ fn execute(cli: Cli) -> Result<()> {
             backend.availability()?;
             #[cfg(windows)]
             backend::wsl::say_of_the_other(&name, &backend::wsl::system_of(&name)?);
-            if let Some(pid) = store::read_live_pid(&name) {
+            let live = store::read_live_pid(&name);
+            if let (Some(pid), None) = (live, why_start_failed(bringup::read(&VmPaths::for_name(&name).dir))) {
                 println!("VM '{name}' is already running (pid {pid})");
                 return Ok(());
             }
+            // Before the settings are read, which another start can change.
+            let starting = store::starting(&name)?;
             let spec = ensure_spec(&name)?;
-            store::ensure_disk(&spec)?;
-            store::ensure_control_plane_disk(&spec)?;
             prefetch_boot_artifacts(&spec)?;
             // The CLI may pass the pin in the environment (it wins and is
             // stored); otherwise reuse the one stored by the last `vm up`.
@@ -1046,6 +1047,15 @@ fn execute(cli: Cli) -> Result<()> {
                 release_pin::staged_release_key_id(&spec).as_deref(),
             )?;
 
+            // Only now, as all that can be refused has been. Its disks are in use until then.
+            stop_failed_start(&name)?;
+            if let Some(pid) = store::read_live_pid(&name) {
+                println!("VM '{name}' is already running (pid {pid})");
+                return Ok(());
+            }
+            store::ensure_disk(&spec)?;
+            store::ensure_control_plane_disk(&spec)?;
+            forget_last_start(&VmPaths::for_name(&name));
             // Re-exec ourselves detached to host the VM: the hypervisor
             // session lives inside a process, so something must stay
             // resident. Spawning the same binary keeps it to one
@@ -1058,7 +1068,8 @@ fn execute(cli: Cli) -> Result<()> {
             )?;
             println!("starting VM '{name}' (host pid {})", child.id());
             store::hand_over(held, &name, &mut child);
-            println!("console: appliance-vm console {name} -f");
+            store::hand_over(Some(starting), &name, &mut child);
+            println!("  Next: appliance vm status{}", doctor::name_flag(&name));
             Ok(())
         }
 
@@ -1078,6 +1089,8 @@ fn execute(cli: Cli) -> Result<()> {
             release_key_id,
         } => {
             guest::validate_pinned_release_key_id(&release_key_id)?;
+            // Before any setting is read or written, as another start does both.
+            let mut starting = Some(store::starting(&name)?);
             // A supplied pin replaces the stored one (key rotation); without
             // one, `up` boots with the stored pin like `start` does.
             let release_key_id =
@@ -1149,50 +1162,46 @@ fn execute(cli: Cli) -> Result<()> {
             let cluster_enabled = spec.cluster && !was_cluster;
             let agent_only_enabled = spec.agent_only && !was_agent_only;
             let runtime_enabled = runtime && spec.runtime;
-            if resized || dev_enabled || mount_changed || docker_enabled || cluster_enabled || agent_only_enabled || runtime_enabled {
+            let changed = resized || dev_enabled || mount_changed || docker_enabled || cluster_enabled || agent_only_enabled || runtime_enabled;
+            if changed {
                 store::save_spec(&spec)?;
-                if store::read_live_pid(&name).is_some() {
-                    if resized {
-                        println!(
-                            "note: VM '{name}' is already running — new sizing ({} cpus, {} MiB) applies on its next boot",
-                            spec.cpus, spec.memory_mib
-                        );
-                    }
-                    if dev_enabled {
-                        println!(
-                            "note: VM '{name}' is already running — dev provisioning applies on its next boot"
-                        );
-                    }
-                    if docker_enabled {
-                        println!(
-                            "note: VM '{name}' is already running — docker provisioning applies on its next boot"
-                        );
-                    }
-                    if cluster_enabled {
-                        println!("promoting VM '{name}' to the lazy cluster layer — performing a full re-up");
-                    }
-                    if agent_only_enabled {
-                        println!(
-                            "note: VM '{name}' is already running — agent-only mode applies on its next boot"
-                        );
-                    }
-                    if mount_changed {
-                        println!(
-                            "note: VM '{name}' is already running — the shared folder applies on its next boot"
-                        );
-                    }
+            }
+            // Only now, as all that can be refused has been: its shell may still work.
+            stop_failed_start(&name)?;
+            if changed && store::read_live_pid(&name).is_some() {
+                if resized {
+                    println!(
+                        "note: VM '{name}' is already running — new sizing ({} cpus, {} MiB) applies on its next boot",
+                        spec.cpus, spec.memory_mib
+                    );
+                }
+                if dev_enabled {
+                    println!(
+                        "note: VM '{name}' is already running — dev provisioning applies on its next boot"
+                    );
+                }
+                if docker_enabled {
+                    println!(
+                        "note: VM '{name}' is already running — docker provisioning applies on its next boot"
+                    );
+                }
+                if cluster_enabled {
+                    println!("promoting VM '{name}' to the lazy cluster layer — performing a full re-up");
+                }
+                if agent_only_enabled {
+                    println!(
+                        "note: VM '{name}' is already running — agent-only mode applies on its next boot"
+                    );
+                }
+                if mount_changed {
+                    println!(
+                        "note: VM '{name}' is already running — the shared folder applies on its next boot"
+                    );
                 }
             }
             if cluster_enabled {
                 if let Some(pid) = store::read_live_pid(&name) {
-                    request_stop(&name, pid)?;
-                    let stop_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-                    while store::read_live_pid(&name).is_some() {
-                        if std::time::Instant::now() >= stop_deadline {
-                            bail!("timed out stopping VM '{name}' for the --cluster re-up");
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(200));
-                    }
+                    stop_and_wait(&name, pid)?;
                 }
             }
             let paths = VmPaths::for_name(&name);
@@ -1207,22 +1216,17 @@ fn execute(cli: Cli) -> Result<()> {
                 paths.core_ready()
             };
             let already_running = store::read_live_pid(&name).is_some();
+            let mut started = None;
             if !already_running {
-                // Clear stale readiness markers from a previous boot
-                // *before* spawning — the poll below must only ever
-                // observe files written by this boot. Remove BOTH markers
-                // (Quinn gap #4c): a prior boot under the other mode, or a
-                // mode flip, must not leave a marker that fakes readiness.
-                let _ = std::fs::remove_file(paths.kubeconfig());
-                let _ = std::fs::remove_file(paths.agent_ready());
-                let _ = std::fs::remove_file(paths.core_ready());
-                let _ = std::fs::remove_file(paths.guest_ip());
-                bringup::clear(&paths.dir);
+                forget_last_start(&paths);
                 let mut child = spawn_host_process(&name, timeout, &release_key_id)?;
                 println!("starting VM '{name}' (host pid {})", child.id());
                 store::hand_over(held, &name, &mut child);
+                store::wait_for_host(&name, &mut child)?;
+                started = Some(child);
             } else {
                 drop(held);
+                starting = None;
             }
 
             // The resident host process publishes its bring-up phase as it
@@ -1241,6 +1245,10 @@ fn execute(cli: Cli) -> Result<()> {
             let liveness_grace = std::time::Instant::now() + std::time::Duration::from_secs(10);
             let mut shown: Option<(bringup::Phase, Option<String>)> = None;
             loop {
+                // From here on the others see that it runs.
+                if starting.is_some() && store::read_live_pid(&name).is_some() {
+                    starting = None;
+                }
                 let b = bringup::read(&paths.dir);
                 if let Some(b) = &b {
                     // Reflect the current phase: a new stage OR a new detail
@@ -1266,18 +1274,22 @@ fn execute(cli: Cli) -> Result<()> {
                     if b.phase == bringup::Phase::Failed {
                         println!();
                         bail!(
-                            "VM bring-up failed: {}\n(boot log: `appliance-vm console {name}`)",
-                            b.detail.as_deref().unwrap_or("see host log"),
+                            "VM '{name}' did not start: {}\n{}",
+                            b.detail.as_deref().unwrap_or("it did not say why."),
+                            after_failed_start(&name),
                         );
                     }
                 }
                 if up_bringup_ready(b.as_ref().map(|b| b.phase), ready_marker.exists()) {
                     break;
                 }
-                if std::time::Instant::now() > liveness_grace && store::read_live_pid(&name).is_none() {
+                // It writes its pidfile only when it has all that a start needs.
+                let on_its_way = started.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+                if std::time::Instant::now() > liveness_grace && !on_its_way && store::read_live_pid(&name).is_none() {
                     println!();
                     bail!(
-                        "VM host process exited during startup:\n{}",
+                        "VM '{name}' stopped while it was starting.\n{}\nDetails, the end of its log:\n{}",
+                        after_failed_start(&name),
                         tail_of(&paths.host_log(), 8)
                     );
                 }
@@ -1289,9 +1301,13 @@ fn execute(cli: Cli) -> Result<()> {
                             Some(d) => format!("{} ({d})", p.label()),
                             None => p.label().to_string(),
                         })
-                        .unwrap_or_else(|| "starting up".to_string());
+                        .unwrap_or_else(|| "starting".to_string());
+                    let flag = doctor::name_flag(&name);
                     bail!(
-                        "timed out after {timeout}s — still {stuck}.\nHost log tail:\n{}\n(boot log: `appliance-vm console {name}`)",
+                        "VM '{name}' is not ready after {timeout}s. It is still starting, at this step: {stuck}.\n\
+                         A first start downloads a lot, so a slow connection can be the reason.\n\
+                         Next: appliance vm status{flag}, which says when it is ready. To see what it does: appliance vm console{flag} -f\n\
+                         Details, the end of its log:\n{}",
                         tail_of(&paths.host_log(), 8)
                     );
                 }
@@ -1335,13 +1351,13 @@ fn execute(cli: Cli) -> Result<()> {
                 // guest over the k3s-independent vsock shell.
                 println!("VM '{name}' is up (agent-only)");
                 println!("  agent runtime: node + vsock shell ready");
-                println!("  shell: appliance-vm shell {name}");
+                println!("  shell: appliance vm shell{}", doctor::name_flag(&name));
                 check_time_budget(time_budget)?;
                 return Ok(());
             }
             if !spec.cluster {
                 println!("VM '{name}' is up (core sandbox ready)");
-                println!("  shell: appliance-vm shell {name}");
+                println!("  shell: appliance vm shell{}", doctor::name_flag(&name));
                 println!("  cluster: lazy (run again with --cluster, or deploy with the Appliance CLI)");
                 check_time_budget(time_budget)?;
                 return Ok(());
@@ -1418,6 +1434,7 @@ fn execute(cli: Cli) -> Result<()> {
             bringup::init_host_clock();
             // Until others can see that the VM runs.
             let held = store::keep(&name)?;
+            let _host = store::host(&name)?;
             backend.availability()?;
             #[cfg(windows)]
             if std::env::var_os(wsl_system::TRIED).is_some() {
@@ -1456,17 +1473,8 @@ fn execute(cli: Cli) -> Result<()> {
         Cmd::Stop { name } => {
             match store::read_live_pid(&name) {
                 Some(pid) => {
-                    request_stop(&name, pid)?;
-                    println!("stop requested for VM '{name}' (pid {pid})");
-                    // Wait for it: a caller that goes straight on to `up`
-                    // would otherwise be told the dying VM is ready.
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
-                    while store::read_live_pid(&name) == Some(pid) {
-                        if std::time::Instant::now() >= deadline {
-                            bail!("VM '{name}' is still shutting down after 45s (pid {pid})");
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
+                    println!("stopping VM '{name}' (pid {pid})");
+                    stop_and_wait(&name, pid)?;
                 }
                 None => println!("VM '{name}' is not running"),
             }
@@ -2957,6 +2965,78 @@ fn ensure_spec_for_up(name: &str, runtime: bool) -> Result<VmSpec> {
     Ok(spec)
 }
 
+/// Wait for it too: a caller that goes straight on to `up` would otherwise be
+/// told that the dying VM is ready.
+fn stop_and_wait(name: &str, pid: i32) -> Result<()> {
+    request_stop(name, pid)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    while store::read_live_pid(name) == Some(pid) {
+        if std::time::Instant::now() >= deadline {
+            bail!("VM '{name}' is still shutting down after 45s (pid {pid})");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// A VM that failed to start stays on, for a look inside, but never gets ready.
+/// So starting it again begins with stopping it. Its disks are kept.
+fn stop_failed_start(name: &str) -> Result<()> {
+    let Some(pid) = store::read_live_pid(name) else {
+        return Ok(());
+    };
+    let Some(why) = why_start_failed(bringup::read(&VmPaths::for_name(name).dir)) else {
+        return Ok(());
+    };
+    end_failed_start(name, pid, &why, store::is_host(name, pid), |pid| stop_and_wait(name, pid))
+}
+
+fn end_failed_start(
+    name: &str,
+    pid: i32,
+    why: &str,
+    is_host: Option<bool>,
+    stop: impl FnOnce(i32) -> Result<()>,
+) -> Result<()> {
+    match is_host {
+        Some(true) => {
+            println!("The last start of VM '{name}' failed: {why}\nStopping it, to start it again. What it has saved is kept.");
+            stop(pid)
+        }
+        // It crashed, and something else has its number by now.
+        Some(false) => store::forget_pid(name, pid),
+        None => bail!(
+            "The last start of VM '{name}' failed: {why}\n\
+             It is not known whether process {pid} still belongs to it, so nothing was stopped.\n\
+             Next: if it does, end it with `appliance vm stop{}`. Otherwise restart this computer. Then run this command again.",
+            doctor::name_flag(name)
+        ),
+    }
+}
+
+/// The first line is what went wrong. What follows was the advice of that time.
+fn why_start_failed(last: Option<bringup::Bringup>) -> Option<String> {
+    let last = last.filter(|last| last.phase == bringup::Phase::Failed)?;
+    let detail = last.detail.unwrap_or_default();
+    Some(detail.lines().next().unwrap_or("it did not say why").to_string())
+}
+
+fn after_failed_start(name: &str) -> String {
+    let flag = doctor::name_flag(name);
+    format!(
+        "Next: appliance vm up{flag}, which starts it again. If that fails too, its log can say more: appliance vm console{flag}"
+    )
+}
+
+/// What an earlier start left must not count for this one: neither that it was
+/// ready, in either mode, nor that it failed.
+fn forget_last_start(paths: &VmPaths) {
+    for file in [paths.kubeconfig(), paths.agent_ready(), paths.core_ready(), paths.guest_ip()] {
+        let _ = std::fs::remove_file(file);
+    }
+    bringup::clear(&paths.dir);
+}
+
 /// Ask a resident host process to stop its VM. Unix: SIGTERM — the
 /// host's signal handler requests a guest stop and exits. Windows has
 /// no SIGTERM, so drop the stop-request file the host's parking loop
@@ -3615,6 +3695,75 @@ mod tests {
             failure_threshold: 3,
         });
         assert!(validate_runtime_plan(&plan).unwrap_err().to_string().contains("health timing"));
+    }
+
+    #[test]
+    fn only_a_start_that_failed_is_begun_again() {
+        use bringup::{Bringup, Phase};
+        let last = |phase, detail: &str| {
+            Some(Bringup { phase, detail: Some(detail.to_string()), since: 0 })
+        };
+        assert_eq!(
+            why_start_failed(last(Phase::Failed, "the port is taken\nNext: free it")).as_deref(),
+            Some("the port is taken")
+        );
+        assert_eq!(why_start_failed(last(Phase::Failed, "")).as_deref(), Some("it did not say why"));
+        for phase in [Phase::Booting, Phase::Ingress, Phase::Ready] {
+            assert_eq!(why_start_failed(last(phase, "x")), None);
+        }
+        assert_eq!(why_start_failed(None), None);
+    }
+
+    #[test]
+    fn only_the_host_of_a_failed_vm_is_stopped() {
+        let name = "failed-start";
+        let pid = std::process::id() as i32;
+        let end = |is_host| {
+            store::write_pidfile(name).unwrap();
+            let stopped = std::cell::Cell::new(None);
+            let result = end_failed_start(name, pid, "why", is_host, |pid| {
+                stopped.set(Some(pid));
+                Ok(())
+            });
+            (result, stopped.get(), store::read_live_pid(name))
+        };
+        let (result, stopped, _) = end(Some(true));
+        assert!(result.is_ok() && stopped == Some(pid));
+        // Another process has its number: it is left alone, and the VM does not run.
+        let (result, stopped, live) = end(Some(false));
+        assert!(result.is_ok() && stopped.is_none() && live.is_none());
+        let (result, stopped, live) = end(None);
+        assert!(result.unwrap_err().to_string().contains("nothing was stopped"));
+        assert!(stopped.is_none() && live == Some(pid));
+
+        // All of it, with this process, which hosts nothing.
+        #[cfg(unix)]
+        {
+            bringup::set(&VmPaths::for_name(name).dir, bringup::Phase::Failed, Some("why".into()));
+            stop_failed_start(name).unwrap();
+            assert_eq!(store::read_live_pid(name), None);
+        }
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_of_an_earlier_start_counts_for_the_next() {
+        let paths = VmPaths { dir: std::env::temp_dir().join(format!("appliance-forget-{}", std::process::id())) };
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        for file in [paths.kubeconfig(), paths.agent_ready(), paths.core_ready(), paths.guest_ip()] {
+            std::fs::write(file, "x").unwrap();
+        }
+        std::fs::write(paths.dir.join("vm.json"), "{}").unwrap();
+        bringup::set(&paths.dir, bringup::Phase::Failed, None);
+        forget_last_start(&paths);
+        assert!(bringup::read(&paths.dir).is_none());
+        let left: Vec<_> = [paths.kubeconfig(), paths.agent_ready(), paths.core_ready(), paths.guest_ip()]
+            .into_iter()
+            .filter(|file| file.exists())
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(paths.dir.join("vm.json").exists());
+        std::fs::remove_dir_all(&paths.dir).unwrap();
     }
 
     #[test]

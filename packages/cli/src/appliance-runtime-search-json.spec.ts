@@ -10,16 +10,20 @@ const entry = (name: string, more = {}) => ({
   license: 'MIT',
   categories: ['Writing'],
   publisher: { name: 'Example', tier: 'known' },
+  bundle: { url: `https://apps.example.test/${name}.appliance.zip` },
   ...more,
 });
 
 let failure: Error | undefined;
+let stale = true;
+let refused: Error | undefined;
 vi.mock('./utils/catalogue-index.js', () => ({
-  loadCatalogueIndex: async () => {
+  loadCatalogueIndex: async ({ onSaved }: { onSaved: (why: unknown) => void }) => {
     if (failure) throw failure;
+    if (refused) onSaved(refused);
     return {
       payload: { entries: [entry('Journal'), entry('Ledger'), entry('Pro', { paid: true })] },
-      stale: true,
+      stale,
       verifiedAt: '2026-12-01T00:00:00.000Z',
     };
   },
@@ -28,6 +32,8 @@ vi.mock('./utils/catalogue-index.js', () => ({
 describe('runtime search --json', () => {
   afterEach(() => {
     failure = undefined;
+    stale = true;
+    refused = undefined;
     vi.restoreAllMocks();
   });
 
@@ -50,6 +56,40 @@ describe('runtime search --json', () => {
     log.mockClear();
     await expect(runRuntimeSearch([])).rejects.toBe(failure);
     expect(log).not.toHaveBeenCalled();
+  });
+
+  it('shows without it what `install` accepts, unless the list is too old to install from', async () => {
+    const said: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line) => void said.push(line));
+    vi.spyOn(console, 'error').mockImplementation((line) => void said.push(line));
+    stale = false;
+    await runRuntimeSearch(['journal']);
+    expect(said).toEqual([
+      'NAME\tVERSION\tLICENSE\tPUBLISHER\tURL',
+      'Journal\t1.2.0\tMIT\tExample\thttps://apps.example.test/Journal.appliance.zip',
+      'To install one: appliance runtime install <url>',
+      'Verified signed index at 2026-12-01T00:00:00.000Z.',
+    ]);
+    said.length = 0;
+    stale = true;
+    await runRuntimeSearch(['journal']);
+    expect(said.join('\n')).toContain('nothing in it can be installed now');
+    expect(said.join('\n')).not.toContain('To install one');
+    // The saved list is new enough, but `install` refuses while no new one can be verified.
+    for (stale of [false, true]) {
+      said.length = 0;
+      refused = new CatalogueTrustError('bad-signature', 'x');
+      await runRuntimeSearch(['journal']);
+      expect(said[0]).toMatch(/could not be verified, so it was not used.*nothing in it can be installed now/);
+      expect(said.join('\n')).not.toMatch(/To install one|internet connection/);
+    }
+    // Without a network, a new enough one will do.
+    said.length = 0;
+    stale = false;
+    refused = new Error('no network');
+    await runRuntimeSearch(['journal']);
+    expect(said.join('\n')).toContain('To install one');
+    expect(said.join('\n')).not.toContain('Warning');
   });
 
   it('takes the words to look for in any order with it', async () => {

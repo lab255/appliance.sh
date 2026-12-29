@@ -290,16 +290,16 @@ const BUILDER_VERBS: Record<string, string> = {
 };
 
 const RUNTIME_VERBS: Record<string, string> = {
-  run: 'run a .appliance.zip (path or URL) without installing',
-  install: 'verify, register, and start a packaged app',
-  uninstall: "stop, deregister, and delete an app's VM and volumes",
+  run: 'start an installed app by its name, or a .appliance.zip file without installing it',
+  install: 'install an app from a .appliance.zip file, or from the URL that `search` shows',
+  uninstall: 'stop and uninstall an app, and delete its data',
   list: 'list installed packaged apps',
   ps: 'list running packaged apps',
   stop: 'stop a running packaged app',
   logs: "stream a packaged app's logs",
   open: "open a packaged app's UI",
   search: 'search the signed app index',
-  entitlements: 'show, grant, or revoke app entitlements',
+  entitlements: 'show or revoke what an app is allowed to do',
 };
 
 // Resolve aliases (e.g. `application` -> `app`) to their canonical
@@ -419,12 +419,6 @@ function showNamespaceHelp(namespace: 'builder' | 'runtime'): void {
   for (const [verb, targetOrDescription] of Object.entries(verbs)) {
     const description = namespace === 'builder' ? SUBCOMMANDS[targetOrDescription].description : targetOrDescription;
     console.log(`  ${verb.padEnd(width)}  ${description}`);
-  }
-  if (namespace === 'runtime') {
-    console.log();
-    console.log(
-      'Container run/ps/stop/logs are available; catalogue search and workspace-targeted install/list/uninstall are also available; the remaining verbs are staged for later releases.'
-    );
   }
   console.log();
   console.log(`Run \`appliance ${namespace} <verb> --help\` for command-specific options.`);

@@ -212,7 +212,7 @@ pub fn run_vm_checks(name: &str) -> Report {
 
 /// ` --name <vm>` suffix for remediation commands — the default VM's
 /// commands take no flag.
-fn name_flag(name: &str) -> String {
+pub(crate) fn name_flag(name: &str) -> String {
     if name == crate::spec::DEFAULT_VM_NAME {
         String::new()
     } else {

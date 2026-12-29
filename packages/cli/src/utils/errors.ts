@@ -36,7 +36,8 @@ export function remediationHint(message: string, apiUrl?: string, profile?: stri
   if (/buildkit|buildctl/i.test(message)) {
     return 'The BuildKit builder is not reachable — is the microVM up? `appliance vm up` brings it back (first-time setup: `appliance init`).';
   }
-  if (/docker|container runtime|daemon|colima/i.test(message)) {
+  // Only what is about the Docker of this computer: `appliance up` uses the one in the VM.
+  if (/connect to the docker daemon/i.test(message)) {
     const start = process.platform === 'win32' ? 'open Docker Desktop' : '`colima start`, or open Docker Desktop';
     return `The container runtime is not reachable — start it (${start}), then re-run (\`appliance doctor\` checks the host prerequisites).`;
   }

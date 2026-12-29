@@ -1,8 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import * as fs from 'node:fs';
 import {
   REQUIRED_PORTS,
   checkDiskSpace,
+  checkEngine,
   checkMacSigning,
   checkPorts,
   checkWsl,
@@ -14,6 +15,12 @@ import {
   WSL_MIRRORED_REMEDIATION,
 } from './preflight.js';
 import type { PreflightReport } from './preflight.js';
+
+const engine = vi.hoisted(() => ({ path: null as string | null }));
+vi.mock('./microvm-up.js', async (original) => ({
+  ...(await original<typeof import('./microvm-up.js')>()),
+  resolveVmBinary: () => engine.path,
+}));
 
 interface WslOutputManifest {
   classifications: Array<{ key: string; signatures: string[]; remediation: string }>;
@@ -36,6 +43,29 @@ describe('runPreflight surface', () => {
     const preflight = await import('./preflight.js');
     expect('checkDockerRuntime' in preflight).toBe(false);
     expect('checkApiServerImage' in preflight).toBe(false);
+  });
+});
+
+describe('checkEngine', () => {
+  beforeEach(() => {
+    vi.stubEnv('APPLIANCE_VM', '/none/appliance-vm');
+    engine.path = null;
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['darwin', 'fail'],
+    ['win32', 'fail'],
+    ['linux', 'warn'],
+  ] as const)('looks for the engine, which is needed where there is one (%s: %s)', (platform, status) => {
+    const check = checkEngine(platform);
+    expect(check).toMatchObject({ id: 'engine', status });
+    expect(check.remediation).toBeTruthy();
+  });
+
+  it('passes with the version of the engine that runs', () => {
+    engine.path = process.execPath;
+    expect(checkEngine('darwin')).toMatchObject({ status: 'pass', detail: process.version });
   });
 });
 

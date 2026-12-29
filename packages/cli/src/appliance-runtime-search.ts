@@ -73,16 +73,26 @@ export async function runRuntimeSearch(argv = process.argv.slice(2)): Promise<vo
     console.log(JSON.stringify(result));
     return;
   }
-  if (result.stale) {
-    console.error('Warning: catalogue index is stale; results are read-only and cannot be installed.');
+  // `install` refuses then, too, however new the saved list is.
+  const isRefused = result.problem === 'unverified';
+  if (isRefused) {
+    console.error(
+      'Warning: the Catalogue sent a list that could not be verified, so it was not used. This is the saved one, and ' +
+        'nothing in it can be installed now. Try again later.'
+    );
+  } else if (result.stale) {
+    console.error(
+      'Warning: this is an old saved list, so nothing in it can be installed now. Check the internet connection and search again.'
+    );
   }
   if (result.entries.length === 0) {
     console.log('No free apps matched.');
     return;
   }
-  console.log('NAME\tVERSION\tLICENSE\tPUBLISHER');
-  for (const entry of result.entries) {
-    console.log(`${entry.name}\t${entry.version}\t${entry.license}\t${entry.publisher.name}`);
+  console.log('NAME\tVERSION\tLICENSE\tPUBLISHER\tURL');
+  for (const { name, version, license, publisher, bundle } of result.entries) {
+    console.log(`${name}\t${version}\t${license}\t${publisher.name}\t${bundle.url}`);
   }
+  if (!result.stale && !isRefused) console.error('To install one: appliance runtime install <url>');
   console.error(`Verified signed index at ${result.verifiedAt}.`);
 }

@@ -969,8 +969,13 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
       id: 'engine:checks',
       title: 'Engine runtime checks',
       severity: 'info',
-      detail: 'appliance-vm missing or predates `doctor --vm-checks` — guest clock/liveness probes skipped',
-      remediation: 'Update appliance-vm (`cargo build` + sign in packages/vm, or reinstall) for full diagnostics.',
+      ...(resolveVmBinary()
+        ? {
+            detail: 'the clock and the api-server in the VM were not checked: the VM engine did not answer',
+            remediation:
+              'Run this again. If it stays, open the Appliance desktop app and start the Sandbox, which updates the engine.',
+          }
+        : { detail: 'the clock and the api-server in the VM were not checked: there is no VM engine (see above)' }),
     });
   }
   const clockSkewSeconds = engine?.clockSkewSeconds ?? null;

@@ -88,7 +88,9 @@ describe('appliance umbrella routing', () => {
         "entitlements",
       ]
     `);
-    expect(result.stdout).toContain('Container run/ps/stop/logs are available');
+    // `run` takes no URL, and `install` starts nothing.
+    expect(result.stdout).toMatch(/run +start an installed app by its name, or a \.appliance\.zip file/);
+    expect(result.stdout).toMatch(/install +install an app from a \.appliance\.zip file, or from the URL/);
   });
 
   it('resolves Builder and existing shortcut aliases without changing command help', () => {

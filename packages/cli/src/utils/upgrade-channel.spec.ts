@@ -19,20 +19,25 @@ describe('detectUpgradeChannel', () => {
 
   it('classifies everything else as a standalone binary', () => {
     expect(detectUpgradeChannel('/usr/local/bin/appliance')).toBe('standalone');
-    expect(detectUpgradeChannel('/Users/me/project/node_modules/@appliance.sh/cli/dist/appliance')).toBe('standalone');
+  });
+
+  it('classifies what the npm package downloaded', () => {
+    expect(detectUpgradeChannel('/opt/homebrew/lib/node_modules/@appliance.sh/cli/bin/appliance-bin')).toBe('package');
+    expect(detectUpgradeChannel('C:\\npm\\node_modules\\@appliance.sh\\cli\\bin\\appliance-bin.exe')).toBe('package');
   });
 });
 
 describe('upgradeInstructions', () => {
   it('prints instructions (not commands to run) for every channel', () => {
-    for (const channel of ['desktop', 'source', 'standalone'] as const) {
-      const lines = upgradeInstructions(channel);
-      expect(lines.length).toBeGreaterThan(0);
-      expect(lines.join('\n')).not.toContain('undefined');
+    for (const channel of ['desktop', 'source', 'package', 'standalone'] as const) {
+      const said = upgradeInstructions(channel).join('\n');
+      expect(said).toMatch(/^Nothing was updated/);
+      // Neither of the two is updated with the CLI.
+      expect(said).toContain('The VM engine comes with the desktop app');
+      expect(said).toContain('`appliance vm update`');
+      expect(said.includes('npm install -g')).toBe(channel === 'package' || channel === 'standalone');
     }
     // The desktop channel points at the app updater, not npm.
     expect(upgradeInstructions('desktop').join('\n')).toContain('desktop app');
-    // A restart of the VM keeps the server it has.
-    expect(upgradeInstructions('desktop').join('\n')).toContain('`appliance vm update`');
   });
 });

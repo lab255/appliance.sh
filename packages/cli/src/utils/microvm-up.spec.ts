@@ -146,16 +146,33 @@ describe('renderVmStatus', () => {
     const systems = [
       { name: 'appliance-vm-appliance', inUse: false, sizeBytes: 2.5e9, dataFrom: '2026-12-29', usedSince },
     ];
-    for (const state of [{}, { running: false }]) {
+    for (const state of [{}, { running: false }, { coreReady: true, phase: 'failed' }]) {
       const out = text({ ...base, ...state, systems });
       expect(out).toContain(`Other system (2.5 GB): ${usedSince}`);
       expect(out).not.toContain('--delete-old');
     }
+    expect(text({ ...base, phase: 'failed', message: 'look out' })).toContain('Warning: look out');
   });
 
   it('warns of a stopped VM when nobody knows which system it uses', () => {
     const message = 'the VM has two systems, but the file that says which one it uses is missing';
     expect(text({ ...base, running: false, message, systems: [] })).toContain(`Warning: ${message}`);
+  });
+
+  it('every next step names the VM, unless it is the usual one', () => {
+    const states = [
+      { exists: false },
+      { running: false },
+      { coreReady: true, cluster: false },
+      { clusterReady: false },
+      {},
+    ];
+    for (const state of states) {
+      const out = text({ ...base, name: 'two', dev: true, ...state });
+      for (const [command] of out.matchAll(/appliance vm (?:up|shell|stop|console).*?(?=[`—]|$)/gm))
+        expect(command).toContain('--name two');
+      expect(text({ ...base, dev: true, ...state })).not.toContain('--name');
+    }
   });
 
   it('a not-yet-created VM points at init', () => {
@@ -169,6 +186,16 @@ describe('renderVmStatus', () => {
     expect(out).toContain('starting');
     expect(out).toContain('cluster: importing images');
     expect(out).toContain('appliance vm console -f');
+  });
+
+  it('a VM whose start failed is not called starting, and says why', () => {
+    const failed = { ...base, clusterReady: false, phase: 'failed', phaseDetail: 'port 8081 is in use\nat line 1' };
+    const out = text(failed);
+    expect(out).toContain('did not start');
+    expect(out).toContain('Why: port 8081 is in use');
+    expect(out).toContain('appliance vm up — starts it again');
+    expect(out).not.toMatch(/line 1|starting|running/);
+    expect(text({ ...failed, name: 'two', phaseDetail: undefined })).toContain('appliance vm up --name two');
   });
 
   it('a core-ready VM is usable without promising cluster URLs', () => {

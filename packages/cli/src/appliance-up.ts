@@ -101,14 +101,26 @@ async function runUp(opts: { vm: string; port?: number; hostPort?: number }): Pr
   // 2. Build in-guest from the shared workspace.
   console.log(chalk.cyan(`» building image ${project} from ${GUEST_WORKSPACE}`));
   const build = vmShell(vm, ['docker', 'build', '-t', project, GUEST_WORKSPACE]);
-  if (build !== 0) throw new Error(`docker build failed (exit ${build})`);
+  if (build !== 0) {
+    throw new Error(
+      `The image '${project}' was not built. What Docker said is above.\n` +
+        'Next: correct the Dockerfile, or what it copies, and run `appliance up` again.\n' +
+        `Details: docker build in the VM '${vm}' ended with ${build}.`
+    );
+  }
 
   // 3. Replace any prior container and run detached with the port
   //    published. `rm -f` is best-effort (no container yet on first run).
   vmShell(vm, ['docker', 'rm', '-f', project]);
   console.log(chalk.cyan(`» starting container ${project}`));
   const run = vmShell(vm, ['docker', 'run', '-d', '--name', project, '-p', `${hostPort}:${containerPort}`, project]);
-  if (run !== 0) throw new Error(`docker run failed (exit ${run})`);
+  if (run !== 0) {
+    throw new Error(
+      `The container '${project}' did not start. What Docker said is above.\n` +
+        `Next: if port ${hostPort} is taken, choose another one with --host-port, and run \`appliance up\` again.\n` +
+        `Details: docker run in the VM '${vm}' ended with ${run}.`
+    );
+  }
 
   // 4. Persist the sandbox link (additive to any api-server link).
   const sandbox: SandboxLink = {
@@ -168,7 +180,13 @@ async function runComposeUp(opts: { vm: string }, cwd: string): Promise<void> {
   // 2. Build + start the whole project in-guest, streaming output.
   console.log(chalk.cyan(`» docker compose up -d --build (${project})`));
   const up = vmShell(vm, ['docker', 'compose', '-f', guestComposePath, '-p', project, 'up', '-d', '--build']);
-  if (up !== 0) throw new Error(`docker compose up failed (exit ${up})`);
+  if (up !== 0) {
+    throw new Error(
+      `The services of ${composeFile} did not all start. What Docker said is above.\n` +
+        `Next: correct ${composeFile}, or the image that it names, and run \`appliance up\` again.\n` +
+        `Details: docker compose in the VM '${vm}' ended with ${up}.`
+    );
+  }
 
   // 3. Introspect the running project for the per-service URL map.
   const ps = vmShellCapture(vm, [
@@ -277,14 +295,25 @@ async function runDevcontainerUp(opts: { vm: string }, cwd: string): Promise<voi
   const result = vmShellCapture(vm, ['sh', '-lc', script]);
   const parsed = parseDevcontainerUp(result.stdout);
   if (!parsed) {
-    throw new Error('devcontainer up did not report a result.\n' + `Raw output:\n${result.stdout || '(empty)'}`);
+    throw new Error(
+      `The devcontainer of ${project} did not start: its tool ended without a result.\n` +
+        'Usually it could not be installed or could not get its image, for example without a network.\n' +
+        'Next: run `appliance up` again. If it stays, compare .devcontainer/devcontainer.json with what is below.\n' +
+        `Details:\n${result.stdout || `nothing was written, and it ended with ${result.status}`}`
+    );
   }
   if (parsed.outcome !== 'success') {
-    throw new Error(`devcontainer up failed: ${parsed.message ?? parsed.outcome}`);
+    throw new Error(
+      `The devcontainer of ${project} did not start: ${parsed.message ?? parsed.outcome}\n` +
+        'Next: correct .devcontainer/devcontainer.json, or the image that it names, and run `appliance up` again.'
+    );
   }
   const containerId = parsed.containerId;
   if (!containerId) {
-    throw new Error('devcontainer up succeeded but reported no containerId.');
+    throw new Error(
+      `The devcontainer of ${project} started, but its tool did not say which container it is.\n` +
+        'Next: run `appliance up` again.'
+    );
   }
 
   // 5. Discover any published ports so we can surface host-reachable URLs.
