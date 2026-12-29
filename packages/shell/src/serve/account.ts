@@ -28,6 +28,8 @@ export class Account {
   private silent = 0;
   /** The sign-in that was there is not any more. This is said before whoever reads hears of it. */
   over = () => {};
+  /** The command is too old to say which sign-in it is. It may be another as well as the same one, each time. */
+  unsure = () => {};
 
   /** `look` asks the command. It has to end. */
   constructor(look: () => Promise<Who | null>) {
@@ -45,8 +47,7 @@ export class Account {
   }
   private async ask(): Promise<Who | null> {
     const who = await this.look().catch((error) => {
-      // It may be another sign-in as well as the same one, each time.
-      if (error instanceof Unsure) this.end();
+      if (error instanceof Unsure) this.end(this.unsure);
       throw error;
     });
     const before = this.known;
@@ -57,10 +58,10 @@ export class Account {
   }
 
   /** Nobody can say that it is still signed in as it was. */
-  private end(): void {
+  private end(say: () => void): void {
     this.silent = 0;
     this.known = undefined;
-    this.over();
+    say();
   }
 
   /** Look now and then, for as long as somebody is let in. */
@@ -72,7 +73,7 @@ export class Account {
       this.read().catch(() => {
         // One says nothing.
         if (++this.silent < SILENCES) return;
-        this.end();
+        this.end(this.over);
       });
     }, EVERY).unref();
   }

@@ -13,6 +13,8 @@ import { talkOver, type Talk } from './talk.ts';
 export interface State {
   /** The person turned it on. */
   on: boolean;
+  /** It is off by itself: the `appliance` command is too old for it. */
+  isTooOld: boolean;
   use: Use;
   guests: Its[];
   problems: Problem[];

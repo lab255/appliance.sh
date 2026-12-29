@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { check, fits, fromBrowser, fromServer, type Call, type FromServer, type Hello } from '../src/serve/api.ts';
-import { Unsure } from '../src/host.ts';
 import { Account, EVERY, SILENCES, type Who } from '../src/serve/account.ts';
 import { Calls } from '../src/serve/calls.ts';
 import { browserOf, fingerprintOf, provenKey, toSign } from '../src/serve/key.ts';
@@ -868,7 +867,6 @@ test('while a browser is let in, a sign-out is noticed within a minute', async (
     [null, 'nobody'],
     [{ subject: 'person-2', signIn: 'first' }, 'somebody else'],
     [{ subject: 'person-1', signIn: 'second' }, 'the same person, signed in again'],
-    [new Unsure(), 'one that does not say which sign-in it is'],
   ] as const)
     await t.test(what, async (t) => {
       const { sessions, asked, computer, signIn, enter, pass } = start(t);
@@ -892,7 +890,6 @@ test('while a browser is let in, a sign-out is noticed within a minute', async (
       assert.deepEqual(await begins.hears(), [], 'who is not signed in yet can go on');
       assert.deepEqual(sessions.guests(), []);
       // No yes is left, not even of one that has no page open.
-      if (is instanceof Error) computer.is = { subject: 'person-1', signIn: 'first' };
       const before = asked.length;
       for (const { key } of [one, idle]) {
         assert.deepEqual(await signIn(key).hears(), [`wait ${key.code}`]);
@@ -924,13 +921,6 @@ test('a browser that signs in is let in for the sign-in that is there now', asyn
   asked.at(-1)!.say(true);
   assert.deepEqual(await again.hears(), ['ready']);
   assert.equal(sessions.guests().length, 1);
-});
-
-test('no browser is let in if the computer does not say which sign-in it is', async (t) => {
-  const { sessions, asked, computer, signIn } = start(t);
-  computer.is = new Unsure();
-  assert.deepEqual(await signIn(new Key()).hears(), ['end try-later', 'closed']);
-  assert.deepEqual([asked, sessions.guests()], [[], []]);
 });
 
 test('nobody looks while no browser is let in', async (t) => {

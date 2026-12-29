@@ -50,7 +50,10 @@ function inside(desk: BrowserDesk): Child[] {
       caption(says.signingIn).wrap(),
       ways([{ title: words.cancel, id: 'settings.browsers.cancel', run: () => void desk.stopSignIn() }], false),
     ];
-  if (!state.on) return [];
+  if (!state.on)
+    return state.isTooOld || desk.isTooOld.get()
+      ? [banner('failed', { id: 'settings.browsers.too-old', message: says.oldCommand })]
+      : [];
   const again = [{ title: words.tryAgain, id: 'settings.browsers.again', run: () => void desk.turn(true) }];
   if (state.use === 'taken' || desk.isUnsure.get())
     return [banner('failed', { id: 'settings.browsers.taken', ...says.taken, actions: again })];

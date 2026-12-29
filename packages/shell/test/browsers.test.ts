@@ -12,7 +12,7 @@ const question = { browser: 'Chrome', code: 'K7QM-2XTR' } as const;
 const since = new Date().toISOString();
 const chrome = { ...question, since };
 const firefox = { browser: 'Firefox', code: 'AAAA-BBBB', since } as const;
-const OFF: State = { on: false, use: 'off', guests: [], problems: [] };
+const OFF: State = { on: false, isTooOld: false, use: 'off', guests: [], problems: [] };
 const ON: State = { ...OFF, on: true, use: 'on' };
 
 const go = new BroadcastChannel('shell-go');
@@ -239,6 +239,63 @@ test('it is turned on only on a computer that is signed in', async () => {
   await until('that it is turned on', () => names().includes('choose'));
   assert.deepEqual(did.at(-1)!.slice(0, 2), ['choose', true]);
   assert.ok(!has('You weren’t signed in'));
+});
+
+test('if it went off as the command is too old, that is beside the switch', async () => {
+  const why = 'The appliance command on this computer is too old for this. Update it, then try again.';
+  await now(ON);
+  await until('that it is on', () => !!button('Open in Browser'));
+  assert.ok(!has(why));
+  await now({ ...OFF, isTooOld: true });
+  await until('why', () => has(why));
+  assert.ok(has('Turn on use from a browser') && !button('Open in Browser'));
+  await now(OFF);
+  await until('that it is gone', () => !has(why));
+});
+
+test('it is not turned on with a command that is too old, and that is said there, too', async () => {
+  const why = 'The appliance command on this computer is too old for this. Update it, then try again.';
+  const again = async (its: object) => {
+    answers({ isSignedIn: true });
+    await click('Turn on use from a browser');
+    await until('that it is gone', () => names().includes('choose') && !has(why));
+    did = [];
+    answers(its);
+  };
+  const isRefused = async () => {
+    await until('why', () => has(why));
+    assert.ok(!(await asks()).includes('choose'));
+    assert.ok(!has('Use from a browser wasn’t turned on') && !has('You weren’t signed in'), 'it is said once');
+  };
+  await again({ isSignedIn: 'too old' });
+  await click('Turn on use from a browser');
+  await isRefused();
+  // Nobody is signed in, so there is nothing to say yet. After the sign-in there is.
+  await again({ isSignedIn: false, signIn: 'wait' });
+  await click('Turn on use from a browser');
+  await until('the sign-in', () => names().includes('signIn'));
+  assert.ok(!has(why));
+  answers({ isSignedIn: 'too old', signIn: undefined });
+  await isRefused();
+});
+
+test('a window that finds the command too old turns it off', async () => {
+  const why = 'The appliance command on this computer is too old for this. Update it, then try again.';
+  await now(ON);
+  await until('that it is on', () => !!button('Open in Browser'));
+  answers({ isSignedIn: 'too old' });
+  await ui.act({ cmd: 'activate' });
+  await until('that it is turned off', () => names().includes('choose'));
+  assert.deepEqual(did.at(-1)!.slice(0, 2), ['choose', false]);
+  await now(OFF);
+  await until('why', () => has(why));
+  // The command was updated, and another window turned it on, and off again.
+  answers({ isSignedIn: true });
+  await now(ON);
+  await until('that it is gone', () => !has(why));
+  await now(OFF);
+  await until('that it is off', () => has('Turn on use from a browser'));
+  assert.ok(!has(why));
 });
 
 test('what can’t be kept is said', async () => {

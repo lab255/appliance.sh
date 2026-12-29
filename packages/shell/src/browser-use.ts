@@ -121,6 +121,7 @@ export class BrowserUse implements Does {
   private talk: Talk<Keeper, Server> | null = null;
   private has: readonly string[] = [];
   private isOn = false;
+  private isTooOld = false;
   private guests: Its[] = [];
   private again = AGAIN;
   private timer?: NodeJS.Timeout;
@@ -138,6 +139,7 @@ export class BrowserUse implements Does {
   /** From the first time on the port is held, also when it is off: whoever else has it is this page for a browser. */
   turn(on: boolean): void {
     this.isOn = on;
+    if (on) this.isTooOld = false;
     if (!this.child) return this.start();
     void this.talk!.ask('turn', on).catch(() => undefined);
     if (this.has.length) this.set(on ? 'on' : 'holding');
@@ -153,8 +155,8 @@ export class BrowserUse implements Does {
   }
 
   state(): State {
-    const { isOn: on, use, guests, problems } = this;
-    return { on, use, guests, problems };
+    const { isOn: on, isTooOld, use, guests, problems } = this;
+    return { on, isTooOld, use, guests, problems };
   }
   /** Send one browser away, or all of them without a code. */
   end(code: string | null): void {
@@ -197,6 +199,10 @@ export class BrowserUse implements Does {
         if ('why' in why) broke(why);
       },
       lost: () => void this.turns++,
+      tooOld: () => {
+        this.isTooOld = true;
+        this.choose(false);
+      },
       guests: (all) => {
         this.guests = all;
         this.options.changed?.();

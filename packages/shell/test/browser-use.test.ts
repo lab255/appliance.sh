@@ -235,6 +235,20 @@ test('what the person chose is kept, and off is off even if it can’t be', asyn
   assert.deepEqual([it.state().on, it.use], [false, 'holding']);
 });
 
+test('it goes off for the next time too if the server finds the command too old', async (t) => {
+  const kept: boolean[] = [];
+  const { it, way, until } = await use(t, { keep: (on) => void kept.push(on) });
+  it.choose(true);
+  await until('on');
+  assert.equal(it.state().isTooOld, false);
+  childOf(it).emit('message', { ask: 'tooOld', id: 0 });
+  const { on, isTooOld } = it.state();
+  assert.deepEqual([on, isTooOld, kept, it.use], [false, true, [true, false], 'holding']);
+  while ((await get(way, '/'))!.status !== 404) await new Promise((done) => setTimeout(done, 5));
+  it.choose(true);
+  assert.equal(it.state().isTooOld, false);
+});
+
 test('off from the start, it only holds the port', async (t) => {
   const { it, way, until } = await use(t);
   it.turn(false);

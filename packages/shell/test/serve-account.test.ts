@@ -13,6 +13,7 @@ function slow() {
     () => new Promise((done, failed) => out.push((who) => (who instanceof Error ? failed(who) : done(who))))
   );
   account.over = () => void over.push('over');
+  account.unsure = () => void over.push('unsure');
   return { account, out, over };
 }
 
@@ -73,6 +74,7 @@ test('any other sign-in is the end of the one before, and that is said before th
   assert.deepEqual(await says(null), ['read']);
   assert.deepEqual(await says(one), ['over', 'read']);
   // One that can’t be told apart is not the same as the one before, also if that could not be either.
-  assert.deepEqual(await says(new Unsure()), ['over']);
-  assert.deepEqual(await says(new Unsure()), ['over']);
+  assert.deepEqual(await says(new Unsure()), ['unsure']);
+  assert.deepEqual(await says(new Unsure()), ['unsure']);
+  assert.deepEqual(await says({ ...one, signIn: '3' }), ['read'], 'there is none before it');
 });

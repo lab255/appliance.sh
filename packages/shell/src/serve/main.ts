@@ -47,6 +47,8 @@ export type Keeper = {
   yes(question: Question, over?: AbortSignal): ReturnType<Ask> | Awaited<ReturnType<Ask>>;
   /** Another program was in this browser. It is done once the person has seen that. */
   tell(browser: Browser): void | Promise<void>;
+  /** It turned itself off, as the `appliance` command is too old to say which sign-in this computer has. */
+  tooOld(): void;
   /** Those that are let in now, each time that others are. */
   guests(all: Its[]): void;
   /** For the person at the computer only. */
@@ -87,12 +89,17 @@ export function main({ way, files, store, signIn, account, on, send, write }: Ma
   let door: Door | null = null;
   let isOn = on;
   let all = 0;
+  const turn = (is: boolean) => {
+    isOn = is;
+    door?.turn(is);
+    if (!is) sessions.endAll('off');
+  };
+  account.unsure = () => {
+    turn(false);
+    void talk.ask('tooOld').catch(() => undefined);
+  };
   const talk: Talk<Server, Keeper> = new Talk<Server, Keeper>(send, {
-    turn(is) {
-      isOn = is;
-      door?.turn(is);
-      if (!is) sessions.endAll('off');
-    },
+    turn,
     ticket: () => (door && door.has.length === all ? sessions.ticket() : null),
     takeBack: (ticket) => sessions.takeBack(ticket),
     expect: (number) => door?.expect(number),

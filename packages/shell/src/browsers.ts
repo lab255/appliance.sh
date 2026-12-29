@@ -4,7 +4,7 @@ import { batch, signal } from 'aluminium';
 import { SETTINGS } from './applets.ts';
 import type { State } from './browser-asks.ts';
 import type { Failures } from './failures.ts';
-import type { Browsers } from './host.ts';
+import { Unsure, type Browsers } from './host.ts';
 import { askWhether, copy, notify, openAddress, toast } from './parts.ts';
 import { words } from './words.ts';
 
@@ -14,6 +14,8 @@ export class BrowserDesk {
   /** This computer. Null if that is not known. */
   readonly isSignedIn = signal<boolean | null>(null);
   readonly signingIn = signal(false);
+  /** This window found the command too old. The server can find that, too: see State. */
+  readonly isTooOld = signal(false);
   /** An address was asked for just now, and it is not sure that Appliance answers there. */
   readonly isUnsure = signal(false);
   private isStopped = false;
@@ -40,6 +42,7 @@ export class BrowserDesk {
         batch(() => {
           this.now.set(state);
           if (state.use !== 'on') this.isUnsure.set(false);
+          if (state.on && !on) this.isTooOld.set(false);
         });
         // It may be that the computer is signed out.
         if (state.on !== on || state.guests.length < guests.length) void this.look();
@@ -50,19 +53,27 @@ export class BrowserDesk {
   /** See whether this computer is signed in. */
   async look(): Promise<void> {
     if (!this.now.peek()?.on || this.signingIn.peek()) return;
-    const is = await this.its.isSignedIn().catch(() => null);
-    this.isSignedIn.set(is);
+    this.isSignedIn.set(await this.its.isSignedIn().catch((error) => (this.finds(error), null)));
+  }
+  /** Whether it is that the command is too old. The switch goes off, and that is said beside it. */
+  private finds(error: unknown): boolean {
+    if (!(error instanceof Unsure)) return false;
+    this.isTooOld.set(true);
+    if (this.now.peek()?.on) void this.its.choose(false).catch(() => undefined);
+    return true;
   }
 
   /** Browsers sign in as the account of this computer, so it needs one first. */
   async turn(on: boolean): Promise<void> {
     if (this.signingIn.peek()) return;
     const fail = this.failures.attempt(SETTINGS);
+    this.isTooOld.set(false);
     try {
       if (on && !(await this.its.isSignedIn()) && !(await this.signIn())) return;
       await this.its.choose(on);
     } catch (error) {
-      fail(on ? words.browsers.notOn : words.browsers.notOff, error, { again: () => void this.turn(on) });
+      if (!this.finds(error))
+        fail(on ? words.browsers.notOn : words.browsers.notOff, error, { again: () => void this.turn(on) });
     }
   }
 
@@ -73,14 +84,21 @@ export class BrowserDesk {
     this.signingIn.set(true);
     try {
       await this.its.signIn();
-      this.isSignedIn.set(true);
     } catch (error) {
       if (!this.isStopped) fail(words.browsers.notSignedIn, error);
       return false;
     } finally {
       this.signingIn.set(false);
     }
-    return !this.isStopped;
+    if (this.isStopped) return false;
+    // Only now can the command say which sign-in it is.
+    try {
+      this.isSignedIn.set(await this.its.isSignedIn());
+    } catch (error) {
+      this.isSignedIn.set(null);
+      return !this.finds(error);
+    }
+    return true;
   }
   async stopSignIn(): Promise<void> {
     this.isStopped = true;

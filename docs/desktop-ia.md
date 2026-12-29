@@ -106,7 +106,7 @@ on starts that, and nothing is turned on if the person stops.
 - **Signed out**, the computer lets nobody in, and Settings says so and offers to
   sign in.
 - **An `appliance` command that is too old** can't say which sign-in it has, so
-  nothing is turned on, and Settings says why.
+  this can't be turned on. If it was on, it goes off by itself. Settings says why.
 - **The port is taken** if another program has it. Browsers can't be let in until
   it is free. An alert says so if a browser met that program, and it stays until
   the person closes it.

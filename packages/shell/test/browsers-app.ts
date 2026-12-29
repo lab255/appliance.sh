@@ -4,7 +4,7 @@ import { BroadcastChannel } from 'node:worker_threads';
 import type { Shows } from '../src/browser-asks.ts';
 import { DemoHost } from '../src/demo-host.ts';
 import { DemoStore } from '../src/demo-store.ts';
-import type { Browsers } from '../src/host.ts';
+import { Unsure, type Browsers } from '../src/host.ts';
 
 registerHooks({
   resolve: (name, context, next) =>
@@ -14,7 +14,7 @@ registerHooks({
 });
 const { app } = await import('../src/ui.ts');
 
-/** What the test answers to each thing that is asked for. An error is thrown, and `wait` is no answer. */
+/** What the test answers to each thing that is asked for. An error is thrown, so is `too old`, and `wait` is no answer. */
 const answers: Record<string, unknown> = {};
 const door = new BroadcastChannel('shell-door');
 door.unref();
@@ -23,6 +23,7 @@ const does =
   async (...its: unknown[]): Promise<never> => {
     door.postMessage({ did: [name, ...its] });
     while (answers[name] === 'wait') await new Promise((done) => setTimeout(done, 5));
+    if (answers[name] === 'too old') throw new Unsure('too old');
     if (answers[name] instanceof Error) throw answers[name];
     return answers[name] as never;
   };

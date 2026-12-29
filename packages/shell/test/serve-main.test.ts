@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { Unsure } from '../src/host.ts';
+import { Account } from '../src/serve/account.ts';
 import { readFiles } from '../src/serve/files.ts';
 import { main, type Its, type Keeper, type MainOptions, type Server } from '../src/serve/main.ts';
 import type { SignIn } from '../src/serve/sessions.ts';
@@ -20,7 +22,7 @@ async function run(t: TestContext, change: Partial<MainOptions> = {}, does: Part
   const asked: [string, unknown][] = [];
   const lines: string[] = [];
   const keeper = {} as Keeper;
-  for (const name of ['opened', 'closed', 'lost', 'yes', 'tell', 'guests', 'broke'] as const)
+  for (const name of ['opened', 'closed', 'lost', 'tooOld', 'yes', 'tell', 'guests', 'broke'] as const)
     keeper[name] = ((its: never, over: never) => {
       asked.push([name, its]);
       return (does[name] as ((...its: unknown[]) => unknown) | undefined)?.(its, over);
@@ -106,6 +108,44 @@ test('every browser is sent away, and told why', async (t) => {
     assert.equal((await page.next('end')).why, why);
     assert.deepEqual(await its.guests(), []);
   }
+});
+
+test('it goes off by itself if the command is too old to say which sign-in it is, whoever finds that', async (t) => {
+  const finds: [string, (account: Account, page: Page, its: Awaited<ReturnType<typeof run>>) => Promise<unknown>][] = [
+    ['now and then', (account) => account.read().catch(() => undefined)],
+    [
+      'before a change',
+      async (_, page) =>
+        page.send({ is: 'call', id: 1, name: 'catalogue.stop', args: { id: 'journal' }, op: `${'O'.repeat(21)}A` }),
+    ],
+    ['at a sign-in', (_, __, its) => comes(its).then(({ page }) => page.next('end'))],
+  ];
+  for (const [when, find] of finds)
+    await t.test(when, async (t) => {
+      let isOld = false;
+      const account = new Account(async () => {
+        if (isOld) throw new Unsure('too old');
+        return { subject: 'person-1', signIn: 'first' };
+      });
+      const store = new Recorder();
+      const signIn: SignIn = { ...good, finish: async () => ((await account.read()) ? 'good' : 'not good') };
+      const its = await run(t, { account, signIn, store }, { yes: () => true });
+      const { page, key } = await comes(its);
+      await page.next('ready');
+      isOld = true;
+      await find(account, page, its);
+      assert.equal((await page.next('end')).why, 'off');
+      assert.deepEqual(await its.guests(), []);
+      assert.equal(its.names().filter((name) => name === 'tooOld').length, 1);
+      assert.ok(!store.asked.some(([what]) => what === 'stop'), 'nothing is changed');
+      assert.equal((await get(its.way, '/'))!.status, 404);
+      // The yes is gone, too.
+      isOld = false;
+      await its.talk.ask('turn', true);
+      const before = its.names().filter((name) => name === 'yes').length;
+      await (await comes(its, key)).page.next('ready');
+      assert.equal(its.names().filter((name) => name === 'yes').length, before + 1);
+    });
 });
 
 test('off, the port is held and nothing is there, until it is turned on', async (t) => {

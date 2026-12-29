@@ -16,7 +16,7 @@ import { freePort, get, writePage } from './serving.ts';
 const question = { browser: 'Chrome', code: 'K7QM-2XTR' } as const;
 const settle = () => new Promise((done) => setTimeout(done, 20));
 
-const state: State = { on: false, use: 'off', guests: [], problems: [] };
+const state: State = { on: false, isTooOld: false, use: 'off', guests: [], problems: [] };
 /** What it does for a window that asks for nothing. */
 const nothing = (): Does => ({
   ...{
@@ -146,7 +146,7 @@ test('every window hears how it is, once it is there and each time that this cha
     window(asks, n ? 'workspace' : null, { now: (its) => void all.push(its) })
   );
   await one.talk.ask('ready');
-  now = { ...state, on: true, use: 'on' };
+  now = { ...state, on: true, isTooOld: false, use: 'on' };
   asks.changed();
   await settle();
   assert.deepEqual(heard, [[state, now], []]);
