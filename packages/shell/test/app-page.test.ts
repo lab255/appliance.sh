@@ -12,6 +12,12 @@ after(async () => {
   await finish();
 });
 const tell = (what: string) => go.postMessage(what);
+/** The same for what can't be seen: it waits until that is so. */
+const told = (what: string) =>
+  new Promise((done) => {
+    go.addEventListener('message', done, { once: true });
+    tell(what);
+  });
 const starts = (text: string) => widgets().some((w) => w.text.startsWith(text));
 /** Its button, whatever the system writes in capitals. */
 const takeBack = (what: string) =>
@@ -118,13 +124,9 @@ for (const read of [false, true])
     await until('its page', () => has('1.2.0') && button('Get')?.enabled === true);
     await click('Get');
     await until('what it asks for', () => !!button('Allow and Install'));
-    tell('now=next');
-    if (read) {
-      // It is behind the question, so there is nothing to wait for.
-      tell('look');
-      await new Promise((r) => setTimeout(r, 300));
-      await ui.settle();
-    }
+    await told('now=next');
+    // It is behind the question, so none of it can be seen.
+    if (read) await told('look');
     await click('Allow and Install');
     await until('that it changed', () =>
       has('This app changed while you were looking at it. Look again before you install it.')
@@ -146,8 +148,11 @@ for (const read of [false, true])
 test('with a command that can’t check what it installs, nothing is installed', async () => {
   tell('packaged=yes');
   tell('app:feed-reader');
-  await until('its page', () => has('Back') && button('Get')?.enabled === true);
-  tell('now=old command');
+  await until(
+    'its page',
+    () => has('Follow blogs and newsletters without an account.') && button('Get')?.enabled === true
+  );
+  await told('now=old command');
   await click('Get');
   await until('that a part is missing', () => has('Appliance needs to be installed again'));
   assert.ok(starts('Part of it is missing.') && !has('Allow and Install') && !button('Open'));

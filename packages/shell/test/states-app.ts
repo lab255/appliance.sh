@@ -79,8 +79,10 @@ go.onmessage = (event) => {
     desk.shelf.listings.set(null);
     desk.shelf.owned.set(null);
     void desk.shelf.refresh();
-  } else if (what === 'now') store = how;
-  else if (what === 'look') void desk.shelf.browse();
+  } else if (what === 'now') {
+    store = how;
+    go.postMessage('done');
+  } else if (what === 'look') void desk.shelf.browse().then(() => go.postMessage('done'));
   else if (what === 'less') less = how === 'yes';
   else if (what === 'packaged') Object.assign(host, { packaged: how === 'yes' });
   else desk.go(data);
