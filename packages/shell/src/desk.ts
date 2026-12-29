@@ -1,6 +1,6 @@
 /** What is open and what it has run. No views here. */
 
-import { batch, computed, inspectPresses, signal, type Signal } from 'aluminium';
+import { batch, computed, effect, inspectPresses, signal, type Signal } from 'aluminium';
 import { AGENTS, DEFAULTS, type AgentId, type AgentKind, type AgentSettings, type AgentState } from './agents.ts';
 import {
   ABOUT,
@@ -132,6 +132,21 @@ export class Desk {
   /** Where each applet was left. */
   private readonly left: Record<Applet, string> = { catalogue: BROWSE, workspace: NEW };
   readonly shelf: Shelf;
+  /** It says what this is, until that is closed. */
+  readonly welcome = signal(false);
+  /** Who this is for has nothing here yet, no app and no project, as is known now, and there is a Catalogue to look at. */
+  private readonly isNew = computed(
+    () =>
+      !this.prefs.get()?.workspace &&
+      this.shelf.fresh.get() &&
+      this.shelf.listed.get() &&
+      this.shelf.owned.get()?.length === 0
+  );
+  readonly welcomes = computed(() => this.welcome.get() && this.isNew.get());
+  /** It would be seen now. */
+  private readonly greets = computed(() => this.isNew.get() && this.place.get() === BROWSE);
+  private greeted = false;
+  private stopGreeting = () => {};
   readonly loaded = signal(false);
   readonly problem = signal<Trouble | null>(null);
   private loads = 0;
@@ -181,7 +196,28 @@ export class Desk {
       this.applet.set(applet);
       this.place.set(this.left[applet]);
     });
+    this.stopGreeting = effect(() => {
+      if (this.greets.get()) return void this.greet();
+      // The first app or project ends it, also if that is gone later.
+      if (!this.prefs.get()?.workspace && !this.shelf.owned.get()?.length) return;
+      this.greeted = true;
+      this.welcome.set(false);
+    });
     await Promise.all([this.startPlugins(), this.shelf.refresh(), prefs.workspace ? this.load() : undefined]);
+  }
+  /** Show the welcome, unless a window did before, and keep that it was shown. */
+  private async greet(): Promise<void> {
+    if (this.greeted) return;
+    this.greeted = true;
+    const { welcomed, workspace } = await this.host.prefs().catch(() => PREFS);
+    if (welcomed || workspace) return;
+    if (!this.greets.peek()) {
+      this.greeted = false;
+      return;
+    }
+    this.welcome.set(true);
+    // If that can't be kept, it is shown again the next time.
+    await this.host.savePrefs({ welcomed: true }).catch(() => undefined);
   }
 
   /** See what other windows did: the Catalogue's comments go to a board here. */
@@ -1025,6 +1061,7 @@ export class Desk {
 
   /** What it started ends with the window. */
   close(): void {
+    this.stopGreeting();
     this.extensions.close();
     this.host.close();
   }

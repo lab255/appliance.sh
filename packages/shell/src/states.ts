@@ -10,7 +10,7 @@
 
 import { Button, Column, Composite, onCleanup, Row, Show, signal, Surface, Text, type Child } from 'aluminium';
 import type { Trouble } from './host.ts';
-import { buttons, caption, heading, mark, mono, title } from './parts.ts';
+import { buttons, caption, heading, iconButton, mark, mono, title } from './parts.ts';
 import { colors, systemOf } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -52,10 +52,16 @@ const KINDS = {
   note: { sign: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
 } as const;
 
-/** Something about all that is below it. It stays as long as it is so. */
+/** Something about all that is below it. It stays as long as it is so, or until it is closed where it can be. */
 export function banner(
   kind: keyof typeof KINDS,
-  { id, title, message, actions = [] }: { id: string; title?: string; message: string; actions?: Way[] }
+  {
+    id,
+    title,
+    message,
+    actions = [],
+    close,
+  }: { id: string; title?: string; message: string; actions?: Way[]; close?: () => void }
 ): Child {
   const { sign, says, color, background } = KINDS[kind];
   return Surface(
@@ -69,7 +75,9 @@ export function banner(
         .gap(8)
         .grow()
         .width(0)
-        .minWidth(0)
+        .minWidth(0),
+      // As high as a line of text.
+      ...(close ? [iconButton('close', words.close, close).margin(-4).testId(`${id}.close`)] : [])
     )
       .gap(8)
       .align('start')
