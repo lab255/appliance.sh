@@ -87,7 +87,11 @@ export function pluginsPage(desk: Desk): Child {
           .testId('plugins.done')
           .onClick(() => desk.goBack())
       ).align('center'),
-      Text('Change Appliance itself: add pages, commands and a status line, or replace the sidebar and boards.')
+      Text(
+        desk.host.plugins.code
+          ? 'Change Appliance itself: add pages, commands and a status line, or replace the sidebar and boards.'
+          : 'Add buttons and cards for your projects, and agents.'
+      )
         .color(colors.secondaryLabel)
         .wrap(),
       ...(desk.host.plugins.plain
@@ -238,15 +242,23 @@ function adding(desk: Desk, { draft, name, folder, error }: Fields, read: Read, 
   return card(
     heading('Add a Plugin'),
     message(error, 'plugins.error'),
-    caption('Make your own. It starts with a page, a status line and a command, for you to change.').wrap(),
-    line('New plugin', name, 'Its name', 'Make…', make),
+    ...(plugins.code
+      ? [
+          caption('Make your own. It starts with a page, a status line and a command, for you to change.').wrap(),
+          line('New plugin', name, 'Its name', 'Make…', make),
+        ]
+      : []),
     ...(plugins.open
       ? [
-          caption('Or add one from a folder with a plugin.json in it.'),
+          caption(`${plugins.code ? 'Or add' : 'Add'} one from a folder with a plugin.json in it.`),
           line('Folder', folder, '/path/to/plugin', 'Review Folder…', () => plugins.open!(folder.peek().trim())),
         ]
       : []),
-    caption('Or paste a plugin.json. One without code only adds buttons, cards and agents.').wrap(),
+    caption(
+      plugins.code
+        ? 'Or paste a plugin.json. One without code only adds buttons, cards and agents.'
+        : `${plugins.open ? 'Or paste' : 'Paste'} a plugin.json.`
+    ).wrap(),
     ...(boards.length
       ? [
           Row(

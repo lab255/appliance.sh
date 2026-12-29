@@ -1,3 +1,4 @@
 .aluminium
 aluminium/web/target/
 dist/
+.package

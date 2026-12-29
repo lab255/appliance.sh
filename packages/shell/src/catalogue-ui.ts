@@ -444,7 +444,11 @@ export function settingsPage(desk: Desk): Child {
             )
               .gap(8)
               .align('center'),
-            caption('Change Appliance itself: add pages, commands and more.').wrap()
+            caption(
+              desk.host.plugins.code
+                ? 'Change Appliance itself: add pages, commands and more.'
+                : 'Add buttons and cards for your projects, and agents.'
+            ).wrap()
           )
         )
           .gap(16)

@@ -1,0 +1,76 @@
+# The new desktop as a Mac app, packages/shell/scripts/package.mjs. It is made
+# and opened here, with a signature that is good for this computer only: there
+# are no secrets, and nothing is published.
+name: Shell app
+on:
+  pull_request:
+    paths:
+      - 'packages/shell/**'
+      - '.github/workflows/shell-app.yml'
+      - '.nvmrc'
+
+permissions:
+  contents: read # for checkout
+
+concurrency:
+  group: shell-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Mac app
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/shell
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Setup Rust
+        id: rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      # What shell.yml built and kept on main: the same paths and key.
+      - name: Restore Aluminium
+        id: aluminium
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            packages/shell/.aluminium/packages
+            packages/shell/.aluminium/public
+            packages/shell/.aluminium/ready
+            packages/shell/.aluminium/target/release/libaluminium_node.so
+            packages/shell/.aluminium/target/release/libaluminium_node.dylib
+            packages/shell/.aluminium/target/release/aluminium_node.dll
+          key: aluminium-macos-26-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('packages/shell/aluminium/**', 'packages/shell/scripts/aluminium.mjs', 'packages/shell/scripts/setup.mjs', 'packages/shell/scripts/source.mjs') }}
+      - name: Build Aluminium
+        if: steps.aluminium.outputs.cache-hit != 'true'
+        run: node scripts/setup.mjs --native
+
+      - name: Make the app
+        run: |
+          set -o pipefail
+          node scripts/package.mjs | tee "$RUNNER_TEMP/made"
+          { echo '```'; grep ' MB' "$RUNNER_TEMP/made"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Make the screen large enough
+        run: swift screens/enlarge.swift
+      - name: Check it, and open it as a person does
+        env:
+          SCREENS: ${{ runner.temp }}/screens
+        run: node --test app/package.test.mjs
+      - name: Upload the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: shell-app-screens
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: warn
+          retention-days: 30

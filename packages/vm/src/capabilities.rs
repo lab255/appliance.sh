@@ -115,10 +115,20 @@ impl Platform {
     }
 }
 
+/// The version of Appliance this was built with, so that two engines can be
+/// compared. `--version` says the crate's, which never changes. Every package is
+/// released with the same version, and this one is always in the source.
+fn engine_version() -> String {
+    let package: serde_json::Value =
+        serde_json::from_str(include_str!("../../cli/package.json")).expect("the CLI's package.json is JSON");
+    package["version"].as_str().expect("the CLI's package.json has a version").to_string()
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     format_version: u32,
+    engine_version: String,
     backend: &'static str,
     capabilities: Vec<Entry>,
 }
@@ -152,7 +162,7 @@ pub fn report(platform: Platform, readiness: Result<Option<&str>>) -> Report {
             Entry { name: capability.name(), status, reason }
         })
         .collect();
-    Report { format_version: FORMAT_VERSION, backend: platform.name(), capabilities }
+    Report { format_version: FORMAT_VERSION, engine_version: engine_version(), backend: platform.name(), capabilities }
 }
 
 impl std::fmt::Display for Report {
@@ -284,6 +294,14 @@ mod tests {
             }
         }
         assert_eq!(report.capabilities[0].status, "unknown");
+    }
+
+    #[test]
+    fn it_says_which_version_of_appliance_the_engine_is_from() {
+        let report = serde_json::to_value(report(Vz, Ok(None))).unwrap();
+        let version = report["engineVersion"].as_str().unwrap();
+        let parts: Vec<u32> = version.split('.').map(|part| part.parse().unwrap()).collect();
+        assert!(parts.len() == 3 && parts[0] >= 1, "{version}");
     }
 
     #[test]
