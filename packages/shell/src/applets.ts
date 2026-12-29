@@ -15,6 +15,8 @@ export interface Prefs {
   changes: boolean;
   /** The welcome was shown. */
   welcomed?: true;
+  /** Use Appliance from a browser. Not there: it never was. From then on its port is held, also while it is `off`. */
+  browser?: 'on' | 'off';
 }
 
 export const PREFS: Prefs = { workspace: false, together: true, changes: false };
@@ -37,6 +39,7 @@ export function parsePrefs(json: string | null, builds = false): Prefs {
     together: typeof from?.together === 'boolean' ? from.together : PREFS.together,
     changes: from?.changes === true,
     ...(from?.welcomed === true ? { welcomed: true } : {}),
+    ...(from?.browser === 'on' || from?.browser === 'off' ? { browser: from.browser } : {}),
   };
 }
 
