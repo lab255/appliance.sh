@@ -16,6 +16,7 @@ import {
   parseEntitlementGrantError,
   parseUnknownPublisherError,
   type UnknownPublisherPrompt,
+  installAgreed,
   yesTo,
 } from '@/lib/installed-apps';
 import { InstalledAppsPage, UnknownPublisherDialog } from '@/pages/installed-apps';
@@ -29,7 +30,11 @@ export function CataloguePage() {
   const target = cluster?.id ?? 'local';
   const [data, setData] = React.useState<CatalogueViewData | null>(null);
   const [error, setError] = React.useState<string | null>(null);
-  const [pending, setPending] = React.useState<{ entry: CatalogueEntry; prompt: UnknownPublisherPrompt } | null>(null);
+  const [pending, setPending] = React.useState<{
+    entry: CatalogueEntry;
+    prompt: UnknownPublisherPrompt;
+    changed?: boolean;
+  } | null>(null);
   const [installing, setInstalling] = React.useState(false);
 
   React.useEffect(() => {
@@ -84,11 +89,11 @@ export function CataloguePage() {
     if (!pending || !host.installedApps) return;
     await paintPending(() => setInstalling(true));
     try {
-      await host.installedApps.installBundle(pending.entry.bundle.url, target, yesTo(pending.prompt));
+      await installAgreed(host.installedApps, pending.entry.bundle.url, target, yesTo(pending.prompt));
       setPending(null);
     } catch (cause) {
       const prompt = parseUnknownPublisherError(cause);
-      if (prompt) return setPending({ ...pending, prompt });
+      if (prompt) return setPending({ ...pending, prompt, changed: true });
       console.error('[catalogue] unknown-publisher install failed', cause);
       if (parseEntitlementGrantError(cause)) {
         setError(
@@ -114,6 +119,7 @@ export function CataloguePage() {
       <UnknownPublisherDialog
         prompt={pending?.prompt ?? null}
         action="install"
+        changed={pending?.changed}
         busy={installing}
         onCancel={() => setPending(null)}
         onAccept={() => void acceptUnknown()}

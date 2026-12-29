@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { CatalogueEntry } from '@appliance.sh/sdk';
-import type { ConsoleHost } from '@/lib/host';
+import type { ConsoleHost, InstallAnswers } from '@/lib/host';
 import { HostProvider } from '@/providers/host-provider';
 import { CatalogueContent, CataloguePage } from '../runtime-catalogue';
 
@@ -165,6 +165,61 @@ describe('CatalogueContent', () => {
       consoleError.mockRestore();
     }
   });
+});
+
+it('asks again, and says why, if there is another file by the time of the answer', async () => {
+  const controlsSummary = { egressHosts: [], mounts: [], publishedPorts: [], serviceCount: 1, serviceNames: [] };
+  const asked = { appId: 'journal', name: 'Journal', controlsSummary, replaces: null };
+  let there = 'sha256:one';
+  const installBundle = vi.fn(async (_source: string, _target: string, answers?: InstallAnswers) => {
+    if (answers?.expectDigest && answers.expectDigest !== there)
+      throw `Install refused: expected ${answers.expectDigest}, found ${there}.`;
+    if (!answers?.acceptUnknownPublisher) throw `UNKNOWN_PUBLISHER:${JSON.stringify({ ...asked, digest: there })}`;
+    return { name: 'Journal', version: '1.0.0' };
+  });
+  const host = {
+    catalogue: { fetchCatalogue: vi.fn().mockResolvedValue({}) },
+    installedApps: { installBundle },
+    platform: 'macos',
+  } as unknown as ConsoleHost;
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const dialog = () => document.querySelector('[role="alertdialog"]')?.textContent ?? '';
+  const agree = () =>
+    act(async () => {
+      Array.from(document.querySelectorAll('button'))
+        .find((button) => button.textContent?.includes('Install this bundle'))!
+        .click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  try {
+    await act(async () =>
+      root.render(
+        <HostProvider host={host}>
+          <CataloguePage />
+        </HostProvider>
+      )
+    );
+    await vi.waitFor(() => expect(container.querySelector('[aria-label="Install Journal"]')).not.toBeNull());
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Install Journal"]')!.click());
+    await vi.waitFor(() => expect(dialog()).toContain('Unknown Publisher'));
+    expect(dialog()).not.toContain('changed after you were asked');
+    there = 'sha256:two';
+    await agree();
+    expect(dialog()).toContain('It changed after you were asked, so this is a new question.');
+    await agree();
+    const yes = { acceptUnknownPublisher: true, expectReplaced: 'none' };
+    expect(installBundle.mock.calls.map(([, , answers]) => answers)).toEqual([
+      undefined,
+      { ...yes, expectDigest: 'sha256:one' },
+      { acceptUnknownPublisher: false },
+      { ...yes, expectDigest: 'sha256:two' },
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
 });
 
 it('filters catalogue cards and selects by keyboard without installing', async () => {

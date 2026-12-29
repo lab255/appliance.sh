@@ -516,7 +516,10 @@ describe('runtime install --expect-digest', () => {
     const all = { ...yes, approvedGrantIds: ['egress:api.example.test'] };
     const before = files();
     fs.writeFileSync(file, next.bytes);
-    expect(await install(all)).toBeInstanceOf(OtherBundleError);
+    const refused = await install(all);
+    expect(refused).toBeInstanceOf(OtherBundleError);
+    // The app of the desktop looks for this.
+    expect((refused as Error).message).toContain(`Install refused: expected ${first.digest}`);
     expect(files()).toEqual(before);
     expect(readInstalledApps('local', root)).toEqual([]);
     fs.writeFileSync(file, first.bytes);
