@@ -368,7 +368,7 @@ fn build_configuration(
         let boot_loader =
             VZLinuxBootLoader::initWithKernelURL(VZLinuxBootLoader::alloc(), &file_url(kernel));
         boot_loader.setInitialRamdiskURL(Some(&file_url(initramfs)));
-        boot_loader.setCommandLine(&NSString::from_str(&spec.cmdline));
+        boot_loader.setCommandLine(&NSString::from_str(&crate::alpine::cmdline(&spec.cmdline)));
 
         // Console: virtio console (hvc0) → file. Reading guest output
         // back is a follow-up (vsock agent); the boot log alone is the

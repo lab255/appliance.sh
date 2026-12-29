@@ -1,3 +1,4 @@
+mod alpine;
 mod backend;
 mod bringup;
 mod capabilities;

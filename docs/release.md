@@ -116,3 +116,13 @@ make missing signing configuration fatal.
 The desktop installer is signed. The standalone CLI release assets
 (`release-cli-binaries.yml`) are still cross-built unsigned until the AP-202
 follow-up signs them too.
+
+## Alpine packages of the VMs
+
+`packages/vm/src/alpine.rs` names the Alpine release and, for installed apps, the
+lowest version of each package. A Mac that has downloaded these packages keeps
+that copy as long as the list stays the same. So before a release, compare the
+list with Alpine's newest builds and raise what has moved: that is what brings
+security fixes to those Macs. Test a start on a Mac after each change.
+
+The list of 3.21 is only for Windows VMs that were made with it. Leave it as it is.
