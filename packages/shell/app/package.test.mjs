@@ -18,6 +18,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -128,14 +129,42 @@ const window = (env, cwd) =>
     cwd
   );
 
-test('it loads no code from outside of itself', () => {
+/** The server for browsers, as the app starts it but on another port: all that it loads, and its page. */
+async function serves(node, shell) {
+  const { environment } = await import(pathToFileURL(join(shell, 'src/browser-use.ts')).href);
+  const log = join(home, 'served');
+  const listener = createServer().listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const { port } = listener.address();
+  await new Promise((done) => listener.close(done));
+  const server = spawn(
+    node,
+    ['--import', here('record.mjs'), join(shell, 'bin/serve.mjs'), JSON.stringify({ on: true, port })],
+    {
+      cwd: home,
+      env: { ...environment({ HOME: home, PATH: '/usr/bin:/bin' }), LOADED: log },
+      stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+    }
+  );
+  try {
+    const [said] = await once(server, 'message', { signal: AbortSignal.timeout(20_000) });
+    assert.equal(said.ask, 'opened', JSON.stringify(said));
+    const page = await (await fetch(`http://localhost:${port}/`)).text();
+    const all = readFileSync(log, 'utf8').trim().split('\n');
+    return { page, all: [...new Set(all)].filter((what) => !what.startsWith('node:')) };
+  } finally {
+    server.kill('SIGKILL');
+  }
+}
+
+test('it loads no code from outside of itself', async () => {
   // Where Node would look for a module: next to the app, and in the home folder.
   const around = join(home, 'Applications');
   mkdirSync(around);
   run('cp', '-Rc', app, around);
   const bad = `require('node:fs').writeFileSync(${JSON.stringify(join(home, 'loaded'))}, '')`;
   for (const folder of [around, home]) {
-    for (const name of ['aluminium', '@aluminium/node-darwin-arm64']) {
+    for (const name of ['aluminium', '@aluminium/node-darwin-arm64', 'ws', 'bufferutil', 'utf-8-validate']) {
       for (const modules of ['node_modules', '.node_modules', '.node_libraries']) {
         put(join(folder, modules, name, 'package.json'), '{"main":"./index.js"}');
         for (const file of ['index.js', 'host/runner.js', 'host/platform.js', 'aluminium.node'])
@@ -175,6 +204,14 @@ test('it loads no code from outside of itself', () => {
     (what) => !what.startsWith(pathToFileURL(ours).href) && !what.startsWith(`native ${ours}`)
   );
   assert.deepEqual(outside, []);
+  const { all: loads, page } = await serves(join(copy, 'MacOS', build.name), ours);
+  assert.match(page, /^<!doctype html>/i);
+  assert.ok(loads.includes(pathToFileURL(join(ours, 'node_modules/ws/lib/websocket.js')).href));
+  assert.deepEqual(
+    loads.filter((what) => !what.startsWith(pathToFileURL(ours).href)),
+    []
+  );
+  assert.ok(!existsSync(join(home, 'loaded')));
   rmSync(around, { recursive: true });
   for (const modules of ['node_modules', '.node_modules', '.node_libraries'])
     rmSync(join(home, modules), { recursive: true });

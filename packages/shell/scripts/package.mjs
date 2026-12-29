@@ -78,7 +78,8 @@ const build = JSON.parse(readFileSync(options.build, 'utf8'));
 const { name, identifier, icon, updates, changeable } = build;
 
 if (process.platform !== 'darwin' || process.arch !== 'arm64') fail('this makes an app for Apple silicon, on one');
-if (!ready('source') || !ready('native')) fail('Aluminium is not here. Run: pnpm run setup --native');
+if (!['source', 'native', 'web'].every(ready)) fail('Aluminium is not here. Run: pnpm run setup');
+if (!existsSync(join(here, 'node_modules/ws'))) fail('its dependencies are not here. Run: pnpm install');
 if (readFileSync(join(here, '../../.nvmrc'), 'utf8').trim() !== NODE.version) fail('NODE is not the version of .nvmrc');
 if (!/^[A-Za-z0-9][A-Za-z0-9 ]*$/.test(name)) fail(`“${name}” is not a name for it`);
 if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(identifier)) fail(`“${identifier}” is not an identifier`);
@@ -246,6 +247,12 @@ files('aluminium-node/npm/darwin-arm64', native, ['package.json']);
 const types = readdirSync(join(aluminium, 'packages/aluminium-ts')).filter((file) => file.endsWith('.d.ts'));
 files('aluminium-ts', join(shell, '.aluminium/packages/aluminium-ts'), types);
 cpSync(join(aluminium, 'target/release/libaluminium_node.dylib'), join(native, 'aluminium.node'));
+// For browsers: the page, and what its server needs. It is told not to look for the two modules that this could use.
+run(process.execPath, join(here, 'scripts/web-files.mjs'), join(shell, 'dist/desktop'));
+const ws = join(here, 'node_modules/ws');
+for (const file of ['package.json', 'index.js', 'wrapper.mjs'])
+  cpSync(join(ws, file), join(shell, 'node_modules/ws', file));
+cpSync(join(ws, 'lib'), join(shell, 'node_modules/ws/lib'), { recursive: true, dereference: true });
 
 // Node is called what the app is: macOS names a window's app after its program.
 // Not where that is the name of another program here, in capitals or not.
@@ -265,6 +272,7 @@ run(
 
 cpSync(join(runtime, 'LICENSE'), inside('Resources/licenses/Node.js.txt'));
 cpSync(license, inside('Resources/licenses/Aluminium.txt'));
+cpSync(join(ws, 'LICENSE'), inside('Resources/licenses/ws.txt'));
 cpSync(join(here, '../../LICENSE'), inside('Resources/licenses/Appliance.txt'));
 cpSync(join(dirname(options.build), icon), inside('Resources/icon.icns'));
 plist(inside('Info.plist'), {
@@ -331,7 +339,8 @@ const parts = {
   Node: size(inside('MacOS', nodeName)),
   ...Object.fromEntries(PROGRAMS.map((program) => [program.split('/').at(-1), size(inside(program))])),
   Aluminium: size(host),
-  'Appliance itself': size(shell) - size(host),
+  'For browsers': size(join(shell, 'dist')) + size(join(shell, 'node_modules')),
+  'Appliance itself': size(join(shell, 'src')) + size(join(shell, 'bin')),
 };
 for (const [part, bytes] of Object.entries(parts)) console.log(`  ${part}: ${megabytes(bytes)}`);
 console.log(`${bundle}\n  in all: ${megabytes(size(bundle))}`);

@@ -7,7 +7,7 @@ Nothing publishes it yet.
 
 ## Make it
 
-On a Mac with Apple silicon, Xcode's command line tools and a built Aluminium
+On a Mac with Apple silicon, Xcode's command line tools, installed packages and a built Aluminium
 ([how](../packages/shell/README.md#run-it)):
 
 ```sh
@@ -37,9 +37,11 @@ What it is called is in `app/preview.json`. A later app is made in the same way 
 | `appliance`, `appliance-credhelper`, the engine | The released app of the same version, unchanged       | Appliance's release |
 | Node                                            | nodejs.org, by its checksum, without its symbol names | This build          |
 | Aluminium's native part                         | This checkout                                         | This build          |
+| The page for browsers                           | This checkout                                         | This build          |
+| `ws`, for its server                            | npm, as in `pnpm-lock.yaml`                           | This build          |
 | The shell's source, and a small launcher        | This checkout                                         | This build          |
 
-It is 305 MB installed and 88 MB as a disk image, about as large to download as the released app. The command line
+It is 311 MB installed and 91 MB as a disk image, about as large to download as the released app. The command line
 tool is 182 MB of it and Node 98 MB.
 
 Right after a release its Mac app is not there yet, and then this stops with a 404. For tests there is `--or-older`: it
@@ -52,7 +54,7 @@ ends without the others, they end too, so no window stays behind that nothing lo
 
 **Where it loads code from.** Only from inside the app, which its signature covers. Modules imported by name lie next to
 what imports them, as Node would look for them further up too, as far as the home folder. A test plants some there, and
-another writes down all that is loaded. Node does not listen for the signal that would open a port for a debugger.
+another writes down all that is loaded, also by the server for browsers. Node does not listen for the signal that would open a port for a debugger.
 
 **What it runs.** `appliance` by its full path, which is told to use the engine inside the app. That `appliance` is the
 released one: if the engine inside does not answer, it looks for the one in `~/.appliance/bin` and on the `PATH`. `bb`
