@@ -6,7 +6,7 @@ import { open } from '../.aluminium/packages/aluminium-node/index.js';
 
 const [app, file] = process.argv.slice(2);
 const ui = await open(app);
-while (!existsSync(file.replace('PID', String(process.pid)))) {
+while (!existsSync(file)) {
   await ui.settle();
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
