@@ -187,6 +187,25 @@ program
   });
 
 program
+  .command('upgrade')
+  .description(
+    'move a stopped VM on Windows to the current Alpine, with its data; the old system stays until you delete it'
+  )
+  .option('--name <name>', 'VM name', DEFAULT_VM_NAME)
+  .option('-y, --yes', 'go on without the question', false)
+  .option('--without <package...>', 'go on without a package that you added and the new Alpine does not have')
+  .option('--back', 'use the system that the VM had before, with its data of then', false)
+  .option('--delete-old', 'delete the system that the VM does not use', false)
+  .action((opts: { name: string; yes: boolean; without?: string[]; back: boolean; deleteOld: boolean }) => {
+    const args = ['upgrade', opts.name];
+    if (opts.yes) args.push('--yes');
+    for (const name of opts.without ?? []) args.push(`--without=${name}`);
+    if (opts.back) args.push('--back');
+    if (opts.deleteOld) args.push('--delete-old');
+    process.exit(runVm(args));
+  });
+
+program
   .command('recover-key [name]')
   .description('save the key of a VM on this computer again, when the saved one is lost or no longer works')
   .option('--key <id>', 'which key to save, when the VM has more than one')

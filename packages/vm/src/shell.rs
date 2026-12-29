@@ -740,7 +740,7 @@ fn wsl_command(name: &str, root: bool) -> Result<std::process::Command> {
             "no shell channel for VM '{name}' — is it running? (appliance vm up)"
         );
     }
-    let distro = crate::backend::wsl::distro_name(name);
+    let distro = crate::backend::wsl::system_of(name)?.distro;
     let mut cmd = std::process::Command::new("wsl.exe");
     cmd.args(["-d", &distro, "-u", if root { "root" } else { "appliance" }]);
     Ok(cmd)

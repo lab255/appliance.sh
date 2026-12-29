@@ -688,6 +688,22 @@ impl VmPaths {
     }
 }
 
+/// One of the systems of an upgraded VM on Windows.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemStatus {
+    pub name: String,
+    pub in_use: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    /// The day that the data of one that is not in use is from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_from: Option<String>,
+    /// Says so if it was used after that day, and how to use it again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_since: Option<String>,
+}
+
 /// Runtime status reported by `status`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -733,6 +749,10 @@ pub struct VmStatus {
     pub buildkit_port: Option<u16>,
     /// Whether this VM is provisioned as a development environment.
     pub dev: bool,
+    /// Only of a VM that was upgraded, on Windows. Empty if nobody knows which
+    /// one it uses: `message` says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub systems: Option<Vec<SystemStatus>>,
 }
 
 fn default_registry_port() -> u16 {

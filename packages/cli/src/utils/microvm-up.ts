@@ -217,6 +217,23 @@ export interface EngineVmStatus {
   registryPort?: number;
   buildkitPort?: number;
   dev?: boolean;
+  /** Of a VM on Windows that was upgraded to a newer Alpine. */
+  systems?: { name: string; inUse: boolean; sizeBytes?: number; dataFrom?: string; usedSince?: string }[];
+}
+
+/** The system that an upgraded VM does not use any more. */
+function otherSystems(s: EngineVmStatus): string[] {
+  return (s.systems ?? [])
+    .filter(({ inUse }) => !inUse)
+    .map(({ name, sizeBytes, dataFrom, usedSince }) => {
+      const size = sizeBytes === undefined ? '' : ` (${(sizeBytes / 1e9).toFixed(1)} GB)`;
+      // Then it is no mere copy, and nobody is told to delete it.
+      if (usedSince) return chalk.yellow(`  Other system${size}: ${usedSince}`);
+      return (
+        `  Other system: '${name}'${size} has a copy of your data from ${dataFrom ?? 'before'}, and gets no security ` +
+        `fixes. Delete it when you no longer need it: appliance vm upgrade --name ${s.name} --delete-old`
+      );
+    });
 }
 
 /**
@@ -238,6 +255,8 @@ export function renderVmStatus(s: EngineVmStatus): string[] {
   if (!s.running) {
     lines.push(title(`${chalk.yellow('stopped')} (state preserved)`));
     if (s.dev) lines.push(`  Dev environment: yes`);
+    if (s.message && s.systems) lines.push(chalk.yellow(`  Warning: ${s.message.split('\n')[0]}`));
+    lines.push(...otherSystems(s));
     lines.push(`  ${chalk.dim('Next:')} appliance vm up — or just \`appliance dev\`, which boots it for you.`);
     return lines;
   }
@@ -249,6 +268,7 @@ export function renderVmStatus(s: EngineVmStatus): string[] {
     lines.push(`  ${chalk.dim('Next:')} appliance deploy — the cluster layer is provisioned lazily on first deploy.`);
     if (s.dev) lines.push(`  Dev environment: yes (\`appliance vm shell\` lands in the persistent workspace)`);
     if (s.message) lines.push(chalk.yellow(`  Warning: ${s.message.split('\n')[0]}`));
+    lines.push(...otherSystems(s));
     return lines;
   }
   if (!s.clusterReady) {
@@ -278,6 +298,7 @@ export function renderVmStatus(s: EngineVmStatus): string[] {
   if (s.message) {
     lines.push(chalk.yellow(`  Warning: ${s.message.split('\n')[0]}`));
   }
+  lines.push(...otherSystems(s));
   return lines;
 }
 
