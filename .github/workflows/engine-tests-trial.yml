@@ -13,7 +13,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: git checkout -q 0ea13ed4492f9a949f5d496b08ab3ca5e89eca5f
+      - run: git checkout -q 06d9fae498ca7299a763a7777cd221bb1181054b
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
