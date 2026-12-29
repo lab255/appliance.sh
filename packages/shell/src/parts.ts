@@ -164,12 +164,12 @@ export type State =
   | 'ready'
   | 'waiting';
 /** `working`: what runs to its end, not for as long as it is wanted. */
-const STATES: Record<State, { sign: Sign | 'stopped'; color?: Color; says: string }> = {
+const STATES: Record<State, { sign: Sign | 'square'; color?: Color; says: string }> = {
   running: { sign: 'runs', says: words.state.running },
   working: { sign: 'runs', color: colors.info, says: words.state.running },
   starting: { sign: 'time', color: colors.info, says: words.state.starting },
   stopping: { sign: 'time', color: colors.info, says: words.state.stopping },
-  stopped: { sign: 'stopped', says: words.state.stopped },
+  stopped: { sign: 'square', says: words.state.stopped },
   failed: { sign: 'bad', says: words.state.failed },
   missing: { sign: 'warning', says: words.state.missing },
   done: { sign: 'good', says: words.state.done },
@@ -190,9 +190,9 @@ export function chip(state: () => State, of: string, { id, says }: { id: string;
   return Row(
     Dyn(() => {
       const { sign, color } = STATES[state()];
-      // A full square has all of its colour, and is no disc.
-      return sign === 'stopped'
-        ? Composite('Icon', { icon: 'stop', size: 14, color: colors.secondaryLabel })
+      // The one that is no disc.
+      return sign === 'square'
+        ? Surface().width(10).height(10).margin(2).cornerRadius(2).background(colors.secondaryLabel)
         : mark(sign, 14, color);
     }).shrink(0),
     caption(word)
