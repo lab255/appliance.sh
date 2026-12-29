@@ -20,7 +20,7 @@ import { AGENTS_PAGE, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
 import type { Board, Note } from './model.ts';
-import { caption, heading, iconButton } from './parts.ts';
+import { caption, heading, iconButton, pressedByReturn } from './parts.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -47,13 +47,19 @@ export const pin = (desk: Desk, live: Live, part: string) => {
   return Show(
     () => count.get() > 0,
     () =>
-      number(() => count.get())
-        .accessibilityLabel(() =>
-          words.comments.on(words.comments.count(count.get()), partName(live.board.get(), part))
-        )
-        .accessibilityRole('button')
-        .testId(`${part}.pin`)
-        .onClick(() => void desk.comment([part]))
+      pressedByReturn(
+        number(() => count.get())
+          // The least that is easy to hit.
+          .minHeight(20)
+          .justify('center')
+          .cornerRadius(10)
+          .accessibilityLabel(() =>
+            words.comments.on(words.comments.count(count.get()), partName(live.board.get(), part))
+          )
+          .accessibilityRole('button')
+          .testId(`${part}.pin`)
+          .onClick(() => void desk.comment([part]))
+      )
   ).shrink(0);
 };
 
@@ -82,7 +88,7 @@ const panelHead = (text: string, close: () => void, ...actions: Child[]) =>
   Row(
     heading(text).truncation('end').grow().minWidth(0).margin([4, 0]),
     ...actions,
-    iconButton('close', words.close, close).role('cancel').testId('comments.close')
+    iconButton('close', words.close, close, { cancels: true }).testId('comments.close')
   )
     .gap(2)
     .align('center');

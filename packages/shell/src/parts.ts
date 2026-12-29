@@ -218,6 +218,15 @@ export function chip(state: () => State, of: string, { id, says }: { id: string;
     .shrink(0);
 }
 
+/**
+ * Return presses it too, while it has the focus. A Mac presses what we draw only
+ * with Space, and gives Return to a default button: this one is it for as long.
+ */
+export function pressedByReturn(view: ReturnType<typeof Surface>, otherwise: 'normal' | 'cancel' = 'normal') {
+  const reached = signal(false);
+  return view.onFocus((on) => reached.set(on)).role(() => (reached.get() ? 'default' : otherwise));
+}
+
 /** A button that is an icon. Its name is for assistive technology, and shown when pointed at. */
 export function iconButton(
   name: string,
@@ -230,12 +239,14 @@ export function iconButton(
     hint?: () => string;
     round?: boolean;
     quiet?: boolean;
+    /** Escape presses it, wherever the focus is. */
+    cancels?: boolean;
   } = {}
 ) {
-  const { size = 26, on = () => false, enabled = () => true, hint, round, quiet } = options;
+  const { size = 26, on = () => false, enabled = () => true, hint, round, quiet, cancels } = options;
   const over = signal(false);
   const marked = () => on() && !quiet && enabled();
-  return Surface(
+  const button = Surface(
     Composite('Icon', {
       icon: name,
       size: Math.round(size / 2),
@@ -259,6 +270,9 @@ export function iconButton(
     .onHover((is) => over.set(is))
     .enabled(enabled)
     .onClick(run);
+  // It has one role at a time, so with the focus on it Escape is its shortcut.
+  if (cancels) button.keyEquivalent('escape');
+  return pressedByReturn(button, cancels ? 'cancel' : 'normal');
 }
 
 /** A view that takes the space left over, however tall its content is. */
