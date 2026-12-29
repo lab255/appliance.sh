@@ -284,7 +284,7 @@ function installed(desk: Desk, width: () => number, drawn: boolean) {
   /** What the one at this path asks for. What one in the Catalogue does is on its page. */
   const asked = () => {
     const now = shelf.asking.get();
-    return now && now.source === file.get() ? now : null;
+    return now && now.what.source === file.get() ? now : null;
   };
   const question = () => {
     const now = asked();

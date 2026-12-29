@@ -4,6 +4,7 @@
 // bash, so the shell's own protocol is tested against the real thing.
 
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   appendFileSync,
   existsSync,
@@ -76,6 +77,7 @@ const LISTED = {
 // What the Catalogue has once there is this file. It is at the same address.
 if (existsSync(join(process.env.HOME, 'next-release')))
   Object.assign(LISTED, { version: '1.3.0', bundle: { ...LISTED.bundle, digest: 'sha256:2' } });
+const digestOf = (file) => `sha256:${createHash('sha256').update(readFileSync(file)).digest('hex')}`;
 const GRANTS = [
   { id: 'mount:data', control: 'mount', value: { name: 'data', source: 'volume', access: 'read-write' } },
   { id: 'egress:example.org', control: 'egress-host', value: { host: 'example.org' } },
@@ -133,7 +135,8 @@ function runtime([command, id, ...rest]) {
       console.log(JSON.stringify({ error: { code: 'no-file' } }));
       refuse(`no such file: ${id}`);
     }
-    if (only && only !== app.bundle.digest) {
+    const digest = stranger ? digestOf(id) : app.bundle.digest;
+    if (only && only !== digest) {
       console.log(JSON.stringify({ error: { code: 'changed' } }));
       refuse('Install refused: expected another one.');
     }
@@ -143,19 +146,18 @@ function runtime([command, id, ...rest]) {
     const isAgreed = rest.includes('--accept-unknown-publisher') && named === (there ? there.digest : 'none');
     if (stranger && !isAgreed) {
       const replaces = there ? { name: there.name, version: there.version, digest: there.digest } : null;
-      const asked = { name: 'Own', publisher: 'Someone', signature: 'missing', replaces };
+      const asked = { name: 'Own', publisher: 'Someone', signature: 'missing', digest, replaces };
       refuse(`UNKNOWN_PUBLISHER:${JSON.stringify(asked)}`);
     }
     if (!rest.includes('--grant-selection')) {
       const grants = GRANTS.slice(0, 2);
-      refuse(
-        `ENTITLEMENT_GRANT_REQUIRED:${JSON.stringify({ appId: app.appId, grants, requiredGrantIds: ['mount:data'] })}`
-      );
+      const asked = { appId: app.appId, grants, requiredGrantIds: ['mount:data'], ...(!old && { digest }) };
+      refuse(`ENTITLEMENT_GRANT_REQUIRED:${JSON.stringify(asked)}`);
     }
     const granted = rest.filter((_, n) => rest[n - 1] === '--grant-id');
     return keep({
       ...all,
-      [app.appId]: { ...app, digest: app.bundle.digest, state: 'stopped', granted, given: granted },
+      [app.appId]: { ...app, digest, state: 'stopped', granted, given: granted },
     });
   }
   if (command === 'entitlements') {

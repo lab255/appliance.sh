@@ -28,7 +28,8 @@ export interface EntitlementGrantPromptDetails {
 export class EntitlementGrantRequiredError extends Error {
   readonly code = 'ENTITLEMENT_GRANT_REQUIRED';
 
-  constructor(readonly details: EntitlementGrantPromptDetails) {
+  /** `digest`: of what it is about, for `--expect-digest` with the answer. */
+  constructor(readonly details: EntitlementGrantPromptDetails & { digest: string }) {
     super(`Grant approval is required for ${details.appId} ${details.version}.`);
     this.name = 'EntitlementGrantRequiredError';
   }

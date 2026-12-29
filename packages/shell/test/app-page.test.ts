@@ -127,6 +127,23 @@ test('one from a file is asked about where it was added', async () => {
   assert.deepEqual(path(), ['/own.zip', true, true]);
 });
 
+test('a question about another file at the same path says that it is a new one', async () => {
+  tell('installed');
+  await until('a place for its path', () => input()?.enabled);
+  await ui.act({ cmd: 'type', id: input().id, text: '/own.zip' });
+  await click('Install');
+  await until('what it asks for', () => has('own asks to'));
+  const isNew = () => has('It changed after you were asked, so this is a new question.');
+  assert.ok(!isNew());
+  tell('file=two');
+  await ui.settle();
+  await click('Allow and Install');
+  await until('what the other asks for', isNew);
+  assert.ok(has('own asks to') && button('Allow and Install'));
+  await click('Cancel');
+  await until('no question', () => !has('own asks to') && !isNew());
+});
+
 test('what another app asks for is not under the path of a file', async () => {
   tell('app:recipe-box');
   await until('its page', () => has('Back') && button('Get')?.enabled === true);

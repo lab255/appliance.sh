@@ -60,7 +60,7 @@ test('a file is chosen in the system’s dialog, and asked about', async () => {
   answer(dialogs()[0].id, { Utf8: '/home/you/packing list.zip' });
   await settle();
   // From nobody the Catalogue knows, and with nothing agreed to.
-  assert.deepEqual(asked, [['/home/you/packing list.zip', { digest: undefined }]]);
+  assert.deepEqual(asked, [['/home/you/packing list.zip', {}]]);
   assert.equal(desk.shelf.asking.peek()?.name, 'packing-list');
   assert.ok(ops.some((op) => op.SetProp?.prop.Text === 'packing-list asks to'));
   desk.shelf.asking.set(null);

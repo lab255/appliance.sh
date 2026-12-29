@@ -97,7 +97,7 @@ test('what one window was told holds in the other, also once it has the Catalogu
   const { shelf } = workspace;
   assert.equal(shelf.stale.peek(), false);
   await shelf.install(SOURCE);
-  assert.equal(shelf.asking.peek()?.source, SOURCE);
+  assert.equal(shelf.asking.peek()?.what.source, SOURCE);
   says('unverified');
   const catalogue = await window('catalogue');
   assert.ok(off(catalogue) && !off(workspace));

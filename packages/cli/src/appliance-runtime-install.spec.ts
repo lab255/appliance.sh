@@ -499,6 +499,30 @@ describe('runtime install --expect-digest', () => {
     expect(await install(next.digest)).toMatchObject({ version: '1.3.0' });
   });
 
+  it('says in each question about a file which one it is about, and holds an answer to that', async () => {
+    const [first, next] = [await release('1.2.0'), await release('1.3.0')];
+    const file = path.join(directory, 'own.appliance.zip');
+    fs.writeFileSync(file, first.bytes);
+    const install = (options: Parameters<typeof installBundle>[1]) =>
+      installBundle(file, { root, verifiedBlacklist: null, ...options }).catch((cause: unknown) => cause);
+    expect(await install({})).toMatchObject({ code: 'UNKNOWN_PUBLISHER', details: { digest: first.digest } });
+    const yes = { acceptUnknownPublisher: true, expectReplaced: 'none', expectDigest: first.digest };
+    const asked = await install(yes);
+    expect(asked).toMatchObject({ code: 'ENTITLEMENT_GRANT_REQUIRED', details: { digest: first.digest } });
+    const said = (asked as EntitlementGrantRequiredError).serialise();
+    expect(JSON.parse(said.slice(said.indexOf('{')))).toMatchObject({ appId: 'journal', digest: first.digest });
+
+    // Another release has the same name, publisher and permissions, and still is not what was agreed to.
+    const all = { ...yes, approvedGrantIds: ['egress:api.example.test'] };
+    const before = files();
+    fs.writeFileSync(file, next.bytes);
+    expect(await install(all)).toBeInstanceOf(OtherBundleError);
+    expect(files()).toEqual(before);
+    expect(readInstalledApps('local', root)).toEqual([]);
+    fs.writeFileSync(file, first.bytes);
+    expect(await install(all)).toMatchObject({ version: '1.2.0', digest: first.digest });
+  });
+
   it('takes only an approval that is about what this one asks for', async () => {
     const first = await release('1.2.0');
     const [required, optional] = ['egress:api.example.test', 'mount:data'];
