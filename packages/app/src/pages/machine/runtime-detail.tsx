@@ -11,6 +11,7 @@ import {
   Bot,
   Download,
   FolderOpen,
+  Loader2,
   Play,
   Rocket,
   Square,
@@ -164,6 +165,7 @@ export function RuntimeDetail({ name, clusterId }: { name: string; clusterId: st
         : 'Deploy app';
   const [mountPath, setMountPath] = React.useState<string | null>(null);
   const [removedMount, setRemovedMount] = React.useState<string | null>(null);
+  const [readingToDelete, setReadingToDelete] = React.useState(false);
   const [hostingConfirm, setHostingConfirm] = React.useState(false);
 
   const refresh = () => {
@@ -237,12 +239,20 @@ export function RuntimeDetail({ name, clusterId }: { name: string; clusterId: st
   };
 
   const onDelete = async () => {
+    if (readingToDelete || busy !== null) return;
+    await paintPending(() => setReadingToDelete(true));
     try {
-      const remove = await askToDelete(name, vm, confirm);
+      // The button waits for the read, not for the person's answer.
+      const remove = await askToDelete(name, vm, (question) => {
+        setReadingToDelete(false);
+        return confirm(question);
+      });
       if (remove) void run('delete', remove);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setErrorAction('delete');
+    } finally {
+      setReadingToDelete(false);
     }
   };
 
@@ -512,8 +522,19 @@ export function RuntimeDetail({ name, clusterId }: { name: string; clusterId: st
               >
                 <Square className="h-4 w-4" /> {busy === 'stop' ? 'Stopping…' : 'Stop'}
               </Button>
-              <Button variant="destructive" onClick={onDelete} disabled={busy !== null || !status?.exists}>
-                <Trash2 className="h-4 w-4" aria-hidden /> {busy === 'delete' ? 'Deleting…' : 'Delete Sandbox'}
+              <Button
+                variant="destructive"
+                onClick={onDelete}
+                disabled={busy !== null || !status?.exists}
+                aria-disabled={readingToDelete || undefined}
+                aria-busy={readingToDelete || busy === 'delete'}
+              >
+                {readingToDelete ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                ) : (
+                  <Trash2 className="h-4 w-4" aria-hidden />
+                )}
+                {busy === 'delete' ? 'Deleting…' : 'Delete Sandbox'}
               </Button>
               {status?.dev ? (
                 <Tag>
