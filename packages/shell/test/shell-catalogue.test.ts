@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { button, click, finish, fits, has, home, start, ui, until, widgets } from './driver.ts';
+import { button, click, finish, fits, has, home, replace, start, ui, until, widgets } from './driver.ts';
 
 before(() => start(undefined, null));
 after(finish);
@@ -63,7 +63,7 @@ test('installing it again never brings another release', async () => {
   const kept = async () => JSON.parse(await readFile(file, 'utf8'))[id];
   // As if it had been allowed one more thing, which was taken back.
   const app = await kept();
-  await writeFile(file, JSON.stringify({ [id]: { ...app, given: [...app.granted, 'egress:example.org'] } }));
+  await replace(file, { [id]: { ...app, given: [...app.granted, 'egress:example.org'] } });
   await ui.act({ cmd: 'clickId', id: widgets().find((w) => w.a11yLabel?.endsWith('What it can do'))!.id });
   await until('its page', () => button('Install Again')?.enabled === true);
   await click('Install Again');
@@ -75,7 +75,7 @@ test('installing it again never brings another release', async () => {
   // There is only the other one now, which is an update and says so.
   assert.ok(has('1.3.0') && !button('Install Again') && !!button('Update'));
   await rm(join(home, 'next-release'));
-  await writeFile(file, JSON.stringify({ [id]: app }));
+  await replace(file, { [id]: app });
   await click('Back');
 });
 
@@ -151,7 +151,7 @@ const replaceBy = async (publisher: string, digest: string) => {
   const file = join(home, 'apps.json');
   const all = JSON.parse(await readFile(file, 'utf8'));
   const id = 'org.example.journal';
-  await writeFile(file, JSON.stringify({ ...all, [id]: { ...all[id], digest, publisher: { name: publisher } } }));
+  await replace(file, { ...all, [id]: { ...all[id], digest, publisher: { name: publisher } } });
 };
 const byline = (publisher: string) => widgets().some((w) => w.text.startsWith(`It says it is by “${publisher}”`));
 
@@ -212,7 +212,7 @@ test('a late list does not bring back what an app was called before', async () =
   const rename = async (name: string) => {
     const all = JSON.parse(await readFile(file, 'utf8'));
     const id = 'org.example.journal';
-    await writeFile(file, JSON.stringify({ ...all, [id]: { ...all[id], name } }));
+    await replace(file, { ...all, [id]: { ...all[id], name } });
   };
   const called = (name: string) => widgets().filter((w) => w.kind === 'Label' && w.text === name).length;
   for (let seen = -1; seen !== listed(); await new Promise((r) => setTimeout(r, 400))) seen = listed();
