@@ -2549,9 +2549,17 @@ if [ "$KIND" = container ]; then
   [ "$IMPORT_CODE" -eq 0 ] || { echo '{"state":"failed","message":"container image import failed"}'; cleanup_resources; exit 2; }
   sync
   printf '%s\n' "$VERSION" > "$STATE/images-of"
-  IMAGE=$(printf '%s\n' "$IMPORT_OUTPUT" | awk '$NF == "saved" { print $1; exit }')
-  if [ -z "$IMAGE" ]; then
-    IMAGE=$(printf '%s\n' "$IMPORT_OUTPUT" | awk '$1 == "unpacking" { print $2; exit }')
+  # The image with the app's name, or else the only one there is: a file can
+  # hold more than one, and the first may be another's.
+  IMAGE=$(printf '%s\n' "$IMPORT_OUTPUT" | awk -v own="appliance.local/$APP" '
+    $1 != "unpacking" { next }
+    index($2, own) == 1 && substr($2, length(own) + 1) ~ /^($|[:@\/])/ { found = 1; print $2; exit }
+    !($3 in seen) { seen[$3] = 1; other = $2; others++ }
+    END { if (!found && others == 1) print other; if (!found && others > 1) print "?" }')
+  if [ "$IMAGE" = '?' ]; then
+    echo '{"state":"failed","message":"the container image file has more than one image, and none with the name of the app"}'
+    cleanup_resources
+    exit 2
   fi
   [ -n "$IMAGE" ] || {
     echo '{"state":"failed","message":"container image import produced no image"}'
@@ -5980,32 +5988,61 @@ mod tests {
         assert!(supervisor.contains("proxy environment values must not contain newlines"));
     }
 
-    /// Runs the import of an app with one container, with `ctr`'s own output:
-    /// without `--local` that has a space for each hyphen of the image's name.
+    /// Runs the import of an app with one container, with `ctr`'s own output,
+    /// and gives the image it starts, or what it says when it starts none.
+    /// Without `--local` that output has a space for each hyphen of a name.
     #[cfg(unix)]
-    #[test]
-    fn an_app_with_a_hyphen_in_its_name_finds_its_image() {
-        const CTR: &str = r#"ctr() {
-  case " $* " in
-    *" --local "*) echo 'unpacking appliance.local/my-test-app:1 (sha256:6ac3)...done' ;;
-    *) printf 'appliance.local/my test app:1 \tsaved\t\n' ;;
-  esac
-}
-"#;
+    fn image_of_app(app: &str, images: &[(&str, &str)]) -> String {
         let start = RUNTIME_SUPERVISOR.find("  IMPORT_OUTPUT=$(ctr ").unwrap();
-        let end = start + RUNTIME_SUPERVISOR[start..].find("  [ -n \"$IMAGE\" ] || {").unwrap();
+        let end = start + RUNTIME_SUPERVISOR[start..].find("\nfi\n").unwrap();
         let import = &RUNTIME_SUPERVISOR[start..end];
-        assert!(import.contains("awk"));
-        let state = std::env::temp_dir().join(format!("appliance-app-image-{}", std::process::id()));
+        let lines = |line: &dyn Fn(&str, &str) -> String| images.iter().map(|(name, id)| line(name, id)).collect::<String>();
+        let state = std::env::temp_dir().join(format!("appliance-app-image-{app}-{}", std::process::id()));
         fs::create_dir_all(&state).unwrap();
         let output = std::process::Command::new("/bin/sh")
-            .args(["-c", &format!("{CTR}{import}printf %s \"$IMAGE\"")])
-            .envs([("CTR_NS", "n"), ("APP", "my-test-app"), ("SHARE", "/share"), ("IMAGE_PATH", "i.tar"), ("VERSION", "1")])
+            .args([
+                "-c",
+                &format!(
+                    r#"cleanup_resources() {{ :; }}
+ctr() {{ case " $* " in *" --local "*) printf %s "$LOCAL" ;; *) printf %s "$PLAIN" ;; esac; }}
+{import}
+printf %s "$IMAGE""#
+                ),
+            ])
+            .env("LOCAL", lines(&|name, id| format!("unpacking {name} (sha256:{id})...done\n")))
+            .env("PLAIN", lines(&|name, _| format!("{} \tsaved\t\n", name.replace('-', " "))))
+            .envs([("CTR_NS", "n"), ("APP", app), ("SHARE", "/share"), ("IMAGE_PATH", "i.tar"), ("VERSION", "1")])
             .env("STATE", &state)
             .output()
             .unwrap();
         let _ = fs::remove_dir_all(&state);
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "appliance.local/my-test-app:1");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_with_a_hyphen_in_its_name_finds_its_image() {
+        let own = "appliance.local/my-test-app:1";
+        assert_eq!(image_of_app("my-test-app", &[(own, "6ac3")]), own);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_starts_its_own_image_or_the_only_one() {
+        let helper = ("docker.io/example/helper:1", "11");
+        for own in ["appliance.local/demo:1", "appliance.local/demo", "appliance.local/demo@sha256:22", "appliance.local/demo/web:1"] {
+            assert_eq!(image_of_app("demo", &[helper, (own, "22")]), own);
+            assert_eq!(image_of_app("demo", &[(own, "22"), helper]), own);
+        }
+        // Built in a VM, under a name of its own; also with two names.
+        let built = ("docker.io/library/package-1:latest", "33");
+        assert_eq!(image_of_app("demo", &[built]), built.0);
+        assert!(image_of_app("demo", &[built, ("docker.io/library/other:1", "33")]).starts_with("docker.io/library/"));
+        // Not the app's name, only one that starts the same.
+        for other in ["appliance.local/demo-two:1", "appliance.local/demo2:1"] {
+            assert!(image_of_app("demo", &[helper, (other, "44")]).contains("more than one image"), "{other}");
+        }
+        assert!(image_of_app("demo", &[]).contains("produced no image"));
     }
 
     // These launcher probes execute /bin/sh and therefore only run on Unix hosts.
