@@ -319,6 +319,8 @@ export const log = (transcript: Transcript, maxLines: number, label: string) =>
 
 let nextId = 1;
 const answers = new Map<number, (yes: boolean) => void>();
+/** The dialog for a file that is open. There is one at a time, and each is answered once. */
+let choosing: { id: number; then: (path: string | null) => void } | null = null;
 const toastActions = new Map<number, () => void>();
 const commands = new Map<string, () => void>();
 /** Told what is typed in the search field of the window's toolbar. */
@@ -330,6 +332,13 @@ export function hearShellEvents(): () => void {
     if (event.Alert) {
       answers.get(event.Alert.id)?.(event.Alert.button === 0);
       answers.delete(event.Alert.id);
+    } else if (event.FileDialog) {
+      const { id, paths } = event.FileDialog;
+      if (!choosing || id !== choosing.id) return;
+      const { then } = choosing;
+      choosing = null;
+      // None is Cancel.
+      if (paths.length) then(pathOf(paths[0]));
     } else if (event.ToolbarSearch) searched(event.ToolbarSearch.text);
     else if (event.ToastAction) toastActions.get(event.ToastAction.callback)?.();
     else if (event.Command) commands.get(event.Command.id)?.();
@@ -374,6 +383,49 @@ export function ask(
         behavior: 'Block',
         presentation: 'Auto',
         suppression: null,
+      },
+    },
+  });
+}
+
+/**
+ * A path as it is given to a command, which takes only text. It comes in the system's own units
+ * if it is none. Then there is no path: the nearest text to it can be the path of another file.
+ */
+function pathOf({ Utf8, Unix, Windows }: { Utf8?: string; Unix?: number[]; Windows?: number[] }): string | null {
+  if (Utf8 !== undefined) return Utf8;
+  if (Windows) {
+    const path = String.fromCharCode(...Windows);
+    // Half of a pair, which UTF-8 has no way to write.
+    return /\p{Surrogate}/u.test(path) ? null : path;
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(new Uint8Array(Unix!));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Let a file be chosen, in the system's own dialog. A browser has none for the files of this computer.
+ * `then` gets null for one that can't be told to a command.
+ */
+export function chooseFile(title: string, extension: string, then: (path: string | null) => void): void {
+  if (choosing) return;
+  const id = nextId++;
+  choosing = { id, then };
+  sendOp({
+    ShowFileDialog: {
+      id,
+      window: 1,
+      kind: 'Open',
+      options: {
+        title,
+        allowed_extensions: [extension],
+        default_filename: null,
+        multiple: false,
+        directories: false,
+        presentation: 'Sheet',
       },
     },
   });

@@ -177,16 +177,27 @@ export function wordsFor(system: System) {
       browse: t('Browse the Catalogue'),
       facts: (version: string, publisher: string, opens: boolean) =>
         `${version} · ${publisher}${opens ? '' : ` · ${background}`}`,
-      permissions: 'Permissions',
+      /** A row that opens its page, for assistive technology. */
+      row: (name: string, facts: string) => `${name}, ${facts}. What it can do`,
       uninstall: 'Uninstall…',
+      openFile: t('Open an app file…'),
+      /** The title of the dialog for it. */
+      choose: t('Open an app file'),
+      reading: (file: string) => `Reading ${file}…`,
       addFile: t('Add from a file'),
       file: 'Path of an app file',
-      fileExample: '/Users/you/Downloads/journal.appliance.zip',
+      fileExample: {
+        mac: '/Users/you/Downloads/journal.appliance.zip',
+        windows: 'C:\\Users\\you\\Downloads\\journal.appliance.zip',
+        linux: '/home/you/Downloads/journal.appliance.zip',
+      }[system],
       fileHelp: 'An app file that someone gave you, or that you packaged yourself.',
       install: 'Install',
       installing,
       isInstalled: 'Installed',
       notInstalled: (why: string) => `Not installed: ${why}`,
+      unreadable:
+        'the name of the file, or of a folder it is in, has characters that can’t be read. Rename it, then choose the file again.',
       notStopped: (why: string) => `Not stopped: ${why}`,
       notUninstalled: (why: string) => `Not uninstalled: ${why}`,
       askUninstall: (name: string) => `Uninstall ${name}?`,

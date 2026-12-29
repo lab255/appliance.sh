@@ -2,7 +2,7 @@
 
 import { batch, computed, signal, type Signal } from 'aluminium';
 import { CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
-import { ask, toast } from './parts.ts';
+import { ask, chooseFile, toast } from './parts.ts';
 import { words } from './words.ts';
 
 export type Tier = 'first-party' | 'known' | 'unknown';
@@ -172,11 +172,11 @@ export class Shelf {
   readonly busy = signal<string | null>(null);
   /** What has to be allowed before the app from `source` is installed. */
   readonly asking = signal<Asking | null>(null);
-  /** The path of an app's file, to add it. */
+  /** The path of an app's file, to add it. Spaces round it are part of it, except while it is typed. */
   readonly file = signal('');
   /** Its file is being installed or asked about, so the path stays what this is about. */
   readonly adding = computed(() => {
-    const path = this.file.get().trim();
+    const path = this.file.get();
     return path !== '' && (this.busy.get() === path || this.asking.get()?.source === path);
   });
   /** The page of the appliance that is open. */
@@ -392,11 +392,20 @@ export class Shelf {
         const needs = question.needs.map((need) => ({ ...need, chosen: signal(need.required) }));
         return this.asking.set({ source, id: listed?.id, consent, name: question.name, needs });
       }
-      if (this.file.peek().trim() === source) this.file.set('');
+      if (this.file.peek() === source) this.file.set('');
       await this.list();
       toast(words.installed.isInstalled);
     });
     this.dropOld();
+  }
+
+  /** Let an app's file be chosen, and install it. */
+  choose(): void {
+    if (this.busy.peek()) return;
+    chooseFile(words.installed.choose, 'zip', (path) => {
+      if (path === null) toast(words.installed.notInstalled(words.installed.unreadable));
+      else void this.install(path);
+    });
   }
 
   /** The question was agreed to: carry on. */

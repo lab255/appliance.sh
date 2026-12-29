@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { alert, button, click, finish, focused, has, input, press, start, ui, until, widgets } from './driver.ts';
+import { alert, button, click, finish, focused, has, input, press, seen, start, ui, until, widgets } from './driver.ts';
 
 const go = new BroadcastChannel('shell-go');
 before(() => start(undefined, undefined, './states-app.ts'));
@@ -112,6 +112,8 @@ test('one from a file is asked about where it was added', async () => {
   await click('Install');
   await until('what it asks for', () => has('own asks to'));
   assert.deepEqual(box(NET), [true, false]);
+  // In view: above what is installed, however much that is.
+  assert.ok(seen(button('Allow and Install')!)[1] <= seen(card('Journal')!)[0]);
   // Its path is above the question, and can't become another's.
   const path = () => [input().text, input().enabled, button('Install')?.enabled];
   assert.deepEqual(path(), ['/own.zip', false, false]);
@@ -156,10 +158,42 @@ test('Return leaves a question about a file where it is, also with nothing insta
   tell('store=works');
 });
 
+test('what can be done with an app that is installed is beside it, or below where there is no room', async () => {
+  tell('installed');
+  await until('what is installed', () => !!button('Uninstall…'));
+  const lines = () => [seen(card('Journal')!), seen(button('Uninstall…')!)];
+  for (const [width, beside] of [
+    [1120, true],
+    [380, false],
+  ] as const) {
+    await ui.act({ cmd: 'resize', window: 1, width, height: 760 });
+    await until(`its place at ${width}`, () => {
+      const [[, bottom], [top]] = lines();
+      return top < bottom === beside;
+    });
+  }
+  await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
+});
+
+test('the states of installed apps are below each other, whatever can be done with each', async () => {
+  tell('store=several');
+  tell('installed');
+  await until('several', () => !!card('Has failed'));
+  const states = widgets().filter((w) => ['Running', 'Stopped', 'Failed'].includes(w.text));
+  assert.equal(states.length, 4);
+  assert.equal(new Set(states.map((w) => Math.round(w.frame[0]))).size, 1, 'at more than one place');
+  // And what can be done ends at the same place.
+  const last = widgets().filter((w) => w.a11yLabel?.startsWith('Uninstall Has '));
+  assert.equal(last.length, 4);
+  assert.equal(new Set(last.map((w) => Math.round(w.frame[0] + w.frame[2]))).size, 1);
+  tell('store=works');
+  await until('the one there was', () => !!card('Journal'));
+});
+
 test('what an installed app may do is on its page, and is taken back after a question', async () => {
   tell('installed');
-  await until('what is installed', () => has('Permissions Journal'));
-  await click('Permissions Journal');
+  await until('what is installed', () => !!card('Journal'));
+  await ui.act({ cmd: 'clickId', id: card('Journal')!.id });
   await until('what it can do', () => has('Journal can') && has('Connect to weather.example.com'));
   assert.ok(has('Keep files of its own (data)') && starts('Not used since '));
   assert.equal(widgets().filter((w) => w.text.startsWith('Not used since ')).length, 1);

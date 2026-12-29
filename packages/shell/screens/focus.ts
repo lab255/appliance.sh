@@ -32,6 +32,7 @@ const EXPECTED = [
   /^Cancel$/,
   /^Recipe Box, /,
   /^Get: Recipe Box$/,
+  /^Journal, .* What it can do$/,
   /^Take back: /i,
   /^Fresh today.*Comment 4$/,
 ];
@@ -400,7 +401,7 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
     await go(place);
     await check(place);
   }
-  await press('Permissions Journal');
+  await press('Journal, 1.2.0 · Appliance. What it can do');
   await check('what an app may do');
   await go('Browse');
   await press('Get: Recipe Box');
