@@ -1,5 +1,5 @@
 diff --git a/crates/aluminium-capi/src/driver.rs b/crates/aluminium-capi/src/driver.rs
-index c35cfef1..91f30e3a 100644
+index c35cfef..91f30e3 100644
 --- a/crates/aluminium-capi/src/driver.rs
 +++ b/crates/aluminium-capi/src/driver.rs
 @@ -43,7 +43,7 @@
@@ -19,8 +19,351 @@ index c35cfef1..91f30e3a 100644
              })
          })
          .collect()
+diff --git a/crates/aluminium-core/src/components/content/list.rs b/crates/aluminium-core/src/components/content/list.rs
+index 6b8b4a7..e124bb7 100644
+--- a/crates/aluminium-core/src/components/content/list.rs
++++ b/crates/aluminium-core/src/components/content/list.rs
+@@ -233,6 +233,8 @@ pub struct List<K: 'static, T: 'static = ListItem<K>> {
+     selection_shown: Option<Rc<dyn Fn() -> bool>>,
+     /// [`List::invoke`].
+     invoke: Option<Rc<dyn Fn()>>,
++    /// [`List::on_choose_again`].
++    on_choose_again: Option<Rc<dyn Fn(K)>>,
+     /// The store its rows come from ([`List::from_store`]).
+     store: Option<Model>,
+     /// What it is a part of says which collection it shows (see
+@@ -302,6 +304,7 @@ struct Parts<K: 'static> {
+     empty: Option<Slot>,
+     selection_shown: Option<Rc<dyn Fn() -> bool>>,
+     invoke: Option<Rc<dyn Fn()>>,
++    on_choose_again: Option<Rc<dyn Fn(K)>>,
+     /// The collection it shows, for its menu.
+     of: Option<Collection>,
+ }
+@@ -401,6 +404,7 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
+             rows: RowOptions::default(),
+             selection_shown: None,
+             invoke: None,
++            on_choose_again: None,
+             store: None,
+             part_of: None,
+         }
+@@ -494,6 +498,14 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
+         self
+     }
+ 
++    /// Called with the row that is selected already when it is clicked: the
++    /// selection stays as it is, so nothing else says so. In a composed list
++    /// with single selection.
++    pub(crate) fn on_choose_again(mut self, f: impl Fn(K) + 'static) -> Self {
++        self.on_choose_again = Some(Rc::new(f));
++        self
++    }
++
+     /// Draw the selection only while `shown` is true (see
+     /// [`List::selection_shown`]).
+     pub(crate) fn selection_shown(mut self, shown: impl Fn() -> bool + 'static) -> Self {
+@@ -639,6 +651,9 @@ impl SubtitleAccessibility {
+ pub struct ListRowProps {
+     /// The row's title, and its accessible name.
+     pub title: String,
++    /// What follows the title in the accessible name: what an accessory shows
++    /// that is hidden from assistive technology itself.
++    pub(crate) name_detail: Option<String>,
+     /// A second line in the secondary colour, read with the row as
+     /// [`subtitle_accessibility`](Self::subtitle_accessibility) says.
+     pub subtitle: Option<String>,
+@@ -675,6 +690,7 @@ impl Default for ListRowProps {
+     fn default() -> Self {
+         Self {
+             title: String::new(),
++            name_detail: None,
+             subtitle: None,
+             subtitle_accessibility: SubtitleAccessibility::Auto,
+             title_lines: 1,
+@@ -1039,6 +1055,8 @@ struct State<K: 'static> {
+     selection_shown: Option<Rc<dyn Fn() -> bool>>,
+     /// [`List::invoke`].
+     invoke: Option<Rc<dyn Fn()>>,
++    /// [`List::on_choose_again`].
++    on_choose_again: Option<Rc<dyn Fn(K)>>,
+     /// [`Activation::SingleClick`]: one click activates.
+     single_click: bool,
+     /// [`List::type_select`].
+@@ -1218,7 +1236,13 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
+                 }
+             }
+             SelectionMode::None => self.cursor.set(Some(key.clone())),
+-            _ => self.select_only(key),
++            _ => {
++                let again = clicks == 1 && modifiers.is_empty() && self.is_selected_now(key);
++                self.select_only(key);
++                if let (true, Some(f)) = (again, &self.on_choose_again) {
++                    f(key.clone());
++                }
++            }
+         }
+         // A modified click edits the selection only.
+         let modified = modifiers.contains(Modifiers::SHIFT) || modifiers.contains(self.primary);
+@@ -1606,6 +1630,7 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> From<List<K, T>> for View {
+             rows,
+             selection_shown,
+             invoke,
++            on_choose_again,
+             store,
+             part_of,
+         } = list;
+@@ -1640,6 +1665,7 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> From<List<K, T>> for View {
+             empty,
+             selection_shown,
+             invoke,
++            on_choose_again,
+             of: part_of.or(told.clone()),
+         };
+         let adapter = adapter.expect("every list has an adapter");
+@@ -2045,6 +2071,7 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
+         empty,
+         selection_shown,
+         invoke,
++        on_choose_again,
+         of,
+         ..
+     } = parts;
+@@ -2098,6 +2125,7 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
+         primary: Modifiers::primary_for(crate::runtime::keyboard_platform()),
+         selection_shown,
+         invoke,
++        on_choose_again,
+         single_click: options.activation == Activation::SingleClick,
+         type_select: options.type_select,
+     });
+@@ -2865,6 +2893,9 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
+     let platform = crate::runtime::with_current_host(|host, _, _| host.platform())
+         .unwrap_or_else(crate::runtime::host_platform);
+     let place = props.subtitle_accessibility.resolve(platform);
++    if let Some(detail) = props.name_detail.take() {
++        props.title = format!("{}, {detail}", props.title);
++    }
+     surface = match (&props.subtitle, place) {
+         (Some(subtitle), SubtitleAccessibility::Name) => {
+             surface.a11y_label(format!("{}, {subtitle}", props.title))
+diff --git a/crates/aluminium-core/src/components/shell/navigation.rs b/crates/aluminium-core/src/components/shell/navigation.rs
+index 3594dbb..3a3299b 100644
+--- a/crates/aluminium-core/src/components/shell/navigation.rs
++++ b/crates/aluminium-core/src/components/shell/navigation.rs
+@@ -195,6 +195,8 @@ pub struct Sidebar<K: 'static> {
+     /// The `actions` slot: controls at the very foot of the sidebar ("New
+     /// Folder"), after the footer items.
+     pub actions: Vec<View>,
++    /// [`Sidebar::on_choose_again`].
++    on_choose_again: Option<Rc<dyn Fn(K)>>,
+ }
+ 
+ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
+@@ -206,9 +208,17 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
+             footer: Vec::new(),
+             context_menu: None,
+             actions: Vec::new(),
++            on_choose_again: None,
+         }
+     }
+ 
++    /// Called with the destination that is shown already when the user clicks
++    /// it. The selection stays as it is, so it does not say so.
++    pub fn on_choose_again(mut self, f: impl Fn(K) + 'static) -> Self {
++        self.on_choose_again = Some(Rc::new(f));
++        self
++    }
++
+     /// The menu for an item the user context-clicks (or opens the menu on
+     /// from the keyboard), given its key. As in a source list, the click
+     /// leaves the selection where it was: the menu acts on the item
+@@ -264,6 +274,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
+             footer,
+             context_menu,
+             actions,
++            on_choose_again,
+         } = self;
+         let of = context_menu.is_some().then(|| Collection::new(source));
+         // The item's menu, for a list's context click (on no item: none).
+@@ -345,6 +356,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
+                     let mut row = ListRowProps::new(i.props.title);
+                     row.icon = i.props.icon.map(Into::into);
+                     row.test_id = test_id;
++                    row.name_detail = i.props.badge.as_ref().and_then(badge_in_name);
+                     ListItem::new(i.props.key, row)
+                 })
+                 .collect();
+@@ -352,6 +364,9 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
+                 .selection(selection)
+                 .style(ListStyle::Sidebar)
+                 .sizing(ListSizing::FitContent);
++            if let Some(f) = on_choose_again.clone() {
++                list = list.on_choose_again(move |key| f(key));
++            }
+             // An untitled section's list is named by the sidebar.
+             if let Some(title) = section.title.or_else(|| label.clone()) {
+                 list = list.label(title);
+@@ -390,6 +405,9 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
+                 .selection(selection)
+                 .style(ListStyle::Sidebar)
+                 .sizing(ListSizing::FitContent);
++            if let Some(f) = on_choose_again.clone() {
++                list = list.on_choose_again(move |key| f(key));
++            }
+             if let Some(menu) = menu_for.clone() {
+                 list = list.context_menu(menu).part_of(of.clone());
+             }
+@@ -421,6 +439,15 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
+     }
+ }
+ 
++/// The badge that is part of the row's accessible name ("Inbox, 3"), and so
++/// is not read on its own as well. One that changes by itself is.
++fn badge_in_name(badge: &Bound<String>) -> Option<String> {
++    match badge {
++        Bound::Value(text) if !text.is_empty() => Some(text.clone()),
++        _ => None,
++    }
++}
++
+ /// A sidebar item's badge, hidden while empty, by idiom: a macOS source
+ /// list shows a count as plain secondary text (a filled pill there means
+ /// unread or attention); GNOME's sidebars and Windows' navigation views show
+@@ -429,6 +456,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
+ /// with the list's focus and without it, since secondary text on the
+ /// selection fill is too faint to read (3.95:1 in macOS dark).
+ fn badge_view(badge: Bound<String>) -> View {
++    let in_name = badge_in_name(&badge).is_some();
+     let text = badge.clone();
+     let hidden = move || badge.get().is_empty();
+     let theme = use_theme();
+@@ -457,6 +485,7 @@ fn badge_view(badge: Bound<String>) -> View {
+         Surface::new()
+             .padding((Space::Xs, Space::Xxs))
+             .hidden(hidden)
++            .a11y_hidden(in_name)
+             .child(count),
+         |t| match badge_is_pill(t.idiom.platform) {
+             true => t.components.badge,
+diff --git a/crates/aluminium-core/src/components/shell/tests/navigation.rs b/crates/aluminium-core/src/components/shell/tests/navigation.rs
+index 3bcd238..de4ed0b 100644
+--- a/crates/aluminium-core/src/components/shell/tests/navigation.rs
++++ b/crates/aluminium-core/src/components/shell/tests/navigation.rs
+@@ -5,7 +5,7 @@ use crate::components::shell::{
+     tags, Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, Tab, Tabs,
+ };
+ use crate::headless::HeadlessUi;
+-use crate::protocol::{Icon, ToolbarPlacement, WidgetKind, WindowId};
++use crate::protocol::{Icon, Modifiers, ToolbarPlacement, WidgetKind, WindowId};
+ use crate::reactive::{signal, Signal};
+ use crate::theme::Platform;
+ use crate::view::{self, Column, Dyn, Text, TextInput};
+@@ -127,6 +127,84 @@ fn sidebar_badges_show_their_text_and_hide_when_empty() {
+     assert_eq!(visible(&ui, "Trash"), 1, "the footer item");
+ }
+ 
++/// The sidebar row named `name`.
++fn row(ui: &HeadlessUi, name: &str) -> crate::protocol::WidgetId {
++    let rows = tagged(ui, crate::components::content::tags::LIST_ROW);
++    let named = |id: &_| ui.widgets[id].a11y_label.as_deref() == Some(name);
++    rows.into_iter()
++        .find(named)
++        .unwrap_or_else(|| panic!("no row {name:?}\n{}", ui.a11y_tree()))
++}
++
++#[test]
++fn a_sidebar_badge_is_read_with_its_row_and_only_there() {
++    for (name, platform) in PLATFORMS {
++        let ui = mount(mail(signal(None), false), platform, Caps::Full);
++        row(&ui, "Inbox, 3");
++        row(&ui, "Sent");
++        let tree = ui.a11y_tree();
++        let read = tree.matches("\"3\"").count() + tree.matches(", 3\"").count();
++        assert_eq!(read, 1, "{name}\n{tree}");
++        assert_eq!(visible(&ui, "3"), 1, "{name}: the badge is still drawn");
++    }
++}
++
++#[test]
++fn a_badge_that_changes_by_itself_is_read_on_its_own() {
++    let count = signal(String::from("3"));
++    let app = App::new().window(Window::new("t", move || {
++        Sidebar::new(signal(None::<u8>))
++            .section(SidebarSection::new("Mail").item(SidebarItem::new(1, "Inbox").badge(count)))
++            .into()
++    }));
++    let mut ui = mount(app, Platform::MacOS, Caps::Full);
++    row(&ui, "Inbox");
++    count.set("4".into());
++    ui.flush();
++    assert!(ui.a11y_tree().contains("\"4\""), "{}", ui.a11y_tree());
++}
++
++#[test]
++fn a_click_on_the_chosen_destination_is_told_and_no_other() {
++    use crate::protocol::PointerButton::{Primary, Secondary};
++    for (name, platform) in PLATFORMS {
++        let current = signal(Some("inbox"));
++        let again = signal(Vec::new());
++        let app = App::new().window(Window::new("t", move || {
++            Sidebar::new(current)
++                .section(
++                    SidebarSection::new("Mail")
++                        .item(SidebarItem::new("inbox", "Inbox"))
++                        .item(SidebarItem::new("sent", "Sent")),
++                )
++                .footer(SidebarItem::new("trash", "Trash"))
++                .on_choose_again(move |key| again.update(|all| all.push(key)))
++                .into()
++        }));
++        let mut ui = mount(app, platform, Caps::Full);
++        let press = |ui: &mut HeadlessUi, title: &str, clicks, button, modifiers| {
++            let f = ui.absolute_frame(row(ui, title));
++            let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
++            ui.pointer_down_with(W, x, y, button, modifiers, clicks);
++            ui.pointer_up(W, x, y, button);
++        };
++        let none = Modifiers::NONE;
++        press(&mut ui, "Sent", 1, Primary, none);
++        assert_eq!(current.get(), Some("sent"), "{name}");
++        assert!(again.get().is_empty(), "{name}: it was not chosen before");
++        press(&mut ui, "Sent", 1, Primary, none);
++        assert_eq!(again.get(), vec!["sent"], "{name}");
++        // The second half of a double click, and what opens a menu.
++        press(&mut ui, "Sent", 2, Primary, none);
++        press(&mut ui, "Sent", 1, Secondary, none);
++        assert_eq!(again.get(), vec!["sent"], "{name}");
++        press(&mut ui, "Trash", 1, Primary, none);
++        press(&mut ui, "Trash", 1, Primary, none);
++        assert_eq!(again.get(), vec!["sent", "trash"], "{name}: the footer too");
++        assert_eq!(current.get(), Some("trash"), "{name}");
++    }
++}
++
+ #[test]
+ fn a_sidebar_count_is_plain_text_on_macos_and_a_pill_elsewhere() {
+     // (background, the count's colour) per idiom, under the same tokens.
+@@ -168,7 +246,7 @@ fn sidebar_sections_share_one_selection() {
+             .filter_map(|(_, w)| w.a11y_label.clone())
+             .collect()
+     };
+-    assert_eq!(selected(&ui), vec!["Inbox".to_string()]);
++    assert_eq!(selected(&ui), vec!["Inbox, 3".to_string()]);
+     let mut ui = ui;
+     current.set(Some("trash"));
+     ui.flush();
+@@ -1481,7 +1559,7 @@ fn the_windows_pane_marks_its_selection_and_aligns_its_headers() {
+     let inbox = rows
+         .iter()
+         .copied()
+-        .find(|r| ui.widgets[r].a11y_label.as_deref() == Some("Inbox"))
++        .find(|r| ui.widgets[r].a11y_label.as_deref() == Some("Inbox, 3"))
+         .expect("the Inbox row");
+     let f = ui.absolute_frame(inbox);
+     let pill = pills
 diff --git a/crates/aluminium-core/src/runtime/client.rs b/crates/aluminium-core/src/runtime/client.rs
-index 74c7d2f9..47bcf13f 100644
+index 74c7d2f..47bcf13 100644
 --- a/crates/aluminium-core/src/runtime/client.rs
 +++ b/crates/aluminium-core/src/runtime/client.rs
 @@ -3,9 +3,9 @@
@@ -63,7 +406,7 @@ index 74c7d2f9..47bcf13f 100644
 +    }
 +}
 diff --git a/crates/aluminium-core/src/runtime/events.rs b/crates/aluminium-core/src/runtime/events.rs
-index e3916ace..b7a43614 100644
+index e3916ac..b7a4361 100644
 --- a/crates/aluminium-core/src/runtime/events.rs
 +++ b/crates/aluminium-core/src/runtime/events.rs
 @@ -715,6 +715,8 @@ impl UiCore {
@@ -76,7 +419,7 @@ index e3916ace..b7a43614 100644
          Flow::Finish
      }
 diff --git a/crates/aluminium-core/src/tree/composite/host.rs b/crates/aluminium-core/src/tree/composite/host.rs
-index a58afeaf..7a85df94 100644
+index a58afea..7a85df9 100644
 --- a/crates/aluminium-core/src/tree/composite/host.rs
 +++ b/crates/aluminium-core/src/tree/composite/host.rs
 @@ -2262,6 +2262,8 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
@@ -88,8 +431,77 @@ index a58afeaf..7a85df94 100644
      }
  }
  
+diff --git a/crates/aluminium-core/src/tree/composite/kinds/shell.rs b/crates/aluminium-core/src/tree/composite/kinds/shell.rs
+index 4446711..73fe8c8 100644
+--- a/crates/aluminium-core/src/tree/composite/kinds/shell.rs
++++ b/crates/aluminium-core/src/tree/composite/kinds/shell.rs
+@@ -212,6 +212,8 @@ pub(crate) static SIDEBAR: CompositeSpec =
+         if let Some(action) = c.first("footerAction") {
+             sidebar = sidebar.footer_action(action.view());
+         }
++        let again = c.emitter_with(NodeEventKind::Activated);
++        sidebar = sidebar.on_choose_again(move |key: String| again(vec![key]));
+         if let Some(menu) = c.row_menu() {
+             sidebar = sidebar.context_menu(move |key: String| menu(vec![key]));
+         }
+@@ -219,7 +221,8 @@ pub(crate) static SIDEBAR: CompositeSpec =
+     })
+     .doc(
+         "Sections of destinations with one selection. Reports `Selected` with the \
+-     destination's key when the user chooses one.",
++     destination's key when the user chooses one, and `Activated` when the user \
++     clicks the one that is chosen already.",
+     )
+     .props(&[
+         PropSpec::new(
+@@ -250,7 +253,7 @@ pub(crate) static SIDEBAR: CompositeSpec =
+         "Shown at the foot of the sidebar, below the pinned destinations (a button, say).",
+     )
+     .aside()])
+-    .events(&["Selected"])
++    .events(&["Selected", "Activated"])
+     .takes_context_menu();
+ 
+ // --- Tabs -----------------------------------------------------------------------
+diff --git a/crates/aluminium-core/src/tree/composite/tests.rs b/crates/aluminium-core/src/tree/composite/tests.rs
+index 05dfbe3..47a793a 100644
+--- a/crates/aluminium-core/src/tree/composite/tests.rs
++++ b/crates/aluminium-core/src/tree/composite/tests.rs
+@@ -3143,6 +3143,32 @@ fn a_sidebar_reports_the_users_choice_not_the_clients() {
+     assert_eq!(ui.core().take_app_events(), [], "the client's own change");
+ }
+ 
++/// A click on the destination that is shown already changes no selection, so
++/// it is reported as an activation.
++#[test]
++fn a_sidebar_reports_a_click_on_the_chosen_destination() {
++    let mut ui = client(&[
++        create(1, "Sidebar"),
++        prop(1, "items", rows()),
++        prop(1, "selected", text("a")),
++        Op::Listen {
++            id: NodeId(1),
++            events: EventMask::SELECTION | EventMask::ACTIVATED,
++        },
++        open(1),
++    ]);
++    click_row(&mut ui, "Alpha");
++    let again = AppEvent::Node {
++        id: NodeId(1),
++        seq: 0,
++        subject: 0,
++        kind: NodeEventKind::Activated(vec!["a".into()]),
++    };
++    assert_eq!(ui.core().take_app_events(), [again]);
++    click_row(&mut ui, "Beta");
++    assert_eq!(ui.core().take_app_events(), [selected_event(1, &["b"])]);
++}
++
+ /// Tabs show the selected tab's content, keep the others, and report the
+ /// user's switch.
+ #[test]
 diff --git a/crates/aluminium-core/src/tree/mod.rs b/crates/aluminium-core/src/tree/mod.rs
-index a4f7ddc0..973b1a90 100644
+index a4f7ddc..973b1a9 100644
 --- a/crates/aluminium-core/src/tree/mod.rs
 +++ b/crates/aluminium-core/src/tree/mod.rs
 @@ -1010,6 +1010,14 @@ pub enum NodeEventKind {
@@ -108,7 +520,7 @@ index a4f7ddc0..973b1a90 100644
  
  /// What happened to a window. See the matching [`Event`] variants.
 diff --git a/crates/aluminium-core/src/tree/wire/tags.rs b/crates/aluminium-core/src/tree/wire/tags.rs
-index 620de983..33c53858 100644
+index 620de98..33c5385 100644
 --- a/crates/aluminium-core/src/tree/wire/tags.rs
 +++ b/crates/aluminium-core/src/tree/wire/tags.rs
 @@ -105,6 +105,7 @@ pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
@@ -131,7 +543,7 @@ index 620de983..33c53858 100644
          assert_eq!(
              index_node_event_kind(value) as usize,
 diff --git a/crates/aluminium-macos/src/appkit/toolbar.rs b/crates/aluminium-macos/src/appkit/toolbar.rs
-index 0cfdd28f..977f90be 100644
+index 0cfdd28..977f90b 100644
 --- a/crates/aluminium-macos/src/appkit/toolbar.rs
 +++ b/crates/aluminium-macos/src/appkit/toolbar.rs
 @@ -53,7 +53,7 @@ use objc2_app_kit::{
@@ -185,7 +597,7 @@ index 0cfdd28f..977f90be 100644
          }
      }
 diff --git a/packages/aluminium-ts/index.d.ts b/packages/aluminium-ts/index.d.ts
-index ac7592d2..99f338b4 100644
+index ac7592d..99f338b 100644
 --- a/packages/aluminium-ts/index.d.ts
 +++ b/packages/aluminium-ts/index.d.ts
 @@ -641,6 +641,8 @@ export interface ViewMethods extends View {
@@ -237,7 +649,7 @@ index ac7592d2..99f338b4 100644
 + */
 +export function onContextClick(f: ((path: string[], at: { x: number; y: number }) => void) | null): void;
 diff --git a/packages/aluminium-ts/index.js b/packages/aluminium-ts/index.js
-index f15c7163..89e2c47c 100644
+index f15c716..89e2c47 100644
 --- a/packages/aluminium-ts/index.js
 +++ b/packages/aluminium-ts/index.js
 @@ -448,6 +448,23 @@ function emit(op) {
@@ -421,10 +833,23 @@ index f15c7163..89e2c47c 100644
          refused();
          rejectedRequests(event.Rejected.error);
 diff --git a/packages/aluminium-ts/schema.js b/packages/aluminium-ts/schema.js
-index 149ad9b0..fb18d9ee 100644
+index 149ad9b..1375145 100644
 --- a/packages/aluminium-ts/schema.js
 +++ b/packages/aluminium-ts/schema.js
-@@ -6994,7 +6994,8 @@ export const schema = {
+@@ -6260,9 +6260,10 @@ export const schema = {
+         "Hidden"
+       ],
+       "contextMenu": true,
+-      "doc": "Sections of destinations with one selection. Reports `Selected` with the destination's key when the user chooses one.",
++      "doc": "Sections of destinations with one selection. Reports `Selected` with the destination's key when the user chooses one, and `Activated` when the user clicks the one that is chosen already.",
+       "events": [
+-        "Selected"
++        "Selected",
++        "Activated"
+       ],
+       "name": "Sidebar",
+       "outerLayout": true,
+@@ -6994,7 +6995,8 @@ export const schema = {
      "AccessibilityAdjusted",
      "RowMenuShown",
      "DownloadRequested",
@@ -434,7 +859,7 @@ index 149ad9b0..fb18d9ee 100644
    ],
    "nodeIdReserved": "9223372036854775808",
    "nodeKinds": [
-@@ -9490,6 +9491,18 @@ export const schema = {
+@@ -9490,6 +9492,18 @@ export const schema = {
              ]
            }
          },
@@ -453,8 +878,27 @@ index 149ad9b0..fb18d9ee 100644
          "4": {
            "ValueChanged": {
              "NEWTYPE": "F64"
+diff --git a/packages/aluminium-ts/ui.d.ts b/packages/aluminium-ts/ui.d.ts
+index 502a51c..5b6c75f 100644
+--- a/packages/aluminium-ts/ui.d.ts
++++ b/packages/aluminium-ts/ui.d.ts
+@@ -1518,11 +1518,13 @@ export interface SidebarProps extends CommonProps, LayoutProps {
+   footerAction?: SlotChild;
+   /** The user changed the selection. */
+   onSelect?: (key: string | null) => void;
++  /** Items were opened: a double-click, or Return. */
++  onActivate?: (keys: string[]) => void;
+   /** For acting on it from outside its props. */
+   handle?: Handle;
+ }
+ 
+-/** Sections of destinations with one selection. Reports `Selected` with the destination's key when the user chooses one. */
++/** Sections of destinations with one selection. Reports `Selected` with the destination's key when the user chooses one, and `Activated` when the user clicks the one that is chosen already. */
+ export function Sidebar(props: SidebarProps): View;
+ 
+ /** Props of {@link Tabs}. */
 diff --git a/packages/aluminium-ts/wire.d.ts b/packages/aluminium-ts/wire.d.ts
-index 65c47846..4f3d1a55 100644
+index 65c4784..4f3d1a5 100644
 --- a/packages/aluminium-ts/wire.d.ts
 +++ b/packages/aluminium-ts/wire.d.ts
 @@ -766,6 +766,10 @@ export type NodeEventKind =

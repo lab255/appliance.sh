@@ -1,6 +1,6 @@
 /** What did not work, on the page where it was done. No views here. */
 
-import { signal } from 'aluminium';
+import { batch, signal } from 'aluminium';
 import { Unavailable } from './host.ts';
 import { tell } from './parts.ts';
 import { words } from './words.ts';
@@ -42,18 +42,32 @@ const CAUSES: Record<string, { why: string; forGood?: true }> = (() => {
 /** The last one of each page. It stays until it is closed, or until something is done there again. */
 export class Failures {
   private readonly all = signal<ReadonlyMap<string, Failure>>(new Map());
+  /** The pages whose failure was not seen yet, the latest last, each with the row of the sidebar that it is under. */
+  private readonly missed = signal<ReadonlyMap<string, string>>(new Map());
   /** The page that is shown. */
   readonly here: () => string;
   private readonly packaged: boolean;
-  /** `packaged`: the command is part of the app. */
-  constructor(here: () => string, packaged = false) {
+  private readonly rowOf: (place: string) => string;
+  /** `packaged`: the command is part of the app. `rowOf`: the row of the sidebar that a page is under now. */
+  constructor(here: () => string, packaged = false, rowOf = (place: string) => place) {
     this.here = here;
     this.packaged = packaged;
+    this.rowOf = rowOf;
   }
 
   /** Tracked. */
   at(place: string): Failure | undefined {
     return this.all.get().get(place);
+  }
+
+  /** The pages under this row with a failure that was not seen yet, the latest last. Tracked. */
+  unseen(row: string): string[] {
+    return [...this.missed.get()].flatMap(([place, under]) => (under === row ? [place] : []));
+  }
+
+  /** This page is shown, and its failure with it. */
+  see(place: string): void {
+    if (this.missed.peek().has(place)) this.missed.update((all) => without(all, place));
   }
 
   /**
@@ -62,16 +76,24 @@ export class Failures {
    */
   attempt(place = this.here(), only?: string): Fail {
     if (!only || this.all.peek().get(place)?.title === only) this.clear(place);
+    const row = this.rowOf(place);
     return (title, error, ways) => {
       const what = { title, ...this.about(error, ways) };
-      this.all.update((all) => new Map(all).set(place, what));
+      batch(() => {
+        this.all.update((all) => new Map(all).set(place, what));
+        this.see(place);
+        if (place !== this.here()) this.missed.update((all) => new Map(all).set(place, row));
+      });
       tell(withWhy(title, what.why));
     };
   }
 
   clear(place: string): void {
     if (!this.all.peek().has(place)) return;
-    this.all.update((all) => new Map([...all].filter(([at]) => at !== place)));
+    batch(() => {
+      this.all.update((all) => without(all, place));
+      this.see(place);
+    });
   }
 
   private about(error: unknown, { again, instead, next }: Ways = {}): Omit<Failure, 'title'> {
@@ -89,6 +111,8 @@ export class Failures {
     return { why, ...(more && { said }), ...(again && !known?.forGood ? { again } : instead && { instead }) };
   }
 }
+
+const without = <V>(all: ReadonlyMap<string, V>, place: string) => new Map([...all].filter(([at]) => at !== place));
 
 /** What did not work and why, to be heard. Of a longer reason only the first line, which says it. */
 export const withWhy = (title: string, why: string) => `${title}. ${sentence(why.trim().split('\n')[0])}`;

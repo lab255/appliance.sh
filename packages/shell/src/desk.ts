@@ -186,7 +186,12 @@ export class Desk {
 
   constructor(host: Host) {
     this.host = host;
-    this.failures = new Failures(() => this.place.peek(), host.packaged);
+    this.failures = new Failures(
+      () => this.place.peek(),
+      host.packaged,
+      (place) => this.rowOf(place)
+    );
+    effect(() => this.failures.see(this.place.get()));
     this.shelf = new Shelf(host.store, this.failures);
     this.extensions = new Extensions(this.reach());
   }
@@ -442,8 +447,20 @@ export class Desk {
 
   /** The row of the sidebar for what is shown. An app's page is part of the list it was opened from. */
   row(): string {
-    const place = this.place.get();
+    return this.rowOf(this.place.get());
+  }
+  private rowOf(place: string): string {
     return place.startsWith(ABOUT) ? this.list : place;
+  }
+
+  /** A row of the sidebar was chosen. One that says that something failed leads to the page that says what. */
+  choose(row: string): void {
+    const missed = this.failures.unseen(row).pop();
+    batch(() => {
+      // By way of the row, which is what the page then leads back to.
+      this.go(row);
+      if (missed) this.go(missed);
+    });
   }
 
   /** From an app's page to where it was opened. */
