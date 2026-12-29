@@ -107,13 +107,16 @@ function fields(all: Fields, some: Fields = {}): Shape {
   return { is: 'fields', all, some };
 }
 
-/** So many bytes, in base64url. */
-const bytes = (count: number) => like(`[A-Za-z0-9_-]{${Math.ceil((count * 4) / 3)}}`);
+/** So many bytes, in base64url, in the one way to write them: the last character has bits to spare, and they are zero. */
+const bytes = (count: 16 | 32 | 64) =>
+  like(`[A-Za-z0-9_-]{${Math.floor((count * 4) / 3)}}${count % 3 === 1 ? '[AQgw]' : '[AEIMQUYcgkosw048]'}`);
 /** An instant, in UTC. */
 const time = like('\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z');
 const build = like('[A-Za-z0-9._-]{1,64}');
 /** Of an app, as the Catalogue has them. */
 const id = like('[a-z0-9]+(?:[.-][a-z0-9]+)*', 200);
+/** The command gets it as an argument, so it is not to look like an option. */
+const version = like('[0-9A-Za-z][0-9A-Za-z.+_-]{0,99}');
 /** A random number that the page makes, to ask later what became of a call. */
 const op = bytes(16);
 
@@ -176,7 +179,7 @@ export const calls = {
     returns: fields({ listings: list(listing), stale: flag }, { checked: time }),
   },
   'catalogue.installed': { changes: false, args: none, returns: list(owned) },
-  'catalogue.install': { changes: true, args: fields({ id, version: { is: 'text', max: 100 } }), returns: nothing },
+  'catalogue.install': { changes: true, args: fields({ id, version }), returns: nothing },
   'catalogue.open': { changes: true, args: fields({ id }), returns: opened },
   'catalogue.stop': { changes: true, args: fields({ id }), returns: nothing },
   'ops.result': {
@@ -260,6 +263,7 @@ export type Asked = { [N in CallName]: { name: N; args: Args<N>; op?: string } }
 
 /** What a message from a browser says, or null if it is not one. */
 export function heard(message: string): FromBrowser | null {
+  if (new TextEncoder().encode(message).length > MAX_MESSAGE) return null;
   let said: unknown;
   try {
     said = JSON.parse(message);

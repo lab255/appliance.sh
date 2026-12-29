@@ -7,7 +7,7 @@ const { calls, check, events, fits, fromBrowser, fromServer, heard } = api;
 const written = new URL('serve-api.json', import.meta.url);
 
 const op = 'A'.repeat(22);
-const b32 = 'B'.repeat(43);
+const b32 = `${'B'.repeat(42)}A`;
 const install = {
   is: 'call',
   id: 1,
@@ -20,7 +20,7 @@ const hello = {
   api: 1,
   build: 'abc123',
   key: { kty: 'EC', crv: 'P-256', x: b32, y: b32 },
-  proof: 'C'.repeat(86),
+  proof: `${'C'.repeat(85)}A`,
 } as const;
 const ask = (name: string, args: unknown, its?: string) =>
   check({ is: 'call', id: 1, name, args, ...(its && { op: its }) });
@@ -69,9 +69,13 @@ test('a call takes its own arguments and nothing else', () => {
     JSON.parse(`{"id":"${id}","version":"${version}","__proto__":{}}`),
     // Has them, but not itself.
     Object.create({ id, version }),
-    { id, version: 'v'.repeat(101) },
+    ...['v'.repeat(101), '', '--accept-unknown-publisher', '1\n--grant-selection', '-1', '1 2', '1\n', '1\0', '1/2']
+      // The command could take some of these for a consent.
+      .map((version) => ({ id, version })),
   ];
   for (const args of wrong) assert.equal(ask('catalogue.install', args, op), 'bad-request', JSON.stringify(args));
+  for (const version of ['1', '1.2.0', '2.0.0-beta.1+build_5', 'v'.repeat(100)])
+    assert.equal(typeof ask('catalogue.install', { id, version }, op), 'object', version);
   for (const name of ['catalogue.browse', 'catalogue.installed', 'session.end'])
     for (const args of [null, [], { id }]) assert.equal(ask(name, args), 'bad-request', name);
 });
@@ -110,6 +114,30 @@ test('from a browser come these two messages', () => {
   for (const its of ['', 'A'.repeat(21), 'A'.repeat(23), `${'A'.repeat(21)}=`, 1, null])
     assert.ok(!hears({ ...install, op: its }), String(its));
   assert.ok(!hears({ ...install, consent: {} }));
+});
+
+test('a message that is too long is not even read', () => {
+  // Its last character is two bytes.
+  const long = (length: number) => JSON.stringify({ ...install, args: `${'a'.repeat(length)}é` });
+  const room = api.MAX_MESSAGE - Buffer.byteLength(long(0));
+  assert.notEqual(heard(long(room)), null);
+  assert.equal(heard(long(room + 1)), null);
+});
+
+test('bytes are written in one way', () => {
+  const last = (count: number) =>
+    [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'].filter((end) => {
+      const text = 'B'.repeat(Math.floor((count * 4) / 3)) + end;
+      const is = Buffer.from(text, 'base64url').toString('base64url') === text;
+      const its = {
+        16: { ...install, op: text },
+        32: { ...hello, key: { ...hello.key, x: text } },
+        64: { ...hello, proof: text },
+      }[count];
+      assert.equal(hears(its), is, `${count} bytes that end in ${end}`);
+      return is;
+    }).length;
+  assert.deepEqual([16, 32, 64].map(last), [4, 16, 4]);
 });
 
 test('a key comes without its private half', () => {

@@ -118,7 +118,7 @@
           },
           "version": {
             "is": "text",
-            "max": 100
+            "like": "[0-9A-Za-z][0-9A-Za-z.+_-]{0,99}"
           }
         },
         "some": {}
@@ -175,7 +175,7 @@
         "all": {
           "op": {
             "is": "text",
-            "like": "[A-Za-z0-9_-]{22}"
+            "like": "[A-Za-z0-9_-]{21}[AQgw]"
           }
         },
         "some": {}
@@ -309,7 +309,7 @@
       "all": {
         "op": {
           "is": "text",
-          "like": "[A-Za-z0-9_-]{22}"
+          "like": "[A-Za-z0-9_-]{21}[AQgw]"
         }
       },
       "some": {}
@@ -368,18 +368,18 @@
             },
             "x": {
               "is": "text",
-              "like": "[A-Za-z0-9_-]{43}"
+              "like": "[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"
             },
             "y": {
               "is": "text",
-              "like": "[A-Za-z0-9_-]{43}"
+              "like": "[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"
             }
           },
           "some": {}
         },
         "proof": {
           "is": "text",
-          "like": "[A-Za-z0-9_-]{86}"
+          "like": "[A-Za-z0-9_-]{85}[AQgw]"
         }
       },
       "some": {
@@ -396,7 +396,7 @@
                 },
                 "state": {
                   "is": "text",
-                  "like": "[A-Za-z0-9_-]{43}"
+                  "like": "[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"
                 }
               },
               "some": {}
@@ -406,7 +406,7 @@
               "all": {
                 "session": {
                   "is": "text",
-                  "like": "[A-Za-z0-9_-]{43}"
+                  "like": "[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"
                 }
               },
               "some": {}
@@ -435,7 +435,7 @@
       "some": {
         "op": {
           "is": "text",
-          "like": "[A-Za-z0-9_-]{22}"
+          "like": "[A-Za-z0-9_-]{21}[AQgw]"
         }
       }
     }
@@ -450,7 +450,7 @@
         },
         "nonce": {
           "is": "text",
-          "like": "[A-Za-z0-9_-]{43}"
+          "like": "[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"
         },
         "api": {
           "is": "whole"
@@ -498,7 +498,7 @@
         },
         "session": {
           "is": "text",
-          "like": "[A-Za-z0-9_-]{43}"
+          "like": "[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"
         },
         "endsAt": {
           "is": "text",
