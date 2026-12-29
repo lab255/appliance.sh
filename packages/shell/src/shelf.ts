@@ -2,7 +2,7 @@
 
 import { batch, computed, signal, type Signal } from 'aluminium';
 import { PLAYER } from './applets.ts';
-import { Failures, type Ways } from './failures.ts';
+import { Failures, type Tried, type Ways } from './failures.ts';
 import { AtComputer, CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
 import { ask, chooseFile, tell, toast } from './parts.ts';
 import { words } from './words.ts';
@@ -409,10 +409,10 @@ export class Shelf {
     not: string,
     work: () => Promise<void>,
     ways: Ways,
-    place?: string
+    from?: Tried
   ): Promise<boolean> {
     if (this.busy.peek()) return false;
-    const fail = this.failures.attempt(place);
+    const fail = this.failures.attempt(from);
     this.stopped.set(null);
     this.busy.set(what);
     try {
@@ -431,15 +431,15 @@ export class Shelf {
     return this.install(source, { digest });
   }
 
-  install(source: string, asked: Consent = {}, place?: string): Promise<void> {
+  install(source: string, asked: Consent = {}, from?: Tried): Promise<void> {
     const listed = this.listings.peek()?.find((l) => l.source === source);
     const digest = asked.digest ?? listed?.digest;
     const name = listed?.name ?? words.installed.quoted(source.split(/[\\/]/).pop()!);
-    return this.start({ source, digest, id: listed?.id, name }, asked, place);
+    return this.start({ source, digest, id: listed?.id, name }, asked, from);
   }
 
-  /** `place`: the page that this was done on, if that is not the one that is shown. */
-  private async start(what: Wanted, asked: Consent, place = this.failures.here()): Promise<void> {
+  /** `from`: where this was done, if that is not what is shown. */
+  private async start(what: Wanted, asked: Consent, from = this.failures.from()): Promise<void> {
     const { source, digest, id, name } = what;
     const consent = { ...asked, ...(digest && { digest }) };
     let isOther = false;
@@ -477,7 +477,7 @@ export class Shelf {
       });
       if (question === 'stopped') return;
       this.asking.set(null);
-      if (question?.about === 'publisher') return this.askAnyway(what, question, isOther, place);
+      if (question?.about === 'publisher') return this.askAnyway(what, question, isOther, from);
       if (question) {
         // Only what was agreed to about this file.
         const before = isOther ? {} : consent;
@@ -502,7 +502,7 @@ export class Shelf {
       again: () => void this.start({ ...what, again: true }, {}),
       ...(!digest && this.picks && { instead: this.another }),
     };
-    await this.during(source, words.installed.notInstalled(name), work, ways, place);
+    await this.during(source, words.installed.notInstalled(name), work, ways, from);
     this.dropOld();
   }
 
@@ -510,11 +510,11 @@ export class Shelf {
   /** Let an app's file be chosen, and install it. */
   choose(): void {
     if (this.busy.peek()) return;
-    const place = this.failures.here();
+    const from = this.failures.from();
     chooseFile(words.installed.choose, 'zip', (path) => {
       if (path === null)
-        this.failures.attempt(place)(words.installed.noFile, words.installed.unreadable, { instead: this.another });
-      else void this.install(path, {}, place);
+        this.failures.attempt(from)(words.installed.noFile, words.installed.unreadable, { instead: this.another });
+      else void this.install(path, {}, from);
     });
   }
 
@@ -528,7 +528,7 @@ export class Shelf {
   }
 
   /** As if it could do harm: Return is no. */
-  private askAnyway(what: Wanted, question: Question & { about: 'publisher' }, isOther: boolean, place: string) {
+  private askAnyway(what: Wanted, question: Question & { about: 'publisher' }, isOther: boolean, from: Tried) {
     const { name, publisher, signed, replaces, replaced, digest } = question;
     ask(
       words.asks.unknown(name),
@@ -541,7 +541,7 @@ export class Shelf {
         .join(' '),
       { title: words.asks.anyway, destructive: true },
       // What was allowed before this question was about an app that may be gone.
-      () => void this.start(what, { unknown: true, ...(replaced && { replaced }), ...(digest && { digest }) }, place)
+      () => void this.start(what, { unknown: true, ...(replaced && { replaced }), ...(digest && { digest }) }, from)
     );
   }
 

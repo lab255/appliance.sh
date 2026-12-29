@@ -19,6 +19,22 @@ index c35cfef..91f30e3 100644
              })
          })
          .collect()
+diff --git a/crates/aluminium-capi/src/ui.rs b/crates/aluminium-capi/src/ui.rs
+index fea497c..5e5431e 100644
+--- a/crates/aluminium-capi/src/ui.rs
++++ b/crates/aluminium-capi/src/ui.rs
+@@ -501,7 +501,10 @@ fn component(out: &mut String, spec: &CompositeSpec) {
+         if matches!(*event, "DownloadRequested" | "DownloadChanged") {
+             continue;
+         }
+-        let (_, handler, _, params, doc) = handler(event);
++        let (_, handler, _, params, mut doc) = handler(event);
++        if (spec.name, *event) == ("Sidebar", "Activated") {
++            doc = "The one that is chosen already was clicked.";
++        }
+         let _ = writeln!(
+             out,
+             "  /** {doc} */\n  {handler}?: ({}) => void;",
 diff --git a/crates/aluminium-core/src/components/content/list.rs b/crates/aluminium-core/src/components/content/list.rs
 index 6b8b4a7..e124bb7 100644
 --- a/crates/aluminium-core/src/components/content/list.rs
@@ -1022,14 +1038,14 @@ index 149ad9b..1375145 100644
            "ValueChanged": {
              "NEWTYPE": "F64"
 diff --git a/packages/aluminium-ts/ui.d.ts b/packages/aluminium-ts/ui.d.ts
-index 502a51c..5b6c75f 100644
+index 502a51c..7ff99e9 100644
 --- a/packages/aluminium-ts/ui.d.ts
 +++ b/packages/aluminium-ts/ui.d.ts
 @@ -1518,11 +1518,13 @@ export interface SidebarProps extends CommonProps, LayoutProps {
    footerAction?: SlotChild;
    /** The user changed the selection. */
    onSelect?: (key: string | null) => void;
-+  /** Items were opened: a double-click, or Return. */
++  /** The one that is chosen already was clicked. */
 +  onActivate?: (keys: string[]) => void;
    /** For acting on it from outside its props. */
    handle?: Handle;

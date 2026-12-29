@@ -409,8 +409,6 @@ test('the welcome is not above another note', async () => {
   tell('store=works');
 });
 
-test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));
-
 test('the row of its list says that it failed, and opens it, also where that row is chosen already', async () => {
   const row = (name: string) => widgets().find((w) => w.a11yLabel === name);
   const choose = async (name: string) => {
@@ -485,3 +483,5 @@ test('the sidebar of a narrow window says it too, also of what failed after it w
   await close();
   await told('now=works');
 });
+
+test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));

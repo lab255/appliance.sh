@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { beforeEach, test } from 'node:test';
 import { DemoHost } from '../src/demo-host.ts';
+import type { Question } from '../src/shelf.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- what Aluminium is sent, of which each test looks at a part
 type Op = Record<string, any>;
 const ops: Op[] = [];
-let runtime: { loaded(): number; capabilities(json: string): void; start(): void };
+let runtime: { loaded(): number; capabilities(json: string): void; start(): void; dispatch(events: object[]): void };
 (globalThis as Record<symbol, unknown>)[Symbol.for('aluminium.host')] = {
   send: (some: string) => ops.push(...(JSON.parse(some) as Op[])),
   report: (what: string, error: unknown) => assert.fail(`${what}: ${error}`),
@@ -52,12 +53,12 @@ const fails = (what = 'Not saved', place?: string) => {
   const fail = desk.failures.attempt(place);
   return () => fail(what, new Error('the disk is full'));
 };
-const [ONE, TWO] = ['recipe-box', 'journal'].map((id) => ABOUT + id);
+const [ONE, TWO, PHOTOS] = ['recipe-box', 'journal', 'photo-sorter'].map((id) => ABOUT + id);
 const shop = () => desk.all.peek().find(({ name }) => name === 'corner-shop')!;
 const SHOP = 'appliance:corner-shop';
 
 beforeEach(async () => {
-  for (const place of [BROWSE, INSTALLED, ONE, TWO, SHOP]) desk.failures.clear(place);
+  for (const place of [BROWSE, INSTALLED, ONE, TWO, PHOTOS, SHOP]) desk.failures.clear(place);
   desk.go(BROWSE);
   await heard();
 });
@@ -107,6 +108,32 @@ test('an app’s page is under the list it was opened from, and choosing that ro
   desk.go(BROWSE);
   desk.choose(INSTALLED);
   assert.equal(desk.place.peek(), INSTALLED, 'as without a mark');
+});
+
+test('what goes on after a question is still under the list it was started from', async () => {
+  const { install } = store;
+  let answer = (_: Question) => {};
+  store.install = async (_source, { unknown }) => {
+    if (unknown) throw new Error('disk is full');
+    return new Promise((done) => (answer = done));
+  };
+  desk.go(PHOTOS);
+  const { source, digest } = desk.shelf.listings.peek()!.find(({ id }) => ABOUT + id === PHOTOS)!;
+  void desk.shelf.install(source, { digest });
+  desk.leaveApp();
+  desk.go(INSTALLED);
+  desk.go(TWO);
+  await marks();
+  answer({ about: 'publisher', name: 'Photo Sorter', publisher: 'Someone', signed: false });
+  await settle();
+  const { id } = ops.find((op) => op.ShowAlert)!.ShowAlert;
+  runtime.dispatch([{ Alert: { id, button: 0 } }]);
+  assert.deepEqual([(await marks())[BROWSE], rows[INSTALLED]], ['1 failed', undefined]);
+  desk.choose(BROWSE);
+  assert.equal(desk.place.peek(), PHOTOS);
+  desk.leaveApp();
+  assert.equal(desk.place.peek(), BROWSE);
+  store.install = install;
 });
 
 test('of several the latest is first, and the number goes down as each is seen', async () => {

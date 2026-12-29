@@ -22,6 +22,11 @@ export interface Failure extends Omit<Ways, 'next'> {
   /** What the program itself said, if that is more or in other words. */
   said?: string;
 }
+/** Where something is tried: the page, and the row of the sidebar that it is under then. */
+export interface Tried {
+  place: string;
+  row: string;
+}
 /** `error`: what was thrown, or the reason in our own words. */
 export type Fail = (title: string, error: unknown, ways?: Ways) => void;
 
@@ -70,13 +75,18 @@ export class Failures {
     if (this.missed.peek().has(place)) this.missed.update((all) => without(all, place));
   }
 
+  /** Here and now. Kept for what goes on after a question, as another list may be shown by the time of its answer. */
+  from(place = this.here()): Tried {
+    return { place, row: this.rowOf(place) };
+  }
+
   /**
    * Something is tried. What it returns is for when that fails, wherever the person is by then.
    * `only`: this one is cleared and no other, for what is saved along the way.
    */
-  attempt(place = this.here(), only?: string): Fail {
+  attempt(at: string | Tried = this.here(), only?: string): Fail {
+    const { place, row } = typeof at === 'string' ? this.from(at) : at;
     if (!only || this.all.peek().get(place)?.title === only) this.clear(place);
-    const row = this.rowOf(place);
     return (title, error, ways) => {
       const what = { title, ...this.about(error, ways) };
       batch(() => {
