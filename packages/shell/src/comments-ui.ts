@@ -21,7 +21,7 @@ import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
 import type { Board, Note } from './model.ts';
 import { caption, heading, iconButton, pressedByReturn } from './parts.ts';
-import { colors } from './tokens.ts';
+import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
 
 const PANEL = 340;
@@ -48,11 +48,21 @@ export const pin = (desk: Desk, live: Live, part: string) => {
     () => count.get() > 0,
     () =>
       pressedByReturn(
-        number(() => count.get())
-          // The least that is easy to hit.
-          .minHeight(20)
+        // More can be pressed than is drawn.
+        Surface(
+          number(() => count.get())
+            .minHeight(20)
+            .justify('center')
+            .cornerRadius(10)
+        )
+          .minWidth(target)
+          .minHeight(target)
+          .align('center')
           .justify('center')
-          .cornerRadius(10)
+          .cornerRadius(target / 2)
+          .shrink(0)
+          // No row gets higher for it. Beside it is too little room to do the same: its ring needs that.
+          .margin([0, (20 - target) / 2])
           .accessibilityLabel(() =>
             words.comments.on(words.comments.count(count.get()), partName(live.board.get(), part))
           )
@@ -211,7 +221,7 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
       .gap(2)
       .align('center')
   )
-    .cornerRadius(21)
+    .cornerRadius(Math.max(32, target) / 2 + RING + 1)
     .padding(RING + 1)
     .shrink(0)
     .testId('comments.pill');

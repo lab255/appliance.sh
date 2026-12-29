@@ -4,7 +4,7 @@
  */
 
 import type { Note, Spot } from './model.ts';
-import { cssRoles, PALETTES, systemOf, type System } from './tokens.ts';
+import { cssRoles, PALETTES, systemOf, TARGETS, type System } from './tokens.ts';
 
 /** How the page and the shell talk. The page can add a comment and see them; no more. */
 export interface Bridge {
@@ -67,7 +67,7 @@ export function commentLayer(bridge: Bridge, roles: string): void {
     .pill, .panel { position: absolute; pointer-events: auto; color: var(--alu-label);
       background: var(--alu-elevated-background); border: 1px solid var(--alu-border);
       box-shadow: 0 12px 32px var(--alu-shadow); }
-    .pill { left: 50%; bottom: 12px; transform: translateX(-50%); border-radius: 21px; padding: 4px;
+    .pill { left: 50%; bottom: 12px; transform: translateX(-50%); border-radius: 22px; padding: 4px;
       display: flex; align-items: center; gap: 2px; white-space: nowrap; }
     .pill .hint { margin: 0 10px 0 6px; color: var(--alu-secondary-label); }
     .panel { width: min(340px, calc(100vw - 24px)); padding: 12px; border-radius: 14px; display: grid; gap: 12px; }
@@ -91,17 +91,18 @@ export function commentLayer(bridge: Bridge, roles: string): void {
     textarea::placeholder { color: var(--alu-secondary-label); }
     .foot { display: flex; align-items: center; gap: 8px; }
     .foot .note { flex: 1; margin-left: 4px; }
-    .icon { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; color: var(--alu-label);
+    .icon { flex: none; display: grid; place-items: center; width: max(26px, var(--target)); height: max(26px, var(--target)); padding: 0; color: var(--alu-label);
       background: none; border: 0; border-radius: 7px; cursor: pointer; }
     .icon:hover:enabled { background: var(--alu-fill-hover); }
     .icon.on, .icon.on:hover:enabled { color: var(--alu-on-mark); background: var(--alu-mark); }
     .icon:disabled { color: var(--alu-tertiary-label); background: none; cursor: default; }
-    .icon svg { width: 50%; height: 50%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
+    .icon svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
       stroke-linejoin: round; }
-    .pill .icon { width: 32px; height: 32px; border-radius: 16px; }
-    .icon.round { border-radius: 13px; }
+    .pill .icon { width: max(32px, var(--target)); height: max(32px, var(--target)); border-radius: 17px; }
+    .pill .icon svg { width: 16px; height: 16px; }
+    .icon.round { border-radius: 17px; }
     .pill .count { margin: 0 8px 0 2px; }
-    .stop { margin-right: 6px; padding: 2px 8px; color: var(--alu-label); background: var(--alu-fill-hover);
+    .stop { position: relative; margin-right: 6px; padding: 2px 8px; color: var(--alu-label); background: var(--alu-fill-hover);
       border: 0; border-radius: 6px;
       font-size: var(--alu-caption-size); cursor: pointer; }
     :focus-visible { outline: 2px solid var(--alu-focus-ring); outline-offset: 1px; }
@@ -113,6 +114,9 @@ export function commentLayer(bridge: Bridge, roles: string): void {
     .pin { position: absolute; pointer-events: auto; border-radius: 9px 9px 9px 2px; cursor: pointer; }
     .pin:focus-visible { outline-offset: 2px;
       box-shadow: 0 0 0 1px var(--alu-on-mark), 0 0 0 2px var(--alu-label), 0 0 0 5px var(--alu-on-mark); }
+    /* More can be pressed than is drawn. */
+    .pin::before, .stop::before { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      width: max(100%, var(--target)); height: max(100%, var(--target)); }
     .box { position: absolute; border: 2px solid var(--alu-mark); border-radius: 4px; background: var(--alu-info-background); }
     .box span { position: absolute; left: -2px; bottom: 100%; margin-bottom: 4px; max-width: 260px; padding: 2px 7px;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px;
@@ -413,7 +417,9 @@ export function commentLayer(bridge: Bridge, roles: string): void {
 
 // The page may be on another system than the one that made the script, so it chooses.
 // They are on an element of ours, not on `:host`, which a page's own style comes before.
-const ROLES = Object.fromEntries((Object.keys(PALETTES) as System[]).map((on) => [on, cssRoles('.ours', on)]));
+const ROLES = Object.fromEntries(
+  (Object.keys(PALETTES) as System[]).map((on) => [on, `${cssRoles('.ours', on)}.ours{--target:${TARGETS[on]}px}`])
+);
 const roles = `(${JSON.stringify(ROLES)})[(${systemOf})(navigator.platform)]`;
 
 export const sampleScript = () => `(${commentLayer})((${frameBridge})(), ${roles});`;
