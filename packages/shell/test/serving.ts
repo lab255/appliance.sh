@@ -174,9 +174,11 @@ export class Page {
 export const journal: Listing = {
   ...{ id: 'journal', name: 'Journal', version: '1.2.0', about: 'A diary.', license: 'MIT', publisher: 'Someone' },
   ...{ tier: 'known', categories: ['Writing'], source: 'https://downloads.example/journal-1.2.0.zip' },
+  digest: `sha256:${'ab'.repeat(32)}`,
 };
 export const own = (id: string, more: Partial<Owned> = {}): Owned => ({
-  ...{ id, name: id, version: '1.2.0', publisher: 'Someone', tier: 'known', running: false, opens: true },
+  ...{ id, name: id, version: '1.2.0', license: 'MIT', publisher: 'Someone', tier: 'known', digest: journal.digest },
+  ...{ running: false, opens: true },
   ...more,
 });
 
@@ -218,6 +220,13 @@ export class Recorder implements Store {
   }
   async stop(...its: unknown[]) {
     await this.note('stop', ...its);
+  }
+  async permissions(...its: unknown[]) {
+    await this.note('permissions', ...its);
+    return { can: [], less: false };
+  }
+  async takeBack(...its: unknown[]) {
+    await this.note('takeBack', ...its);
   }
   async uninstall(...its: unknown[]) {
     await this.note('uninstall', ...its);

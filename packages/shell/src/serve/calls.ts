@@ -6,7 +6,7 @@
  * the call ends, and the person answers it in Appliance.
  */
 
-import { Unavailable, Unverified } from '../host.ts';
+import { Changed, Unavailable, Unverified } from '../host.ts';
 import type { Listing, Owned, Store } from '../shelf.ts';
 import {
   answers,
@@ -194,8 +194,8 @@ export class Calls {
     const found = this.listed!.listings.find((one) => one.id === id && one.version === version);
     // It is an argument of the command, so it has to be an address and can't be an option.
     if (!found?.source.startsWith('https://')) throw refuse('not-listed');
-    // The command checks what this address is, and what comes from there, against the signed list.
-    const question = await this.touching(this.store.install(found.source, {}));
+    // The command checks what this address is, and what comes from there, against the signed list and this digest.
+    const question = await this.touching(this.store.install(found.source, { digest: found.digest }));
     if (question) throw asks(question.about);
     return null;
   }
@@ -213,7 +213,7 @@ export class Calls {
     const { opens } = await this.find(id);
     if (!opens) throw refuse('no-page');
     const url = await this.touching(this.store.open(id));
-    if (typeof url !== 'string') throw asks('unvouched');
+    if (typeof url !== 'string') throw asks('lacks' in url ? 'needs' : 'unvouched');
     if (!isApp(url, this.port)) throw failed('its page is not on this computer');
     return { url };
   }
@@ -229,6 +229,7 @@ function errorOf(error: unknown): CallError {
   if (error instanceof Refused) return error.error;
   if (error instanceof Unavailable) return { code: 'unavailable' };
   if (error instanceof Unverified) return { code: 'stale-catalogue' };
+  if (error instanceof Changed) return { code: 'changed' };
   return failed(error instanceof Error ? error.message : error).error;
 }
 

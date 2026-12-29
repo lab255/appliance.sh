@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Unavailable, Unreachable, Unverified } from '../src/host.ts';
+import { Changed, Unavailable, Unreachable, Unverified } from '../src/host.ts';
 import { check, fits, calls as shapes, MAX_WHY, type Call, type CallName } from '../src/serve/api.ts';
 import { Calls, isApp, LISTED, MAX_WAITING } from '../src/serve/calls.ts';
 import { KEPT, MOST_KEPT } from '../src/serve/ops.ts';
+import type { Owned } from '../src/shelf.ts';
 import { op, journal, own, Recorder } from './serving.ts';
 
 const PORT = 43105;
 const error = (code: string, more = {}) => ({ error: { code, ...more } });
-const { source, ...listing } = journal;
+const { source, digest, ...listing } = journal;
+/** As a page sees it. */
+const seen = ({ license: _license, digest: _digest, ...its }: Owned) => its;
 const install = { id: journal.id, version: journal.version };
 
 function start(store = new Recorder()) {
@@ -42,21 +45,21 @@ test('a page sees what there is to get, without where it is downloaded from', as
   const { ask } = start();
   const answer = await ask('catalogue.browse');
   assert.deepEqual(answer, { value: { listings: [listing], stale: false } });
-  assert.ok(!JSON.stringify(answer).includes(source));
+  assert.ok(![source, digest].some((its) => JSON.stringify(answer).includes(its)));
 });
 
 test('a page sees what is installed, and nothing that it has no word for', async () => {
   const { store, ask } = start();
   const broken = own('notes', { trouble: { exit: 1 } });
   store.owned = [{ ...own('journal'), path: '/a/file' } as never, broken];
-  assert.deepEqual(await ask('catalogue.installed'), { value: [own('journal'), broken] });
+  assert.deepEqual(await ask('catalogue.installed'), { value: [seen(own('journal')), seen(broken)] });
 });
 
 test('what is installed comes from the list, by its own address, and nothing is agreed to', async () => {
   const { store, told, ask } = start();
   // Without a page having looked before.
   assert.deepEqual(await ask('catalogue.install', install, 1), { value: null });
-  assert.deepEqual(store.asked, [['browse'], ['install', journal.source, {}]]);
+  assert.deepEqual(store.asked, [['browse'], ['install', journal.source, { digest }]]);
   assert.deepEqual(told, [
     [null, 'installed.changed', {}],
     ['one', 'op.done', { op: op(1) }],
@@ -100,6 +103,12 @@ test('a page is told if there is no command, or if what came is not from the Cat
     store.first = () => Promise.reject(failure);
     assert.deepEqual(await ask('catalogue.browse'), answer);
   }
+});
+
+test('a page is told if there is another file by now than the one that was listed', async () => {
+  const { store, ask } = start();
+  store.first = (what) => (what === 'install' ? Promise.reject(new Changed('another one')) : Promise.resolve());
+  assert.deepEqual(await ask('catalogue.install', install, 1), error('changed'));
 });
 
 test('a list that was read a while ago is read again before something is installed from it', async () => {
@@ -165,10 +174,14 @@ test('a question ends the call, for the person to answer in Appliance', async ()
   store.page = { name: 'Journal', publisher: 'Someone', subject: { digest: 'a' } };
   assert.deepEqual(await ask('catalogue.open', { id: 'journal' }, 3), error('needs-computer', { about: 'unvouched' }));
 
+  store.page = { lacks: 'Reach api.example on the internet' };
+  assert.deepEqual(await ask('catalogue.open', { id: 'journal' }, 4), error('needs-computer', { about: 'needs' }));
+
   const changing = store.asked.filter(([what]) => what === 'install' || what === 'open');
   assert.deepEqual(changing, [
-    ['install', journal.source, {}],
-    ['install', journal.source, {}],
+    ['install', journal.source, { digest }],
+    ['install', journal.source, { digest }],
+    ['open', 'journal'],
     ['open', 'journal'],
   ]);
   assert.ok(!told.some(([, name]) => name === 'installed.changed'));

@@ -130,6 +130,8 @@ const plainCodes = one(
   'stale-catalogue',
   /** That app, in that version, is not in the list. */
   'not-listed',
+  /** What is there now is not what was in the list, so it was not installed. */
+  'changed',
   'not-installed',
   /** Another app has its id as a name, so it is not sure which one is meant. */
   'ambiguous',

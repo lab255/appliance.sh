@@ -188,7 +188,16 @@ test('an error is one of these, and says no more than it has to', () => {
   const { result } = fromServer;
   const fails = (error: object) => fits(result, { is: 'result', id: 1, error });
   const plain = [
-    ...['not-allowed', 'bad-request', 'stale-catalogue', 'not-listed', 'not-installed', 'ambiguous', 'no-page'],
+    ...[
+      'not-allowed',
+      'bad-request',
+      'stale-catalogue',
+      'not-listed',
+      'changed',
+      'not-installed',
+      'ambiguous',
+      'no-page',
+    ],
     ...['busy', 'unavailable', 'too-many', 'unknown'],
   ];
   for (const code of plain) {
