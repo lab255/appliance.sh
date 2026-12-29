@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { calls, check } from '../src/serve/api.ts';
 import { Calls } from '../src/serve/calls.ts';
-import { hello, nobody, op, Page, Recorder, serve } from './serving.ts';
+import { hello, journal, nobody, op, Page, Recorder, serve } from './serving.ts';
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
 
@@ -180,7 +180,7 @@ test('nor does a call that is there take more than it should', async () => {
   let n = 0;
   const ask = (name: string, args: unknown) =>
     all.answer('one', check({ is: 'call', id: 1, name, args: args as object, op: op(++n) }), assert.fail);
-  const its = { id: 'journal', version: '1.2.0' };
+  const its = { id: 'journal', version: '1.2.0', digest: journal.digest };
   for (const [more, value] of Object.entries({
     source: 'https://a.example/a.zip',
     consent: { unknown: true },
@@ -196,5 +196,15 @@ test('nor does a call that is there take more than it should', async () => {
     );
     assert.deepEqual(await ask('catalogue.open', { id: 'journal', [more]: value }), { error: { code: 'bad-request' } });
   }
+  // Nor is a list read to look for what can't be in it.
+  for (const digest of [
+    undefined,
+    '',
+    'journal',
+    `${its.digest} `,
+    its.digest.toUpperCase(),
+    '--accept-unknown-publisher',
+  ])
+    assert.deepEqual(await ask('catalogue.install', { ...its, digest }), { error: { code: 'bad-request' } }, digest);
   assert.deepEqual(store.asked, []);
 });

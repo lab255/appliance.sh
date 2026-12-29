@@ -9,10 +9,11 @@ import { op, journal, own, Recorder } from './serving.ts';
 
 const PORT = 43105;
 const error = (code: string, more = {}) => ({ error: { code, ...more } });
-const { source, digest, ...listing } = journal;
+const { source, ...listing } = journal;
+const { digest } = journal;
 /** As a page sees it. */
 const seen = ({ license: _license, digest: _digest, ...its }: Owned) => its;
-const install = { id: journal.id, version: journal.version };
+const install = { id: journal.id, version: journal.version, digest };
 
 function start(store = new Recorder()) {
   const told: unknown[][] = [];
@@ -46,7 +47,7 @@ test('a page sees what there is to get, without where it is downloaded from', as
   const { ask } = start();
   const answer = await ask('catalogue.browse');
   assert.deepEqual(answer, { value: { listings: [listing], stale: false } });
-  assert.ok(![source, digest].some((its) => JSON.stringify(answer).includes(its)));
+  assert.ok(!JSON.stringify(answer).includes(source));
 });
 
 test('a page sees what is installed, and nothing that it has no word for', async () => {
@@ -109,10 +110,25 @@ test('a page is told if there is no command, or if what came is not from the Cat
   assert.deepEqual(await ask('catalogue.install', install, 1), error('unreachable'));
 });
 
-test('a page is told if there is another file by now than the one that was listed', async () => {
-  const { store, ask } = start();
+test('a page gets the file that it showed, or none', async () => {
+  const { store, clock, ask } = start();
+  const another = `sha256:${'cd'.repeat(32)}`;
+  await ask('catalogue.browse');
+  assert.deepEqual(await ask('catalogue.install', { ...install, digest: another }, 1), error('changed'));
+  const other = { ...install, version: '1.2.1', digest: another };
+  assert.deepEqual(await ask('catalogue.install', other, 5), error('not-listed'));
+  assert.deepEqual(store.asked, [['browse']]);
+  // The same version is another file by the time the list is read again.
+  store.listings = [{ ...journal, digest: another }];
+  clock.now = LISTED;
+  assert.deepEqual(await ask('catalogue.install', install, 2), error('changed'));
+  assert.deepEqual(store.asked, [['browse'], ['browse']]);
+
+  assert.deepEqual(await ask('catalogue.install', { ...install, digest: another }, 3), { value: null });
+  assert.deepEqual(store.asked.at(-1), ['install', source, { digest: another }]);
+  // Or later still.
   store.first = (what) => (what === 'install' ? Promise.reject(new Changed('another one')) : Promise.resolve());
-  assert.deepEqual(await ask('catalogue.install', install, 1), error('changed'));
+  assert.deepEqual(await ask('catalogue.install', { ...install, digest: another }, 4), error('changed'));
 });
 
 test('a list that was read a while ago is read again before something is installed from it', async () => {
@@ -184,6 +200,12 @@ test('a question ends the call, for the person to answer in Appliance', async ()
     ['open', 'journal'],
   ]);
   assert.ok(!told.some(([, name]) => name === 'installed.changed'));
+
+  // Asking again is a new call, for the file that is listed then.
+  store.listings = [{ ...journal, digest: `sha256:${'cd'.repeat(32)}` }];
+  await ask('catalogue.browse');
+  assert.deepEqual(await ask('catalogue.install', install, 5), error('changed'));
+  assert.equal(store.asked.filter(([what]) => what === 'install').length, 2);
 });
 
 test('only an app that is installed is opened or stopped, and no other by its name', async () => {

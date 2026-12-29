@@ -27,6 +27,10 @@
                 "version": {
                   "is": "text"
                 },
+                "digest": {
+                  "is": "text",
+                  "like": "sha256:[0-9a-f]{64}"
+                },
                 "about": {
                   "is": "text"
                 },
@@ -124,6 +128,10 @@
           "version": {
             "is": "text",
             "like": "[0-9A-Za-z][0-9A-Za-z.+_-]{0,99}"
+          },
+          "digest": {
+            "is": "text",
+            "like": "sha256:[0-9a-f]{64}"
           }
         },
         "some": {}

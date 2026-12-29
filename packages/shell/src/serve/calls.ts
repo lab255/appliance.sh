@@ -162,7 +162,7 @@ export class Calls {
   private work(asked: Changing): Promise<null | { url: string }> {
     switch (asked.name) {
       case 'catalogue.install':
-        return this.install(asked.args.id, asked.args.version);
+        return this.install(asked.args);
       case 'catalogue.open':
         return this.open(asked.args.id);
       case 'catalogue.stop':
@@ -201,12 +201,14 @@ export class Calls {
     }
   }
 
-  private async install(id: string, version: string): Promise<null> {
+  private async install({ id, version, digest }: { id: string; version: string; digest: string }): Promise<null> {
     if (!this.listed || this.listed.until <= this.now()) await this.browse();
     if (this.isStale()) throw refuse('stale-catalogue');
     const found = this.listed!.listings.find((one) => one.id === id && one.version === version);
     // It is an argument of the command, so it has to be an address and can't be an option.
     if (!found?.source.startsWith('https://')) throw refuse('not-listed');
+    // The person saw another one.
+    if (found.digest !== digest) throw refuse('changed');
     // The command checks what this address is, and what comes from there, against the signed list and this digest.
     const question = await this.touching(this.store.install(found.source, { digest: found.digest }));
     if (question) throw asks(question.about);
@@ -255,8 +257,8 @@ export function isApp(url: string, own: number): boolean {
 }
 
 /** Where it is downloaded from stays here. */
-const shown = ({ id, name, version, about, license, publisher, tier, categories }: Listing) => ({
-  ...{ id, name, version, about, license, publisher, tier, categories },
+const shown = ({ id, name, version, digest, about, license, publisher, tier, categories }: Listing) => ({
+  ...{ id, name, version, digest, about, license, publisher, tier, categories },
 });
 const owned = ({ id, name, version, publisher, tier, running, opens, trouble }: Owned) => ({
   ...{ id, name, version, publisher, tier, running, opens },

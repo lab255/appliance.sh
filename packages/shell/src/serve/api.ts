@@ -115,6 +115,8 @@ const build = like('[A-Za-z0-9._-]{1,64}');
 const id = like('[a-z0-9]+(?:[.-][a-z0-9]+)*', 200);
 /** The command gets it as an argument, so it is not to look like an option. */
 const version = like('[0-9A-Za-z][0-9A-Za-z.+_-]{0,99}');
+/** Which file it is, byte for byte. */
+const digest = like('sha256:[0-9a-f]{64}');
 /** A random number that the page makes, to ask later what became of a call. */
 const op = bytes(16);
 
@@ -128,7 +130,7 @@ const plainCodes = one(
   'stale-catalogue',
   /** That app, in that version, is not in the list. */
   'not-listed',
-  /** What is there now is not what was in the list, so it was not installed. The page has to look at the list again. */
+  /** There is another file by now than the page showed, so it was not installed. It has to look at the list again. */
   'changed',
   'not-installed',
   /** Another app has its id as a name, so it is not sure which one is meant. */
@@ -162,6 +164,7 @@ const listing = fields({
   id: text,
   name: text,
   version: text,
+  digest,
   about: text,
   license: text,
   publisher: text,
@@ -185,7 +188,8 @@ export const calls = {
     returns: fields({ listings: list(listing), stale: flag }, { checked: time }),
   },
   'catalogue.installed': { changes: false, args: none, returns: list(owned) },
-  'catalogue.install': { changes: true, args: fields({ id, version }), returns: nothing },
+  /** Of what the page showed, as it was listed. */
+  'catalogue.install': { changes: true, args: fields({ id, version, digest }), returns: nothing },
   'catalogue.open': { changes: true, args: fields({ id }), returns: opened },
   'catalogue.stop': { changes: true, args: fields({ id }), returns: nothing },
   'ops.result': {

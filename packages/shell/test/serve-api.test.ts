@@ -8,12 +8,13 @@ const written = new URL('serve-api.json', import.meta.url);
 
 const op = 'A'.repeat(22);
 const b32 = `${'B'.repeat(42)}A`;
+const digest = `sha256:${'0a'.repeat(32)}`;
 const install = {
   is: 'call',
   id: 1,
   op,
   name: 'catalogue.install',
-  args: { id: 'journal', version: '1.2.0' },
+  args: { id: 'journal', version: '1.2.0', digest },
 } as const;
 const hello = {
   is: 'hello',
@@ -63,19 +64,40 @@ test('a call takes its own arguments and nothing else', () => {
 
   const { id, version } = install.args;
   const wrong: unknown[] = [
-    ...[undefined, null, 'journal', 1, true, [], [id, version], {}],
-    ...[{ id }, { version }, { id: null, version }, { id: [id], version }, { id, version: 1 }],
-    ...['source', 'consent', 'accepted', 'needs', 'unknown', 'toString'].map((more) => ({ id, version, [more]: true })),
-    JSON.parse(`{"id":"${id}","version":"${version}","__proto__":{}}`),
+    ...[undefined, null, 'journal', 1, true, [], [id, version, digest], {}],
+    ...[
+      { version, digest },
+      { id, digest },
+      { id, version },
+    ],
+    ...[{ id: null }, { id: [id] }, { version: 1 }].map((its) => ({ ...install.args, ...its })),
+    ...[
+      '',
+      '0a'.repeat(32),
+      `${digest}0`,
+      digest.slice(1),
+      digest.toUpperCase(),
+      `sha256:${'0A'.repeat(32)}`,
+      `${digest}\n`,
+      `--${digest}`,
+      1,
+    ].map((digest) => ({
+      ...{ id, version, digest },
+    })),
+    ...['source', 'consent', 'accepted', 'needs', 'unknown', 'toString'].map((more) => ({
+      ...install.args,
+      [more]: true,
+    })),
+    JSON.parse(`{"id":"${id}","version":"${version}","digest":"${digest}","__proto__":{}}`),
     // Has them, but not itself.
-    Object.create({ id, version }),
+    Object.create(install.args),
     ...['v'.repeat(101), '', '--accept-unknown-publisher', '1\n--grant-selection', '-1', '1 2', '1\n', '1\0', '1/2']
       // The command could take some of these for a consent.
-      .map((version) => ({ id, version })),
+      .map((version) => ({ id, version, digest })),
   ];
   for (const args of wrong) assert.equal(ask('catalogue.install', args, op), 'bad-request', JSON.stringify(args));
   for (const version of ['1', '1.2.0', '2.0.0-beta.1+build_5', 'v'.repeat(100)])
-    assert.equal(typeof ask('catalogue.install', { id, version }, op), 'object', version);
+    assert.equal(typeof ask('catalogue.install', { id, version, digest }, op), 'object', version);
   for (const name of ['catalogue.browse', 'catalogue.installed', 'session.end'])
     for (const args of [null, [], { id }]) assert.equal(ask(name, args), 'bad-request', name);
 });
@@ -93,7 +115,8 @@ test('an id is one that the Catalogue could have', () => {
 
 test('what changes something has a number to ask for later, and only that', () => {
   for (const [name, { changes }] of Object.entries(calls)) {
-    const args = name === 'ops.result' ? { op } : { id: 'journal', ...(name.endsWith('install') && { version: '1' }) };
+    const args =
+      name === 'ops.result' ? { op } : { id: 'journal', ...(name.endsWith('install') && { version: '1', digest }) };
     const its = /install$|open$|stop$|ops/.test(name) ? args : {};
     assert.equal(typeof ask(name, its, changes ? op : undefined), 'object', name);
     assert.equal(ask(name, its, changes ? undefined : op), 'bad-request', name);
@@ -169,9 +192,11 @@ test('what a browser is told has no address but that of an open app', () => {
   const { returns } = calls['catalogue.browse'];
   const listing = {
     ...{ id: 'journal', name: 'Journal', version: '1', about: 'A diary.', license: 'MIT', publisher: 'Someone' },
-    ...{ tier: 'known', categories: ['Writing'] },
+    ...{ tier: 'known', categories: ['Writing'], digest },
   };
   assert.ok(fits(returns, { listings: [listing], stale: false, checked: new Date(0).toISOString() }));
+  const { digest: _digest, ...without } = listing;
+  assert.ok(!fits(returns, { listings: [without], stale: false }));
   assert.ok(!fits(returns, { listings: [{ ...listing, source: 'https://a.example/a.zip' }], stale: false }));
 
   const shows = (url: string) => fits(calls['catalogue.open'].returns, { url });
