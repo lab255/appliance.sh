@@ -126,7 +126,7 @@ const plainCodes = one(
   'not-allowed',
   /** Its arguments are not what it takes. */
   'bad-request',
-  /** The list of apps is too old to install from. */
+  /** The list of apps is too old to install from, or a newer one could not be verified. */
   'stale-catalogue',
   /** That app, in that version, is not in the list. */
   'not-listed',
@@ -165,7 +165,8 @@ const listing = fields({
 });
 const owned = fields(
   { id: text, name: text, version: text, publisher: text, tier, running: flag, opens: flag },
-  { trouble: text }
+  /** It stopped, and was not meant to. `exit`: the code it ended with. */
+  { trouble: fields({}, { exit: whole }) }
 );
 /** Whoever sends it reads it as an address too: a port can still be too high. */
 const opened = fields({ url: like('http://127\\.0\\.0\\.1:[1-9]\\d{0,4}/\\S*') });

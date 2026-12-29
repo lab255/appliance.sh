@@ -99,9 +99,7 @@
             }
           },
           "some": {
-            "trouble": {
-              "is": "text"
-            }
+            "trouble": { "is": "fields", "all": {}, "some": { "exit": { "is": "whole" } } }
           }
         }
       }

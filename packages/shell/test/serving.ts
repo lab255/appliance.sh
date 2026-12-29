@@ -12,6 +12,7 @@ import { SOCKET, type FromServer, type Hello } from '../src/serve/api.ts';
 import { openDoor, type Door, type Options } from '../src/serve/door.ts';
 import { readFiles } from '../src/serve/files.ts';
 import { thisComputer, type Way } from '../src/serve/ways.ts';
+import type { Listing, Owned, Store } from '../src/shelf.ts';
 
 export const BUILD = 'build-1';
 const HTML = 'text/html; charset=utf-8';
@@ -135,6 +136,9 @@ export const hello: Hello = {
   proof: `${'C'.repeat(85)}A`,
 };
 
+/** The number of a call, as a page makes it. */
+export const op = (n: number) => `${String(n).padStart(21, '0')}A`;
+
 /** A page that is connected. */
 export class Page {
   readonly socket: WebSocket;
@@ -164,5 +168,58 @@ export class Page {
         void this.closed.then((code) => reject(new Error(`closed with ${code}, without ${is}`)));
       });
     }
+  }
+}
+
+export const journal: Listing = {
+  ...{ id: 'journal', name: 'Journal', version: '1.2.0', about: 'A diary.', license: 'MIT', publisher: 'Someone' },
+  ...{ tier: 'known', categories: ['Writing'], source: 'https://downloads.example/journal-1.2.0.zip' },
+};
+export const own = (id: string, more: Partial<Owned> = {}): Owned => ({
+  ...{ id, name: id, version: '1.2.0', publisher: 'Someone', tier: 'known', running: false, opens: true },
+  ...more,
+});
+
+/** Installs and runs nothing, and keeps all that it was asked to. */
+export class Recorder implements Store {
+  readonly asked: unknown[][] = [];
+  listings = [journal];
+  stale = false;
+  /** The last list could not be verified. */
+  isRefused = false;
+  owned = [own('journal'), own('notes')];
+  question: Awaited<ReturnType<Store['install']>> = null;
+  page: Awaited<ReturnType<Store['open']>> = 'http://127.0.0.1:8081/';
+  /** Before anything is answered. */
+  first: (what: string) => Promise<unknown> = async () => undefined;
+
+  private async note(...asked: unknown[]) {
+    this.asked.push(asked);
+    await this.first(asked[0] as string);
+  }
+  async browse() {
+    await this.note('browse');
+    return { listings: this.listings, stale: this.stale };
+  }
+  refused() {
+    return this.isRefused;
+  }
+  async installed() {
+    await this.note('installed');
+    return this.owned;
+  }
+  async install(...its: unknown[]) {
+    await this.note('install', ...its);
+    return this.question;
+  }
+  async open(...its: unknown[]) {
+    await this.note('open', ...its);
+    return this.page;
+  }
+  async stop(...its: unknown[]) {
+    await this.note('stop', ...its);
+  }
+  async uninstall(...its: unknown[]) {
+    await this.note('uninstall', ...its);
   }
 }
