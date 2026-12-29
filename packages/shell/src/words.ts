@@ -43,6 +43,7 @@ export function wordsFor(system: System) {
   const turnOn = t('Turn on');
   const turnOff = t('Turn off');
   const installing = t('Installing…');
+  const background = 'Works in the background, with no page';
 
   return {
     product: 'Appliance',
@@ -173,7 +174,8 @@ export function wordsFor(system: System) {
       emptyHelp: 'Apps you get from the Catalogue are kept here, ready to open.',
       browse: t('Browse the Catalogue'),
       facts: (version: string, publisher: string, opens: boolean) =>
-        `${version} · ${publisher}${opens ? '' : ' · Works in the background, with no page'}`,
+        `${version} · ${publisher}${opens ? '' : ` · ${background}`}`,
+      permissions: 'Permissions',
       uninstall: 'Uninstall…',
       addFile: t('Add from a file'),
       file: 'Path of an app file',
@@ -188,6 +190,43 @@ export function wordsFor(system: System) {
       askUninstall: (name: string) => `Uninstall ${name}?`,
       askUninstallHelp: 'What it has saved on this computer is deleted too.',
       doUninstall: 'Uninstall',
+    },
+
+    /** The page about an app. */
+    page: {
+      /** A card that opens it, for assistive technology. */
+      card: (name: string, by: string, about: string) => `${name}, ${by}. ${about}`,
+      back: 'Back',
+      loading: 'Looking for this app…',
+      gone: 'This app isn’t here any more',
+      goneHelp: 'It is not installed, and the Catalogue doesn’t have it.',
+      background,
+      version: 'Version',
+      have: 'You have',
+      license: 'Licence',
+      category: 'Category',
+      about: 'About',
+      can: (name: string) => `${name} can`,
+      asksFirst: 'If it needs anything from this computer or the network, you’re asked before it is installed.',
+      canNothing: 'It can do nothing outside its own machine.',
+      canLoading: 'Looking for what it can do…',
+      failed: 'What it can do isn’t known now',
+      failedHelp: 'Nothing about it was changed.',
+      unusedSince: (when: string) => `Not used since ${when}`,
+      neverUsed: 'Never used',
+      takeBack: t('Take back'),
+      askTakeBack: (text: string) => `Take back “${text}”?`,
+      without: {
+        closed: (name: string) =>
+          `${name} needs this. If it is open it may stop, and it won’t open again until you install it again and allow this. What it has saved is kept.`,
+        forgets: (name: string) =>
+          `The next time it starts, ${name} won’t find what it saved there, and what it saves from then on is lost when it stops. What it saved before is kept. To allow this again, install it again.`,
+        works: (name: string) =>
+          `${name} works without this, from the next time it starts. To allow it again, install it again.`,
+      },
+      notTakenBack: (why: string) => `Not taken back: ${why}`,
+      again: t('Install again'),
+      againHelp: 'To allow something you took back, install it again. What it has saved is kept.',
     },
 
     /** What is asked before an app is installed or opened. */

@@ -6,7 +6,7 @@ import { DemoHost } from '../src/demo-host.ts';
 registerHooks({
   resolve: (name, context, next) =>
     name === 'aluminium' && context.parentURL?.endsWith('/src/parts.ts')
-      ? { url: new URL('./toolbar.ts', import.meta.url).href, shortCircuit: true }
+      ? { url: new URL('./window.ts', import.meta.url).href, shortCircuit: true }
       : next(name, context),
 });
 const { app } = await import('../src/ui.ts');

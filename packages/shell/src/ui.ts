@@ -358,7 +358,7 @@ function sidebar(desk: Desk, wide: () => boolean, chosen: () => void) {
       label: () => words[desk.applet.get()],
       items: () => rows.get().items,
       footer: () => rows.get().footer,
-      selected: () => desk.place.get(),
+      selected: () => desk.row(),
     })
       .onChoose(([key]) => {
         if (!key) return;

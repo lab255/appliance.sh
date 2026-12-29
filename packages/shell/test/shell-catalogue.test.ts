@@ -27,11 +27,14 @@ test('a new computer opens the Catalogue, with nothing about building', async ()
 
 test('getting one asks first, and then it can be used', async () => {
   await click('Get');
+  await until('its page', () => !!button('Install') && has('A diary that stays here.'));
+  assert.ok(has('MIT') && has('1.2.0') && !has('Allow and Install'));
+  await click('Install');
   await until('what it asks for', () => has('Allow and Install'));
   assert.ok(widgets().some((w) => w.text.includes('Keep files of its own')));
   await click('Cancel');
-  await until('the catalogue again', () => !!button('Get'));
-  await click('Get');
+  await until('its page again', () => !!button('Install'));
+  await click('Install');
   await until('what it asks for', () => has('Allow and Install'));
   await click('Allow and Install');
   await until('it is there', () => !!button('Open'));
@@ -244,7 +247,7 @@ test('it can be put away again, and building is out of sight', async () => {
 
 test('a page that is too tall scrolls inside the window', async () => {
   await ui.act({ cmd: 'resize', window: 1, width: 380, height: 200 });
-  for (const place of ['settings', 'installed', 'build', 'browse']) {
+  for (const place of ['settings', 'installed', 'build', 'browse', 'app:org.example.journal']) {
     choose(place);
     await new Promise((r) => setTimeout(r, 50));
     await ui.settle();

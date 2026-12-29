@@ -26,6 +26,7 @@ export interface Owned {
   id: string;
   name: string;
   version: string;
+  license: string;
   publisher: string;
   tier: Tier;
   running: boolean;
@@ -40,6 +41,19 @@ export interface Need {
   id: string;
   text: string;
   required: boolean;
+}
+
+/** Something an installed app was allowed to do. */
+export interface Permission {
+  id: string;
+  text: string;
+  /**
+   * What taking it back does: the app no longer opens, it loses what it saves
+   * from then on, or it does without.
+   */
+  without: 'closed' | 'forgets' | 'works';
+  /** It was not used for 30 days, or never if there is no `since`. */
+  unused?: { since?: Date };
 }
 
 /** What has to be agreed to before it is installed. */
@@ -94,6 +108,10 @@ export interface Store {
    */
   open(id: string, accepted?: Accepted): Promise<string | Unvouched>;
   stop(id: string): Promise<void>;
+  /** What an installed one may do. */
+  permissions(id: string): Promise<Permission[]>;
+  /** It may no longer do this. What has to stop for that, stops. */
+  takeBack(id: string, permission: string): Promise<void>;
   /** Remove it and its data. */
   uninstall(id: string): Promise<void>;
 }
@@ -123,6 +141,11 @@ export class Shelf {
   readonly pageTrouble = signal<string | null>(null);
   /** What is being opened waits for a yes. `again`: it is not what the last yes was about. */
   readonly unvouched = signal<(Unvouched & { again: boolean }) | null>(null);
+  /** What the app may do whose page is shown, once it is known, or why it is not. */
+  readonly permissions = signal<Permission[] | null>(null);
+  readonly permissionTrouble = signal<Trouble | null>(null);
+  private about: string | null = null;
+  private asked = 0;
   private opening = 0;
   private listing = 0;
   private browsing = 0;
@@ -213,9 +236,50 @@ export class Shelf {
       const owned = await this.store.installed();
       if (turn !== this.listing) return;
       this.owned.set(owned);
+      void this.readPermissions();
     } catch (error) {
       if (turn === this.listing) this.ownTrouble.set(troubleOf(error as Error));
     }
+  }
+
+  /** This app's page is shown, or none is. */
+  look(id: string | null): void {
+    this.about = id;
+    this.permissions.set(null);
+    void this.readPermissions();
+  }
+
+  /** What was read before stays until there is something newer. */
+  async readPermissions(): Promise<void> {
+    const turn = ++this.asked;
+    const id = this.about;
+    this.permissionTrouble.set(null);
+    // One that is not installed may do nothing yet.
+    if (!id || !this.owned.peek()?.some((o) => o.id === id)) return;
+    try {
+      const all = await this.store.permissions(id);
+      if (turn === this.asked) this.permissions.set(all);
+    } catch (error) {
+      if (turn !== this.asked) return;
+      batch(() => {
+        this.permissions.set(null);
+        this.permissionTrouble.set(troubleOf(error as Error));
+      });
+    }
+  }
+
+  takeBack({ id, name }: Owned, permission: Permission): void {
+    ask(
+      words.page.askTakeBack(permission.text),
+      words.page.without[permission.without](name),
+      { title: words.page.takeBack, destructive: true },
+      () => {
+        void this.during(id, words.page.notTakenBack, async () => {
+          await this.store.takeBack(id, permission.id);
+          await this.list();
+        });
+      }
+    );
   }
 
   /** One thing at a time. Says what went wrong, and returns whether nothing did. */

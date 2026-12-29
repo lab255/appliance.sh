@@ -7,7 +7,19 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Unavailable, Unreachable, Unverified } from './host.ts';
 import { spawnProblem } from './session.ts';
-import type { Accepted, Browsed, Consent, Listing, Need, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
+import type {
+  Accepted,
+  Browsed,
+  Consent,
+  Listing,
+  Need,
+  Owned,
+  Permission,
+  Question,
+  Store,
+  Tier,
+  Unvouched,
+} from './shelf.ts';
 import { words } from './words.ts';
 
 interface Entry {
@@ -21,7 +33,7 @@ interface Entry {
   bundle: { url: string };
 }
 interface Row {
-  app: { appId: string; name: string; version: string; publisher: { name: string; tier: string } };
+  app: { appId: string; name: string; version: string; license: string; publisher: { name: string; tier: string } };
   descriptor: { ui: { type: string }; state: string; exitCode?: number };
 }
 type Grant = { id: string } & (
@@ -243,6 +255,7 @@ export class DesktopStore implements Store {
       id: app.appId,
       name: app.name,
       version: app.version,
+      license: app.license,
       publisher: app.publisher.name,
       tier: tier(app.publisher.tier),
       running: ['starting', 'running', 'degraded'].includes(state),
@@ -294,6 +307,31 @@ export class DesktopStore implements Store {
   }
   async stop(id: string): Promise<void> {
     await this.run('stop', id);
+  }
+  async permissions(id: string): Promise<Permission[]> {
+    const read = async (...args: string[]) => JSON.parse(await this.run('entitlements', ...args, '--json'));
+    const [records, suggested] = (await Promise.all([read('list'), read('--suggest-revoke')])) as [
+      { appId: string; state: string; grants: Grant[] }[],
+      { appId: string; grant: Grant; lastUsedAt?: string }[],
+    ];
+    const record = records.find((r) => r.appId === id && r.state === 'installed');
+    return (record?.grants ?? []).map((grant): Permission => {
+      const unused = suggested.find((s) => s.appId === id && s.grant.id === grant.id);
+      const { control } = grant;
+      return {
+        id: grant.id,
+        text: needText(grant),
+        // It starts only with all it asks for but its mounts.
+        without: control !== 'mount' ? 'closed' : grant.value.source === 'host' ? 'works' : 'forgets',
+        // Nothing keeps when it last used memory, so that always looks unused.
+        ...(unused && control !== 'resources'
+          ? { unused: unused.lastUsedAt ? { since: new Date(unused.lastUsedAt) } : {} }
+          : {}),
+      };
+    });
+  }
+  async takeBack(id: string, permission: string): Promise<void> {
+    await this.run('entitlements', 'revoke', id, permission, '--yes', '--json');
   }
   async uninstall(id: string): Promise<void> {
     await this.run('uninstall', id);

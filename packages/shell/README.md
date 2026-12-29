@@ -58,6 +58,7 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | `src/applets.ts`            | The two applets, and which windows they open in                  |
 | `src/comments-ui.ts`        | The floating toolbar, the comment box and the list of comments   |
 | `src/catalogue-ui.ts`       | The Catalogue's pages and Settings; `shelf.ts` is their state    |
+| `src/app-ui.ts`             | The page about an app, and what it may do                        |
 | `src/desktop-store.ts`      | Installed apps, over `appliance runtime`; `demo-store.ts`        |
 | `src/windows.ts`            | What a window asks of `bin/appliance-shell.mjs`                  |
 | `src/parts.ts`              | Icons, state chips, logs, alerts and commands, over Aluminium    |

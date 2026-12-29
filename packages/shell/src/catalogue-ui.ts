@@ -11,55 +11,32 @@ import {
   Select,
   Show,
   signal,
-  Surface,
   Text,
   TextInput,
   type Child,
-  type Color,
 } from 'aluminium';
-import { BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
+import { appPage, byline, day, vouched, wayTo } from './app-ui.ts';
+import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { buttons, caption, chip, dealRows, fill, heading, own, scroll, tile, title } from './parts.ts';
-import type { Listing, Owned, Question, Tier } from './shelf.ts';
+import { buttons, caption, card, chip, dealRows, fill, heading, own, scroll, tile, title } from './parts.ts';
+import type { Listing, Owned, Question } from './shelf.ts';
 import { details, empty, failed, loading, offline, trouble } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
-/** What a publisher's name is worth, as an icon and in words. */
-const VOUCHED: Record<Tier, { icon: string; color: Color; says: (publisher: string) => string }> = {
-  'first-party': { icon: 'success', color: colors.success, says: () => words.browse.firstParty },
-  known: { icon: 'success', color: colors.success, says: (name) => words.browse.by(name, words.browse.known) },
-  unknown: { icon: 'warning', color: colors.warning, says: (name) => words.browse.by(name, words.browse.unknown) },
-};
-const vouched = ({ publisher, tier }: { publisher: string; tier: Tier }) => {
-  const { icon, color, says } = VOUCHED[tier];
-  return Row(
-    Composite('Icon', { icon, size: 12, color }).shrink(0),
-    caption(says(publisher)).truncation('end').grow().minWidth(0)
-  )
-    .gap(4)
-    .align('center');
-};
-
-const card = (id: string, ...children: Child[]) =>
-  Surface(...children)
-    .background(colors.groupBackground)
-    .borderColor(colors.groupBorder)
-    .borderWidth(1)
-    .cornerRadius(8)
-    .padding(12)
-    .gap(8)
-    .align('stretch')
-    .testId(id);
-
 /** The page at `place`, if it is one of the Catalogue's. `drawn`: the window has no toolbar for the search field. */
 export function cataloguePage(desk: Desk, place: string, width: () => number, drawn: boolean): Child {
-  const { shelf } = desk;
+  const asks = () => {
+    const asking = desk.shelf.asking.get();
+    return asking && own('consent', consent(desk, asking.question));
+  };
   if (place.startsWith(PLAYER)) return player(desk, place.slice(PLAYER.length));
+  if (place.startsWith(ABOUT))
+    return Dyn(() => asks() ?? own('app', appPage(desk, place.slice(ABOUT.length), width))).grow();
   if (place === BUILD) return own('build', build(desk));
   return Dyn(() => {
-    const asking = shelf.asking.get();
-    if (asking) return own('consent', consent(desk, asking.question));
+    const asked = asks();
+    if (asked) return asked;
     return place === INSTALLED ? own('installed', installed(desk)) : own('browse', browse(desk, width, drawn));
   }).grow();
 }
@@ -142,8 +119,8 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
             const cards: Child[] = found
               .slice(n, n + per.get())
               .map((item) => listing(desk, item).grow().width(0).minWidth(0));
-            // Those missing from the last row are as wide as the others, with the padding and border of a card.
-            while (cards.length < per.get()) cards.push(Column().grow().width(0).padding(13));
+            // Those missing from the last row are as wide as the others.
+            while (cards.length < per.get()) cards.push(Column().grow().width(0));
             rows.push(
               Row(...cards)
                 .gap(12)
@@ -160,8 +137,6 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
     })
   );
 }
-
-const day = (when: Date) => when.toLocaleDateString(undefined, { dateStyle: 'long' });
 
 /** What a window with a toolbar has there: the name of the page, and the search field. */
 function browseHead(desk: Desk, wide: { get(): boolean }) {
@@ -225,53 +200,60 @@ function narrower(desk: Desk, width: () => number, checked: Date | null) {
   );
 }
 
+/** The room kept for a card's button, whatever it says. */
+const BUTTON = 100;
+
+/** A card, all of which opens the app's page but for its button, which is beside it for the keyboard and drawn over it. */
 function listing(desk: Desk, item: Listing) {
-  const { shelf } = desk;
-  const have = computed(() => shelf.owned.get()?.find((o) => o.id === item.id));
-  const now = (): 'busy' | 'open' | 'have' | 'update' | 'get' => {
-    if (shelf.busy.get() === item.source) return 'busy';
-    const owned = have.get();
-    if (!owned) return 'get';
-    if (owned.version !== item.version) return 'update';
-    return owned.opens ? 'open' : 'have';
-  };
-  const label = () =>
-    ({
-      busy: words.browse.installing,
-      open: words.open,
-      have: words.browse.installed,
-      update: words.browse.update,
-      get: words.browse.get,
-    })[now()];
-  return card(
-    `browse.${item.id}`,
-    Row(
-      tile(item.name),
-      Column(
-        Row(
-          Column(heading(item.name).truncation('end'), vouched(item)).gap(2).align('stretch').grow().minWidth(0),
-          Button(label)
-            .accessibilityLabel(() => words.choice(label(), item.name))
-            .testId(`browse.${item.id}.get`)
-            .enabled(() => {
-              const is = now();
-              return is === 'open' || (['get', 'update'].includes(is) && !shelf.busy.get() && !shelf.stale.get());
-            })
-            .onClick(() => (now() === 'open' ? desk.go(PLAYER + item.id) : void shelf.install(item.source)))
+  const go = () => desk.go(ABOUT + item.id);
+  const over = signal(false);
+  const reached = signal(false);
+  const { is, label, may } = wayTo(desk, item);
+  return Row(
+    card(
+      `browse.${item.id}`,
+      Row(
+        tile(item.name),
+        Column(
+          Column(heading(item.name).truncation('end'), vouched(item))
+            .gap(2)
+            .align('stretch')
+            .margin({ right: BUTTON - 12 }),
+          Text(item.about).color(colors.secondaryLabel).wrap().lineLimit(2).truncation('end')
         )
-          .gap(8)
-          .align('start'),
-        Text(item.about).color(colors.secondaryLabel).wrap().lineLimit(2).truncation('end')
+          .gap(6)
+          .align('stretch')
+          .grow()
+          .width(0)
+          .minWidth(0)
       )
-        .gap(6)
-        .align('stretch')
-        .grow()
-        .width(0)
-        .minWidth(0)
+        .gap(12)
+        .align('start')
     )
-      .gap(12)
-      .align('start')
-  );
+      .background(() => (over.get() ? colors.fillHover : colors.groupBackground))
+      .grow()
+      .width(0)
+      .minWidth(0)
+      .margin({ right: -BUTTON })
+      .accessibilityRole('button')
+      .accessibilityLabel(words.page.card(item.name, byline(item), item.about))
+      .onHover((on) => over.set(on))
+      .onClick(go)
+      // A Mac presses only with Space, and leaves Return to a default button.
+      .onFocus((on) => reached.set(on))
+      .role(() => (reached.get() ? 'default' : 'normal')),
+    Column(
+      Button(label)
+        .accessibilityLabel(() => words.choice(label(), item.name))
+        .testId(`browse.${item.id}.get`)
+        .enabled(may)
+        .onClick(() => (is() === 'open' ? desk.go(PLAYER + item.id) : go()))
+    )
+      .width(BUTTON)
+      .shrink(0)
+      .padding(12)
+      .align('end')
+  ).align('stretch');
 }
 
 function installed(desk: Desk) {
@@ -347,6 +329,7 @@ function ownedCard(desk: Desk, item: Owned) {
   const ways = [
     ...(item.opens ? [small(words.open, 'open', () => desk.go(PLAYER + item.id))] : []),
     ...(item.running ? [small(words.stop, 'stop', () => void shelf.stop(item.id))] : []),
+    small(words.installed.permissions, 'permissions', () => desk.go(ABOUT + item.id)),
     small(words.installed.uninstall, 'uninstall', () => shelf.uninstall(item)),
   ];
   const exit = item.trouble?.exit;
@@ -407,11 +390,12 @@ function consent(desk: Desk, question: Question) {
         ]
       : []),
     caption(words.asks.nothingElse).wrap(),
+    // Not the default: a key that is still down from before may not agree to anything.
     Row(
       cancel,
       agree(words.asks.allow, () =>
         shelf.agree(question.needs.filter((need) => chosen.get(need.id)!.peek()).map((need) => need.id))
-      ).role('default')
+      )
     ).gap(8)
   );
 }

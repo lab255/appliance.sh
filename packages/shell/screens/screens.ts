@@ -60,6 +60,8 @@ async function tour(): Promise<void> {
   desk.go('open:journal');
   await shot('02-app');
   desk.go('browse');
+  desk.go('app:recipe-box');
+  await shot('02b-app-page');
   const recipes = desk.shelf.listings.peek()!.find((l) => l.name === 'Recipe Box')!;
   void desk.shelf.install(recipes.source);
   await shot('03-install-questions');

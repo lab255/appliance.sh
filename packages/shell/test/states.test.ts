@@ -107,22 +107,27 @@ test('a list that can’t be verified is not used, and is no matter of the netwo
   assert.equal(button('Get')?.enabled, true);
 });
 
-const recipes = () => widgets().find((w) => w.a11yLabel === 'Get: Recipe Box');
-
 test('a yes to an earlier question gets nothing from a list that was refused since', async () => {
   tell('browse');
   await until('the list', listed);
   await click('Get: Recipe Box');
+  await until('its page', () => !!button('Install'));
+  await click('Install');
   await until('what it asks for', () => has('Allow and Install'));
   tell('now=refused');
   tell('look');
   await ui.settle();
   await click('Allow and Install');
   await until('why not', () => has('Not installed: The Catalogue couldn’t be verified'));
-  await until('the list again', () => recipes()?.enabled === false);
+  await until('its page again, and why it can’t be installed', () => {
+    return button('Install')?.enabled === false && has('The Catalogue couldn’t be verified');
+  });
   tell('now=works');
+  await click('Back');
+  await until('the list', listed);
+  assert.equal(button('Get')?.enabled, false);
   await click('Try Again');
-  await until('a new list', () => recipes()?.enabled === true);
+  await until('a new list', () => button('Get')?.enabled === true);
 });
 
 test('offline: the last list stays, and only getting from it is off', async () => {

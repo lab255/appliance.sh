@@ -35,10 +35,12 @@ export const BUILD = 'build';
 export const SETTINGS = 'settings';
 export const PLUGINS = 'plugins';
 export const PLAYER = 'open:';
+/** The page about an app. */
+export const ABOUT = 'app:';
 export const appletOf = (place: string): Applet | null => {
   if (place === SETTINGS || place === PLUGINS) return null;
   // A plugin's page says where it belongs.
   if (place.startsWith('ext:')) return place.split(':')[1] as Applet;
-  const catalogue = [BROWSE, INSTALLED, BUILD].includes(place) || place.startsWith(PLAYER);
+  const catalogue = [BROWSE, INSTALLED, BUILD].includes(place) || place.startsWith(PLAYER) || place.startsWith(ABOUT);
   return catalogue ? 'catalogue' : 'workspace';
 };

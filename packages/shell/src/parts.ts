@@ -77,6 +77,18 @@ export const mono = (says: Says) => Text(says).fontFamily('mono').fontSize(text.
 export const icon = (name: string) =>
   Composite('Icon', { icon: name, size: 14, color: { token: 'SecondaryLabel' } }).shrink(0);
 
+/** Something with an edge of its own, on a page or in a grid. */
+export const card = (id: string, ...children: Child[]) =>
+  Surface(...children)
+    .background(colors.groupBackground)
+    .borderColor(colors.groupBorder)
+    .borderWidth(1)
+    .cornerRadius(8)
+    .padding(12)
+    .gap(8)
+    .align('stretch')
+    .testId(id);
+
 /** What an app is known by, as the Catalogue has no icons: its first letter. */
 export const tile = (name: string, size = 48) =>
   Surface(title([...name.trim()][0]?.toUpperCase() ?? '').color(colors.secondaryLabel))

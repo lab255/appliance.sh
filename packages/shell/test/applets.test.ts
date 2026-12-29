@@ -44,15 +44,10 @@ test('one window or two, and which applet a page is in', () => {
   assert.deepEqual(windowsFor({ workspace: false, together: false }), [null]);
   assert.deepEqual(windowsFor({ workspace: true, together: true }), [null]);
   assert.deepEqual(windowsFor({ workspace: true, together: false }), ['catalogue', 'workspace']);
-  assert.deepEqual(['browse', 'installed', 'build', 'open:x', 'settings', 'new', 'appliance:x'].map(appletOf), [
-    'catalogue',
-    'catalogue',
-    'catalogue',
-    'catalogue',
-    null,
-    'workspace',
-    'workspace',
-  ]);
+  assert.deepEqual(
+    ['browse', 'installed', 'build', 'open:x', 'app:x', 'settings', 'new', 'appliance:x'].map(appletOf),
+    ['catalogue', 'catalogue', 'catalogue', 'catalogue', 'catalogue', null, 'workspace', 'workspace']
+  );
 });
 
 test('what an appliance asks for is said in plain words', () => {
@@ -115,6 +110,31 @@ test('the day of a list is when it came, and is left out if that is not known', 
   } finally {
     delete process.env.CATALOGUE_FETCHED;
   }
+});
+
+test('what an app may do is listed, and taken back', async () => {
+  const store = new DesktopStore(cli, refusal());
+  const [{ source, id }] = (await store.browse()).listings;
+  assert.deepEqual(await store.permissions(id), []);
+  await store.install(source, { needs: ['mount:data', 'egress:example.org', 'resources:runtime', 'mount:photos'] });
+  const all = await store.permissions(id);
+  assert.deepEqual(all, [
+    { id: 'mount:data', text: 'Keep files of its own (data)', without: 'forgets' },
+    {
+      id: 'egress:example.org',
+      text: 'Connect to example.org',
+      without: 'closed',
+      unused: { since: new Date('2026-11-02T12:00:00Z') },
+    },
+    // It is called unused, but nothing keeps when it was.
+    { id: 'resources:runtime', text: 'Use up to 512 MB of memory', without: 'closed' },
+    { id: 'mount:photos', text: 'Read a folder on this computer (photos)', without: 'works' },
+  ]);
+  await store.takeBack(id, 'egress:example.org');
+  assert.deepEqual(await store.permissions(id), [all[0], all[2], all[3]]);
+  await assert.rejects(store.takeBack(id, 'egress:example.org'), /not active/);
+  await store.uninstall(id);
+  assert.deepEqual(await store.permissions(id), []);
 });
 
 test('install, open, stop and uninstall, agreeing to each thing first', async () => {

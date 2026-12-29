@@ -52,8 +52,14 @@ phone app yet.
   it, whether they are known, and what it is for. **Get** becomes **Open**. The
   search field is in the window's toolbar, or on the page where there is none.
   An app has its first letter for an icon until the catalogue has icons.
+- **An app's page** opens from its card: its version, licence and category, what
+  it is for, and **Install** or **Update**. Once it is installed, it lists what
+  the app may do. **Take Back** asks first, and says what that costs: without
+  most permissions the app doesn't open until it is installed again and they are
+  allowed. What was not used for 30 days is marked.
 - **Before installing** it asks about an unknown publisher, then lists what the
   app wants to reach. What it can do without starts unticked.
+  Return alone never installs or allows anything.
 - **Installed** opens, stops and uninstalls, and adds an app from a file.
 - **An app in use** fills the window with its own page.
 

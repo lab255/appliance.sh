@@ -61,6 +61,12 @@ const LISTED = {
   publisher: { name: 'Example', tier: 'known' },
   bundle: { url: 'https://example.org/journal.zip' },
 };
+const GRANTS = [
+  { id: 'mount:data', control: 'mount', value: { name: 'data', source: 'volume', access: 'read-write' } },
+  { id: 'egress:example.org', control: 'egress-host', value: { host: 'example.org' } },
+  { id: 'resources:runtime', control: 'resources', value: { memoryMib: 512 } },
+  { id: 'mount:photos', control: 'mount', value: { name: 'photos', source: 'host', access: 'read-only' } },
+];
 /** Whoever is told to be slow answers once the test takes this away. */
 const slowly = (name) => {
   const slow = join(process.env.HOME, name);
@@ -105,16 +111,37 @@ function runtime([command, id, ...rest]) {
       refuse(`UNKNOWN_PUBLISHER:${JSON.stringify({ name: 'Own', publisher: 'Someone', signature: 'missing' })}`);
     }
     if (!rest.includes('--grant-selection')) {
-      const grants = [
-        { id: 'mount:data', control: 'mount', value: { name: 'data', source: 'managed', access: 'read-write' } },
-        { id: 'egress:example.org', control: 'egress-host', value: { host: 'example.org' } },
-      ];
+      const grants = GRANTS.slice(0, 2);
       refuse(
         `ENTITLEMENT_GRANT_REQUIRED:${JSON.stringify({ appId: app.appId, grants, requiredGrantIds: ['mount:data'] })}`
       );
     }
     const granted = rest.filter((_, n) => rest[n - 1] === '--grant-id');
     return keep({ ...all, [app.appId]: { ...app, state: 'stopped', granted } });
+  }
+  if (command === 'entitlements') {
+    const [app, grant] = rest;
+    if (id === 'revoke') {
+      if (!rest.includes('--yes') || !all[app]?.granted.includes(grant)) refuse(`Grant '${grant}' is not active`);
+      return keep({ ...all, [app]: { ...all[app], granted: all[app].granted.filter((g) => g !== grant) } });
+    }
+    const records = Object.values(all).map(({ appId, granted }) => ({
+      appId,
+      state: 'installed',
+      grants: GRANTS.filter((g) => granted.includes(g.id)),
+    }));
+    if (id === 'list') return console.log(JSON.stringify(records));
+    // As the real one, which has no way to know when memory was last used.
+    const unused = records.flatMap(({ appId, grants }) =>
+      grants
+        .filter((grant) => grant.control !== 'mount')
+        .map((grant) => ({
+          appId,
+          grant,
+          ...(grant.id.startsWith('egress') && { lastUsedAt: '2026-11-02T12:00:00Z' }),
+        }))
+    );
+    return console.log(JSON.stringify(unused));
   }
   if (!all[id]) refuse(`${id} is not installed`);
   if (command === 'open') {

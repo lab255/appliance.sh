@@ -25,6 +25,7 @@ interface Widget {
 }
 interface Alert {
   title: string;
+  message: string;
   buttons: { title: string; role: 'Normal' | 'Default' | 'Cancel' | 'Destructive' }[];
 }
 interface Session {

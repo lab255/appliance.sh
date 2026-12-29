@@ -1,0 +1,253 @@
+/** The page about an app: what it is, who made it, what it may do, and getting it. */
+
+import { Button, Column, Composite, computed, Divider, Dyn, Row, Text, type Child, type Color } from 'aluminium';
+import { BROWSE, PLAYER } from './applets.ts';
+import type { Desk } from './desk.ts';
+import { buttons, caption, card, heading, scroll, tile, title } from './parts.ts';
+import type { Listing, Owned, Permission, Tier } from './shelf.ts';
+import { empty, loading, trouble } from './states.ts';
+import { colors } from './tokens.ts';
+import { words } from './words.ts';
+
+export const day = (when: Date) => when.toLocaleDateString(undefined, { dateStyle: 'long' });
+
+/** What a publisher's name is worth, as an icon and in words. */
+const VOUCHED: Record<Tier, { icon: string; color: Color; says?: string }> = {
+  'first-party': { icon: 'success', color: colors.success },
+  known: { icon: 'success', color: colors.success, says: words.browse.known },
+  unknown: { icon: 'warning', color: colors.warning, says: words.browse.unknown },
+};
+type Made = Pick<Listing, 'publisher' | 'tier'>;
+export const byline = ({ publisher, tier }: Made) => {
+  const { says } = VOUCHED[tier];
+  return says ? words.browse.by(publisher, says) : words.browse.firstParty;
+};
+export const vouched = (made: Made) => {
+  const { icon, color } = VOUCHED[made.tier];
+  return Row(
+    Composite('Icon', { icon, size: 12, color }).shrink(0),
+    // All of it, on more lines if need be: its end is what counts.
+    caption(byline(made)).wrap().grow().width(0).minWidth(0)
+  )
+    .gap(4)
+    .align('start');
+};
+
+/** What there is to do with one in the Catalogue. `may`: whether it can be done now. */
+export function wayTo({ shelf }: Desk, item: Listing) {
+  const have = computed(() => shelf.owned.get()?.find((o) => o.id === item.id));
+  const is = (): 'busy' | 'open' | 'have' | 'update' | 'get' => {
+    if (shelf.busy.get() === item.source) return 'busy';
+    const owned = have.get();
+    if (!owned) return 'get';
+    if (owned.version !== item.version) return 'update';
+    return owned.opens ? 'open' : 'have';
+  };
+  const label = () =>
+    ({
+      busy: words.browse.installing,
+      open: words.open,
+      have: words.browse.installed,
+      update: words.browse.update,
+      get: words.browse.get,
+    })[is()];
+  const may = () => is() === 'open' || (['get', 'update'].includes(is()) && !shelf.busy.get() && !shelf.stale.get());
+  return { is, label, may };
+}
+
+/** Beside each other from here: what it is, and what it may do. */
+const BESIDE = 760;
+
+export function appPage(desk: Desk, id: string, width: () => number): Child {
+  const { shelf } = desk;
+  const listed = computed(() => shelf.listings.get()?.find((l) => l.id === id));
+  const owned = computed(() => shelf.owned.get()?.find((o) => o.id === id));
+  const wide = computed(() => width() >= BESIDE);
+  // What is missing may still be on its way.
+  const waits = computed(
+    () => (!shelf.listings.get() && !shelf.trouble.get()) || (!shelf.owned.get() && !shelf.ownTrouble.get())
+  );
+  return scroll(
+    Row(
+      Button(words.page.back)
+        .testId('app.back')
+        .onClick(() => desk.leaveApp())
+    ),
+    Dyn(() => {
+      const [item, have] = [listed.get(), owned.get()];
+      if (!item && !have) {
+        if (waits.get()) return loading(words.page.loading);
+        return empty({
+          id: 'app.gone',
+          icon: 'search',
+          title: words.page.gone,
+          message: words.page.goneHelp,
+          actions: [{ title: words.installed.browse, id: 'app.browse', run: () => desk.go(BROWSE) }],
+        });
+      }
+      const what = Column(head(desk, item, have), facts(item, have), ...(item ? [about(item)] : []))
+        .gap(20)
+        .align('stretch');
+      const may = can(desk, item, have);
+      return wide.get()
+        ? Row(what.grow().width(0).minWidth(0), may.width(330).shrink(0)).gap(24).align('start')
+        : Column(what, may).gap(20).align('stretch');
+    })
+  );
+}
+
+/** Who made what is there now, or what it would be updated to. One from a file can have the same name as another's. */
+const made = (item: Listing | undefined, have: Owned | undefined): Made =>
+  have && (!item || have.version === item.version) ? have : item!;
+
+function head(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
+  const { shelf } = desk;
+  const { name } = have ?? item!;
+  const open = { title: words.open, id: 'app.open', run: () => desk.go(PLAYER + have!.id) };
+  const all: { title: string; draw: () => Child }[] = [];
+  if (item) {
+    const { is, label, may } = wayTo(desk, item);
+    const says = () => (is() === 'get' ? words.installed.install : label());
+    all.push({
+      title: words.browse.installing,
+      draw: () =>
+        Button(says)
+          // A key that is still down from opening this page may not install anything.
+          .role(() => (is() === 'open' ? 'default' : 'normal'))
+          .testId('app.get')
+          .enabled(may)
+          .onClick(() => (is() === 'open' ? open.run() : void shelf.install(item.source))),
+    });
+  }
+  if (have?.opens && have.version !== item?.version)
+    all.push({
+      title: open.title,
+      draw: () =>
+        Button(open.title)
+          .role(item ? 'normal' : 'default')
+          .testId(open.id)
+          .onClick(open.run),
+    });
+  // Why it can't be installed or updated, where the button is.
+  const off = () => shelf.stale.get() && item && item.version !== have?.version;
+  return Row(
+    tile(name, 72),
+    Column(
+      Column(title(name).wrap(), vouched(made(item, have)))
+        .gap(4)
+        .align('stretch'),
+      ...(have && !have.opens ? [caption(words.page.background).wrap()] : []),
+      buttons(all),
+      Dyn(() =>
+        off()
+          ? caption(shelf.refused.get() ? words.browse.unverified : words.browse.offline)
+              .wrap()
+              .testId('app.off')
+          : Column()
+      )
+    )
+      .gap(10)
+      .align('stretch')
+      .grow()
+      .width(0)
+      .minWidth(0)
+  )
+    .gap(16)
+    .align('start');
+}
+
+function facts(item: Listing | undefined, have: Owned | undefined) {
+  const fact = (name: string, value: string) =>
+    Column(caption(name), Text(value).wrap()).gap(2).align('stretch').grow().width(0).minWidth(0);
+  const { version, license } = item ?? have!;
+  return card(
+    'app.facts',
+    Row(
+      fact(words.page.version, version),
+      ...(item && have && have.version !== version ? [fact(words.page.have, have.version)] : []),
+      fact(words.page.license, license),
+      ...(item?.categories.length ? [fact(words.page.category, item.categories.join(', '))] : [])
+    )
+      .gap(12)
+      .align('start')
+  );
+}
+
+const about = (item: Listing) =>
+  Column(heading(words.page.about), Text(item.about).color(colors.secondaryLabel).wrap()).gap(6).align('stretch');
+
+/** What it may do, each to be taken back. */
+function can(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
+  const { shelf } = desk;
+  if (!have) return Column(caption(words.page.asksFirst).wrap()).align('stretch');
+  const row = (permission: Permission) => {
+    const { id, text, unused } = permission;
+    return Row(
+      Column(
+        Text(text).wrap(),
+        ...(unused
+          ? [
+              Row(
+                Composite('Icon', { icon: 'clock', size: 12, color: colors.warning }).shrink(0),
+                caption(unused.since ? words.page.unusedSince(day(unused.since)) : words.page.neverUsed).wrap()
+              )
+                .gap(4)
+                .align('center'),
+            ]
+          : [])
+      )
+        .gap(4)
+        .align('stretch')
+        .grow()
+        .width(0)
+        .minWidth(0),
+      Button(words.page.takeBack)
+        .controlSize('small')
+        .accessibilityLabel(words.choice(words.page.takeBack, text))
+        .testId(`app.can.${id}`)
+        .enabled(() => !shelf.busy.get())
+        .onClick(() => shelf.takeBack(have, permission))
+    )
+      .gap(8)
+      .align('center');
+  };
+  // Only the same one: another's would take its place.
+  const again = item && item.version === have.version && item.publisher === have.publisher ? item : null;
+  return Column(
+    Dyn(() => {
+      const why = shelf.permissionTrouble.get();
+      if (why)
+        return trouble(
+          'app.can.trouble',
+          why,
+          { ...words.page, unavailable: words.browse.unavailable, unavailableHelp: words.browse.unavailableHelp },
+          () => void shelf.readPermissions(),
+          desk.host.packaged
+        );
+      const all = shelf.permissions.get();
+      if (!all) return loading(words.page.canLoading);
+      return card(
+        'app.can',
+        heading(words.page.can(have.name)).wrap(),
+        ...all.flatMap((permission) => [Divider(), row(permission)]),
+        ...(all.length ? [Divider()] : []),
+        caption(all.length ? words.asks.nothingElse : words.page.canNothing).wrap()
+      );
+    }),
+    ...(again
+      ? [
+          Column(
+            caption(words.page.againHelp).wrap(),
+            Row(
+              Button(words.page.again)
+                .testId('app.again')
+                .enabled(() => !shelf.busy.get() && !shelf.stale.get())
+                .onClick(() => void shelf.install(again.source))
+            )
+          ).gap(8),
+        ]
+      : [])
+  )
+    .gap(12)
+    .align('stretch');
+}
