@@ -165,7 +165,7 @@ const ON_THE_WEB: Drawn[] = [
     4.5,
   ],
   [['focusRing'], [['questionBackground']], 3],
-  // A list's chosen row on a Mac, and the badges in a sidebar on the others.
+  // A list's chosen row on a Mac, and what else has text on the accent.
   [['selectedContentText'], [['selectedContentBackground']], 4.5],
 ];
 
