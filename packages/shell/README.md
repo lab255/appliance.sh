@@ -128,6 +128,10 @@ command says why in a code, and only that code decides what the page says:
 | `unknown`     | Anything else, also a bad certificate or a sign-in page |
 
 If there is a saved list it prints that, with the same code as its `problem`.
+`fetchedAt` is when a list came from the Catalogue. After `unverified` nothing
+can be got from the saved list until a new one passes its check. So that this
+holds when Appliance is opened again, `~/.appliance/shell-catalogue-refused` is
+there until then. The file has no say in what is trusted.
 
 On the web each applet is also a page of its own, `catalogue.html` and
 `workspace.html`, with a manifest and icon so that it can go on a home screen.
