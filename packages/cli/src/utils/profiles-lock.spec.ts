@@ -2,9 +2,12 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { birthOf, computerId } from './process-identity.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as identity from './process-identity.js';
 import { withProfilesLock } from './profiles-lock.js';
+
+vi.mock('./process-identity.js', async (original) => ({ ...(await original<typeof identity>()) }));
+const { birthOf, computerId } = identity;
 
 describe('profiles lock', () => {
   let home: string;
@@ -16,6 +19,7 @@ describe('profiles lock', () => {
     running = [];
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const child of running) child.kill('SIGKILL');
     fs.rmSync(home, { recursive: true, force: true });
   });
@@ -99,6 +103,36 @@ describe('profiles lock', () => {
     fs.writeFileSync(guard, left);
     withProfilesLock(lock, () => {}, 0);
     expect(fs.readdirSync(home)).toEqual([]);
+  });
+
+  // The second look, once nobody else removes a leftover, is what this needs. The
+  // guard is a pipe here: whoever looks at it waits until the other program writes.
+  it.skipIf(process.platform === 'win32')('is kept if it is new since the first look', () => {
+    const pid = start().pid!;
+    const live = owner(pid, computerId(), birthOf(pid));
+    fs.writeFileSync(lock, owner(ended()));
+    fs.writeFileSync(path.join(home, 'left'), owner(ended()));
+    fs.writeFileSync(path.join(home, 'live'), live);
+    expect(spawnSync('mkfifo', [`${lock}.r`]).status).toBe(0);
+    // The guard is a leftover too, and is looked at twice in the same way.
+    const script = `exec 3> profiles.json.lock.r; cat live > profiles.json.lock; cat left >&3; exec 3>&-
+      while [ ! -e profiles.json.lock.r.r ]; do sleep 0.01; done; cat left > profiles.json.lock.r`;
+    running.push(spawn('/bin/sh', ['-c', script], { cwd: home, stdio: 'ignore' }));
+    expect(() => withProfilesLock(lock, () => {}, 0)).toThrow('busy');
+    expect(fs.readFileSync(lock, 'utf8')).toBe(live);
+    // It got the guard, and let go of it.
+    expect(fs.readdirSync(home).sort()).toEqual(['left', 'live', 'profiles.json.lock']);
+  });
+
+  it.skipIf(process.platform === 'win32')('is not taken from a process of another user', () => {
+    // The first process: a signal to it is refused, which is not the same as nobody there.
+    expect(isTaken(owner(1))).toBe(false);
+  });
+
+  it('is kept if the system does not say when its process began', () => {
+    const text = owner(start().pid!, computerId(), 'some time');
+    vi.spyOn(identity, 'birthOf').mockReturnValue(undefined);
+    expect(isTaken(text)).toBe(false);
   });
 
   it('is left alone if it belongs to another process at the end', () => {

@@ -439,6 +439,53 @@ mod tests {
         assert!(!guard.exists());
     }
 
+    /// The second look, once nobody else removes a leftover, is what this needs.
+    /// The guard is a pipe here: whoever looks at it waits until this writes.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_is_new_since_the_first_look_is_kept() {
+        use std::io::Write as _;
+        let folder = Folder::new("second-look");
+        let path = folder.lock();
+        let guard = folder.0.join("profiles.json.lock.r");
+        let left = owner(ended_process(), computer_id(), "");
+        fs::write(&path, &left).unwrap();
+        assert!(Command::new("mkfifo")
+            .arg(&guard)
+            .status()
+            .unwrap()
+            .success());
+        std::thread::scope(|scope| {
+            let taker = scope.spawn(|| ProfilesLock::acquire(&path, Duration::ZERO));
+            // It opens once the other one has looked at the lock, and reads the guard.
+            let mut pipe = OpenOptions::new().write(true).open(&guard).unwrap();
+            let live = this_process();
+            fs::write(&path, &live).unwrap();
+            pipe.write_all(left.as_bytes()).unwrap();
+            drop(pipe);
+            // The guard is a leftover too, and is looked at twice in the same way.
+            let second = folder.0.join("profiles.json.lock.r.r");
+            while !second.exists() && !taker.is_finished() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            fs::write(&guard, &left).unwrap();
+            assert!(taker.join().unwrap().is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), live);
+        });
+        assert_eq!(
+            fs::read_dir(&folder.0).unwrap().count(),
+            1,
+            "it got the guard, and let go of it"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_of_another_user_keeps_the_lock() {
+        // The first process: a signal to it is refused, which is not the same as nobody there.
+        assert!(!is_taken("other-user", &owner(1, computer_id(), "")));
+    }
+
     #[test]
     fn a_lock_that_is_not_ours_any_more_stays() {
         let folder = Folder::new("release");
