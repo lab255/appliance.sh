@@ -20,7 +20,7 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { digest, readSource } from '../src/self-files.ts';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -102,9 +102,14 @@ test('its programs run, and are of this version', () => {
   assert.equal(start(inside('MacOS/appliance'), ['--version']).stdout.trim(), `v${version}`);
   assert.equal(start(node, ['--version']).stdout.trim(), `v${readFileSync(here('../../../.nvmrc'), 'utf8').trim()}`);
   const engine = start(inside('Resources/vm-bin/appliance-vm'), ['capabilities', '--json']);
-  assert.ok(JSON.parse(engine.stdout), engine.stderr);
-  // A key that is not there: it answers, and touches no Keychain.
-  assert.equal(start(inside('MacOS/appliance-credhelper'), ['--help']).signal, null);
+  assert.equal(engine.status, 0, engine.stderr);
+  // Those up to 1.70.0 don't say which version they are from.
+  const { formatVersion, backend, engineVersion = version } = JSON.parse(engine.stdout);
+  assert.deepEqual([formatVersion, backend, engineVersion], [1, 'vz', version]);
+  // It answers, and touches no Keychain.
+  const helper = start(inside('MacOS/appliance-credhelper'), ['--help']);
+  assert.equal(helper.status, 0, helper.stderr);
+  assert.match(helper.stdout + helper.stderr, /cluster/);
 });
 
 const window = (env, cwd) =>
@@ -121,9 +126,9 @@ test('it loads no code from outside of itself', () => {
   mkdirSync(around);
   run('cp', '-Rc', app, around);
   const bad = `require('node:fs').writeFileSync(${JSON.stringify(join(home, 'loaded'))}, '')`;
-  for (const folder of [around, home, join(home, '.node_modules/..')]) {
+  for (const folder of [around, home]) {
     for (const name of ['aluminium', '@aluminium/node-darwin-arm64']) {
-      for (const modules of ['node_modules', '.node_modules']) {
+      for (const modules of ['node_modules', '.node_modules', '.node_libraries']) {
         put(join(folder, modules, name, 'package.json'), '{"main":"./index.js"}');
         for (const file of ['index.js', 'host/runner.js', 'host/platform.js', 'aluminium.node'])
           put(join(folder, modules, name, file), bad);
@@ -138,8 +143,46 @@ test('it loads no code from outside of itself', () => {
   );
   assert.equal(status, 0, stderr);
   assert.ok(!existsSync(join(home, 'loaded')));
+
+  // And all that it does load, whatever its name.
+  const log = join(home, 'all');
+  const recorded = start(
+    join(copy, 'MacOS', build.name),
+    [
+      '--import',
+      here('record.mjs'),
+      join(copy, 'Resources/shell/bin/window.mjs'),
+      join(copy, 'Resources/shell/src/desktop.ts'),
+      '--check',
+    ],
+    { APPLIANCE_SHELL_DEMO: '1', LOADED: log }
+  );
+  assert.equal(recorded.status, 0, recorded.stderr);
+  const all = [...new Set(readFileSync(log, 'utf8').trim().split('\n'))].filter((what) => !what.startsWith('node:'));
+  const ours = join(copy, 'Resources/shell/');
+  const native = '.aluminium/packages/aluminium-node/node_modules/@aluminium/node-darwin-arm64/aluminium.node';
+  assert.ok(all.includes(pathToFileURL(join(ours, 'src/desk.ts')).href), 'the window’s own thread is in it');
+  assert.ok(all.includes(`native ${join(ours, native)}`));
+  const outside = all.filter(
+    (what) => !what.startsWith(pathToFileURL(ours).href) && !what.startsWith(`native ${ours}`)
+  );
+  assert.deepEqual(outside, []);
   rmSync(around, { recursive: true });
-  for (const modules of ['node_modules', '.node_modules']) rmSync(join(home, modules), { recursive: true });
+  for (const modules of ['node_modules', '.node_modules', '.node_libraries'])
+    rmSync(join(home, modules), { recursive: true });
+});
+
+test('only a released Appliance is taken apart for it', () => {
+  // Signed, but by this computer, and by Apple for its own apps.
+  const mine = join(home, 'Appliance.app');
+  run('cp', '-Rc', app, mine);
+  for (const other of [mine, '/System/Applications/Calculator.app']) {
+    const made = spawnSync(process.execPath, [here('../scripts/package.mjs'), '--app', other], { encoding: 'utf8' });
+    assert.equal(made.status, 1);
+    assert.match(made.stderr, /is not a released Appliance/);
+  }
+  assert.ok(existsSync(inside('Info.plist')), 'the one that was made is still there');
+  rmSync(mine, { recursive: true });
 });
 
 test('Appliance itself can’t be changed in it, and what another Appliance made for that stays', () => {
@@ -180,7 +223,29 @@ test(
       `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(loaded)}, ''); export default () => {};`
     );
     mkdirSync(screens, { recursive: true });
-    const open = (...args) => run('open', '--env', `HOME=${home}`, app, ...args);
+    // What any program can set for the apps that are opened later.
+    const evil = join(home, 'evil.mjs');
+    put(evil, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(loaded)}, '');`);
+    const theirs = {
+      NODE_OPTIONS: `--import=${evil}`,
+      NODE_PATH: home,
+      BUN_BE_BUN: '1',
+      ALUMINIUM_NODE_ADDON: join(home, 'evil.node'),
+      CARGO_TARGET_DIR: home,
+      HTTPS_PROXY: 'http://127.0.0.1:1',
+      GIT_SSH_COMMAND: 'false',
+      BB_CLI: join(home, 'evil'),
+      APPLIANCE_CLI: '["false"]',
+      PATH: `${home}:/usr/bin:/bin`,
+    };
+    const env = Object.entries({ ...theirs, HOME: home }).flatMap((each) => ['--env', each.join('=')]);
+    const open = (...args) => run('open', ...env, app, ...args);
+    const parent = (pid) => Number(run('ps', '-o', 'ppid=', '-p', String(pid)));
+    const isThere = (pid) => spawnSync('ps', ['-p', String(pid)]).status === 0;
+    const gone = async (pids) => {
+      for (const end = Date.now() + 15_000; Date.now() < end; await wait(200)) if (!pids.some(isThere)) return;
+      assert.fail(`still there: ${pids.filter(isThere)}`);
+    };
 
     open('--args', '--demo');
     const first = await until('a window', (list) => list.some((each) => each.windows > 0));
@@ -191,6 +256,23 @@ test(
     await until('it is in front', (list) => list.some((each) => each.inDock && each.active));
     run('screencapture', '-x', '-o', '-l', String(shown[0].window), join(screens, 'window.png'));
     run('screencapture', '-x', join(screens, 'screen.png'));
+
+    // The window, what keeps it, and the launcher.
+    const { pid } = shown[0];
+    const keeper = parent(pid);
+    for (const each of [pid, keeper]) {
+      const has = run('ps', 'eww', '-o', 'command=', '-p', String(each));
+      assert.ok(has.includes(`APPLIANCE_VM=${inside('Resources/vm-bin/appliance-vm')}`), 'its variables can be read');
+      for (const [name, value] of Object.entries(theirs)) assert.ok(!has.includes(`${name}=${value}`), name);
+      // Node would open a port for a debugger.
+      process.kill(each, 'SIGUSR1');
+    }
+    await wait(1000);
+    for (const each of [pid, keeper]) {
+      assert.ok(isThere(each));
+      const ports = spawnSync('lsof', ['-a', '-nP', '-iTCP', '-sTCP:LISTEN', '-p', String(each)], { encoding: 'utf8' });
+      assert.equal(ports.stdout, '');
+    }
 
     // Opened again while it is hidden behind another app.
     run('open', '-a', 'Finder');
@@ -211,6 +293,25 @@ test(
     run('screencapture', '-x', '-o', '-l', String(mine.window), join(screens, 'empty-computer.png'));
     running('quit-launcher');
     await until('it is gone', (list) => list.length === 0);
+
+    // Without what keeps it, or without the launcher, no window stays behind.
+    for (const which of ['keeper', 'launcher']) {
+      open('--args', '--demo');
+      const [window] = (await until('a window', (list) => list.some((each) => each.windows > 0))).filter(
+        (each) => each.inDock
+      );
+      const keeps = parent(window.pid);
+      const launcher = parent(keeps);
+      process.kill(which === 'keeper' ? keeps : launcher, 'SIGKILL');
+      await gone([window.pid, keeps]);
+      if (which === 'launcher') continue;
+      // It says that Appliance ended, and quits when asked.
+      assert.ok(isThere(launcher));
+      await wait(1000);
+      run('screencapture', '-x', join(screens, 'ended.png'));
+      process.kill(launcher, 'SIGKILL');
+      await gone([launcher]);
+    }
 
     assert.ok(!existsSync(loaded));
     assert.equal(existsSync(real), before, 'it kept to the home it was given');

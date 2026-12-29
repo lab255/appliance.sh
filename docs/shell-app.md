@@ -43,13 +43,25 @@ It is 305 MB installed and 88 MB as a disk image, about as large to download as 
 tool is 182 MB of it and Node 98 MB.
 
 The launcher (`app/launcher.swift`) is what macOS starts. It starts Node with `bin/appliance-shell.mjs`, passes on
-what macOS asks of the app, and has no icon in the Dock. A window's own process has that.
+what macOS asks of the app, and has no icon in the Dock. A window's own process has that. If one of these programs
+ends without the others, they end too, so no window stays behind that nothing looks after.
 
-**Where it loads code from.** Only from inside the app, which its signature covers. The launcher drops every variable
-that would have Node load something else, or that names another `appliance` or engine. Modules imported by name lie
-next to what imports them, as Node would look for them further up too, as far as the home folder. A test plants some
-there. `appliance` and the engine are run by their full path. The usual folders for tools (`/opt/homebrew/bin`,
-`/usr/local/bin`, `~/.local/bin`) are added at the end of the `PATH`, only to find `bb` and `herdr`.
+**Where it loads code from.** Only from inside the app, which its signature covers. Modules imported by name lie next to
+what imports them, as Node would look for them further up too, as far as the home folder. A test plants some there, and
+another writes down all that is loaded. Node does not listen for the signal that would open a port for a debugger.
+
+**What it runs.** `appliance` by its full path, which is told to use the engine inside the app. That `appliance` is the
+released one: if the engine inside does not answer, it looks for the one in `~/.appliance/bin` and on the `PATH`. `bb`
+and `herdr` are looked for in the system's folders, then in `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin` and
+`~/.local/bin`.
+
+**Variables.** Any program can set some for all apps that are opened later. The launcher keeps only `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_*`, `SSH_AUTH_SOCK` and `__CF_USER_TEXT_ENCODING`, so a proxy set in that way
+is not used. A `bb` in another place can be named when the app is opened:
+
+```sh
+open "Appliance Preview.app" --args --bb <path of bb> --bb-server <its address>
+```
 
 ## Rights
 
@@ -103,7 +115,8 @@ computer. Nothing signed covers them. With `"changeable": false` the app has nei
 cards and agents still work. Those with code are listed with the reason, and an edited copy in
 `~/.appliance/shell-desktop` is neither used nor deleted, as a checkout on the same computer may use it.
 
-It is in `build.json` inside the app, which the signature covers, so no variable or setting turns it on.
+It is in `build.json` inside the app, which the signature covers, so no variable or setting turns it on. An app without
+that file is damaged and does not start. A project that was made to change Appliance stays, and is not shown.
 
 ## What an updater needs
 

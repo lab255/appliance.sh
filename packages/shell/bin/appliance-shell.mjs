@@ -14,6 +14,7 @@ import { windowsFor } from '../src/applets.ts';
 import { readBuild } from '../src/build.ts';
 import { copyIn, edited } from '../src/self-files.ts';
 import { readPrefs } from '../src/windows.ts';
+import { whenGone } from './parent.mjs';
 
 const APPLETS = ['catalogue', 'workspace'];
 const { changeable } = readBuild();
@@ -38,6 +39,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const original = `${root}src`;
 /** Ending badly this soon counts as not starting. */
 const SOON = 15_000;
+/** How a program ends that made a mistake, and was not made to end. */
+const CRASHES = ['SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGSEGV', 'SIGTRAP'];
 
 if (args.includes('--original')) rmSync(copyIn(), { recursive: true, force: true });
 
@@ -47,14 +50,15 @@ const requests = mkdtempSync(join(tmpdir(), 'appliance-shell-'));
 let leaving = false;
 let worst = 0;
 
-function open(applet, note, useCopy = true) {
+/** `retry`: it is opened again after it crashed. */
+function open(applet, note, useCopy = true, retry = false) {
   const copy = useCopy && changeable ? edited(original) : null;
   if (copy === 'outdated') {
     note = 'Appliance was updated, so your changes to it are not in use. They were made for the version before.';
   }
   const folder = copy?.folder ?? original;
   const began = Date.now();
-  const child = spawn(process.execPath, [`${root}bin/window.mjs`, `${folder}/desktop.ts`], {
+  const child = spawn(process.execPath, [...process.execArgv, `${root}bin/window.mjs`, `${folder}/desktop.ts`], {
     stdio: 'inherit',
     env: {
       ...process.env,
@@ -69,18 +73,36 @@ function open(applet, note, useCopy = true) {
   });
   const window = { child, applet, again: false };
   windows.set(child.pid, window);
-  child.on('exit', (code) => {
+  child.on('exit', (code, signal) => {
     windows.delete(child.pid);
-    if (window.again && !leaving) return open(window.applet);
-    if (!leaving && !window.closed && code !== 0 && copy?.folder && Date.now() - began < SOON) {
+    if (leaving) return finish();
+    if (window.again) return open(window.applet);
+    if (window.closed) return finish();
+    const soon = Date.now() - began < SOON;
+    if (code !== 0 && copy?.folder && soon) {
       const why = 'Your edited Appliance did not start, so this is the original. The edits are kept.';
       return open(window.applet, why, false);
     }
-    if (!window.closed && !leaving) worst = Math.max(worst, code ?? 1);
-    if (windows.size) return;
-    rmSync(requests, { recursive: true, force: true });
-    process.exit(worst);
+    // While there is another window, nobody else would say so.
+    if ((code || CRASHES.includes(signal)) && windows.size && !(retry && soon)) {
+      return open(window.applet, 'This window ended unexpectedly, so it was opened again.', useCopy, true);
+    }
+    worst = Math.max(worst, code ?? 1);
+    finish();
   });
+}
+
+/** Ends this too if no window is left. */
+function finish() {
+  if (windows.size) return;
+  rmSync(requests, { recursive: true, force: true });
+  process.exit(worst);
+}
+
+function leave() {
+  leaving = true;
+  for (const window of windows.values()) end(window);
+  finish();
 }
 
 function end({ child }) {
@@ -88,6 +110,8 @@ function end({ child }) {
   setTimeout(() => child.kill('SIGKILL'), 3000).unref();
 }
 process.on('SIGUSR2', () => {
+  // A window that is opened now would not be closed with the others.
+  if (leaving) return;
   for (const [pid, window] of [...windows]) {
     const file = join(requests, String(pid));
     if (!existsSync(file)) continue;
@@ -109,9 +133,10 @@ process.on('SIGUSR2', () => {
   }
 });
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-  process.on(signal, () => {
-    leaving = true;
-    for (const window of windows.values()) end(window);
-  });
+  process.on(signal, leave);
 }
+// A packaged app's launcher. Not for what is started from a window.
+const launcher = Number(process.env.APPLIANCE_SHELL_LAUNCHER);
+delete process.env.APPLIANCE_SHELL_LAUNCHER;
+if (launcher && process.ppid === launcher) whenGone(launcher, leave);
 for (const applet of wanted.length ? wanted : windowsFor(readPrefs())) open(applet);

@@ -47,6 +47,8 @@ const RELEASED =
   `certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "${TEAM}"`;
 /** Of the released app, which this must never be taken for. */
 const TAKEN = ['sh.appliance.desktop'];
+/** The licence of Aluminium at REV. */
+const ALUMINIUM_LICENSE = 'e4298983195a9d433cf879cece6fedb026893a265dfa4743af48a99620d0220d';
 const PROGRAMS = ['MacOS/appliance', 'MacOS/appliance-credhelper', 'Resources/vm-bin/appliance-vm'];
 const LAUNCHER = 'appliance-app';
 
@@ -87,15 +89,17 @@ mkdirSync(cache, { recursive: true });
 
 async function download(url, file, sha256) {
   const path = join(cache, file);
-  if (!existsSync(path)) {
-    console.log(`Getting ${url}`);
-    const answer = await fetch(url);
-    if (!answer.ok) fail(`${url}: ${answer.status}`);
-    writeFileSync(`${path}.part`, Buffer.from(await answer.arrayBuffer()));
-    renameSync(`${path}.part`, path);
-  }
-  const is = createHash('sha256').update(readFileSync(path)).digest('hex');
-  if (sha256 && is !== sha256) fail(`${path} has the checksum ${is}, not ${sha256}`);
+  const checksum = (of) => createHash('sha256').update(readFileSync(of)).digest('hex');
+  // One that is damaged is got again.
+  if (existsSync(path) && (!sha256 || checksum(path) === sha256)) return path;
+  console.log(`Getting ${url}`);
+  const answer = await fetch(url);
+  if (!answer.ok) fail(`${url}: ${answer.status}`);
+  const part = `${path}.part`;
+  writeFileSync(part, Buffer.from(await answer.arrayBuffer()));
+  const is = checksum(part);
+  if (sha256 && is !== sha256) fail(`${url} has the checksum ${is}, not ${sha256}`);
+  renameSync(part, path);
   return path;
 }
 
@@ -112,9 +116,18 @@ async function released() {
     run('tar', '-xzf', archive, '-C', folder);
     app = join(folder, 'Appliance.app');
   }
-  run('codesign', '--verify', '--deep', '--strict', `-R=${RELEASED}`, app);
+  try {
+    run('codesign', '--verify', '--deep', '--strict', `-R=identifier "${TAKEN[0]}" and ${RELEASED}`, app);
+  } catch {
+    fail(`${app} is not a released Appliance`);
+  }
   const is = run('plutil', '-extract', 'CFBundleShortVersionString', 'raw', join(app, 'Contents/Info.plist')).trim();
   if (is !== version) fail(`${app} is version ${is}, not ${version}`);
+  // There is one for Intel too, of the same version and signed in the same way.
+  for (const program of PROGRAMS) {
+    const { status } = spawnSync('lipo', [join(app, 'Contents', program), '-verify_arch', 'arm64']);
+    if (status !== 0) fail(`${program} in ${app} is not for Apple silicon`);
+  }
   return app;
 }
 
@@ -151,7 +164,8 @@ const runtime = await node();
 // Not from .aluminium: what CI keeps of that is only what is needed to run it.
 const license = await download(
   `https://raw.githubusercontent.com/lab255/aluminium/${REV}/LICENSE`,
-  `aluminium-${REV.slice(0, 12)}-LICENSE`
+  `aluminium-${REV.slice(0, 12)}-LICENSE`,
+  ALUMINIUM_LICENSE
 );
 rmSync(bundle, { recursive: true, force: true });
 for (const folder of ['MacOS', 'Resources/licenses', 'Resources/vm-bin'])

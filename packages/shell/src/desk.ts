@@ -177,7 +177,7 @@ export class Desk {
   /** See what other windows did: the Catalogue's comments go to a board here. */
   async look(): Promise<void> {
     if (!this.loaded.peek() || this.problem.peek()) return;
-    if (!this.all.peek().some((l) => l.name === SELF)) await this.findSelf().catch(() => undefined);
+    if (this.host.self && !this.all.peek().some((l) => l.name === SELF)) await this.findSelf().catch(() => undefined);
     for (const live of this.all.peek()) {
       if (!live.problem.peek()) await this.inTurn(() => this.catchUp(live)).catch(() => undefined);
     }
@@ -253,7 +253,9 @@ export class Desk {
       () => toast('Your agent settings can’t be read, so the usual ones are used.')
     );
     try {
-      const found = (await this.host.list()).map((a) => this.live(a));
+      // Its board stays, for an Appliance that can be changed.
+      const known = (await this.host.list()).filter((a) => a.name !== SELF || this.host.self);
+      const found = known.map((a) => this.live(a));
       batch(() => {
         this.all.set(found);
         this.problem.set(null);
@@ -852,6 +854,8 @@ export class Desk {
     const board = live.board.peek();
     const { use, picks } = this.settings.peek();
     if (board.notes.length === 0 || live.asked.peek()) return;
+    // It would go to the agent as any project, and nobody would be shown the change.
+    if (live.name === SELF && !this.host.self) return;
     const trouble = (why: string) => {
       live.trouble.set(why);
       // The list shows it, if it is still open.

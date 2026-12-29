@@ -143,7 +143,8 @@ test('a difference keeps what did not change, and hides nothing', () => {
 /** The launcher, with a window that only says which source it was given. */
 async function launch(args: string[], copy?: { base?: string; code: number }): Promise<string[]> {
   const root = await mkdtemp(join(home, 'root-'));
-  await cp(join(package_, 'bin/appliance-shell.mjs'), join(root, 'bin/appliance-shell.mjs'));
+  for (const file of ['appliance-shell.mjs', 'parent.mjs'])
+    await cp(join(package_, 'bin', file), join(root, 'bin', file));
   await mkdir(join(root, 'src'));
   for (const file of ['build.ts', 'self-files.ts', 'applets.ts', 'windows.ts']) {
     await cp(join(package_, 'src', file), join(root, 'src', file));

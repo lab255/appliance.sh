@@ -22,16 +22,20 @@ after(async () => {
 });
 
 test('a checkout can be changed, and a packaged app only if it says so', async () => {
-  assert.equal(readBuild().changeable, true);
+  assert.deepEqual(readBuild(), { packaged: false, changeable: true });
   const says = async (json: string) => {
     await writeFile(join(folder, 'build.json'), json);
-    return readBuild(folder).changeable;
+    const { packaged, changeable } = readBuild(folder);
+    assert.ok(packaged);
+    return changeable;
   };
   assert.equal(await says('{"changeable":true}'), true);
   assert.equal(await says('{"changeable":false}'), false);
   assert.equal(await says('{}'), false);
   assert.equal(await says('{"changeable":"yes"}'), false);
   await assert.rejects(says('{'));
+  // An app without it is damaged, not a checkout.
+  assert.throws(() => readBuild(join(folder, 'Some.app/Contents/Resources/shell')), { code: 'ENOENT' });
 });
 
 test('a plugin with code is listed, not run, and left as it is for an Appliance that runs it', async () => {
@@ -60,8 +64,18 @@ test('a plugin with code is listed, not run, and left as it is for an Appliance 
 test('its window offers neither', async () => {
   await start(undefined, null, './fixed-app.ts');
   const go = new BroadcastChannel('shell-go');
+  go.unref();
+  let said = '';
+  go.onmessage = (event) => void (said = (event as unknown as { data: string }).data);
   go.postMessage('plugins');
   await until('the plugins', () => has('Add a Plugin') && has('Postgres'));
+  // A checkout on the same computer left a project to change Appliance with, and later another window made one.
+  const changing = () => has('Appliance Desktop') || has('appliance-desktop');
+  assert.ok(has('Corner Shop') && !changing());
+  go.postMessage('look');
+  await until('it looked', () => said !== '');
+  assert.equal(said, 'nothing was sent');
+  assert.ok(!changing());
   go.close();
   assert.ok(!has('Overview'));
   assert.ok(!has('Make…'));
