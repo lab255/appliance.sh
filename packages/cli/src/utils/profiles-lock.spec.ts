@@ -163,6 +163,17 @@ describe('profiles lock', () => {
     expect(fs.readdirSync(home)).toEqual(['profiles.json.lock']);
   });
 
+  it('is waited for, and not for ever, if its name is taken by a file that is not shown', () => {
+    const link = vi.spyOn(fs, 'linkSync').mockImplementation(() => {
+      if (link.mock.calls.length > 100) throw new Error('it does not pause');
+      throw Object.assign(new Error('taken'), { code: 'EEXIST' });
+    });
+    const began = Date.now();
+    expect(() => withProfilesLock(lock, () => {}, 200)).toThrow('profiles.json.lock is busy; retry.');
+    expect(Date.now() - began).toBeGreaterThanOrEqual(200);
+    expect(fs.readdirSync(home)).toEqual([]);
+  });
+
   it('works on a drive without links', () => {
     const link = vi.spyOn(fs, 'linkSync').mockImplementation(() => {
       throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' });

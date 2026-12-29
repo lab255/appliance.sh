@@ -29,9 +29,17 @@ impl ProfilesLock {
     /// Waits at most `timeout`, and then fails with [`ErrorKind::WouldBlock`].
     /// The folder of `path` must exist.
     pub fn acquire(path: &Path, timeout: Duration) -> io::Result<Self> {
+        Self::acquire_by(path, timeout, |made, path| fs::hard_link(made, path))
+    }
+
+    fn acquire_by(
+        path: &Path,
+        timeout: Duration,
+        link: impl Fn(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(lock) = Self::try_acquire(path)? {
+            if let Some(lock) = Self::try_acquire(path, &link)? {
                 return Ok(lock);
             }
             if Instant::now() >= deadline {
@@ -48,22 +56,30 @@ impl ProfilesLock {
         }
     }
 
-    fn try_acquire(path: &Path) -> io::Result<Option<Self>> {
+    fn try_acquire(
+        path: &Path,
+        link: impl Fn(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<Option<Self>> {
         let text = this_process();
         loop {
             // Whoever waits asks many times, and has nothing to write until it is gone.
-            if fs::symlink_metadata(path).is_ok() {
-                if !remove_leftover(path) {
-                    return Ok(None);
-                }
-                continue;
-            }
-            match create(path, &text, |made, path| fs::hard_link(made, path)) {
+            let created = if fs::symlink_metadata(path).is_ok() {
+                Err(ErrorKind::AlreadyExists.into())
+            } else {
+                create(path, &text, &link)
+            };
+            match created {
                 Ok(()) => {
                     let path = path.to_owned();
                     return Ok(Some(Self { path, text }));
                 }
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                // Also if it is not to be seen: only what was removed is tried again
+                // without a pause, and without a look at the time.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    if !remove_leftover(path) {
+                        return Ok(None);
+                    }
+                }
                 // Windows refuses while the last lock is being deleted.
                 Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => {
                     return Ok(None)
@@ -143,7 +159,8 @@ fn remove_leftover(path: &Path) -> bool {
     }
     let mut guard = OsString::from(path);
     guard.push(".r");
-    match ProfilesLock::try_acquire(Path::new(&guard)) {
+    let link = |made: &Path, path: &Path| fs::hard_link(made, path);
+    match ProfilesLock::try_acquire(Path::new(&guard), link) {
         Ok(Some(_guard)) => is_leftover(path) && fs::remove_file(path).is_ok(),
         _ => false,
     }
@@ -499,6 +516,66 @@ mod tests {
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1, "it is there");
         create(&path, &text, |made, path| fs::hard_link(made, path)).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+
+    /// As on Windows while another program has a lock open that was deleted.
+    #[test]
+    fn a_name_that_is_taken_by_a_file_that_is_not_shown_is_waited_for_and_not_for_ever() {
+        let folder = Folder::new("not-shown");
+        let path = folder.lock();
+        let tries = AtomicUsize::new(0);
+        let taken = |_: &Path, _: &Path| {
+            assert!(
+                tries.fetch_add(1, Ordering::SeqCst) < 100,
+                "it does not pause"
+            );
+            Err(ErrorKind::AlreadyExists.into())
+        };
+        let began = Instant::now();
+        let error = ProfilesLock::acquire_by(&path, Duration::from_millis(200), taken).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        assert!(began.elapsed() >= Duration::from_millis(200));
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
+        // It is gone at the third try.
+        tries.store(0, Ordering::SeqCst);
+        let gone = |made: &Path, path: &Path| match tries.fetch_add(1, Ordering::SeqCst) {
+            0 | 1 => Err(ErrorKind::AlreadyExists.into()),
+            _ => fs::hard_link(made, path),
+        };
+        ProfilesLock::acquire_by(&path, Duration::from_secs(20), gone).unwrap();
+        assert_eq!(tries.into_inner(), 3);
+    }
+
+    /// The same with a real one. What Windows says of it is not in our hands.
+    #[cfg(windows)]
+    #[test]
+    fn a_deleted_lock_that_another_program_has_open_is_waited_for_and_not_for_ever() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        let folder = Folder::new("deleted-and-open");
+        let path = folder.lock();
+        fs::write(&path, this_process()).unwrap();
+        let open = fs::File::open(&path).unwrap();
+        drop(
+            OpenOptions::new()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(&path)
+                .unwrap(),
+        );
+        let (tell, told) = std::sync::mpsc::channel();
+        let wanted = path.clone();
+        std::thread::spawn(move || {
+            tell.send(ProfilesLock::acquire(&wanted, Duration::from_millis(200)))
+        });
+        let first = told
+            .recv_timeout(Duration::from_secs(20))
+            .expect("it waits for ever");
+        println!("while it is open: {first:?}");
+        drop(first);
+        drop(open);
+        ProfilesLock::acquire(&path, Duration::from_secs(20)).unwrap();
     }
 
     #[test]
