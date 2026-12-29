@@ -71,8 +71,14 @@ const slowly = (name) => {
 function runtime([command, id, ...rest]) {
   const all = owned();
   if (command === 'search') {
-    if (process.env.NO_CATALOGUE) refuse('catalogue request failed (503)');
-    return console.log(JSON.stringify({ entries: [LISTED], stale: false, verifiedAt: 'now' }));
+    const problem = process.env.CATALOGUE_PROBLEM;
+    // One from before these codes has none.
+    if (problem === 'none') refuse('catalogue request failed (503)');
+    if (problem && !process.env.CATALOGUE_SAVED) {
+      console.log(JSON.stringify({ error: { code: problem, reason: 'other' } }));
+      refuse('it says why');
+    }
+    return console.log(JSON.stringify({ entries: [LISTED], stale: false, verifiedAt: 'now', problem }));
   }
   if (command === 'list') {
     slowly('slow-list');

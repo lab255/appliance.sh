@@ -21,7 +21,7 @@ import { BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.t
 import type { Desk } from './desk.ts';
 import { caption, chip, fill, heading, own, scroll, title } from './parts.ts';
 import type { Listing, Owned, Question, Tier } from './shelf.ts';
-import { empty, failed, loading, offline, trouble } from './states.ts';
+import { details, empty, failed, loading, offline, trouble } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -62,10 +62,11 @@ function browse(desk: Desk, width: () => number) {
     title(words.catalogue),
     Dyn(() => {
       const why = shelf.trouble.get();
-      if (why) return trouble('browse.trouble', why, words.browse, () => void shelf.refresh());
+      if (why) return trouble('browse.trouble', why, words.browse, () => void shelf.refresh(), desk.host.packaged);
       const listings = shelf.listings.get();
       if (!listings) return loading(words.browse.loading, { cancel: () => shelf.stopBrowsing() });
       const old = shelf.stale.get();
+      const refused = shelf.refused.get();
       // There is nothing to search in. An old list is told below, as there may be something by now.
       if (!listings.length && !old) {
         return empty({
@@ -73,6 +74,7 @@ function browse(desk: Desk, width: () => number) {
           icon: 'grid',
           title: words.browse.empty,
           message: words.browse.emptyHelp,
+          calm: true,
           actions: [
             {
               title: words.browse.again,
@@ -112,8 +114,12 @@ function browse(desk: Desk, width: () => number) {
         parts.unshift(
           offline({
             id: 'browse.offline',
-            title: words.browse.offline,
-            message: listings.length ? words.browse.offlineHelp : words.browse.offlineEmpty,
+            title: refused ? words.browse.unverified : words.browse.offline,
+            message: refused
+              ? words.browse.unverifiedOld
+              : listings.length
+                ? words.browse.offlineHelp
+                : words.browse.offlineEmpty,
             checked,
             again: () => void shelf.browse(),
             busy: () => shelf.looking.get(),
@@ -217,7 +223,13 @@ function installed(desk: Desk) {
     Dyn(() => {
       const why = shelf.ownTrouble.get();
       if (why)
-        return trouble('installed.trouble', why, { ...words.browse, ...words.installed }, () => void shelf.list());
+        return trouble(
+          'installed.trouble',
+          why,
+          { ...words.installed, unavailable: words.browse.unavailable, unavailableHelp: words.browse.unavailableHelp },
+          () => void shelf.list(),
+          desk.host.packaged
+        );
       const all = shelf.owned.get();
       if (!all) return loading(words.installed.loading, { cancel: () => shelf.stopListing() });
       if (!all.length) {
@@ -279,13 +291,14 @@ function ownedCard(desk: Desk, item: Owned) {
     )
       .gap(8)
       .align('center'),
-    ...(item.trouble ? [Text(item.trouble).wrap()] : []),
+    ...(item.trouble ? [Text(words.app.itself).wrap()] : []),
     caption(words.installed.facts(item.version, item.publisher, item.opens)).wrap(),
     Row(
       ...(item.opens ? [small(words.open, 'open', () => desk.go(PLAYER + item.id))] : []),
       ...(item.running ? [small(words.stop, 'stop', () => void shelf.stop(item.id))] : []),
       small(words.installed.uninstall, 'uninstall', () => shelf.uninstall(item))
-    ).gap(8)
+    ).gap(8),
+    ...(item.trouble?.exit ? [details(`installed.${item.id}`, words.app.exit(item.trouble.exit), true)] : [])
   );
 }
 

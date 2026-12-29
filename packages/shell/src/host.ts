@@ -9,13 +9,25 @@ import type { Store } from './shelf.ts';
 /** This computer can't do it at all, whatever is tried. */
 export class Unavailable extends Error {}
 
+/** What came is not from whom it should be, or is older than what was seen before. It was not used. */
+export class Unverified extends Error {}
+/** Nothing came. */
+export class Unreachable extends Error {}
+
 /** Why something can't be shown. `why`: what the program that was asked said. */
 export interface Trouble {
-  is: 'failed' | 'unavailable' | 'cancelled';
+  is: 'failed' | 'unverified' | 'unreachable' | 'unavailable' | 'cancelled';
   why: string;
 }
 export const troubleOf = (error: Error): Trouble => ({
-  is: error instanceof Unavailable ? 'unavailable' : 'failed',
+  is:
+    error instanceof Unavailable
+      ? 'unavailable'
+      : error instanceof Unverified
+        ? 'unverified'
+        : error instanceof Unreachable
+          ? 'unreachable'
+          : 'failed',
   why: error.message,
 });
 /** The person did not want to wait for it. */
@@ -125,6 +137,8 @@ export interface Plugins {
 export interface Host {
   /** Set when nothing here is real, to be shown for as long as it is so. */
   readonly notice?: string;
+  /** Everything it needs came with it, so what is missing can only come back by installing it again. */
+  readonly packaged?: boolean;
   /** This window is for one applet only. */
   readonly only: Applet | null;
   prefs(): Promise<Prefs>;

@@ -86,12 +86,15 @@ export function wordsFor(system: System) {
     /** The shared parts of src/states.ts. */
     states: {
       slow: 'This is taking longer than usual.',
-      said: 'What it said',
+      show: t('Show details'),
+      hide: t('Hide details'),
       problem: 'Problem',
       warning: 'Warning',
       note: 'Note',
       checked: (when: string) => `Last checked ${when}.`,
-      cancelled: 'You cancelled it.',
+      cancelled: 'Cancelled.',
+      /** In a packaged app, which has the command inside. */
+      broken: 'Part of Appliance is missing. Install it again.',
       noCommand: 'The appliance command was not found on this computer.',
     },
 
@@ -124,11 +127,18 @@ export function wordsFor(system: System) {
       row: 'Browse',
       loading: 'Looking for apps…',
       failed: 'The Catalogue can’t be shown',
-      failedHelp: 'It may be down, or this computer may be offline. What you have installed still works.',
+      unreachable: 'The Catalogue can’t be reached',
+      unreachableHelp: 'It may be down, or this computer may be offline. What you have installed still works.',
+      unverified: 'The Catalogue couldn’t be verified',
+      unverifiedHelp:
+        'Appliance didn’t use this list, because it may have been changed by someone else. What you have installed still works.',
+      failedHelp: 'What you have installed still works.',
       unavailable: 'Apps can’t be used on this computer yet',
       unavailableHelp: 'Appliance uses the “appliance” command to get and run apps. Once it is installed, try again.',
       offline: 'The Catalogue can’t be checked now',
       offlineHelp: 'You can look at this list, but not get anything from it. What you have installed still works.',
+      unverifiedOld:
+        'Appliance didn’t use the new list, because it may have been changed by someone else. This is the one from before, and nothing can be got from it now. What you have installed still works.',
       offlineEmpty: 'It had no apps when it was last checked. What you have installed still works.',
       empty: 'The Catalogue has no apps yet',
       emptyHelp: 'New apps show here once they are published. If you have an app file, you can add it yourself.',
@@ -216,8 +226,8 @@ export function wordsFor(system: System) {
       failed: (name: string) => `${name} didn’t open`,
       failedHelp: 'What you have saved in it is still there.',
       back: t('Back to installed'),
-      itself: 'It stopped by itself',
-      itselfExit: (code: number) => `It stopped by itself · exit ${code}`,
+      itself: 'It stopped unexpectedly',
+      exit: (code: number) => `Exit code: ${code}`,
       noPage: 'It has no page to show.',
       noReason: 'it did not say why',
       notAFile: 'that is not a file',

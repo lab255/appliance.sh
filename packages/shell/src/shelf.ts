@@ -29,8 +29,8 @@ export interface Owned {
   publisher: string;
   tier: Tier;
   running: boolean;
-  /** Why it stopped, if it did not mean to. */
-  trouble?: string;
+  /** It stopped, and was not meant to. `exit`: the code it ended with. */
+  trouble?: { exit?: number };
   /** It has a page to show. Others work unseen. */
   opens: boolean;
 }
@@ -67,10 +67,14 @@ export interface Accepted {
   remember: boolean;
 }
 
-/** What there is to get. `stale`: it was read a while ago, on the day it was `checked`, and can't be installed from. */
+/**
+ * What there is to get. `stale`: it was read a while ago, on the day it was `checked`, and can't be installed from.
+ * `refused`: there was a newer one, but it could not be verified, so this is the one before it.
+ */
 export interface Browsed {
   listings: Listing[];
   stale: boolean;
+  refused?: boolean;
   checked?: Date;
 }
 
@@ -93,6 +97,8 @@ export interface Store {
 export class Shelf {
   readonly listings = signal<Listing[] | null>(null);
   readonly stale = signal(false);
+  /** What came last could not be verified, and was not used. */
+  readonly refused = signal(false);
   /** The day the catalogue was last checked, if that is known. */
   readonly checked = signal<Date | null>(null);
   /** The catalogue is being read. */
@@ -151,10 +157,13 @@ export class Shelf {
       this.looking.set(false);
       if (found) {
         this.listings.set(found.listings);
-        this.stale.set(found.stale);
+        this.refused.set(!!found.refused);
+        this.stale.set(found.stale || !!found.refused);
         this.checked.set(found.checked ?? null);
-      } else if (this.listings.peek()) this.stale.set(true);
-      else this.trouble.set(trouble);
+      } else if (this.listings.peek()) {
+        this.refused.set(trouble.is === 'unverified');
+        this.stale.set(true);
+      } else this.trouble.set(trouble);
     });
   }
   /** Stop waiting for what there is to get. */
@@ -201,6 +210,11 @@ export class Shelf {
 
   async install(source: string, consent: Consent = {}): Promise<void> {
     await this.during(source, words.installed.notInstalled, async () => {
+      // Also if it was asked about while the list was still good.
+      if (this.stale.peek() && this.listings.peek()?.some((l) => l.source === source)) {
+        this.asking.set(null);
+        throw new Error(this.refused.peek() ? words.browse.unverified : words.browse.offline);
+      }
       const question = await this.store.install(source, consent);
       if (question) return this.asking.set({ source, consent, question });
       this.asking.set(null);

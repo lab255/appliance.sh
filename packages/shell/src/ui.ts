@@ -400,7 +400,7 @@ function page(desk: Desk, width: () => number, small: () => boolean, mac: boolea
       return Column(loading(words.project.loading, { cancel: () => desk.stopLoading() })).padding(20);
     const problem = desk.problem.get();
     if (problem) {
-      return scroll(trouble('projects.trouble', problem, words.project, () => void desk.load()));
+      return scroll(trouble('projects.trouble', problem, words.project, () => void desk.load(), desk.host.packaged));
     }
     if (place === AGENTS_PAGE) return own('agents', agentsPage(desk));
     const live = desk.current();

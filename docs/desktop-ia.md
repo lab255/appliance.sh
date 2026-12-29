@@ -55,8 +55,14 @@ phone app yet.
 - **Installed** opens, stops and uninstalls, and adds an app from a file.
 - **An app in use** fills the window with its own page.
 
-If the catalogue can't be reached, Browse says why. What is installed keeps
+If there is no list, Browse says which of these it is. What is installed keeps
 working, and adding from a file does too.
+
+- **It can't be reached.** Nobody answered, or the server is in trouble.
+- **It couldn't be verified.** A list came, but its signature or key is wrong, or
+  it is older than one seen before. It is not used, and this never reads like a
+  bad connection. A list from before stays in view, and nothing can be got from it.
+- **It can't be shown.** Anything else. It is not guessed which of the two it is.
 
 ### States
 
@@ -66,7 +72,7 @@ Every place says what is going on in the same five ways, drawn by `states.ts`:
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | Loading       | Nothing for a moment, then what it waits for. After ten seconds, that it takes longer than usual, and **Cancel** if it can stop |
 | Empty         | What belongs there, and the way to put it there                                                                                 |
-| Failed        | What failed, what the computer said, and **Try Again**                                                                          |
+| Failed        | What failed, and **Try Again**. What the program said is under **Show Details**                                                 |
 | Offline       | What could not be checked and when it last was. What was there stays, but nothing new can be got from it                        |
 | Not available | What this computer, or a browser, can't do here, and what to do instead                                                         |
 

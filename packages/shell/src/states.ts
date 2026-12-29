@@ -105,7 +105,7 @@ export function loading(
     .align('stretch');
 }
 
-/** There is nothing yet. `page`: it is all there is on the page, so its title is the page's. */
+/** There is nothing yet. `page`: it is all there is on the page, so its title is the page's. `calm`: nothing has to be done. */
 export function empty({
   id,
   icon,
@@ -113,6 +113,7 @@ export function empty({
   message,
   actions = [],
   page = false,
+  calm = false,
 }: {
   id: string;
   icon: string;
@@ -120,18 +121,46 @@ export function empty({
   message: string;
   actions?: Way[];
   page?: boolean;
+  calm?: boolean;
 }) {
   return Surface(
     Composite('Icon', { icon, size: 40, color: colors.secondaryLabel }).shrink(0),
     (page ? title(name) : heading(name)).textAlign('center').wrap(),
     Text(message).color(colors.secondaryLabel).textAlign('center').wrap().maxWidth(420),
-    ...(actions.length ? [ways(actions)] : [])
+    ...(actions.length ? [ways(actions, !calm)] : [])
   )
     .gap(12)
     .padding(24)
     .align('center')
     .justify('center')
     .testId(id);
+}
+
+/** What few people need to read, folded until someone wants it. */
+export function details(id: string, said: string, small = false) {
+  const open = signal(false);
+  return Column(
+    Row(
+      Button(() => (open.get() ? words.states.hide : words.states.show))
+        .controlSize(small ? 'small' : 'regular')
+        .testId(`${id}.details`)
+        .onClick(() => open.update((on) => !on))
+    ),
+    Show(
+      () => open.get(),
+      () =>
+        Surface(mono(said).wrap().selectable())
+          .background(colors.controlBackground)
+          .borderColor(colors.border)
+          .borderWidth(1)
+          .cornerRadius(8)
+          .padding(12)
+          .align('stretch')
+          .testId(`${id}.said`)
+    )
+  )
+    .gap(8)
+    .align('stretch');
 }
 
 /**
@@ -152,24 +181,8 @@ export const failed = ({
 }) =>
   Column(
     banner('failed', { id, ...what }),
-    ways(actions),
-    ...(said
-      ? [
-          Column(
-            heading(words.states.said),
-            Surface(mono(said).wrap().selectable())
-              .background(colors.controlBackground)
-              .borderColor(colors.border)
-              .borderWidth(1)
-              .cornerRadius(8)
-              .padding(12)
-              .align('stretch')
-              .testId(`${id}.said`)
-          )
-            .gap(8)
-            .align('stretch'),
-        ]
-      : [])
+    ...(actions.length ? [ways(actions)] : []),
+    ...(said ? [details(id, said)] : [])
   )
     .gap(12)
     .align('stretch');
@@ -201,15 +214,30 @@ export const offline = ({
 export const unavailable = (what: { id: string; title?: string; message: string; actions?: Way[] }) =>
   banner('unavailable', what);
 
-/** Whatever it is that keeps something from being shown, and trying again. */
+/** Whatever it is that keeps something from being shown, and trying again. `packaged`: see `Host`. */
 export function trouble(
   id: string,
   { is, why }: Trouble,
-  says: Record<'failed' | 'failedHelp' | 'unavailable' | 'unavailableHelp', string>,
-  again: () => void
+  says: Record<'failed' | 'failedHelp' | 'unavailable' | 'unavailableHelp', string> &
+    Partial<Record<'unreachable' | 'unreachableHelp' | 'unverified' | 'unverifiedHelp', string>>,
+  again: () => void,
+  packaged = false
 ): Child {
   const actions = [{ title: words.tryAgain, id: `${id}.again`, run: again }];
-  if (is === 'unavailable') return unavailable({ id, title: says.unavailable, message: says.unavailableHelp, actions });
-  const message = is === 'cancelled' ? words.states.cancelled : says.failedHelp;
-  return failed({ id, title: says.failed, message, said: why, actions });
+  if (is === 'unavailable')
+    return unavailable({
+      id,
+      title: says.unavailable,
+      message: packaged ? words.states.broken : says.unavailableHelp,
+      actions,
+    });
+  const [title = says.failed, message = says.failedHelp] =
+    is === 'unverified'
+      ? [says.unverified, says.unverifiedHelp]
+      : is === 'unreachable'
+        ? [says.unreachable, says.unreachableHelp]
+        : is === 'cancelled'
+          ? [says.failed, words.states.cancelled]
+          : [];
+  return failed({ id, title, message, said: why, actions });
 }

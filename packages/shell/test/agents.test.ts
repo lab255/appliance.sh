@@ -41,6 +41,7 @@ before(async () => {
     process.env.PATH = `${join(home, 'bin')}${delimiter}${process.env.PATH}`;
     process.env.NODE_OPTIONS = `--import "data:text/javascript,${encodeURIComponent(RUN_SCRIPT)}"`;
   } else process.env.PATH = `${join(home, 'bin')}${delimiter}/usr/bin${delimiter}/bin`;
+  delete process.env.FORCE_COLOR;
   delete process.env.BB_CLI;
   delete process.env.BB_DATA_DIR;
   delete process.env.APPLIANCE_VM;

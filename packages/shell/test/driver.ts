@@ -123,6 +123,8 @@ export async function start(
 ): Promise<void> {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-ui-')));
   process.env.HOME = process.env.USERPROFILE = home;
+  // Nx sets it, and then Node warns about NO_COLOR in what `appliance` says.
+  delete process.env.FORCE_COLOR;
   // Never this computer's own.
   process.env.BB_CLI = join(home, 'no-bb');
   process.env.APPLIANCE_CLI = JSON.stringify([

@@ -1,7 +1,7 @@
 /** Appliances installed on this computer, through `appliance runtime`. */
 
 import { execFile } from 'node:child_process';
-import { Unavailable } from './host.ts';
+import { Unavailable, Unreachable, Unverified } from './host.ts';
 import { spawnProblem } from './session.ts';
 import type { Accepted, Browsed, Consent, Listing, Need, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
 import { words } from './words.ts';
@@ -99,6 +99,22 @@ export function unvouchedIn(out: string): Unvouched | null {
   }
 }
 
+/**
+ * Why there is no Catalogue, by the code of `appliance runtime search --json`.
+ * One without a code is about something else, or from a command that has none yet.
+ */
+function noCatalogue(error: unknown): unknown {
+  if (!(error instanceof CommandError)) return error;
+  try {
+    const { code } = JSON.parse(error.out).error;
+    if (code === 'unverified') return new Unverified(error.message);
+    if (code === 'unreachable') return new Unreachable(error.message);
+  } catch {
+    // Then it is not known why.
+  }
+  return error;
+}
+
 export class DesktopStore implements Store {
   private readonly cli: string[];
   constructor(cli: string[]) {
@@ -126,10 +142,15 @@ export class DesktopStore implements Store {
   }
 
   async browse(): Promise<Browsed> {
-    const { entries, stale, verifiedAt } = JSON.parse(await this.run('search', '--json')) as {
+    const said = await this.run('search', '--json').catch((error) => {
+      throw noCatalogue(error);
+    });
+    const { entries, stale, verifiedAt, problem } = JSON.parse(said) as {
       entries: Entry[];
       stale: boolean;
       verifiedAt?: string;
+      /** It is a saved list, as this was wrong with the one that should have come. */
+      problem?: string;
     };
     const listings = entries.map(
       (e): Listing => ({
@@ -145,7 +166,12 @@ export class DesktopStore implements Store {
       })
     );
     const checked = Date.parse(verifiedAt ?? '');
-    return { listings, stale, ...(Number.isNaN(checked) ? {} : { checked: new Date(checked) }) };
+    return {
+      listings,
+      stale,
+      refused: problem === 'unverified',
+      ...(Number.isNaN(checked) ? {} : { checked: new Date(checked) }),
+    };
   }
 
   async installed(): Promise<Owned[]> {
@@ -158,7 +184,7 @@ export class DesktopStore implements Store {
       tier: tier(app.publisher.tier),
       running: ['starting', 'running', 'degraded'].includes(state),
       ...(state === 'failed' || (state === 'exited' && exitCode)
-        ? { trouble: exitCode ? words.app.itselfExit(exitCode) : words.app.itself }
+        ? { trouble: exitCode ? { exit: exitCode } : {} }
         : {}),
       opens: ui.type === 'web',
     }));

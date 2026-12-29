@@ -12,6 +12,7 @@ import { appletOf, parsePrefs, windowsFor } from '../src/applets.ts';
 import { DesktopHost } from '../src/desktop-host.ts';
 import { DesktopStore, needText, questionIn, unvouchedIn } from '../src/desktop-store.ts';
 import { newBoard, addAction } from '../src/model.ts';
+import { troubleOf, type Trouble } from '../src/host.ts';
 import type { Unvouched } from '../src/shelf.ts';
 import { readPrefs, writePrefs } from '../src/windows.ts';
 import { errorsIn, failsOn, NO_SIGNAL, UNKNOWN_SIGNAL } from './known.ts';
@@ -21,6 +22,8 @@ let home: string;
 before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-applets-')));
   process.env.HOME = process.env.USERPROFILE = home;
+  // Nx sets it, and then Node warns about NO_COLOR in what `appliance` says.
+  delete process.env.FORCE_COLOR;
 });
 after(() => rm(home, { recursive: true, force: true }));
 
@@ -62,6 +65,29 @@ test('what an appliance asks for is said in plain words', () => {
   );
   assert.match(needText({ id: 'camera:front', control: 'camera' } as never), /can’t explain: camera:front/);
   assert.equal(questionIn('no space left'), null);
+});
+
+test('why there is no Catalogue goes by the code of the command, and is not guessed', async () => {
+  const store = new DesktopStore(cli);
+  const is = async (problem: string) => {
+    process.env.CATALOGUE_PROBLEM = problem;
+    return store.browse().then(
+      (found) => found.refused,
+      (error) => troubleOf(error)
+    );
+  };
+  try {
+    assert.deepEqual(await is('unverified'), { is: 'unverified', why: 'it says why' });
+    assert.deepEqual(await is('unreachable'), { is: 'unreachable', why: 'it says why' });
+    for (const other of ['unknown', 'one-from-later']) assert.equal(((await is(other)) as Trouble).is, 'failed');
+    assert.deepEqual(await is('none'), { is: 'failed', why: 'catalogue request failed (503)' });
+    process.env.CATALOGUE_SAVED = 'yes';
+    assert.equal(await is('unverified'), true);
+    assert.equal(await is('unreachable'), false);
+  } finally {
+    delete process.env.CATALOGUE_PROBLEM;
+    delete process.env.CATALOGUE_SAVED;
+  }
 });
 
 test('install, open, stop and uninstall, agreeing to each thing first', async () => {

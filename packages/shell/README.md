@@ -114,7 +114,16 @@ is a process, as Aluminium opens windows only at startup.
 close another by leaving a file for it and sending `SIGUSR2`.
 
 The Catalogue reads `appliance runtime search --json`, so the `appliance`
-command has to be at least as new as this package.
+command has to be at least as new as this package. If there is no list, that
+command says why in a code, and only that code decides what the page says:
+
+| `error.code`  | Meaning                                                 |
+| ------------- | ------------------------------------------------------- |
+| `unverified`  | A list came, but it failed its check and was not used   |
+| `unreachable` | Nobody answered, or the server is in trouble            |
+| `unknown`     | Anything else, also a bad certificate or a sign-in page |
+
+If there is a saved list it prints that, with the same code as its `problem`.
 
 On the web each applet is also a page of its own, `catalogue.html` and
 `workspace.html`, with a manifest and icon so that it can go on a home screen.

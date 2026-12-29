@@ -2,7 +2,7 @@
 // their time, fail, or have only an old list.
 import { BroadcastChannel } from 'node:worker_threads';
 import { DemoHost } from '../src/demo-host.ts';
-import { Unavailable, type Sink } from '../src/host.ts';
+import { Unavailable, Unreachable, Unverified, type Sink } from '../src/host.ts';
 import type { Browsed } from '../src/shelf.ts';
 import { app } from '../src/ui.ts';
 
@@ -16,7 +16,9 @@ const never = () => new Promise<never>(() => undefined);
 let store = 'works';
 const answer = async <T>(works: () => Promise<T>): Promise<T> => {
   if (store === 'waits') return never();
-  if (store === 'fails') throw new Error('catalogue request failed (503)');
+  if (store === 'fails') throw new Error('it did not say why');
+  if (store === 'unreached') throw new Unreachable('catalogue request failed (503)');
+  if (store === 'forged') throw new Unverified('catalogue signature could not be verified');
   if (store === 'lacks') throw new Unavailable('The appliance command was not found on this computer.');
   return works();
 };
@@ -26,7 +28,9 @@ Object.assign(host.store, {
       const { listings } = await browse.call(host.store);
       return store === 'old'
         ? { listings, stale: true, checked: new Date(2026, 11, 1, 12) }
-        : { listings: store === 'none' ? [] : listings, stale: false };
+        : store === 'refused'
+          ? { listings, stale: false, refused: true }
+          : { listings: store === 'none' ? [] : listings, stale: false };
     }),
   installed: () => answer(() => (store === 'empty' ? Promise.resolve([]) : installed.call(host.store))),
 });
@@ -51,5 +55,7 @@ go.onmessage = (event) => {
     desk.shelf.owned.set(null);
     void desk.shelf.refresh();
   } else if (what === 'now') store = how;
+  else if (what === 'look') void desk.shelf.browse();
+  else if (what === 'packaged') Object.assign(host, { packaged: how === 'yes' });
   else desk.go(data);
 };
