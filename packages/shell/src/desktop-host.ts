@@ -93,8 +93,8 @@ export class DesktopHost implements Host {
   async prefs(): Promise<Prefs> {
     return readPrefs(this.user);
   }
-  async savePrefs(prefs: Prefs): Promise<void> {
-    writePrefs(prefs, this.user);
+  async savePrefs(change: Partial<Prefs>): Promise<void> {
+    writePrefs(change, this.user);
   }
   show(applet: Applet, self: Applet): boolean {
     return request({ do: 'open', applet, self });
@@ -108,8 +108,7 @@ export class DesktopHost implements Host {
     return copy !== null && copy !== 'outdated';
   }
   reopen(self: Applet | null, every = false): boolean {
-    // Not at once: what runs in the appliances is still being told to stop.
-    return request({ do: 'reopen', self, every }, 300);
+    return request({ do: 'reopen', self, every });
   }
 
   private async vms(): Promise<{ name: string; running: boolean }[]> {

@@ -145,7 +145,8 @@ export interface Host {
   /** This window is for one applet only. */
   readonly only: Applet | null;
   prefs(): Promise<Prefs>;
-  savePrefs(prefs: Prefs): Promise<void>;
+  /** Only what a person changed: another window, or another Appliance, may have changed the rest since. */
+  savePrefs(change: Partial<Prefs>): Promise<void>;
   /** Open an applet's own window beside this one, which is for `self` from now on. */
   show(applet: Applet, self: Applet): boolean;
   /** Close the other windows, as this one has both applets now. */

@@ -119,9 +119,9 @@ export class DemoHost implements Host {
   async prefs(): Promise<Prefs> {
     return this.windows?.prefs() ?? this.kept;
   }
-  async savePrefs(prefs: Prefs): Promise<void> {
-    this.windows?.savePrefs(prefs);
-    this.kept = prefs;
+  async savePrefs(change: Partial<Prefs>): Promise<void> {
+    this.kept = { ...(await this.prefs()), ...change };
+    this.windows?.savePrefs(this.kept);
   }
   show(applet: Applet): boolean {
     return this.windows?.show(applet) ?? false;

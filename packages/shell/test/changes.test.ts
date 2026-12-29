@@ -105,4 +105,20 @@ test('it is turned off the same way', async () => {
   assert.deepEqual(did, [[null, true]]);
 });
 
+test('a choice in a window that has not heard that it was turned off leaves it off', async () => {
+  await click('Turn On…');
+  await until('the warning', () => !!alert());
+  events.postMessage({ Alert: { button: 0 } });
+  await until('it is on', () => !!button('Turn Off…'));
+  await press('Escape');
+  // As another window does, or Appliance with --original.
+  await writeFile(
+    join(home, '.appliance/shell-window.json'),
+    JSON.stringify({ workspace: false, together: true, changes: false })
+  );
+  await click('Turn On');
+  await until('the page for a new project', () => !button('Turn On'));
+  assert.deepEqual(await prefs(), { workspace: true, together: true, changes: false });
+});
+
 test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));

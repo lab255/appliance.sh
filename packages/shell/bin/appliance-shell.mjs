@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { mayChange, windowsFor } from '../src/applets.ts';
 import { readBuild } from '../src/build.ts';
 import { copyIn, edited } from '../src/self-files.ts';
-import { readPrefs, writePrefs } from '../src/windows.ts';
+import { LEAVE, readPrefs, writePrefs } from '../src/windows.ts';
 import { whenGone } from './parent.mjs';
 
 const APPLETS = ['catalogue', 'workspace'];
@@ -46,8 +46,7 @@ const CRASHES = ['SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGSEGV', 'SIGTRAP'];
 if (args.includes('--original')) {
   // Here, as neither an edited copy nor a plugin has a say in it: with the switch
   // in Settings on, either could keep a person from turning it off.
-  const prefs = readPrefs();
-  if (prefs.changes) writePrefs({ ...prefs, changes: false });
+  if (readPrefs().changes) writePrefs({ changes: false });
   rmSync(copyIn(), { recursive: true, force: true });
 }
 
@@ -67,7 +66,8 @@ function open(applet, note, useCopy = true, retry = false) {
   const folder = copy?.folder ?? original;
   const began = Date.now();
   const child = spawn(process.execPath, [...process.execArgv, `${root}bin/window.mjs`, `${folder}/desktop.ts`], {
-    stdio: 'inherit',
+    // The last is what it is told to end by: see `whenToEnd`.
+    stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
     env: {
       ...process.env,
       APPLIANCE_SHELL_ROOT: root,
@@ -79,6 +79,8 @@ function open(applet, note, useCopy = true, retry = false) {
       ...(args.includes('--no-plugins') ? { APPLIANCE_SHELL_PLAIN: '1' } : {}),
     },
   });
+  // It can be gone already.
+  child.stdio[LEAVE].on('error', () => {});
   const window = { child, applet, again: false };
   windows.set(child.pid, window);
   child.on('exit', (code, signal) => {
@@ -113,8 +115,10 @@ function leave() {
   finish();
 }
 
+/** It stops what it started first, and is made to end if it doesn't. */
 function end({ child }) {
-  child.kill();
+  child.stdio[LEAVE].end();
+  setTimeout(() => child.kill(), 1000).unref();
   setTimeout(() => child.kill('SIGKILL'), 3000).unref();
 }
 process.on('SIGUSR2', () => {
