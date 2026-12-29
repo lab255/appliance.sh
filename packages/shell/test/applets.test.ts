@@ -2,17 +2,18 @@
 // windows there are, and how what is installed is read.
 
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { appletOf, parsePrefs, windowsFor } from '../src/applets.ts';
 import { DesktopHost } from '../src/desktop-host.ts';
 import { DesktopStore, needText, questionIn, unvouchedIn } from '../src/desktop-store.ts';
 import { newBoard, addAction } from '../src/model.ts';
-import { troubleOf, type Trouble } from '../src/host.ts';
+import { Changed, troubleOf, Unavailable, type Trouble } from '../src/host.ts';
 import type { Unvouched } from '../src/shelf.ts';
 import { readPrefs, writePrefs } from '../src/windows.ts';
 import { errorsIn, failsOn, NO_SIGNAL, UNKNOWN_SIGNAL } from './known.ts';
@@ -44,15 +45,10 @@ test('one window or two, and which applet a page is in', () => {
   assert.deepEqual(windowsFor({ workspace: false, together: false }), [null]);
   assert.deepEqual(windowsFor({ workspace: true, together: true }), [null]);
   assert.deepEqual(windowsFor({ workspace: true, together: false }), ['catalogue', 'workspace']);
-  assert.deepEqual(['browse', 'installed', 'build', 'open:x', 'settings', 'new', 'appliance:x'].map(appletOf), [
-    'catalogue',
-    'catalogue',
-    'catalogue',
-    'catalogue',
-    null,
-    'workspace',
-    'workspace',
-  ]);
+  assert.deepEqual(
+    ['browse', 'installed', 'build', 'open:x', 'app:x', 'settings', 'new', 'appliance:x'].map(appletOf),
+    ['catalogue', 'catalogue', 'catalogue', 'catalogue', 'catalogue', null, 'workspace', 'workspace']
+  );
 });
 
 test('what an appliance asks for is said in plain words', () => {
@@ -117,12 +113,100 @@ test('the day of a list is when it came, and is left out if that is not known', 
   }
 });
 
+test('what an app may do is listed, and taken back', async () => {
+  const store = new DesktopStore(cli, refusal());
+  const [{ source, id, digest }] = (await store.browse()).listings;
+  const nothing = { can: [], less: false };
+  assert.deepEqual(await store.permissions(id), nothing);
+  // Left out from the start is not taken back, and neither is what an earlier one was allowed.
+  await store.install(source, { digest, needs: ['mount:data'] });
+  assert.equal((await store.permissions(id)).less, false);
+  const needs = ['mount:data', 'egress:example.org', 'resources:runtime', 'mount:photos'];
+  await store.install(source, { digest, needs });
+  const { can: all, less } = await store.permissions(id);
+  assert.equal(less, false);
+  assert.deepEqual(all, [
+    { id: 'mount:data', text: 'Keep files of its own (data)', without: 'forgets' },
+    {
+      id: 'egress:example.org',
+      text: 'Connect to example.org',
+      without: 'closed',
+      unused: { since: new Date('2026-11-02T12:00:00Z') },
+    },
+    // It is called unused, but nothing keeps when it was.
+    { id: 'resources:runtime', text: 'Use up to 512 MB of memory', without: 'closed' },
+    { id: 'mount:photos', text: 'Read a folder on this computer (photos)', without: 'works', notYet: true },
+  ]);
+  await store.takeBack(id, 'mount:photos');
+  assert.equal(await store.open(id), 'http://127.0.0.1:4555/');
+  await store.takeBack(id, 'egress:example.org');
+  assert.deepEqual(await store.permissions(id), { can: [all[0], all[2]], less: true });
+  // It needs that one. A command that doesn't say so in a code only fails.
+  assert.deepEqual(await store.open(id), { lacks: 'Connect to example.org' });
+  // Nor is it said what it lacks if that is not all there.
+  const value = {};
+  for (const grant of [
+    {},
+    { id: 'egress:x', control: 'egress-host' },
+    { id: 'egress:x', control: 'egress-host', value },
+    { control: 'egress-host', value: { host: 'example.org' } },
+    { id: 'mount:x', control: 'mount', value: { name: 'x' } },
+    { id: 'port:x', control: 'published-port', value },
+    { id: 'resources:x', control: 'resources', value },
+    { id: 'resources:x', control: 'resources', value: { cpus: 'many' } },
+  ]) {
+    process.env.GRANT = JSON.stringify(grant);
+    await assert.rejects(store.open(id), /not granted/, process.env.GRANT).finally(() => delete process.env.GRANT);
+  }
+  process.env.NO_CODES = '1';
+  await assert.rejects(store.open(id), /not granted/).finally(() => delete process.env.NO_CODES);
+  await assert.rejects(store.takeBack(id, 'egress:example.org'), /not active/);
+  await store.uninstall(id);
+  assert.deepEqual(await store.permissions(id), nothing);
+});
+
+test('what is installed is what was looked at, or nothing', async () => {
+  const store = new DesktopStore(cli, refusal());
+  const [{ source, id, digest }] = (await store.browse()).listings;
+  const needs = ['mount:data'];
+  const kept = () => readFile(join(home, 'apps.json'), 'utf8').catch(() => '{}');
+  const before = await kept();
+  // From the Catalogue, nothing without knowing which file it was.
+  await assert.rejects(store.install(source, { needs }), /not a file/);
+  // A command that can't check it is not asked to install, nor would it.
+  process.env.OLD_COMMAND = '1';
+  try {
+    await assert.rejects(store.install(source, { digest, needs }), Unavailable);
+    const asked = spawnSync(cli[0], [...cli.slice(1), 'runtime', 'install', '--expect-digest', digest, source]);
+    assert.match(asked.stderr.toString(), /no such file/);
+  } finally {
+    delete process.env.OLD_COMMAND;
+  }
+  assert.equal((await store.install(source, { digest }))?.about, 'needs');
+  await writeFile(join(home, 'next-release'), '');
+  try {
+    await assert.rejects(store.install(source, { digest, needs }), Changed);
+    assert.equal(await kept(), before);
+  } finally {
+    await rm(join(home, 'next-release'));
+  }
+  // Also with a command that is given from here, as the README does.
+  const near = new DesktopStore([cli[0], relative('.', cli[1])], refusal());
+  assert.equal(await near.install(source, { digest, needs }), null);
+  assert.equal((await store.installed())[0].digest, digest);
+  // Each time in an empty folder of its own, which is gone after it.
+  const folders = (await readFile(join(home, 'folders'), 'utf8')).trim().split('\n');
+  assert.equal(new Set(folders).size, folders.length);
+  assert.ok(folders.every((folder) => folder.includes('appliance-install-') && !existsSync(folder)));
+  await store.uninstall(id);
+});
+
 test('install, open, stop and uninstall, agreeing to each thing first', async () => {
   const store = new DesktopStore(cli, refusal());
   const { listings } = await store.browse();
   assert.deepEqual([listings[0].name, listings[0].tier], ['Journal', 'known']);
-  const { source, id } = listings[0];
-  const question = await store.install(source, {});
+  const { source, id, digest } = listings[0];
+  const question = await store.install(source, { digest });
   assert.deepEqual(question, {
     about: 'needs',
     name: id,
@@ -132,7 +216,7 @@ test('install, open, stop and uninstall, agreeing to each thing first', async ()
     ],
   });
   assert.deepEqual(await store.installed(), []);
-  assert.equal(await store.install(source, { needs: ['mount:data'] }), null);
+  assert.equal(await store.install(source, { digest, needs: ['mount:data'] }), null);
   assert.deepEqual(JSON.parse(await readFile(join(home, 'apps.json'), 'utf8'))[id].granted, ['mount:data']);
   assert.equal(await store.open(id), 'http://127.0.0.1:4555/');
   assert.equal((await store.installed())[0].running, true);

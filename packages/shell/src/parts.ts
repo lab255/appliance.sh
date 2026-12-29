@@ -77,6 +77,32 @@ export const mono = (says: Says) => Text(says).fontFamily('mono').fontSize(text.
 export const icon = (name: string) =>
   Composite('Icon', { icon: name, size: 14, color: { token: 'SecondaryLabel' } }).shrink(0);
 
+/** Something with an edge of its own, on a page or in a grid. */
+export const card = (id: string, ...children: Child[]) =>
+  Surface(...children)
+    .background(colors.groupBackground)
+    .borderColor(colors.groupBorder)
+    .borderWidth(1)
+    .cornerRadius(8)
+    .padding(12)
+    .gap(8)
+    .align('stretch')
+    .testId(id);
+
+/** What an app is known by, as the Catalogue has no icons: its first letter. */
+export const tile = (name: string, size = 48) =>
+  Surface(title([...name.trim()][0]?.toUpperCase() ?? '').color(colors.secondaryLabel))
+    .width(size)
+    .height(size)
+    .shrink(0)
+    .align('center')
+    .justify('center')
+    .cornerRadius(size / 5)
+    .background(colors.groupBackground)
+    .borderColor(colors.groupBorder)
+    .borderWidth(1)
+    .accessibilityHidden();
+
 /** How a project, a card, a service or an app is. */
 export type State =
   | 'running'
@@ -231,6 +257,8 @@ let nextId = 1;
 const answers = new Map<number, (yes: boolean) => void>();
 const toastActions = new Map<number, () => void>();
 const commands = new Map<string, () => void>();
+/** Told what is typed in the search field of the window's toolbar. */
+let searched: (text: string) => void = () => undefined;
 
 /** Hear the answers. Call it once, while building the window. */
 export function hearShellEvents(): () => void {
@@ -238,7 +266,8 @@ export function hearShellEvents(): () => void {
     if (event.Alert) {
       answers.get(event.Alert.id)?.(event.Alert.button === 0);
       answers.delete(event.Alert.id);
-    } else if (event.ToastAction) toastActions.get(event.ToastAction.callback)?.();
+    } else if (event.ToolbarSearch) searched(event.ToolbarSearch.text);
+    else if (event.ToastAction) toastActions.get(event.ToastAction.callback)?.();
     else if (event.Command) commands.get(event.Command.id)?.();
     else if (event.CallbacksRetired) {
       for (const id of event.CallbacksRetired.callbacks) toastActions.delete(id);
@@ -315,8 +344,8 @@ export interface Command {
   run: () => void;
 }
 
-/** Set the app's menus and shortcuts, and the window's toolbar from some of them. */
-export function setCommands(all: Command[], toolbar: string[], mac: boolean): void {
+/** Set the app's menus and shortcuts. */
+export function setCommands(all: Command[], mac: boolean): void {
   const groups: [Command['group'], { Command: string }[]][] = [];
   for (const command of all) {
     commands.set(command.id, command.run);
@@ -345,7 +374,24 @@ export function setCommands(all: Command[], toolbar: string[], mac: boolean): vo
       standard: { edit: true, window: true, quit: true },
     },
   });
-  sendOp({ SetToolbar: { window: 1, items: toolbar.map((Command) => ({ role: { Command }, placement: null })) } });
+}
+
+/** A search field in the window's toolbar. `text`: what it starts with. */
+export interface ToolbarSearch {
+  placeholder: string;
+  text: string;
+  run: (text: string) => void;
+}
+/** Set the window's toolbar, from commands that are set. Its search field is a new one each time. */
+export function setToolbar(ids: string[], search?: ToolbarSearch): void {
+  searched = search?.run ?? (() => undefined);
+  const roles: unknown[] = ids.map((Command) => ({ Command }));
+  // By another id, as the same one again would not be put back to `text`.
+  if (search) {
+    const { placeholder, text } = search;
+    roles.push({ Search: { id: `search-${nextId++}`, placeholder, text } });
+  }
+  sendOp({ SetToolbar: { window: 1, items: roles.map((role) => ({ role, placement: null })) } });
 }
 
 export const setCommandState = (command: string, enabled: boolean, checked: boolean | null = null) =>

@@ -2,7 +2,18 @@
 
 import { batch, computed, inspectPresses, signal, type Signal } from 'aluminium';
 import { AGENTS, DEFAULTS, type AgentId, type AgentKind, type AgentSettings, type AgentState } from './agents.ts';
-import { appletOf, BROWSE, INSTALLED, PLAYER, PLUGINS, PREFS, SETTINGS, type Applet, type Prefs } from './applets.ts';
+import {
+  ABOUT,
+  appletOf,
+  BROWSE,
+  INSTALLED,
+  PLAYER,
+  PLUGINS,
+  PREFS,
+  SETTINGS,
+  type Applet,
+  type Prefs,
+} from './applets.ts';
 import type { Edit } from './diff.ts';
 import { Extensions, type Reach, type View } from './extend.ts';
 import { brief, FEEDBACK, partAt, PROPOSAL, selfBrief, spotAt, TASK } from './feedback.ts';
@@ -116,6 +127,8 @@ export class Desk {
   readonly only = signal<Applet | null>(null);
   /** There is something to switch to in this window. */
   readonly both = computed(() => !!this.prefs.get()?.workspace && this.only.get() === null);
+  /** Where the page about an app was opened. */
+  private list = BROWSE;
   /** Where each applet was left. */
   private readonly left: Record<Applet, string> = { catalogue: BROWSE, workspace: NEW };
   readonly shelf: Shelf;
@@ -337,6 +350,8 @@ export class Desk {
     this.closeComments();
     this.shelf.heed();
     if (place === INSTALLED) void this.shelf.list();
+    if ([BROWSE, INSTALLED].includes(this.place.peek())) this.list = this.place.peek();
+    this.shelf.look(place.startsWith(ABOUT) ? place.slice(ABOUT.length) : null);
     if (place.startsWith(PLAYER)) void this.shelf.open(place.slice(PLAYER.length));
     if (place === AGENTS_PAGE || place === PLUGINS) {
       const from = this.place.peek();
@@ -354,6 +369,17 @@ export class Desk {
       this.customizing.set(false);
       this.editing.set(null);
     });
+  }
+
+  /** The row of the sidebar for what is shown. An app's page is part of the list it was opened from. */
+  row(): string {
+    const place = this.place.get();
+    return place.startsWith(ABOUT) ? this.list : place;
+  }
+
+  /** From an app's page to where it was opened. */
+  leaveApp(): void {
+    this.go(this.list);
   }
 
   goBack(): void {

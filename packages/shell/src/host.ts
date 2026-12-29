@@ -14,6 +14,9 @@ export class Unverified extends Error {}
 /** Nothing came. */
 export class Unreachable extends Error {}
 
+/** What is there now is not what was looked at, so it was not installed. */
+export class Changed extends Error {}
+
 /** Why something can't be shown. `why`: what the program that was asked said. */
 export interface Trouble {
   is: 'failed' | 'unverified' | 'unreachable' | 'unavailable' | 'cancelled';
