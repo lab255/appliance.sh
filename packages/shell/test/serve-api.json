@@ -2,7 +2,6 @@
   "API": 1,
   "SOCKET": "/api/v1/socket",
   "MAX_MESSAGE": 65536,
-  "MAX_WHY": 2000,
   "calls": {
     "catalogue.browse": {
       "changes": false,
@@ -27,6 +26,10 @@
                 },
                 "version": {
                   "is": "text"
+                },
+                "digest": {
+                  "is": "text",
+                  "like": "sha256:[0-9a-f]{64}"
                 },
                 "about": {
                   "is": "text"
@@ -100,7 +103,13 @@
           },
           "some": {
             "trouble": {
-              "is": "text"
+              "is": "fields",
+              "all": {},
+              "some": {
+                "exit": {
+                  "is": "whole"
+                }
+              }
             }
           }
         }
@@ -119,6 +128,10 @@
           "version": {
             "is": "text",
             "like": "[0-9A-Za-z][0-9A-Za-z.+_-]{0,99}"
+          },
+          "digest": {
+            "is": "text",
+            "like": "sha256:[0-9a-f]{64}"
           }
         },
         "some": {}
@@ -238,13 +251,16 @@
                           "bad-request",
                           "stale-catalogue",
                           "not-listed",
+                          "changed",
                           "not-installed",
                           "ambiguous",
                           "no-page",
                           "busy",
                           "unavailable",
+                          "unreachable",
                           "too-many",
-                          "unknown"
+                          "unknown",
+                          "failed"
                         ]
                       }
                     },
@@ -260,20 +276,6 @@
                       "about": {
                         "is": "one",
                         "of": ["publisher", "needs", "unvouched"]
-                      }
-                    },
-                    "some": {}
-                  },
-                  {
-                    "is": "fields",
-                    "all": {
-                      "code": {
-                        "is": "one",
-                        "of": ["failed"]
-                      },
-                      "why": {
-                        "is": "text",
-                        "max": 2000
                       }
                     },
                     "some": {}
@@ -335,6 +337,7 @@
       "no-answer",
       "other-account",
       "elsewhere",
+      "open-from-app",
       "stale",
       "off",
       "try-later"
@@ -383,6 +386,10 @@
         }
       },
       "some": {
+        "open": {
+          "is": "text",
+          "like": "[A-Za-z0-9_-]{21}[AQgw]"
+        },
         "with": {
           "is": "either",
           "of": [
@@ -553,13 +560,16 @@
                         "bad-request",
                         "stale-catalogue",
                         "not-listed",
+                        "changed",
                         "not-installed",
                         "ambiguous",
                         "no-page",
                         "busy",
                         "unavailable",
+                        "unreachable",
                         "too-many",
-                        "unknown"
+                        "unknown",
+                        "failed"
                       ]
                     }
                   },
@@ -578,20 +588,6 @@
                     }
                   },
                   "some": {}
-                },
-                {
-                  "is": "fields",
-                  "all": {
-                    "code": {
-                      "is": "one",
-                      "of": ["failed"]
-                    },
-                    "why": {
-                      "is": "text",
-                      "max": 2000
-                    }
-                  },
-                  "some": {}
                 }
               ]
             }
@@ -601,21 +597,75 @@
       ]
     },
     "event": {
-      "is": "fields",
-      "all": {
-        "is": {
-          "is": "one",
-          "of": ["event"]
+      "is": "either",
+      "of": [
+        {
+          "is": "fields",
+          "all": {
+            "is": {
+              "is": "one",
+              "of": ["event"]
+            },
+            "name": {
+              "is": "one",
+              "of": ["installed.changed"]
+            },
+            "data": {
+              "is": "fields",
+              "all": {},
+              "some": {}
+            }
+          },
+          "some": {}
         },
-        "name": {
-          "is": "one",
-          "of": ["installed.changed", "op.done", "session.ending"]
+        {
+          "is": "fields",
+          "all": {
+            "is": {
+              "is": "one",
+              "of": ["event"]
+            },
+            "name": {
+              "is": "one",
+              "of": ["op.done"]
+            },
+            "data": {
+              "is": "fields",
+              "all": {
+                "op": {
+                  "is": "text",
+                  "like": "[A-Za-z0-9_-]{21}[AQgw]"
+                }
+              },
+              "some": {}
+            }
+          },
+          "some": {}
         },
-        "data": {
-          "is": "any"
+        {
+          "is": "fields",
+          "all": {
+            "is": {
+              "is": "one",
+              "of": ["event"]
+            },
+            "name": {
+              "is": "one",
+              "of": ["session.ending"]
+            },
+            "data": {
+              "is": "fields",
+              "all": {
+                "minutes": {
+                  "is": "whole"
+                }
+              },
+              "some": {}
+            }
+          },
+          "some": {}
         }
-      },
-      "some": {}
+      ]
     },
     "end": {
       "is": "fields",
@@ -635,6 +685,7 @@
             "no-answer",
             "other-account",
             "elsewhere",
+            "open-from-app",
             "stale",
             "off",
             "try-later"

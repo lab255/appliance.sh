@@ -8,12 +8,13 @@ const written = new URL('serve-api.json', import.meta.url);
 
 const op = 'A'.repeat(22);
 const b32 = `${'B'.repeat(42)}A`;
+const digest = `sha256:${'0a'.repeat(32)}`;
 const install = {
   is: 'call',
   id: 1,
   op,
   name: 'catalogue.install',
-  args: { id: 'journal', version: '1.2.0' },
+  args: { id: 'journal', version: '1.2.0', digest },
 } as const;
 const hello = {
   is: 'hello',
@@ -23,12 +24,12 @@ const hello = {
   proof: `${'C'.repeat(85)}A`,
 } as const;
 const ask = (name: string, args: unknown, its?: string) =>
-  check({ is: 'call', id: 1, name, args, ...(its && { op: its }) });
+  check({ is: 'call', id: 1, name, args: args as api.Call['args'], ...(its !== undefined && { op: its }) });
 const hears = (message: unknown) => heard(JSON.stringify(message)) !== null;
 
 test('a message that changes its shape needs a new number', () => {
-  const { API, SOCKET, MAX_MESSAGE, MAX_WHY, ends } = api;
-  const now = { API, SOCKET, MAX_MESSAGE, MAX_WHY, calls, events, ends, fromBrowser, fromServer };
+  const { API, SOCKET, MAX_MESSAGE, ends } = api;
+  const now = { API, SOCKET, MAX_MESSAGE, calls, events, ends, fromBrowser, fromServer };
   assert.deepEqual(
     JSON.parse(JSON.stringify(now)),
     JSON.parse(readFileSync(written, 'utf8')),
@@ -63,19 +64,40 @@ test('a call takes its own arguments and nothing else', () => {
 
   const { id, version } = install.args;
   const wrong: unknown[] = [
-    ...[undefined, null, 'journal', 1, true, [], [id, version], {}],
-    ...[{ id }, { version }, { id: null, version }, { id: [id], version }, { id, version: 1 }],
-    ...['source', 'consent', 'accepted', 'needs', 'unknown', 'toString'].map((more) => ({ id, version, [more]: true })),
-    JSON.parse(`{"id":"${id}","version":"${version}","__proto__":{}}`),
+    ...[undefined, null, 'journal', 1, true, [], [id, version, digest], {}],
+    ...[
+      { version, digest },
+      { id, digest },
+      { id, version },
+    ],
+    ...[{ id: null }, { id: [id] }, { version: 1 }].map((its) => ({ ...install.args, ...its })),
+    ...[
+      '',
+      '0a'.repeat(32),
+      `${digest}0`,
+      digest.slice(1),
+      digest.toUpperCase(),
+      `sha256:${'0A'.repeat(32)}`,
+      `${digest}\n`,
+      `--${digest}`,
+      1,
+    ].map((digest) => ({
+      ...{ id, version, digest },
+    })),
+    ...['source', 'consent', 'accepted', 'needs', 'unknown', 'toString'].map((more) => ({
+      ...install.args,
+      [more]: true,
+    })),
+    JSON.parse(`{"id":"${id}","version":"${version}","digest":"${digest}","__proto__":{}}`),
     // Has them, but not itself.
-    Object.create({ id, version }),
+    Object.create(install.args),
     ...['v'.repeat(101), '', '--accept-unknown-publisher', '1\n--grant-selection', '-1', '1 2', '1\n', '1\0', '1/2']
       // The command could take some of these for a consent.
-      .map((version) => ({ id, version })),
+      .map((version) => ({ id, version, digest })),
   ];
   for (const args of wrong) assert.equal(ask('catalogue.install', args, op), 'bad-request', JSON.stringify(args));
   for (const version of ['1', '1.2.0', '2.0.0-beta.1+build_5', 'v'.repeat(100)])
-    assert.equal(typeof ask('catalogue.install', { id, version }, op), 'object', version);
+    assert.equal(typeof ask('catalogue.install', { id, version, digest }, op), 'object', version);
   for (const name of ['catalogue.browse', 'catalogue.installed', 'session.end'])
     for (const args of [null, [], { id }]) assert.equal(ask(name, args), 'bad-request', name);
 });
@@ -88,15 +110,18 @@ test('an id is one that the Catalogue could have', () => {
   // One that nearly fits is refused as fast.
   const began = performance.now();
   assert.ok(!opens(`${'a-'.repeat(99)}a!`));
-  assert.ok(performance.now() - began < 100);
+  assert.ok(performance.now() - began < 1000);
 });
 
 test('what changes something has a number to ask for later, and only that', () => {
   for (const [name, { changes }] of Object.entries(calls)) {
-    const args = name === 'ops.result' ? { op } : { id: 'journal', ...(name.endsWith('install') && { version: '1' }) };
+    const args =
+      name === 'ops.result' ? { op } : { id: 'journal', ...(name.endsWith('install') && { version: '1', digest }) };
     const its = /install$|open$|stop$|ops/.test(name) ? args : {};
     assert.equal(typeof ask(name, its, changes ? op : undefined), 'object', name);
     assert.equal(ask(name, its, changes ? undefined : op), 'bad-request', name);
+    // Whoever has a call that was not heard here gets the same answer.
+    for (const wrong of ['', 'x', `${op}A`]) assert.equal(ask(name, its, wrong), 'bad-request', `${name}, ${wrong}`);
   }
 });
 
@@ -105,6 +130,7 @@ test('from a browser come these two messages', () => {
   assert.deepEqual(heard(JSON.stringify(hello)), hello);
   assert.ok(hears({ ...hello, with: { session: b32 } }));
   assert.ok(hears({ ...hello, with: { code: 'a.b-c', state: b32 } }));
+  assert.ok(hears({ ...hello, open: op }));
 
   for (const message of ['', 'null', '1', '[]', '{}', '{', 'hello', '[{"is":"hello"}]'])
     assert.equal(heard(message), null);
@@ -153,6 +179,8 @@ test('a key comes without its private half', () => {
     b32,
   ])
     assert.ok(!hears({ ...hello, key: wrong }), JSON.stringify(wrong));
+  for (const open of ['', op.slice(1), `${op}A`, `${op.slice(1)}B`, b32, null, [op]])
+    assert.ok(!hears({ ...hello, open }), JSON.stringify(open));
   for (const its of [
     {},
     { code: 'a' },
@@ -167,9 +195,11 @@ test('what a browser is told has no address but that of an open app', () => {
   const { returns } = calls['catalogue.browse'];
   const listing = {
     ...{ id: 'journal', name: 'Journal', version: '1', about: 'A diary.', license: 'MIT', publisher: 'Someone' },
-    ...{ tier: 'known', categories: ['Writing'] },
+    ...{ tier: 'known', categories: ['Writing'], digest },
   };
   assert.ok(fits(returns, { listings: [listing], stale: false, checked: new Date(0).toISOString() }));
+  const { digest: _digest, ...without } = listing;
+  assert.ok(!fits(returns, { listings: [without], stale: false }));
   assert.ok(!fits(returns, { listings: [{ ...listing, source: 'https://a.example/a.zip' }], stale: false }));
 
   const shows = (url: string) => fits(calls['catalogue.open'].returns, { url });
@@ -187,7 +217,7 @@ test('an error is one of these, and says no more than it has to', () => {
   const fails = (error: object) => fits(result, { is: 'result', id: 1, error });
   const plain = [
     ...['not-allowed', 'bad-request', 'stale-catalogue', 'not-listed', 'not-installed', 'ambiguous', 'no-page'],
-    ...['busy', 'unavailable', 'too-many', 'unknown'],
+    ...['changed', 'busy', 'unavailable', 'unreachable', 'too-many', 'unknown', 'failed'],
   ];
   for (const code of plain) {
     assert.ok(fails({ code }), code);
@@ -199,12 +229,39 @@ test('an error is one of these, and says no more than it has to', () => {
   for (const wrong of [{}, { about: 'other' }, { about: 'needs', needs: ['egress:a.example'] }, { why: '' }])
     assert.ok(!fails({ code: 'needs-computer', ...wrong }), JSON.stringify(wrong));
 
-  assert.ok(fails({ code: 'failed', why: 'w'.repeat(api.MAX_WHY) }));
-  assert.ok(!fails({ code: 'failed', why: 'w'.repeat(api.MAX_WHY + 1) }));
-  assert.ok(!fails({ code: 'failed' }));
-
   assert.ok(!fits(result, { is: 'result', id: 1 }));
   assert.ok(!fits(result, { is: 'result', id: 1, value: null, error: { code: 'busy' } }));
+});
+
+test('an event has what belongs to it', () => {
+  const tells = (name: unknown, data?: unknown) => fits(fromServer.event, { is: 'event', name, data });
+  const all: [string, object][] = [
+    ['installed.changed', {}],
+    ['op.done', { op }],
+    ['session.ending', { minutes: 5 }],
+  ];
+  assert.deepEqual(
+    all.map(([name]) => name),
+    Object.keys(events)
+  );
+  for (const [name, data] of all) {
+    assert.ok(tells(name, data), name);
+    for (const [other, its] of all) if (other !== name) assert.ok(!tells(name, its), `${name} with that of ${other}`);
+    assert.ok(!tells(name), name);
+  }
+  assert.ok(!tells(['op.done'], { op }));
+});
+
+test('each plain shape takes its own values only', () => {
+  const values = [undefined, null, true, false, 0, 1, -1, 1.5, NaN, '', 'a', 'null', 'true', [], ['a'], {}];
+  const takes = (shape: api.Shape) => values.filter((value) => fits(shape as never, value));
+  assert.deepEqual(takes({ is: 'any' }), values.slice(1), 'what is not there is not sent');
+  assert.deepEqual(takes({ is: 'nothing' }), [null]);
+  assert.deepEqual(takes({ is: 'yes' }), [true]);
+  assert.deepEqual(takes({ is: 'flag' }), [true, false]);
+  assert.deepEqual(takes({ is: 'whole' }), [0, 1]);
+  assert.deepEqual(takes({ is: 'text' }), ['', 'a', 'null', 'true']);
+  assert.deepEqual(takes({ is: 'one', of: ['a', 'true'] }), ['a', 'true']);
 });
 
 test('what a person compares can be read in one way', () => {

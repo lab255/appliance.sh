@@ -11,11 +11,9 @@ export const API = 1;
 export const SOCKET = `/api/v${API}/socket`;
 /** Of one message from a browser, in bytes. */
 export const MAX_MESSAGE = 64 * 1024;
-/** Of what the command said, in characters. */
-export const MAX_WHY = 2000;
 
 export type Shape =
-  /** Anything. Whoever reads it checks it. */
+  /** Anything that a message can hold. Whoever reads it checks it. */
   | { is: 'any' }
   | { is: 'nothing' }
   | { is: 'yes' }
@@ -32,7 +30,7 @@ export type Shape =
 type Fields = Readonly<Record<string, Shape>>;
 
 interface Plain {
-  any: unknown;
+  any: string | number | boolean | object | null;
   nothing: null;
   yes: true;
   flag: boolean;
@@ -55,7 +53,7 @@ export type Of<S> = S extends { is: infer I extends keyof Plain }
 function match(shape: Shape, value: unknown): boolean {
   switch (shape.is) {
     case 'any':
-      return true;
+      return value !== undefined;
     case 'nothing':
       return value === null;
     case 'yes':
@@ -117,19 +115,23 @@ const build = like('[A-Za-z0-9._-]{1,64}');
 const id = like('[a-z0-9]+(?:[.-][a-z0-9]+)*', 200);
 /** The command gets it as an argument, so it is not to look like an option. */
 const version = like('[0-9A-Za-z][0-9A-Za-z.+_-]{0,99}');
+/** Which file it is, byte for byte. */
+const digest = like('sha256:[0-9a-f]{64}');
 /** A random number that the page makes, to ask later what became of a call. */
 const op = bytes(16);
 
-/** What went wrong, beside the two below. The page has the words for each. */
+/** What went wrong, beside the one below. The page has the words for each. */
 const plainCodes = one(
   /** There is no such call, or not from here. */
   'not-allowed',
   /** Its arguments are not what it takes. */
   'bad-request',
-  /** The list of apps is too old to install from. */
+  /** The list of apps is too old to install from, or a newer one could not be verified. */
   'stale-catalogue',
   /** That app, in that version, is not in the list. */
   'not-listed',
+  /** There is another file by now than the page showed, so it was not installed. It has to look at the list again. */
+  'changed',
   'not-installed',
   /** Another app has its id as a name, so it is not sure which one is meant. */
   'ambiguous',
@@ -137,18 +139,23 @@ const plainCodes = one(
   'no-page',
   /** Something is being changed already. */
   'busy',
-  /** The `appliance` command is not there. */
+  /** The `appliance` command is not there, or too old to check what it installs. */
   'unavailable',
+  /** This computer could not reach the Catalogue, or what was to be downloaded. */
+  'unreachable',
   'too-many',
   /** Nothing is kept of that `op`. */
-  'unknown'
+  'unknown',
+  /**
+   * Something else. What it was is only for the person at the computer: the
+   * command can name a folder, or an address that is good for a while.
+   */
+  'failed'
 );
 const error = either(
   fields({ code: plainCodes }),
   /** There is a question, and only the person at the computer can answer it. */
-  fields({ code: one('needs-computer'), about: one('publisher', 'needs', 'unvouched') }),
-  /** With what the command said. */
-  fields({ code: one('failed'), why: { is: 'text', max: MAX_WHY } })
+  fields({ code: one('needs-computer'), about: one('publisher', 'needs', 'unvouched') })
 );
 
 const tier = one('first-party', 'known', 'unknown');
@@ -157,6 +164,7 @@ const listing = fields({
   id: text,
   name: text,
   version: text,
+  digest,
   about: text,
   license: text,
   publisher: text,
@@ -165,7 +173,8 @@ const listing = fields({
 });
 const owned = fields(
   { id: text, name: text, version: text, publisher: text, tier, running: flag, opens: flag },
-  { trouble: text }
+  /** It stopped, and was not meant to. `exit`: the code it ended with. */
+  { trouble: fields({}, { exit: whole }) }
 );
 /** Whoever sends it reads it as an address too: a port can still be too high. */
 const opened = fields({ url: like('http://127\\.0\\.0\\.1:[1-9]\\d{0,4}/\\S*') });
@@ -179,7 +188,8 @@ export const calls = {
     returns: fields({ listings: list(listing), stale: flag }, { checked: time }),
   },
   'catalogue.installed': { changes: false, args: none, returns: list(owned) },
-  'catalogue.install': { changes: true, args: fields({ id, version }), returns: nothing },
+  /** Of what the page showed, as it was listed. */
+  'catalogue.install': { changes: true, args: fields({ id, version, digest }), returns: nothing },
   'catalogue.open': { changes: true, args: fields({ id }), returns: opened },
   'catalogue.stop': { changes: true, args: fields({ id }), returns: nothing },
   'ops.result': {
@@ -199,6 +209,8 @@ export const events = {
   'op.done': fields({ op }),
   'session.ending': fields({ minutes: whole }),
 } as const;
+const event = <const N extends keyof typeof events>(name: N) =>
+  fields({ is: one('event'), name: one(name), data: events[name] });
 
 /** What a browser sends. */
 export const fromBrowser = {
@@ -213,6 +225,8 @@ export const fromBrowser = {
       proof: bytes(64),
     },
     {
+      /** What Appliance put in the address when it opened the browser. */
+      open: bytes(16),
       with: either(fields({ code: like('[!-~]+', 2048), state: bytes(32) }), fields({ session: bytes(32) })),
     }
   ),
@@ -228,6 +242,8 @@ export const ends = one(
   'no-answer',
   'other-account',
   'elsewhere',
+  /** The page was opened by something else, and Appliance has to open it. */
+  'open-from-app',
   'stale',
   'off',
   'try-later'
@@ -242,7 +258,7 @@ export const fromServer = {
   wait: fields({ is: one('wait'), fingerprint: like('[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}') }),
   ready: fields({ is: one('ready'), session: bytes(32), endsAt: time }),
   result: either(fields({ is: one('result'), id: whole, value: any }), fields({ is: one('result'), id: whole, error })),
-  event: fields({ is: one('event'), name: one('installed.changed', 'op.done', 'session.ending'), data: any }),
+  event: either(event('installed.changed'), event('op.done'), event('session.ending')),
   end: fields({ is: one('end'), why: ends }),
 } as const;
 
@@ -259,8 +275,17 @@ export type Call = Of<typeof fromBrowser.call>;
 export type FromBrowser = Hello | Call;
 export type FromServer = { [K in keyof typeof fromServer]: Of<(typeof fromServer)[K]> }[keyof typeof fromServer];
 
-/** A call that was checked: it exists, and has the arguments it takes. */
-export type Asked = { [N in CallName]: { name: N; args: Args<N>; op?: string } }[CallName];
+/** A call that was checked: it exists, and has the arguments it takes. One that changes something has its `op`. */
+export type Asked = {
+  [N in CallName]: { name: N; args: Args<N> } & ((typeof calls)[N]['changes'] extends true
+    ? { op: string }
+    : { op?: undefined });
+}[CallName];
+/** What is wrong with one that is not good. */
+export type NotAsked = Extract<ErrorCode, 'not-allowed' | 'bad-request'>;
+
+/** Whether this is an answer to that call. */
+export const answers = (name: CallName, value: unknown): boolean => match(calls[name].returns, value);
 
 /** What a message from a browser says, or null if it is not one. */
 export function heard(message: string): FromBrowser | null {
@@ -275,10 +300,11 @@ export function heard(message: string): FromBrowser | null {
 }
 
 /** Check a call before anything is done for it. */
-export function check({ name, args, op }: Call): Asked | Extract<ErrorCode, 'not-allowed' | 'bad-request'> {
+export function check({ name, args, op: its }: Call): Asked | NotAsked {
   // Its name comes from outside, and every object has more than was put in it.
   if (!Object.hasOwn(calls, name)) return 'not-allowed';
   const { changes, args: takes } = calls[name as CallName];
-  if (changes !== (op !== undefined) || !match(takes, args)) return 'bad-request';
-  return { name, args, ...(op && { op }) } as Asked;
+  if (changes ? !match(op, its) : its !== undefined) return 'bad-request';
+  if (!match(takes, args)) return 'bad-request';
+  return { name, args, ...(changes && { op: its }) } as Asked;
 }
