@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as identity from './process-identity.js';
 import { withProfilesLock } from './profiles-lock.js';
 
+vi.mock('node:fs', async (original) => ({ ...(await original<typeof fs>()) }));
 vi.mock('./process-identity.js', async (original) => ({ ...(await original<typeof identity>()) }));
 const { birthOf, computerId } = identity;
 
@@ -65,7 +66,7 @@ describe('profiles lock', () => {
     const pid = start().pid!;
     expect(isTaken(owner(pid, computerId(), birthOf(pid)))).toBe(false);
     expect(isTaken(owner(pid))).toBe(false);
-    expect(() => withProfilesLock(lock, () => {}, 0)).toThrow(`(process ${pid})`);
+    expect(() => withProfilesLock(lock, () => {}, 0)).toThrow(`profiles.json.lock is busy (process ${pid});`);
   });
 
   it.skipIf(process.platform === 'win32')('is not taken from a process that is stopped', () => {
@@ -87,6 +88,8 @@ describe('profiles lock', () => {
       owner(pid).slice(0, -1),
       `${pid}\n${computerId()}\n`,
       owner(0),
+      `+${owner(pid)}`,
+      `0${owner(pid)}`,
       owner(pid, 'another computer'),
       owner(pid, ''),
     ])
@@ -133,6 +136,60 @@ describe('profiles lock', () => {
     const text = owner(start().pid!, computerId(), 'some time');
     vi.spyOn(identity, 'birthOf').mockReturnValue(undefined);
     expect(isTaken(text)).toBe(false);
+  });
+
+  it('is there with all it says from the start', () => {
+    const { linkSync } = fs;
+    const link = vi.spyOn(fs, 'linkSync').mockImplementation((made, file) => {
+      expect(fs.existsSync(file)).toBe(false);
+      expect(fs.readFileSync(made, 'utf8')).toMatch(new RegExp(`^${process.pid}\\n.+\\n.*\\n.+\\n$`));
+      expect(fs.statSync(made).mtimeMs).toBeGreaterThan(Date.now() + 86_400_000);
+      linkSync(made, file);
+    });
+    withProfilesLock(lock, () => expect(fs.readdirSync(home)).toEqual(['profiles.json.lock']));
+    expect(link).toHaveBeenCalledOnce();
+    expect(fs.readdirSync(home)).toEqual([]);
+  });
+
+  it('is left to a process that was faster', () => {
+    const live = owner(start().pid!);
+    const { linkSync } = fs;
+    vi.spyOn(fs, 'linkSync').mockImplementation((made, file) => {
+      fs.writeFileSync(file, live);
+      linkSync(made, file);
+    });
+    expect(() => withProfilesLock(lock, () => {}, 0)).toThrow('busy');
+    expect(fs.readFileSync(lock, 'utf8')).toBe(live);
+    expect(fs.readdirSync(home)).toEqual(['profiles.json.lock']);
+  });
+
+  it('is waited for, and not for ever, if its name is taken by a file that is not shown', () => {
+    const link = vi.spyOn(fs, 'linkSync').mockImplementation(() => {
+      if (link.mock.calls.length > 100) throw new Error('it does not pause');
+      throw Object.assign(new Error('taken'), { code: 'EEXIST' });
+    });
+    const began = Date.now();
+    expect(() => withProfilesLock(lock, () => {}, 200)).toThrow('profiles.json.lock is busy; retry.');
+    expect(Date.now() - began).toBeGreaterThanOrEqual(200);
+    expect(fs.readdirSync(home)).toEqual([]);
+  });
+
+  it('works on a drive without links', () => {
+    const link = vi.spyOn(fs, 'linkSync').mockImplementation(() => {
+      throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' });
+    });
+    withProfilesLock(lock, () => {
+      expect(fs.readFileSync(lock, 'utf8')).toMatch(`${process.pid}\n`);
+      expect(fs.readdirSync(home)).toEqual(['profiles.json.lock']);
+    });
+    expect(link).toHaveBeenCalledOnce();
+    const live = owner(start().pid!);
+    link.mockImplementation(() => {
+      fs.writeFileSync(lock, live);
+      throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' });
+    });
+    expect(() => withProfilesLock(lock, () => {}, 0)).toThrow('busy');
+    expect(fs.readFileSync(lock, 'utf8')).toBe(live);
   });
 
   it('looks new to earlier versions, which would remove an old one', () => {

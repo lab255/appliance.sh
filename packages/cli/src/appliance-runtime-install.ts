@@ -452,7 +452,7 @@ export function assertBlacklistStaleness(
   const staleFor = now.getTime() - Date.parse(verified.payload.expiresAt);
   if (networkInstall && staleFor > 0) {
     throw new Error(
-      'The saved list of blocked apps has expired, and no new one could be read. Connect to the internet and try again.'
+      "The saved list of blocked apps has expired, and no new one could be read. Check the internet connection and the computer's clock, and try again."
     );
   }
   if (preOpen && staleFor > BLACKLIST_STALE_LIMIT_MS)

@@ -689,6 +689,25 @@ test('what goes wrong for one page ends its connection, and nothing else', async
   assert.equal((await get(way, '/'))?.status, 200);
 });
 
+test('nor does it end anything else if the app cannot be told', async (t) => {
+  const { way } = await serve(t, {
+    welcome() {
+      throw new Error('no visit');
+    },
+    broke() {
+      throw new Error('no window');
+    },
+  });
+  const other = new Page(way);
+  await other.next('challenge');
+  const page = new Page(way);
+  await page.next('challenge');
+  page.send(hello);
+  assert.equal(await page.closed, 1000);
+  assert.equal(other.socket.readyState, WebSocket.OPEN);
+  assert.equal((await get(way, '/'))?.status, 200);
+});
+
 /** A page, and the wire that it reads from. */
 async function wired(t: TestContext, way: Way) {
   const page = new Page(way);

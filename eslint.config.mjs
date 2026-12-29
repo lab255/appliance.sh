@@ -59,6 +59,8 @@ export default defineConfig([
     '**/dist/**',
     // Aluminium's own source, fetched by packages/shell/scripts/setup.mjs.
     'packages/shell/.aluminium/**',
+    // The app that packages/shell/scripts/package.mjs makes, which has some of it.
+    'packages/shell/.package/**',
     '**/examples/**',
     // Rust build artifacts under src-tauri/target/ include generated
     // .js shims (e.g. __global-api-script.js) that eslint can't parse.

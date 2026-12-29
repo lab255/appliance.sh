@@ -3,5 +3,5 @@
   "identifier": "sh.appliance.preview",
   "icon": "preview.icns",
   "updates": "",
-  "changeable": false
+  "changeable": true
 }

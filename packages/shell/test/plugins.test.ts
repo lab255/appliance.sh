@@ -135,8 +135,16 @@ test('code runs only as it was read, and what ends Appliance is off the next tim
     assert.deepEqual(await plugins.suspects(), []);
     assert.equal((await plugins.list())[0].on, false);
 
+    // Once it is closed it starts none, and leaves no mark.
+    const closed = new DesktopPlugins(home);
+    closed.close();
+    await assert.rejects(closed.load(coded), /is closing/);
+    plugins.close();
+    assert.deepEqual((await readdir(folder)).sort(), ['coded', 'state.json']);
+
     await writeFile(join(folder, 'coded/main.ts'), 'export default 1;');
-    await assert.rejects(plugins.load(coded), /was changed just now/);
+    const changed = new DesktopPlugins(home);
+    await assert.rejects(changed.load(coded), /was changed just now/);
     await plugins.save({ ...plugin, id: 'coded' });
     assert.ok(!(await readdir(join(folder, 'coded'))).includes('main.ts'));
   } finally {

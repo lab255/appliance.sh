@@ -50,9 +50,13 @@ export class DesktopPlugins {
   readonly plain = !!process.env.APPLIANCE_SHELL_PLAIN;
   private readonly folder: string;
   private readonly marks = new Set<string>();
+  private closed = false;
   readonly code: boolean;
-  constructor(home: string, code = true) {
+  /** Said of a plugin with code where it may have none. */
+  private readonly why: string;
+  constructor(home: string, code = true, why = HAS_CODE) {
     this.code = code;
+    this.why = why;
     this.folder = join(home, '.appliance', 'shell-plugins');
   }
 
@@ -106,7 +110,7 @@ export class DesktopPlugins {
   }
 
   private allowed(plugin: Plugin): Plugin {
-    if (!this.code && plugin.code !== undefined) throw new Error(HAS_CODE);
+    if (!this.code && plugin.code !== undefined) throw new Error(this.why);
     return plugin;
   }
 
@@ -170,6 +174,8 @@ export class DesktopPlugins {
   }
 
   async load(plugin: Plugin): Promise<Start> {
+    // A mark that is left from now on would say that the plugin ended Appliance.
+    if (this.closed) throw new Error('Appliance is closing');
     const file = join(this.where(this.allowed(plugin).id), 'main.ts');
     // What runs is what was read.
     if (readFileSync(file, 'utf8') !== plugin.code) throw new Error('main.ts was changed just now. Reload it');
@@ -186,6 +192,7 @@ export class DesktopPlugins {
     rmSync(mark, { force: true });
   }
   close(): void {
+    this.closed = true;
     for (const mark of [...this.marks]) this.settle(mark);
   }
 }

@@ -29,16 +29,25 @@ impl ProfilesLock {
     /// Waits at most `timeout`, and then fails with [`ErrorKind::WouldBlock`].
     /// The folder of `path` must exist.
     pub fn acquire(path: &Path, timeout: Duration) -> io::Result<Self> {
+        Self::acquire_by(path, timeout, |made, path| fs::hard_link(made, path))
+    }
+
+    fn acquire_by(
+        path: &Path,
+        timeout: Duration,
+        link: impl Fn(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(lock) = Self::try_acquire(path)? {
+            if let Some(lock) = Self::try_acquire(path, &link)? {
                 return Ok(lock);
             }
             if Instant::now() >= deadline {
                 let process =
                     owner_of(path).map_or(String::new(), |o| format!(" (process {})", o.pid));
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let message = format!(
-                    "Profile credentials are busy{process}; retry. If no Appliance process is running, remove {}.",
+                    "{name} is busy{process}; retry. If no Appliance process is running, remove {}.",
                     path.display()
                 );
                 return Err(io::Error::new(ErrorKind::WouldBlock, message));
@@ -47,14 +56,25 @@ impl ProfilesLock {
         }
     }
 
-    fn try_acquire(path: &Path) -> io::Result<Option<Self>> {
+    fn try_acquire(
+        path: &Path,
+        link: impl Fn(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<Option<Self>> {
         let text = this_process();
         loop {
-            match create(path, &text) {
+            // Whoever waits asks many times, and has nothing to write until it is gone.
+            let created = if fs::symlink_metadata(path).is_ok() {
+                Err(ErrorKind::AlreadyExists.into())
+            } else {
+                create(path, &text, &link)
+            };
+            match created {
                 Ok(()) => {
                     let path = path.to_owned();
                     return Ok(Some(Self { path, text }));
                 }
+                // Also if it is not to be seen: only what was removed is tried again
+                // without a pause, and without a look at the time.
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                     if !remove_leftover(path) {
                         return Ok(None);
@@ -80,7 +100,34 @@ impl Drop for ProfilesLock {
     }
 }
 
-fn create(path: &Path, text: &str) -> io::Result<()> {
+/// The lock is written under a name of its own first, and is there with all it
+/// says from the start. A program that ended halfway would leave one that does not
+/// say whose it was, which nobody may remove.
+fn create(
+    path: &Path,
+    text: &str,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let token = text.lines().last().unwrap_or_default();
+    // Another one each time. If the last could not be removed, it would look like a
+    // lock that is there, and be tried again without a pause.
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let mut made = OsString::from(path);
+    made.push(format!(".{token}-{count}"));
+    let made = PathBuf::from(made);
+    write(&made, text)?;
+    let linked = match link(&made, path) {
+        // Not every drive has links. This too fails if there is a lock by now.
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => write(path, text),
+        linked => linked,
+    };
+    // If that fails: it is no lock, and in nobody's way.
+    let _ = fs::remove_file(&made);
+    linked
+}
+
+fn write(path: &Path, text: &str) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -112,7 +159,8 @@ fn remove_leftover(path: &Path) -> bool {
     }
     let mut guard = OsString::from(path);
     guard.push(".r");
-    match ProfilesLock::try_acquire(Path::new(&guard)) {
+    let link = |made: &Path, path: &Path| fs::hard_link(made, path);
+    match ProfilesLock::try_acquire(Path::new(&guard), link) {
         Ok(Some(_guard)) => is_leftover(path) && fs::remove_file(path).is_ok(),
         _ => false,
     }
@@ -146,7 +194,10 @@ fn owner_of(path: &Path) -> Option<Owner> {
     let [pid, computer, birth, token] = lines[..] else {
         return None;
     };
-    let pid = pid.parse().ok().filter(|pid| *pid != 0)?;
+    // As the CLI reads it: no sign, and no zero in front.
+    let pid = pid
+        .starts_with(|c| matches!(c, '1'..='9'))
+        .then(|| pid.parse().ok())??;
     (!token.is_empty()).then(|| Owner {
         pid,
         computer: computer.into(),
@@ -397,6 +448,11 @@ mod tests {
             ("part", whole[..whole.len() - 1].into()),
             ("lines", format!("{ended}\n{}\n", computer_id())),
             ("zero", owner(0, computer_id(), "")),
+            ("plus", format!("+{}", owner(ended, computer_id(), ""))),
+            (
+                "zero-in-front",
+                format!("0{}", owner(ended, computer_id(), "")),
+            ),
             ("other-computer", owner(ended, "another computer", "")),
             ("no-computer", owner(ended, "", "")),
         ] {
@@ -409,8 +465,131 @@ mod tests {
         let folder = Folder::new("message");
         let _lock = ProfilesLock::acquire(&folder.lock(), Duration::ZERO).unwrap();
         let error = ProfilesLock::acquire(&folder.lock(), Duration::ZERO).unwrap_err();
-        let process = format!("busy (process {});", std::process::id());
-        assert!(error.to_string().contains(&process), "{error}");
+        let start = format!(
+            "profiles.json.lock is busy (process {});",
+            std::process::id()
+        );
+        assert!(error.to_string().starts_with(&start), "{error}");
+    }
+
+    #[test]
+    fn a_lock_is_there_with_all_it_says_from_the_start() {
+        let folder = Folder::new("whole");
+        let path = folder.lock();
+        let text = this_process();
+        create(&path, &text, |made, path| {
+            assert!(!path.exists());
+            assert!(owner_of(made).is_some());
+            let modified = fs::metadata(made)?.modified()?;
+            assert!(
+                modified.elapsed().is_err(),
+                "it looks new to versions before"
+            );
+            fs::hard_link(made, path)
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+        // Another one was faster.
+        let error = create(&path, &this_process(), |made, path| {
+            fs::hard_link(made, path)
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn what_a_try_left_behind_does_not_stop_the_next_one() {
+        let folder = Folder::new("left-behind");
+        let path = folder.lock();
+        let text = this_process();
+        let error = create(&path, &text, |made, _| {
+            // This cannot be removed as a file can.
+            fs::remove_file(made)?;
+            fs::create_dir(made)?;
+            Err(ErrorKind::AlreadyExists.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1, "it is there");
+        create(&path, &text, |made, path| fs::hard_link(made, path)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+
+    /// As on Windows while another program has a lock open that was deleted.
+    #[test]
+    fn a_name_that_is_taken_by_a_file_that_is_not_shown_is_waited_for_and_not_for_ever() {
+        let folder = Folder::new("not-shown");
+        let path = folder.lock();
+        let tries = AtomicUsize::new(0);
+        let taken = |_: &Path, _: &Path| {
+            assert!(
+                tries.fetch_add(1, Ordering::SeqCst) < 100,
+                "it does not pause"
+            );
+            Err(ErrorKind::AlreadyExists.into())
+        };
+        let began = Instant::now();
+        let error = ProfilesLock::acquire_by(&path, Duration::from_millis(200), taken).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        assert!(began.elapsed() >= Duration::from_millis(200));
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
+        // It is gone at the third try.
+        tries.store(0, Ordering::SeqCst);
+        let gone = |made: &Path, path: &Path| match tries.fetch_add(1, Ordering::SeqCst) {
+            0 | 1 => Err(ErrorKind::AlreadyExists.into()),
+            _ => fs::hard_link(made, path),
+        };
+        ProfilesLock::acquire_by(&path, Duration::from_secs(20), gone).unwrap();
+        assert_eq!(tries.into_inner(), 3);
+    }
+
+    /// The same with a real one. What Windows says of it is not in our hands.
+    #[cfg(windows)]
+    #[test]
+    fn a_deleted_lock_that_another_program_has_open_is_waited_for_and_not_for_ever() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        let folder = Folder::new("deleted-and-open");
+        let path = folder.lock();
+        fs::write(&path, this_process()).unwrap();
+        let open = fs::File::open(&path).unwrap();
+        drop(
+            OpenOptions::new()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(&path)
+                .unwrap(),
+        );
+        let (tell, told) = std::sync::mpsc::channel();
+        let wanted = path.clone();
+        std::thread::spawn(move || {
+            tell.send(ProfilesLock::acquire(&wanted, Duration::from_millis(200)))
+        });
+        let first = told
+            .recv_timeout(Duration::from_secs(20))
+            .expect("it waits for ever");
+        println!("while it is open: {first:?}");
+        drop(first);
+        drop(open);
+        ProfilesLock::acquire(&path, Duration::from_secs(20)).unwrap();
+    }
+
+    #[test]
+    fn a_drive_without_links_has_locks_too() {
+        let folder = Folder::new("no-links");
+        let path = folder.lock();
+        let text = this_process();
+        let refuse = |_: &Path, _: &Path| Err(ErrorKind::Unsupported.into());
+        create(&path, &text, refuse).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        let error = create(&path, &this_process(), refuse).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
     }
 
     #[test]

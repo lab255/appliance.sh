@@ -37,7 +37,7 @@ export function withProfilesLock<T>(lockPath: string, fn: () => T, timeoutMs = L
     if (Date.now() >= deadline) {
       const { pid } = ownerOf(resolvedLock) ?? {};
       throw new Error(
-        `Profile credentials are busy${pid ? ` (process ${pid})` : ''}; retry. If no Appliance process is running, remove ${resolvedLock}.`
+        `${path.basename(resolvedLock)} is busy${pid ? ` (process ${pid})` : ''}; retry. If no Appliance process is running, remove ${resolvedLock}.`
       );
     }
     sleepSync(50);
@@ -57,8 +57,11 @@ function tryLock(file: string): string | undefined {
   const text = `${process.pid}\n${computerId() ?? ''}\n${birthOf(process.pid) ?? ''}\n${randomUUID()}\n`;
   for (;;) {
     try {
-      create(file, text);
-      return text;
+      // Whoever waits asks many times, and has nothing to write until it is gone.
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })) {
+        create(file, text);
+        return text;
+      }
     } catch (err) {
       const { code } = err as NodeJS.ErrnoException;
       // Windows refuses while the last lock is being deleted.
@@ -69,7 +72,30 @@ function tryLock(file: string): string | undefined {
   }
 }
 
+/**
+ * The lock is written under a name of its own first, and is there with all it
+ * says from the start. A program that ended halfway would leave one that does not
+ * say whose it was, which nobody may remove.
+ */
 function create(file: string, text: string): void {
+  const made = `${file}.${randomUUID()}`;
+  write(made, text);
+  try {
+    fs.linkSync(made, file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw err;
+    // Not every drive has links. This too fails if there is a lock by now.
+    write(file, text);
+  } finally {
+    try {
+      fs.unlinkSync(made);
+    } catch {
+      // It is no lock, and in nobody's way.
+    }
+  }
+}
+
+function write(file: string, text: string): void {
   const fd = fs.openSync(file, 'wx', 0o600);
   try {
     fs.writeFileSync(fd, text);

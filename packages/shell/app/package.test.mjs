@@ -206,19 +206,39 @@ test('only a released Appliance is taken apart for it', () => {
   rmSync(mine, { recursive: true });
 });
 
-test('Appliance itself can’t be changed in it, and what another Appliance made for that stays', () => {
+test('Appliance itself is not changed in it until that is turned on in Settings', () => {
   const copy = join(home, '.appliance/shell-desktop');
   put(
     join(copy, 'src/desktop.ts'),
     `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(join(home, 'loaded'))}, '');`
   );
   put(join(copy, 'base'), digest(readSource(join(shell, 'src'))));
-  const keeper = start(node, [join(shell, 'bin/appliance-shell.mjs'), '--original']);
-  assert.equal(keeper.status, 2);
-  assert.ok(!keeper.stdout.includes('--no-plugins'));
-  assert.ok(existsSync(join(copy, 'base')));
+  // What the window finds out by itself. Which source it is given is tested in test/self.test.ts.
+  const may = () => {
+    const script = `const { readBuild } = await import(process.argv[1] + '/src/build.ts');
+const { DesktopHost } = await import(process.argv[1] + '/src/desktop-host.ts');
+const { self, plugins, asksChanges } = new DesktopHost(readBuild());
+console.log(JSON.stringify([!!self, plugins.code, asksChanges]));
+process.exit();`;
+    const { stdout, stderr } = start(node, ['--input-type=module', '-e', script, shell]);
+    assert.ok(stdout, stderr);
+    return JSON.parse(stdout);
+  };
+  assert.deepEqual(may(), [false, false, true]);
+  const choice = join(home, '.appliance/shell-window.json');
+  put(choice, '{"changes":true}');
+  assert.deepEqual(may(), [true, true, true]);
+  rmSync(choice);
   assert.equal(window().status, 0);
   assert.ok(!existsSync(join(home, 'loaded')));
+  // An edited copy lies in the home folder, and starts with the app's own programs.
+  const mine = join(home, 'edited');
+  run('cp', '-R', join(shell, 'src'), mine);
+  const { status, stderr } = start(node, [join(shell, 'bin/window.mjs'), join(mine, 'desktop.ts'), '--check'], {
+    APPLIANCE_SHELL_DEMO: '1',
+    APPLIANCE_SHELL_ROOT: shell,
+  });
+  assert.equal(status, 0, stderr);
 });
 
 test(

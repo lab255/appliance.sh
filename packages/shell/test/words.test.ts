@@ -226,7 +226,7 @@ test('what looks for a banned word finds it', () => {
     'OK',
   ])
     assert.ok(banned(text).length > 0, text);
-  for (const text of ['Appliance opens again', 'Turn on the Workspace', 'Run “appliance agent login --oauth”'])
+  for (const text of ['Appliance restarts', 'Turn on the Workspace', 'Run “appliance agent login --oauth”'])
     assert.deepEqual(banned(text), [], text);
 });
 
@@ -248,6 +248,14 @@ test('capitals are what each system uses', () => {
     assert.equal(text.toLowerCase(), theirs[n][1].toLowerCase(), path);
     if (/[.?]$/.test(text)) assert.equal(text, theirs[n][1], `${path} is a sentence`);
   }
+});
+
+test('what a yes starts is named before', () => {
+  const { help } = wordsFor('mac').settings.askChanges;
+  const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+  assert.ok(!help([], false).includes('already here'));
+  assert.match(help(['a'], true), /used too: your changes to Appliance, and 1 plugin with code \(a\)\.\n/);
+  assert.match(help(names, false), /used too: 6 plugins with code \(a, b, c, d, e and others\)\.\n/);
 });
 
 test('a state is one word, wherever it is', () => {

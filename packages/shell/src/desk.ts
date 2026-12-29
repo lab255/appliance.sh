@@ -52,7 +52,7 @@ import {
 } from './model.ts';
 import { Transcript } from './output.ts';
 import { ask, toast, watchClears } from './parts.ts';
-import { active, agentsOf, commandFor, type Installed, type Part, type Plugin } from './plugins.ts';
+import { active, agentsOf, CODE_OFF, commandFor, type Installed, type Part, type Plugin } from './plugins.ts';
 import { Shelf } from './shelf.ts';
 import { words } from './words.ts';
 
@@ -211,10 +211,10 @@ export class Desk {
     if (applet !== only && !this.host.show(applet, only)) toast(words.window.elsewhere(words[applet]));
   }
 
-  private async keep(prefs: Prefs): Promise<boolean> {
+  private async keep(change: Partial<Prefs>): Promise<boolean> {
     try {
-      await this.host.savePrefs(prefs);
-      this.prefs.set(prefs);
+      await this.host.savePrefs(change);
+      this.prefs.set({ ...this.prefs.peek()!, ...change });
       return true;
     } catch (error) {
       toast(words.window.notSaved((error as Error).message));
@@ -224,7 +224,7 @@ export class Desk {
 
   /** Build too, or only use. Nothing that was built is touched. */
   async setWorkspace(on: boolean): Promise<void> {
-    if (!(await this.keep({ ...this.prefs.peek()!, workspace: on }))) return;
+    if (!(await this.keep({ workspace: on }))) return;
     if (on) {
       this.only.set(null);
       if (!this.prefs.peek()!.together) await this.setTogether(true);
@@ -242,7 +242,7 @@ export class Desk {
   }
 
   async setTogether(together: boolean): Promise<void> {
-    if (!(await this.keep({ ...this.prefs.peek()!, together }))) return;
+    if (!(await this.keep({ together }))) return;
     if (together) {
       this.only.set(null);
       this.host.alone();
@@ -255,6 +255,30 @@ export class Desk {
         this.applet.set('workspace');
       });
     } else toast(words.settings.apartLater);
+  }
+
+  /** Let Appliance itself be changed, or not any more. Every window opens again, as each has it or not from the start. */
+  async askChanges(): Promise<void> {
+    const on = !this.prefs.peek()!.changes;
+    const { askChanges, askNoChanges } = words.settings;
+    // As they are now: what starts with a yes is no surprise then.
+    if (on) await this.findPlugins();
+    const waiting = this.plugins.peek()?.filter((each) => each.on && each.problem === CODE_OFF) ?? [];
+    const help = on
+      ? askChanges.help(
+          waiting.map(({ id }) => id),
+          this.host.hasEdits?.() ?? false
+        )
+      : askNoChanges.help;
+    ask(
+      on ? askChanges.title : askNoChanges.title,
+      help,
+      { title: on ? words.settings.turnOn : words.settings.turnOff, destructive: on },
+      async () => {
+        if (!(await this.keep({ changes: on }))) return;
+        this.reopen(on ? words.settings.changesLater : words.self.originalNextTime, true);
+      }
+    );
   }
 
   async load(): Promise<void> {
@@ -779,7 +803,12 @@ export class Desk {
   private async startPlugins(): Promise<void> {
     const suspects = await this.host.plugins.suspects().catch(() => []);
     await this.findPlugins();
-    if (suspects.length) toast(words.plugins.turnedOff(suspects));
+    const crashed = suspects.length ? [words.plugins.turnedOff(suspects)] : [];
+    // Each time: it may not have been this person who turned it on.
+    if (this.host.asksChanges && this.host.plugins.code) {
+      const settings = { title: words.plugins.openSettings, run: () => this.go(SETTINGS) };
+      toast([...crashed, words.settings.changesAreOn].join('. '), settings);
+    } else if (crashed.length) toast(crashed[0]);
   }
   private async changePlugins(change: Promise<void>): Promise<boolean> {
     const problem = await change.then(
@@ -994,10 +1023,14 @@ export class Desk {
     );
   }
 
-  private reopen(otherwise: string): void {
-    // Whatever runs in the appliances is ended first, as this window goes.
-    if (this.host.self!.reopen(this.only.peek())) this.host.close();
-    else toast(otherwise);
+  /** What it started ends with the window. */
+  close(): void {
+    this.extensions.close();
+    this.host.close();
+  }
+
+  private reopen(otherwise: string, every = false): void {
+    if (!this.host.reopen(this.only.peek(), every)) toast(otherwise);
   }
 
   /** Use the board an agent wrote. Its policy and the newer comments stay ours. */

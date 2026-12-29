@@ -22,13 +22,13 @@ pull request, opens it with sample data and keeps pictures of its window.
 What it is called is in `app/preview.json`. A later app is made in the same way from another such file, chosen with
 `--build`:
 
-| In it        | What it is                                                                    |
-| ------------ | ----------------------------------------------------------------------------- |
-| `name`       | As shown in the Finder, the Dock and the menus                                |
-| `identifier` | How macOS tells it from other apps. `sh.appliance.desktop` is refused         |
-| `icon`       | A file beside it                                                              |
-| `updates`    | The address of its update feed. Refused as long as there is no updater        |
-| `changeable` | `true` keeps "change Appliance itself" and plugins with code in it. See below |
+| In it        | What it is                                                               |
+| ------------ | ------------------------------------------------------------------------ |
+| `name`       | As shown in the Finder, the Dock and the menus                           |
+| `identifier` | How macOS tells it from other apps. `sh.appliance.desktop` is refused    |
+| `icon`       | A file beside it                                                         |
+| `updates`    | The address of its update feed. Refused as long as there is no updater   |
+| `changeable` | `true` has a switch in Settings for "Change Appliance itself". See below |
 
 ## What is in it
 
@@ -114,15 +114,39 @@ prints a command and starts no agent:
 appliance agent prepare --type claude-code --vm <machine> --task test
 ```
 
-## Without changing Appliance itself
+## Changing Appliance itself
 
 "Change Appliance itself" and plugins with code run as part of Appliance, with all of a person's access to the
-computer. Nothing signed covers them. With `"changeable": false` the app has neither. Plugins that only add buttons,
-cards and agents still work. Those with code are listed with the reason, and an edited copy in
-`~/.appliance/shell-desktop` is neither used nor deleted, as a checkout on the same computer may use it.
+computer. The app's signature doesn't cover them. In an app built with `"changeable": true` both are off until a person
+turns them on in Settings, after a warning. Appliance restarts then, and when they are turned off.
+The question names what is already there and would be used.
 
-It is in `build.json` inside the app, which the signature covers, so no variable or setting turns it on. An app without
-that file is damaged and does not start. A project that was made to change Appliance stays, and is not shown.
+While they are off:
+
+- An edited copy in `~/.appliance/shell-desktop` is neither used nor deleted.
+- Plugins with code are listed, and say where to turn them on. Those that only add buttons, cards and agents work.
+- A project that was made to change Appliance stays, and is not shown.
+
+With `"changeable": false` there is no switch, and they are always off. That is in `build.json` inside the app, which the
+signature covers, so no variable or setting changes it. An app without that file is damaged and does not start. A
+checkout has no such file, and they are always on.
+
+The choice is `changes` in `~/.appliance/shell-window.json`. It keeps out code that a person didn't ask for, not a
+program that already runs as that person: such a program can write to that file and to the plugins too. Its code then
+runs in this app, with the permissions you gave the app in macOS, such as folders and the local network. While changes
+are on, the app says so each time it opens. That is a hint, not a guard: the code that runs then can hide it.
+
+### The way back
+
+Settings is part of what can be changed, so an edited copy or a plugin could keep changes on. If you don't trust what
+runs, quit the whole app, with every window, and open it like this. An app that is still open doesn't take it:
+
+```sh
+open -a "Appliance Preview" --args --original
+```
+
+Before any window opens, this turns changes off and deletes the edited copy. Plugins stay, and those with code don't run.
+To leave out the code of plugins only this time, use `--no-plugins`. An edited copy can ignore that.
 
 ## What an updater needs
 
