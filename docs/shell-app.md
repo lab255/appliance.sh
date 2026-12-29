@@ -132,15 +132,21 @@ signature covers, so no variable or setting changes it. An app without that file
 checkout has no such file, and they are always on.
 
 The choice is `changes` in `~/.appliance/shell-window.json`. It keeps out code that a person didn't ask for, not a
-program that already runs as that person: such a program can write to that file and to the plugins too. What it gains is
-to run inside this app, with what macOS allows the app.
+program that already runs as that person: such a program can write to that file and to the plugins too. Its code then
+runs in this app, with the permissions you gave the app in macOS, such as folders and the local network. While changes
+are on, the app says so each time it opens. That is a hint, not a guard: the code that runs then can hide it.
 
-If a change or a plugin keeps Settings from being reached, quit the app and open it without them:
+### The way back
+
+Settings is part of what can be changed, so an edited copy or a plugin could keep changes on. If you don't trust what
+runs, quit the app and open it like this:
 
 ```sh
-open -a "Appliance Preview" --args --no-plugins   # this time without the code of plugins
-open -a "Appliance Preview" --args --original     # deletes the edited copy, for good
+open -a "Appliance Preview" --args --original
 ```
+
+Before any window opens, this turns changes off and deletes the edited copy. Plugins stay, and those with code don't run.
+To leave out the code of plugins only this time, use `--no-plugins`. An edited copy can ignore that.
 
 ## What an updater needs
 

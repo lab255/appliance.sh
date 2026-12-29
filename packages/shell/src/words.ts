@@ -332,6 +332,7 @@ export function wordsFor(system: System) {
         title: 'Turn off changes to Appliance itself?',
         help: 'The original Appliance is used, and plugins with code stop. Your changes and plugins are kept. Appliance restarts, and commands running in terminals and cards stop.',
       },
+      changesAreOn: 'Changes to Appliance itself are on.',
       changesLater: 'Appliance can be changed the next time it opens.',
     },
 

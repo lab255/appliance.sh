@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { mayChange, windowsFor } from '../src/applets.ts';
 import { readBuild } from '../src/build.ts';
 import { copyIn, edited } from '../src/self-files.ts';
-import { readPrefs } from '../src/windows.ts';
+import { readPrefs, writePrefs } from '../src/windows.ts';
 import { whenGone } from './parent.mjs';
 
 const APPLETS = ['catalogue', 'workspace'];
@@ -28,7 +28,9 @@ if (args.some((arg) => ![...APPLETS, ...OPTIONS].includes(arg)) || wanted.length
   --demo      sample data, runs nothing${
     changeable !== 'never'
       ? `
-  --original  undo every edit made to Appliance's own source
+  --original  undo every edit made to Appliance's own source${
+    changeable === 'asked' ? ', and turn changes off in Settings' : ''
+  }
   --no-plugins  open without running the code of plugins, for this time`
       : ''
   }`);
@@ -41,7 +43,13 @@ const SOON = 15_000;
 /** How a program ends that made a mistake, and was not made to end. */
 const CRASHES = ['SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGSEGV', 'SIGTRAP'];
 
-if (args.includes('--original')) rmSync(copyIn(), { recursive: true, force: true });
+if (args.includes('--original')) {
+  // Here, as neither an edited copy nor a plugin has a say in it: with the switch
+  // in Settings on, either could keep a person from turning it off.
+  const prefs = readPrefs();
+  if (prefs.changes) writePrefs({ ...prefs, changes: false });
+  rmSync(copyIn(), { recursive: true, force: true });
+}
 
 /** The open windows, by process. `applet` is null for one with both. */
 const windows = new Map();

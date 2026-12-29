@@ -804,6 +804,9 @@ export class Desk {
     const suspects = await this.host.plugins.suspects().catch(() => []);
     await this.findPlugins();
     if (suspects.length) toast(words.plugins.turnedOff(suspects));
+    // Each time: it may not have been this person who turned it on.
+    else if (this.host.asksChanges && this.host.plugins.code)
+      toast(words.settings.changesAreOn, { title: words.plugins.openSettings, run: () => this.go(SETTINGS) });
   }
   private async changePlugins(change: Promise<void>): Promise<boolean> {
     const problem = await change.then(

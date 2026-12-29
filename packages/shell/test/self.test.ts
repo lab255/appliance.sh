@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -148,7 +149,11 @@ const PACKAGED: Record<string, string> = {
   on: '{"changeable":true}',
 };
 /** The launcher, with a window that only says which source it was given. */
-async function launch(args: string[], copy?: { base?: string; code: number }): Promise<string[]> {
+async function launch(
+  args: string[],
+  copy?: { base?: string; code: number },
+  after = (_home: string) => {}
+): Promise<string[]> {
   const root = await mkdtemp(join(home, 'root-'));
   for (const file of ['appliance-shell.mjs', 'parent.mjs'])
     await cp(join(package_, 'bin', file), join(root, 'bin', file));
@@ -193,6 +198,7 @@ if (process.env.REOPEN && !existsSync(once)) {
   child.stderr.on('data', (data) => (errors += data));
   const code = await new Promise((resolve) => child.on('close', resolve));
   assert.equal(code, 0, `the launcher ended with ${code}: ${out}${errors}`);
+  after(own);
   return [...out.trim().split('\n'), ...errorsIn(errors)];
 }
 
@@ -213,6 +219,16 @@ test('the launcher uses the edited copy, and the original when that fails or is 
   const [never, off, on] = await Promise.all(['never', 'off', 'on'].map((how) => launch([how], { code: 0 })));
   assert.deepEqual([never, off], [['original:'], ['original:']], 'an installed app has no edited copy');
   assert.deepEqual(on, ['copy:'], 'but once that is turned on in Settings');
+});
+
+test('the way back turns it off before any window opens, and plugins with code don’t start', async () => {
+  const code = (home: string) => new DesktopHost({ home, packaged: true, changeable: 'asked' }).plugins.code;
+  await launch(['on'], { code: 0 }, (home) => assert.equal(code(home), true));
+  const back = await launch(['on', '--original'], { code: 0 }, (home) => {
+    assert.equal(code(home), false);
+    assert.ok(!existsSync(join(home, '.appliance/shell-desktop')));
+  });
+  assert.deepEqual(back, ['original:']);
 });
 
 /** What is seen on Windows: the window that asks ends, badly, as an edit that does not start. */
