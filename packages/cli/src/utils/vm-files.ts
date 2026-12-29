@@ -37,12 +37,25 @@ export async function getFile(vm: string, name: string, destination: string, soc
     throw new Error(`VM '${vm}' has no file '${name}' to copy out.`);
   }
   if (rest.length) agent.unshift(rest);
-  await pipeline(agent, fs.createWriteStream(destination));
+  await pipeline(untilSize(agent, size), fs.createWriteStream(destination));
   const received = fs.statSync(destination).size;
   if (received !== size) {
     fs.rmSync(destination, { force: true });
     throw new Error(`Copying '${name}' out of VM '${vm}' stopped early (${received} of ${size} bytes).`);
   }
+}
+
+/** What comes until there is all of it. The VM can take half a minute to close
+ *  the connection after the last byte. Leaving the loop closes it. */
+async function* untilSize(agent: net.Socket, size: number): AsyncGenerator<Buffer> {
+  let received = 0;
+  if (size === 0) agent.destroy();
+  else
+    for await (const chunk of agent) {
+      yield chunk;
+      received += chunk.length;
+      if (received >= size) return;
+    }
 }
 
 const agentSocket = (vm: string): string => path.join(vmDir(vm), 'ports.sock');
