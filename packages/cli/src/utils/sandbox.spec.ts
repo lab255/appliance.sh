@@ -1,5 +1,38 @@
-import { describe, it, expect } from 'vitest';
-import { parseDevcontainerUp, parseDockerPort, sameMountPath } from './sandbox.js';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { describe, it, expect, vi } from 'vitest';
+import { dockerFailure, parseDevcontainerUp, parseDockerPort, sameMountPath, waitForDocker } from './sandbox.js';
+
+// The stand-in for the engine is a shell script.
+it.skipIf(process.platform === 'win32')('says at once that a VM has given up on Docker, and what to do', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docker-failed-'));
+  const engine = path.join(dir, 'engine');
+  const standIn = (docker: number, said: string) =>
+    fs.writeFileSync(
+      engine,
+      `#!/bin/sh\ncase "$*" in *'docker version'*) exit ${docker} ;; *appliance-docker-failed*) ${said} ;; esac\n`,
+      { mode: 0o755 }
+    );
+  vi.stubEnv('APPLIANCE_VM', engine);
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    standIn(1, 'echo Docker is not running');
+    await expect(waitForDocker('mine', 60_000)).rejects.toThrow(
+      /not running in VM 'mine'.*vm stop --name mine\n.*vm up --name mine\n/s
+    );
+    // It is only not there yet.
+    standIn(1, 'exit 1');
+    expect(dockerFailure('mine')).toBeUndefined();
+    await expect(waitForDocker('mine', 0)).rejects.toThrow('never became ready');
+    standIn(0, 'exit 1');
+    await waitForDocker('mine', 0);
+  } finally {
+    log.mockRestore();
+    vi.unstubAllEnvs();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe('sameMountPath', () => {
   it('matches the engine-persisted extended-length form against the plain path on win32', () => {

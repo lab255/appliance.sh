@@ -1142,6 +1142,12 @@ fi"#;
 /// per-VM egress proxy port, substituted from the spec at build time.
 pub(crate) const DOCKER_PROVISION: &str = r#"
 echo "appliance-docker: provisioning in-guest Docker engine"
+# Whoever opens a shell in the VM reads why there is no Docker.
+rm -f /run/appliance-docker-failed
+mkdir -p /etc/profile.d
+cat > /etc/profile.d/appliance-docker.sh <<'PROFILE'
+case $- in *i*) [ ! -f /run/appliance-docker-failed ] || cat /run/appliance-docker-failed >&2 ;; esac
+PROFILE
 mkdir -p /persist/docker /persist/apk-cache
 # Share the persistent apk cache (DEV_PROVISION also points it here; the
 # symlink is idempotent so either order is fine) so docker reinstalls
@@ -1206,11 +1212,28 @@ appliance_amd64_images() {
       fi
       # Fully separate engine: own data-root, own bundled containerd, own
       # socket — k3s keeps its embedded containerd at /persist/k3s.
-      dockerd \
-        --data-root /persist/docker \
-        -H unix:///var/run/docker.sock \
-        -H unix:///persist/docker/docker.sock \
-        >/var/log/appliance-docker.log 2>&1 &
+      : > /var/log/appliance-docker.log
+      # k3s writes its firewall rules at the same time. When that takes away a
+      # chain that dockerd has just made, dockerd fails. The next start works.
+      # Told to stop, by a person or by the end of the VM, it ends with 0, or
+      # with the signal if it has not come far. Then it stays off.
+      (
+        failed=0
+        while [ "$failed" -lt 10 ]; do
+          code=0
+          dockerd \
+            --data-root /persist/docker \
+            -H unix:///var/run/docker.sock \
+            -H unix:///persist/docker/docker.sock \
+            >>/var/log/appliance-docker.log 2>&1 || code=$?
+          case "$code" in 0|130|143) echo "appliance-docker: dockerd was stopped"; exit 0 ;; esac
+          failed=$((failed + 1))
+          echo "appliance-docker: dockerd failed ($code), $failed of 10" | tee -a /var/log/appliance-docker.log
+          sleep 2
+        done
+        echo "Docker is not running in this VM. It failed 10 times and is not started again. Stop the VM and start it again. The log is /var/log/appliance-docker.log in the VM." \
+          | tee /run/appliance-docker-failed
+      ) &
       : > /persist/.docker-ready
       echo "appliance-docker: dockerd started on /persist/docker/docker.sock"
       appliance_amd64_images
@@ -4919,6 +4942,47 @@ mod tests {
         assert!(start.contains("NO_PROXY="));
         // Readiness marker for status.
         assert!(start.contains("/persist/.docker-ready"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_starts_again_when_it_fails_but_not_for_ever() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let from = DOCKER_PROVISION.find("      : > /var/log/appliance-docker.log").unwrap();
+        let end = from + DOCKER_PROVISION[from..].find("      ) &").unwrap() + "      )".len();
+        // What dockerd does at each start, and how often it is started.
+        for (n, (does, starts)) in [
+            ("exit 1", 10),
+            ("kill -9 $$", 10),
+            ("exit 0", 1),
+            ("kill -TERM $$", 1),
+            ("[ $(grep -c start \"$0.starts\") -lt 3 ] && exit 1; exit 0", 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = std::env::temp_dir().join(format!("appliance-docker-starts-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, text) in [("dockerd", format!("echo start >> \"$0.starts\"\n{does}")), ("sleep", String::new())] {
+                std::fs::write(dir.join(name), format!("#!/bin/sh\n{text}\n")).unwrap();
+                std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let said = dir.join("said");
+            let script = DOCKER_PROVISION[from..end]
+                .replace("/run/appliance-docker-failed", &said.display().to_string())
+                .replace("/var/log/appliance-docker.log", &dir.join("log").display().to_string());
+            let status = std::process::Command::new("/bin/sh")
+                .args(["-euc", &script])
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "{does}");
+            assert_eq!(std::fs::read_to_string(dir.join("dockerd.starts")).unwrap().lines().count(), starts, "{does}");
+            let said = std::fs::read_to_string(said).unwrap_or_default();
+            assert_eq!(said.contains("Docker is not running in this VM") && said.contains("Stop the VM and start it again"), starts == 10, "{does}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]
