@@ -266,6 +266,31 @@ test('trying again agrees to nothing that was agreed to before, also when that f
   host.store.install = install;
 });
 
+test('what was allowed does not count after a question about the publisher', async () => {
+  const { shelf } = desk;
+  desk.go(INSTALLED);
+  const { install } = host.store;
+  const got: Consent[] = [];
+  host.store.install = async (_source, consent) => {
+    got.push(consent);
+    // Someone else's is at the same address by the time of the answer.
+    if (consent.needs) return { about: 'publisher', name: 'Own', publisher: 'Someone', signed: false };
+    return { about: 'needs', name: 'own', needs: [{ id: 'net', text: 'Connect', required: true }] };
+  };
+  ops.length = 0;
+  await shelf.install('/tmp/own.zip');
+  shelf.agree();
+  await settle();
+  assert.deepEqual(got[1].needs, ['net']);
+  const { id } = ops.find((op) => op.ShowAlert)!.ShowAlert;
+  runtime.dispatch([{ Alert: { id, button: 0 } }]);
+  await settle();
+  assert.deepEqual([got[2].unknown, got[2].needs], [true, undefined]);
+  assert.ok(shelf.asking.peek(), 'it is asked again');
+  shelf.asking.set(null);
+  host.store.install = install;
+});
+
 test('trying again is about the same file, whatever the Catalogue has by now', async () => {
   const { shelf } = desk;
   desk.go(BROWSE);

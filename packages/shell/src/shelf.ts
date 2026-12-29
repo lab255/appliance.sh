@@ -445,7 +445,7 @@ export class Shelf {
       });
       if (question === 'stopped') return;
       this.asking.set(null);
-      if (question?.about === 'publisher') return this.askAnyway(what, consent, question, place);
+      if (question?.about === 'publisher') return this.askAnyway(what, question, place);
       if (question) {
         const needs = question.needs.map((need) => ({ ...need, chosen: signal(need.required) }));
         return this.asking.set({ source, id, consent, name: question.name, needs });
@@ -485,17 +485,13 @@ export class Shelf {
   }
 
   /** As if it could do harm: Return is no. */
-  private askAnyway(
-    what: Wanted,
-    consent: Consent,
-    { name, publisher, signed }: Question & { about: 'publisher' },
-    place: string
-  ) {
+  private askAnyway(what: Wanted, { name, publisher, signed }: Question & { about: 'publisher' }, place: string) {
     ask(
       words.asks.unknown(name),
       words.asks.unknownHelp(publisher, signed),
       { title: words.asks.anyway, destructive: true },
-      () => void this.start(what, { ...consent, unknown: true }, place)
+      // What was allowed before this question was about an app that may be gone.
+      () => void this.start(what, { unknown: true }, place)
     );
   }
 
