@@ -112,6 +112,8 @@ let poolProcess: number;
 let takesPolicy: boolean;
 /** The next `prepare` says that the pool has to be restarted, once. */
 let hasNewShare: boolean;
+/** What someone else does while the engine prepares an app. */
+let duringPrepare: () => unknown;
 /** With `virtiofs`, the VM keeps the folders that it was started with. */
 let transport: 'drvfs' | 'virtiofs';
 /** What someone else does while the block list is read, or while the engine is asked. */
@@ -168,6 +170,7 @@ function engine([group, verb, , about, offset]: string[], options: { stdio?: unk
   const plan = JSON.parse(about!) as { appId: string; version: string };
   told.push(`${verb} ${plan.version}`);
   if (verb === 'prepare') {
+    duringPrepare();
     const restartRequired = hasNewShare;
     hasNewShare = false;
     return say({ restartRequired, shareTransport: transport });
@@ -230,7 +233,7 @@ beforeEach(() => {
   takesPolicy = true;
   hasNewShare = false;
   transport = 'drvfs';
-  duringFetch = duringStatus = () => undefined;
+  duringFetch = duringStatus = duringPrepare = () => undefined;
   ended = { state: 'missing' };
   pin.question = async () => '';
   pin.isDiskFull = false;
@@ -698,6 +701,27 @@ describe('opening an app that runs', () => {
       expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool'] });
       starting = 'works';
       poolProcess += 1;
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+    });
+
+    it('restarts a pool that has just started, and still at the next open if that failed', async () => {
+      poolRuns = false;
+      starting = 'waits';
+      duringPrepare = () => {
+        poolRuns = true;
+        poolProcess += 1;
+        hasNewShare = true;
+        duringPrepare = () => undefined;
+      };
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool'] });
+      starting = 'works';
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool', 'start 1.0.0'] });
+    });
+
+    it('stops no pool that has just stopped', async () => {
+      duringPrepare = () => {
+        poolRuns = false;
+      };
       expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
     });
 

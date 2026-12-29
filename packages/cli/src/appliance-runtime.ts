@@ -1049,16 +1049,16 @@ async function prepareRuntimePlan(
   notedBefore: boolean
 ): Promise<void> {
   const root = runtimeRoot();
-  const vm = runtimePoolProcess();
   const outdated = readOutdated(root)[plan.appId];
-  // 0: the engine did not say then which one it was.
-  const isOutdated = outdated === undefined ? notedBefore : !vm || !outdated || outdated === vm;
   // Before anything changes, and until it is known: this can be cut off at any
-  // point, and the engine says only once that a share is new.
-  if (vm !== null) noteOutdated(root, plan.appId, vm ?? 0);
+  // point, and the engine says only once that a share is new. 0: whichever runs.
+  noteOutdated(root, plan.appId, runtimePoolProcess() ?? 0);
   if (staged) placeRuntimeBundle(staged, plan.share.hostPath);
   progress(chalk.cyan('» reconciling the pooled appliance-runtime VM (2 vCPU / 4096 MiB)'));
   const prepared = engineJson(['runtime', 'prepare', RUNTIME_POOL_VM, JSON.stringify(plan)]);
+  // Asked only now: it can have started or stopped since.
+  const vm = runtimePoolProcess();
+  const isOutdated = outdated === undefined ? notedBefore : !vm || !outdated || outdated === vm;
   const restartRequired =
     vm !== null &&
     runtimePoolRestartRequired(
@@ -1066,7 +1066,7 @@ async function prepareRuntimePlan(
       Boolean(prepared.restartRequired),
       prepared.shareTransport === 'drvfs'
     );
-  if (!restartRequired) noteOutdated(root, plan.appId, null);
+  noteOutdated(root, plan.appId, restartRequired ? (vm ?? 0) : null);
   updateRuntimeRecord(plan.appId, { poolRestartPending: restartRequired });
   installEffectiveRuntimePolicy(manifestToRuntimePolicy(loaded.manifest, principalIp, effectiveGrants));
   stampUsageBestEffort(
