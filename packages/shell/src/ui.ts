@@ -28,7 +28,7 @@ import {
   useWindowSize,
   type Child,
 } from 'aluminium';
-import { appletOf, BROWSE, PLUGINS, SETTINGS, type Applet } from './applets.ts';
+import { appletOf, BROWSE, INSTALLED, PLUGINS, SETTINGS, type Applet } from './applets.ts';
 import type { AgentKind, AgentState } from './agents.ts';
 import { floating, notesOn, pin, popover } from './comments-ui.ts';
 import { cataloguePage, catalogueRows, settingsPage, switcher } from './catalogue-ui.ts';
@@ -235,6 +235,16 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     group: 'File',
     run: () => desk.go(PLUGINS),
   };
+  const openFile: Command = {
+    id: 'open-file',
+    title: words.installed.openFile,
+    group: 'File',
+    key: 'o',
+    run: () => {
+      desk.go(INSTALLED);
+      desk.shelf.choose();
+    },
+  };
   const workspace: Command[] = [
     { id: 'new', title: words.window.newProject, group: 'File', icon: 'Add', key: 'n', run: () => desk.go(NEW) },
     {
@@ -292,7 +302,8 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     const both = builds === 'true' ? [go('catalogue', '1'), go('workspace', '2')] : [];
     const building = applet === 'workspace';
     const comment = workspace.filter((c) => c.id === 'comment' && builds === 'true');
-    const own = [...(building ? workspace : comment), ...both, settings, plugins];
+    const file = !building && native ? [openFile] : [];
+    const own = [...(building ? workspace : comment), ...file, ...both, settings, plugins];
     // Appliance's own shortcuts stay as they are, whatever a plugin asks for.
     const taken = new Set(own.map((c) => `${c.key}${!!c.shift}`));
     const added = desk.extensions.commands.get().map((command) => {

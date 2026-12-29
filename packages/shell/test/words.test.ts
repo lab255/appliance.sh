@@ -39,7 +39,7 @@ const ELSEWHERE = [
 const READS = ['model.ts', 'plugins.ts'];
 
 /** Names that Aluminium has for things, by where they are given to it. */
-const NAMED = ['behavior', 'group', 'presentation', 'role', 'style', 'icon', 'controlSize', 'Custom', 'token'];
+const NAMED = ['behavior', 'kind', 'group', 'presentation', 'role', 'style', 'icon', 'controlSize', 'Custom', 'token'];
 
 /** Every text in the source, without those that are names in it: of files, fields and types, and Aluminium's own. */
 function texts(source: string): { text: string; piece: boolean }[] {

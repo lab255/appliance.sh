@@ -319,6 +319,7 @@ export const log = (transcript: Transcript, maxLines: number, label: string) =>
 
 let nextId = 1;
 const answers = new Map<number, (yes: boolean) => void>();
+const chosen = new Map<number, (path: string) => void>();
 const toastActions = new Map<number, () => void>();
 const commands = new Map<string, () => void>();
 /** Told what is typed in the search field of the window's toolbar. */
@@ -330,6 +331,11 @@ export function hearShellEvents(): () => void {
     if (event.Alert) {
       answers.get(event.Alert.id)?.(event.Alert.button === 0);
       answers.delete(event.Alert.id);
+    } else if (event.FileDialog) {
+      const { id, paths } = event.FileDialog;
+      // None is Cancel.
+      if (paths.length) chosen.get(id)?.(pathOf(paths[0]));
+      chosen.delete(id);
     } else if (event.ToolbarSearch) searched(event.ToolbarSearch.text);
     else if (event.ToastAction) toastActions.get(event.ToastAction.callback)?.();
     else if (event.Command) commands.get(event.Command.id)?.();
@@ -374,6 +380,31 @@ export function ask(
         behavior: 'Block',
         presentation: 'Auto',
         suppression: null,
+      },
+    },
+  });
+}
+
+/** A path as it is given to a command. One that is no text comes in the system's own units, and as near to it as they allow. */
+const pathOf = ({ Utf8, Unix = [], Windows }: { Utf8?: string; Unix?: number[]; Windows?: number[] }): string =>
+  Utf8 ?? (Windows ? String.fromCharCode(...Windows) : new TextDecoder().decode(new Uint8Array(Unix)));
+
+/** Let a file be chosen, in the system's own dialog. A browser has none for the files of this computer. */
+export function chooseFile(title: string, extension: string, then: (path: string) => void): void {
+  const id = nextId++;
+  chosen.set(id, then);
+  sendOp({
+    ShowFileDialog: {
+      id,
+      window: 1,
+      kind: 'Open',
+      options: {
+        title,
+        allowed_extensions: [extension],
+        default_filename: null,
+        multiple: false,
+        directories: false,
+        presentation: 'Sheet',
       },
     },
   });

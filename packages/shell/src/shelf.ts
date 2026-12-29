@@ -2,7 +2,7 @@
 
 import { batch, computed, signal, type Signal } from 'aluminium';
 import { CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
-import { ask, toast } from './parts.ts';
+import { ask, chooseFile, toast } from './parts.ts';
 import { words } from './words.ts';
 
 export type Tier = 'first-party' | 'known' | 'unknown';
@@ -397,6 +397,11 @@ export class Shelf {
       toast(words.installed.isInstalled);
     });
     this.dropOld();
+  }
+
+  /** Let an app's file be chosen, and install it. */
+  choose(): void {
+    if (!this.busy.peek()) chooseFile(words.installed.choose, 'zip', (path) => void this.install(path));
   }
 
   /** The question was agreed to: carry on. */

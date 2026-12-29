@@ -56,7 +56,7 @@ test('installing it again never brings another release', async () => {
   // As if it had been allowed one more thing, which was taken back.
   const app = await kept();
   await writeFile(file, JSON.stringify({ [id]: { ...app, given: [...app.granted, 'egress:example.org'] } }));
-  await click('Permissions Journal');
+  await ui.act({ cmd: 'clickId', id: widgets().find((w) => w.a11yLabel?.endsWith('What it can do'))!.id });
   await until('its page', () => button('Install Again')?.enabled === true);
   await click('Install Again');
   await until('what it asks for', () => !!button('Allow and Install'));

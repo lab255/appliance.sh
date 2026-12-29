@@ -164,12 +164,15 @@ test('not available: it says so, and what to do', async () => {
   tell('packaged=no');
 });
 
-test('an app that stopped unexpectedly says so, with its code beside its other buttons', async () => {
+test('an app that stopped unexpectedly says so, with its code beside that', async () => {
   tell('installed');
   tell('store=crashed');
   await until('that it did', () => has('It stopped unexpectedly') && has('Failed'));
   assert.ok(!has('Exit code: 137'));
-  assert.equal(row('Show Details: Journal'), row('Open Journal'));
+  const place = (label: string) => seen(widgets().find((w) => w.text === label || says(w.a11yLabel, label))!);
+  const [top, bottom] = place('It stopped unexpectedly');
+  const [from, to] = place('Show Details: Journal');
+  assert.ok(from < bottom && top < to && place('Open Journal')[1] <= from);
   await click('Show Details: Journal');
   await until('the code', () => has('Exit code: 137'));
   assert.ok(has('Hide Details: Journal'));

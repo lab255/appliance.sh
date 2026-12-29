@@ -5,11 +5,13 @@ import {
   Column,
   Composite,
   computed,
+  Divider,
   Dyn,
   Row,
   Select,
   Show,
   signal,
+  Surface,
   Text,
   TextInput,
   type Child,
@@ -23,12 +25,14 @@ import { details, empty, failed, loading, offline, trouble } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
-/** The page at `place`, if it is one of the Catalogue's. `drawn`: the window has no toolbar for the search field. */
+/** The page at `place`, if it is one of the Catalogue's. `drawn`: in a browser, which has no toolbar for the search field and no dialog for files. */
 export function cataloguePage(desk: Desk, place: string, width: () => number, drawn: boolean): Child {
   if (place.startsWith(PLAYER)) return player(desk, place.slice(PLAYER.length));
   if (place.startsWith(ABOUT)) return own('app', appPage(desk, place.slice(ABOUT.length), width));
   if (place === BUILD) return own('build', build(desk));
-  return place === INSTALLED ? own('installed', installed(desk)) : own('browse', browse(desk, width, drawn));
+  return place === INSTALLED
+    ? own('installed', installed(desk, width, drawn))
+    : own('browse', browse(desk, width, drawn));
 }
 
 /** What a card needs to be read, with the space beside it. */
@@ -246,17 +250,49 @@ function listing(desk: Desk, item: Listing) {
   ).align('stretch');
 }
 
-function installed(desk: Desk) {
+/** What a row needs to have its buttons beside it. */
+const ROW = 620;
+
+function installed(desk: Desk, width: () => number, drawn: boolean) {
   const { shelf } = desk;
-  const { file, adding } = shelf;
-  const add = () => file.peek().trim() && !adding.peek() && void shelf.install(file.peek().trim());
+  const { file } = shelf;
   /** What the one at this path asks for. What one in the Catalogue does is on its page. */
   const asked = () => {
     const now = shelf.asking.get();
     return now && now.source === file.get().trim() ? now : null;
   };
+  const question = () => {
+    const now = asked();
+    if (!now) return null;
+    const have = shelf.owned.get()?.find(({ id }) => id === now.name);
+    return Column(asks(desk, now, have?.name ?? now.name, !!have))
+      .maxWidth(420)
+      .align('stretch');
+  };
+  const openFile = { title: words.installed.openFile, id: 'installed.open-file', run: () => shelf.choose() };
+  const wide = computed(() => width() >= ROW);
   return scroll(
-    title(words.installed.title),
+    Column(
+      Row(
+        title(words.installed.title).grow().minWidth(0),
+        ...(drawn
+          ? []
+          : [
+              // With nothing installed it is in the middle of the page.
+              Show(
+                () => !!shelf.owned.get()?.length || !!shelf.ownTrouble.get(),
+                () =>
+                  Button(openFile.title)
+                    .testId(openFile.id)
+                    .enabled(() => !shelf.busy.get())
+                    .onClick(openFile.run)
+              ),
+            ])
+      )
+        .gap(8)
+        .align('center'),
+      ...(drawn ? [] : [chosen(desk, question)])
+    ).align('stretch'),
     Dyn(() => {
       const why = shelf.ownTrouble.get();
       if (why)
@@ -276,53 +312,72 @@ function installed(desk: Desk) {
           icon: 'download',
           title: words.installed.empty,
           message: words.installed.emptyHelp,
-          actions: [{ title: words.installed.browse, id: 'installed.browse', run: () => desk.go(BROWSE) }],
+          actions: [
+            { title: words.installed.browse, id: 'installed.browse', run: () => desk.go(BROWSE) },
+            ...(drawn ? [] : [openFile]),
+          ],
           // Return is for the question, whose first button says no.
           calm: !!asked(),
         });
       }
-      return Column(...all.map((item) => ownedCard(desk, item)))
-        .gap(12)
-        .align('stretch');
+      const beside = wide.get();
+      return card(
+        'installed.list',
+        ...all.flatMap((item, at) => [...(at ? [Divider()] : []), row(desk, item, beside)])
+      );
     }),
-    Column(
-      heading(words.installed.addFile),
-      Row(
-        TextInput()
-          .bind(file)
-          .placeholder(words.installed.fileExample)
-          .accessibilityLabel(words.installed.file)
-          .testId('installed.file')
-          .enabled(() => !adding.get())
-          .onSubmit(add)
-          .grow(),
-        Button(() =>
-          shelf.busy.get() && shelf.busy.get() === file.get().trim()
-            ? words.installed.installing
-            : words.installed.install
-        )
-          .testId('installed.add')
-          .enabled(() => file.get().trim() !== '' && !adding.get() && !shelf.busy.get())
-          .onClick(add)
-      ).gap(8),
-      caption(words.installed.fileHelp).wrap(),
-      Dyn(() => {
-        const now = asked();
-        if (!now) return Column();
-        const have = shelf.owned.get()?.find(({ id }) => id === now.name);
-        return Column(asks(desk, now, have?.name ?? now.name, !!have))
-          .maxWidth(420)
-          .align('stretch');
-      })
-    )
-      .gap(8)
-      .align('stretch')
+    ...(drawn ? [byPath(desk, question)] : [])
   );
 }
 
-function ownedCard(desk: Desk, item: Owned) {
+/** What became of the file that was chosen: that it is being read, and what it asks for. */
+const chosen = ({ shelf }: Desk, question: () => Child | null) =>
+  Dyn(() => {
+    const now = question();
+    if (now) return Column(now).margin({ top: 16 }).align('stretch');
+    if (!shelf.adding.get()) return Column();
+    const name = shelf.file.peek().split(/[\\/]/).pop()!;
+    return Column(loading(words.installed.reading(name)))
+      .margin({ top: 16 })
+      .align('stretch');
+  });
+
+/** For a browser: the path of an app's file. */
+function byPath({ shelf }: Desk, question: () => Child | null) {
+  const { file, adding } = shelf;
+  const add = () => file.peek().trim() && !adding.peek() && void shelf.install(file.peek().trim());
+  return Column(
+    heading(words.installed.addFile),
+    Row(
+      TextInput()
+        .bind(file)
+        .placeholder(words.installed.fileExample)
+        .accessibilityLabel(words.installed.file)
+        .testId('installed.file')
+        .enabled(() => !adding.get())
+        .onSubmit(add)
+        .grow(),
+      Button(() =>
+        shelf.busy.get() && shelf.busy.get() === file.get().trim()
+          ? words.installed.installing
+          : words.installed.install
+      )
+        .testId('installed.add')
+        .enabled(() => file.get().trim() !== '' && !adding.get() && !shelf.busy.get())
+        .onClick(add)
+    ).gap(8),
+    caption(words.installed.fileHelp).wrap(),
+    Dyn(() => question() ?? Column())
+  )
+    .gap(8)
+    .align('stretch');
+}
+
+/** An app that is installed. What it is opens its page. `beside`: there is room for the buttons beside that. */
+function row(desk: Desk, item: Owned, beside: boolean) {
   const { shelf } = desk;
-  const free = () => !shelf.busy.get();
+  const over = signal(false);
+  const reached = signal(false);
   const small = (title: string, id: string, run: () => void) => ({
     title,
     draw: () =>
@@ -330,31 +385,67 @@ function ownedCard(desk: Desk, item: Owned) {
         .controlSize('small')
         .accessibilityLabel(words.does(title, item.name))
         .testId(`installed.${item.id}.${id}`)
-        .enabled(free)
+        .enabled(() => !shelf.busy.get())
         .onClick(run),
   });
   const ways = [
     ...(item.opens ? [small(words.open, 'open', () => desk.go(PLAYER + item.id))] : []),
     ...(item.running ? [small(words.stop, 'stop', () => void shelf.stop(item.id))] : []),
-    small(words.installed.permissions, 'permissions', () => desk.go(ABOUT + item.id)),
     small(words.installed.uninstall, 'uninstall', () => shelf.uninstall(item)),
   ];
-  const exit = item.trouble?.exit;
-  return card(
-    `installed.${item.id}`,
+  const facts = words.installed.facts(item.version, item.publisher, item.opens);
+  const state = chip(() => (item.trouble ? 'failed' : item.running ? 'running' : 'stopped'), item.name, {
+    id: `installed.${item.id}.state`,
+  });
+  const what = Surface(
     Row(
-      heading(item.name).truncation('end').grow().minWidth(0),
-      chip(() => (item.trouble ? 'failed' : item.running ? 'running' : 'stopped'), item.name, {
-        id: `installed.${item.id}.state`,
-      })
+      tile(item.name, 40),
+      Column(heading(item.name).truncation('end'), caption(facts).wrap())
+        .gap(2)
+        .align('stretch')
+        .grow()
+        .width(0)
+        .minWidth(0)
     )
+      .gap(12)
+      .align('center')
+  )
+    // No higher, as its ring needs the rest of the gap to what is below.
+    .padding([6, 2])
+    .margin([-6, -2])
+    .cornerRadius(8)
+    .background(() => (over.get() ? colors.fillHover : colors.clear))
+    .align('stretch')
+    .grow()
+    .width(0)
+    .minWidth(0)
+    .testId(`installed.${item.id}`)
+    .accessibilityRole('button')
+    .accessibilityLabel(words.installed.row(item.name, facts))
+    .onHover((on) => over.set(on))
+    .onClick(() => desk.go(ABOUT + item.id))
+    // A Mac presses only with Space, and leaves Return to a default button.
+    .onFocus((on) => reached.set(on))
+    .role(() => (reached.get() ? 'default' : 'normal'));
+  const all = (...parts: Child[]) =>
+    Column(...parts)
       .gap(8)
-      .align('center'),
-    ...(item.trouble ? [Text(words.app.itself).wrap()] : []),
-    caption(words.installed.facts(item.version, item.publisher, item.opens)).wrap(),
-    exit
-      ? details(`installed.${item.id}`, words.app.exit(exit), (more) => buttons([...ways, more], true), item.name)
-      : buttons(ways, true)
+      .align('stretch');
+  const top = Row(what, state, ...(beside ? [buttons(ways, true)] : []))
+    .gap(16)
+    .align('center');
+  const said = Text(words.app.itself).wrap();
+  if (!item.trouble) return beside ? top : all(top, buttons(ways, true));
+  const { exit } = item.trouble;
+  if (!exit) return all(top, said, ...(beside ? [] : [buttons(ways, true)]));
+  return details(
+    `installed.${item.id}`,
+    words.app.exit(exit),
+    (more) =>
+      beside
+        ? all(top, Row(said.grow().minWidth(0), more.draw()).gap(16).align('center'))
+        : all(top, said, buttons([...ways, more], true)),
+    item.name
   );
 }
 

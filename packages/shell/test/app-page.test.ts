@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { alert, button, click, finish, focused, has, input, press, start, ui, until, widgets } from './driver.ts';
+import { alert, button, click, finish, focused, has, input, press, seen, start, ui, until, widgets } from './driver.ts';
 
 const go = new BroadcastChannel('shell-go');
 before(() => start(undefined, undefined, './states-app.ts'));
@@ -156,10 +156,27 @@ test('Return leaves a question about a file where it is, also with nothing insta
   tell('store=works');
 });
 
+test('what can be done with an app that is installed is beside it, or below where there is no room', async () => {
+  tell('installed');
+  await until('what is installed', () => !!button('Uninstall…'));
+  const lines = () => [seen(card('Journal')!), seen(button('Uninstall…')!)];
+  for (const [width, beside] of [
+    [1120, true],
+    [380, false],
+  ] as const) {
+    await ui.act({ cmd: 'resize', window: 1, width, height: 760 });
+    await until(`its place at ${width}`, () => {
+      const [[, bottom], [top]] = lines();
+      return top < bottom === beside;
+    });
+  }
+  await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
+});
+
 test('what an installed app may do is on its page, and is taken back after a question', async () => {
   tell('installed');
-  await until('what is installed', () => has('Permissions Journal'));
-  await click('Permissions Journal');
+  await until('what is installed', () => !!card('Journal'));
+  await ui.act({ cmd: 'clickId', id: card('Journal')!.id });
   await until('what it can do', () => has('Journal can') && has('Connect to weather.example.com'));
   assert.ok(has('Keep files of its own (data)') && starts('Not used since '));
   assert.equal(widgets().filter((w) => w.text.startsWith('Not used since ')).length, 1);

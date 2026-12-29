@@ -177,8 +177,13 @@ export function wordsFor(system: System) {
       browse: t('Browse the Catalogue'),
       facts: (version: string, publisher: string, opens: boolean) =>
         `${version} · ${publisher}${opens ? '' : ` · ${background}`}`,
-      permissions: 'Permissions',
+      /** A row that opens its page, for assistive technology. */
+      row: (name: string, facts: string) => `${name}, ${facts}. What it can do`,
       uninstall: 'Uninstall…',
+      openFile: t('Open an app file…'),
+      /** The title of the dialog for it. */
+      choose: t('Open an app file'),
+      reading: (file: string) => `Reading ${file}…`,
       addFile: t('Add from a file'),
       file: 'Path of an app file',
       fileExample: '/Users/you/Downloads/journal.appliance.zip',
