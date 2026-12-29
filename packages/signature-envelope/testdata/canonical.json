@@ -1,0 +1,222 @@
+[
+  {
+    "name": "an empty document",
+    "bytes": "",
+    "canonical": false
+  },
+  {
+    "name": "a plain value",
+    "bytes": "31",
+    "canonical": true
+  },
+  {
+    "name": "a byte order mark",
+    "bytes": "efbbbf7b2261223a317d",
+    "canonical": false
+  },
+  {
+    "name": "a zero byte after the value",
+    "bytes": "7b2261223a317d00",
+    "canonical": false
+  },
+  {
+    "name": "two values",
+    "bytes": "312032",
+    "canonical": false
+  },
+  {
+    "name": "no UTF-8",
+    "bytes": "7b2261223a22ff227d",
+    "canonical": false
+  },
+  {
+    "name": "half a surrogate pair as three bytes",
+    "bytes": "7b2261223a22eda080227d",
+    "canonical": false
+  },
+  {
+    "name": "half a surrogate pair as an escape",
+    "bytes": "7b2261223a225c7564383030227d",
+    "canonical": false
+  },
+  {
+    "name": "a whole surrogate pair as escapes",
+    "bytes": "7b2261223a225c75643830305c7564633030227d",
+    "canonical": false
+  },
+  {
+    "name": "a character above U+FFFF",
+    "bytes": "7b2261223a22f0908080227d",
+    "canonical": true
+  },
+  {
+    "name": "the highest number",
+    "bytes": "39303037313939323534373430393931",
+    "canonical": true
+  },
+  {
+    "name": "one more",
+    "bytes": "39303037313939323534373430393932",
+    "canonical": false
+  },
+  {
+    "name": "the lowest number",
+    "bytes": "2d39303037313939323534373430393931",
+    "canonical": true
+  },
+  {
+    "name": "one less",
+    "bytes": "2d39303037313939323534373430393932",
+    "canonical": false
+  },
+  {
+    "name": "a number above 64 bits",
+    "bytes": "3138343436373434303733373039353531363136",
+    "canonical": false
+  },
+  {
+    "name": "a number with an exponent",
+    "bytes": "316533",
+    "canonical": false
+  },
+  {
+    "name": "a fraction",
+    "bytes": "302e35",
+    "canonical": false
+  },
+  {
+    "name": "minus zero",
+    "bytes": "2d30",
+    "canonical": false
+  },
+  {
+    "name": "a number too large for a float",
+    "bytes": "3165393939",
+    "canonical": false
+  },
+  {
+    "name": "64 levels",
+    "bytes": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d",
+    "canonical": true
+  },
+  {
+    "name": "65 levels",
+    "bytes": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d",
+    "canonical": false
+  },
+  {
+    "name": "200 levels",
+    "bytes": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d",
+    "canonical": false
+  },
+  {
+    "name": "64 levels of objects",
+    "bytes": "7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+    "canonical": true
+  },
+  {
+    "name": "65 levels of objects",
+    "bytes": "7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b2261223a7b7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+    "canonical": false
+  },
+  {
+    "name": "control characters",
+    "bytes": "225c625c745c6e5c665c725c75303030305c753030316622",
+    "canonical": true
+  },
+  {
+    "name": "a control character with a capital letter",
+    "bytes": "225c753030314622",
+    "canonical": false
+  },
+  {
+    "name": "a control character that has a short form",
+    "bytes": "225c753030306122",
+    "canonical": false
+  },
+  {
+    "name": "a control character as it is",
+    "bytes": "220a22",
+    "canonical": false
+  },
+  {
+    "name": "an escaped slash",
+    "bytes": "225c2f22",
+    "canonical": false
+  },
+  {
+    "name": "a slash, a quotation mark and a backslash",
+    "bytes": "222f5c225c5c22",
+    "canonical": true
+  },
+  {
+    "name": "characters that need no escape",
+    "bytes": "227fe280a8e280a9efbbbfefbfbd22",
+    "canonical": true
+  },
+  {
+    "name": "the name __proto__",
+    "bytes": "7b225f5f70726f746f5f5f223a7b2261223a317d2c2261223a327d",
+    "canonical": true
+  },
+  {
+    "name": "an empty name",
+    "bytes": "7b22223a312c2261223a327d",
+    "canonical": true
+  },
+  {
+    "name": "a name that is a backslash, after another",
+    "bytes": "7b225c7530303030223a312c225c5c223a327d",
+    "canonical": true
+  },
+  {
+    "name": "a name that is a backslash",
+    "bytes": "7b2241223a312c225c5c223a327d",
+    "canonical": true
+  },
+  {
+    "name": "a name that is a quotation mark, after that",
+    "bytes": "7b225c7530303030223a312c225c22223a327d",
+    "canonical": true
+  },
+  {
+    "name": "a name that is a control character, after that",
+    "bytes": "7b225c7530303166223a322c2261223a317d",
+    "canonical": true
+  },
+  {
+    "name": "the same name twice",
+    "bytes": "7b2261223a312c2261223a327d",
+    "canonical": false
+  },
+  {
+    "name": "the same name twice, once as an escape",
+    "bytes": "7b2261223a312c225c7530303631223a327d",
+    "canonical": false
+  },
+  {
+    "name": "names that begin alike",
+    "bytes": "7b2261223a312c226161223a322c2262223a337d",
+    "canonical": true
+  },
+  {
+    "name": "names that look like numbers, by their characters",
+    "bytes": "7b223130223a312c2239223a327d",
+    "canonical": true
+  },
+  {
+    "name": "names that look like numbers, by their value",
+    "bytes": "7b2239223a322c223130223a317d",
+    "canonical": false
+  },
+  {
+    "name": "a comma at the end",
+    "bytes": "5b312c5d",
+    "canonical": false
+  },
+  {
+    "name": "NaN",
+    "bytes": "4e614e",
+    "canonical": false
+  }
+]
