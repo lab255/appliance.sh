@@ -1,9 +1,10 @@
 /** Appliances installed on this computer, through `appliance runtime`. */
 
 import { execFile } from 'node:child_process';
-import { lstatSync } from 'node:fs';
-import { lutimes, mkdir, rm, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { readdirSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Unavailable, Unreachable, Unverified } from './host.ts';
 import { spawnProblem } from './session.ts';
 import type { Accepted, Browsed, Consent, Listing, Need, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
@@ -124,54 +125,48 @@ const DOWNLOADED = /^[a-z][a-z0-9+.-]*:\/\//i;
 export class DesktopStore implements Store {
   private readonly cli: string[];
   /**
-   * This file is there from when a list could not be verified until a later
-   * check worked, for every window and after a restart. It only turns getting
-   * apps off: what is trusted does not depend on it.
+   * A folder with an empty file for each time that a list could not be
+   * verified, for every window and after a restart. A check that worked removes
+   * those that were there when it began, and no other. While one is left,
+   * nothing is got from the Catalogue. What is trusted does not depend on it.
    */
-  private readonly refusal: string;
-  /** It could not be kept, so only this window knows. */
+  private readonly refusals: string;
+  /** One could not be kept, so only this window knows. */
   private unkept = false;
   private browsing = 0;
-  constructor(cli: string[], refusal: string) {
+  constructor(cli: string[], refusals: string) {
     this.cli = cli;
-    this.refusal = refusal;
+    this.refusals = refusals;
   }
 
   /** Read each time, as another window may have been told. */
   refused(): boolean {
-    return this.unkept || this.refusedAt() !== null;
+    return this.unkept || this.kept()?.length !== 0;
   }
-  /** In milliseconds. If that can't be read, it counts as refused. */
-  private refusedAt(): number | null {
+  /** Null if that can't be read, which counts as refused. */
+  private kept(): string[] | null {
     try {
-      return Math.floor(lstatSync(this.refusal).mtimeMs);
+      return readdirSync(this.refusals);
     } catch (error) {
-      return ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '') ? null : Infinity;
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null;
     }
   }
 
   private async refuse(): Promise<void> {
-    const now = new Date();
     try {
-      await mkdir(dirname(this.refusal), { recursive: true, mode: 0o700 });
-      // Never through a link. If it is there, it is as of now.
-      await writeFile(this.refusal, '', { flag: 'wx' }).catch((error) => {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        return lutimes(this.refusal, now, now);
-      });
+      await mkdir(this.refusals, { recursive: true, mode: 0o700 });
+      await writeFile(join(this.refusals, randomUUID()), '', { flag: 'wx' });
     } catch {
       this.unkept = true;
     }
   }
 
-  /** A check that was `started` then has worked. What was refused since is still refused. */
-  private async accept(started: number): Promise<void> {
+  /** A check has worked. `before`: what was kept when it began. What can't be removed stays refused. */
+  private async accept(before: string[] | null): Promise<void> {
     this.unkept = false;
-    const at = this.refusedAt();
-    // One from the future is from a clock that was wrong, and would never end.
-    if (at === null || (at > started && at <= Date.now())) return;
-    // If it can't be removed, it stays refused.
-    await rm(this.refusal, { force: true }).catch(() => undefined);
+    // Something else is in its place. This removes no folder, so nothing that was refused since.
+    const old = before ? before.map((name) => join(this.refusals, name)) : [this.refusals];
+    await Promise.all(old.map((path) => rm(path, { force: true }).catch(() => undefined)));
   }
 
   private run(...args: string[]): Promise<string> {
@@ -195,7 +190,7 @@ export class DesktopStore implements Store {
   }
 
   async browse(): Promise<Browsed> {
-    const [turn, started] = [++this.browsing, Date.now()];
+    const [turn, before] = [++this.browsing, this.kept()];
     const said = await this.run('search', '--json').catch(async (error) => {
       const why = noCatalogue(error);
       if (why instanceof Unverified && turn === this.browsing) await this.refuse();
@@ -224,7 +219,7 @@ export class DesktopStore implements Store {
     );
     // An answer that was overtaken by a later one is not shown, and does not count here either.
     if (turn === this.browsing) {
-      if (!problem) await this.accept(started);
+      if (!problem) await this.accept(before);
       else if (problem === 'unverified') await this.refuse();
     }
     const checked = Date.parse(fetchedAt ?? '');

@@ -2,18 +2,25 @@
 // until a later check works: in no window, and after no answer to a question.
 
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
-import { registerHooks } from 'node:module';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import promises, { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, afterEach, test } from 'node:test';
+import { after, afterEach, mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { Applet } from '../src/applets.ts';
 import type { Desk } from '../src/desk.ts';
 
 const cli = [process.execPath, fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url))];
 const home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-refused-')));
-const marker = join(home, '.appliance/shell-catalogue-refused');
+const refusals = join(home, '.appliance/shell-catalogue-refused');
+const refuse = async () => {
+  await mkdir(refusals, { recursive: true });
+  await writeFile(join(refusals, 'one'), '');
+};
 process.env.HOME = process.env.USERPROFILE = home;
 delete process.env.FORCE_COLOR;
 await mkdir(join(home, '.appliance'));
@@ -37,11 +44,21 @@ const { DesktopStore } = await import('../src/desktop-store.ts');
 const { Unverified } = await import('../src/host.ts');
 
 /** What the command says about the next lists. Without `problem`, they are new and good. */
-const says = (problem?: string, slow = 0) => {
+const says = (problem?: string) => {
   process.env.CATALOGUE_SAVED = 'yes';
-  process.env.CATALOGUE_SLOW = String(slow);
   if (problem) process.env.CATALOGUE_PROBLEM = problem;
   else delete process.env.CATALOGUE_PROBLEM;
+};
+/** `begin` a check whose answer waits until what this returns is called. */
+const slowly = async <T>(begin: () => Promise<T>) => {
+  const slow = join(home, 'slow-search');
+  await writeFile(slow, '');
+  const answer = begin();
+  while (!existsSync(`${slow}-now`)) await new Promise((r) => setTimeout(r, 10));
+  return async () => {
+    await rm(`${slow}-now`);
+    return answer;
+  };
 };
 const window = async (applet: Applet): Promise<Desk> => {
   process.env.APPLIANCE_SHELL_APPLET = applet;
@@ -54,13 +71,13 @@ const SOURCE = 'https://example.org/journal.zip';
 const NEEDS = { needs: ['mount:data'] };
 const installed = async () => JSON.parse(await readFile(join(home, 'apps.json'), 'utf8').catch(() => '{}'));
 
-afterEach(() => rm(marker, { force: true }));
+afterEach(() => rm(refusals, { recursive: true, force: true }));
 after(() => rm(home, { recursive: true, force: true }));
 
 test('an install that is asked for while that is so fails, before the command is run', async () => {
-  const store = new DesktopStore(cli, marker);
+  const store = new DesktopStore(cli, refusals);
   assert.equal((await store.install(SOURCE, {}))?.about, 'needs');
-  await writeFile(marker, '');
+  await refuse();
   // Nothing was read in this window. Neither the first try nor the one after a yes gets by.
   for (const consent of [{}, NEEDS, { unknown: true, ...NEEDS }])
     await assert.rejects(store.install(SOURCE, consent), Unverified);
@@ -69,7 +86,7 @@ test('an install that is asked for while that is so fails, before the command is
   const own = join(home, 'own.zip');
   await writeFile(own, '');
   assert.equal((await store.install(own, {}))?.about, 'publisher');
-  await rm(marker);
+  await rm(refusals, { recursive: true });
   assert.equal((await store.install(SOURCE, {}))?.about, 'needs');
 });
 
@@ -111,38 +128,122 @@ test('a yes gets nothing if it was refused since, even if the window does not kn
   await shelf.install('https://example.org/journal.zip');
   assert.ok(shelf.asking.peek());
   await rm(join(home, 'apps.json'), { force: true });
-  await writeFile(marker, '');
+  await refuse();
   await shelf.install(SOURCE, NEEDS);
   assert.deepEqual(await installed(), {});
   assert.ok(shelf.stale.peek() && shelf.refused.peek());
 });
 
 test('only a check that began after it ends it', async () => {
-  const [one, other] = [1, 2].map(() => new DesktopStore(cli, marker));
-  says(undefined, 1500);
-  const early = one.browse();
-  says('unverified');
-  await other.browse();
-  assert.equal((await early).refused, true);
-  assert.equal(one.refused(), true);
-  says();
-  assert.equal((await one.browse()).refused, false);
-  assert.equal(other.refused(), false);
-  // One from a clock that was wrong does not last for ever.
-  await writeFile(marker, '');
-  await utimes(marker, new Date(2099, 1), new Date(2099, 1));
-  await one.browse();
-  assert.equal(one.refused(), false);
+  const [one, other] = [1, 2].map(() => new DesktopStore(cli, refusals));
+  // Also if all of it is at the same time, by the clock.
+  mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  try {
+    says('unverified');
+    await other.browse();
+    says();
+    const early = await slowly(() => one.browse());
+    says('unverified');
+    await other.browse();
+    assert.equal((await early()).refused, true);
+    assert.equal(one.refused(), true);
+    says();
+    assert.equal((await one.browse()).refused, false);
+    assert.equal(other.refused(), false);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
-test('where it can’t be kept, the window that was told knows it all the same', async () => {
-  await writeFile(join(home, 'file'), '');
-  const store = new DesktopStore(cli, join(home, 'file/refused'));
-  assert.equal(store.refused(), false);
+test('nor does one that is just about to end an earlier one', async () => {
+  const [one, other] = [1, 2].map(() => new DesktopStore(cli, refusals));
   says('unverified');
-  await store.browse();
-  await assert.rejects(store.install(SOURCE, {}), Unverified);
-  says();
-  await store.browse();
-  assert.equal(store.refused(), false);
+  await other.browse();
+  const { rm: remove } = promises;
+  let [reach, resume] = [() => {}, () => {}];
+  const reached = new Promise<void>((done) => (reach = done));
+  const resumed = new Promise<void>((done) => (resume = done));
+  promises.rm = async (...what) => {
+    reach();
+    await resumed;
+    return remove(...what);
+  };
+  syncBuiltinESMExports();
+  try {
+    says();
+    const good = one.browse();
+    await reached;
+    says('unverified');
+    await other.browse();
+    resume();
+    assert.equal((await good).refused, true);
+  } finally {
+    promises.rm = remove;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual([one.refused(), other.refused()], [true, true]);
+  says('unreachable');
+  assert.equal((await new DesktopStore(cli, refusals).browse()).refused, true);
 });
+
+test('nor in another process, and all that are refused at once are kept', async () => {
+  /** Another Appliance, which checks this often at once and says whether it is refused then. */
+  const run = async (times: number) => {
+    const child = spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { DesktopStore } from ${JSON.stringify(new URL('../src/desktop-store.ts', import.meta.url).href)};
+        const store = () => new DesktopStore(${JSON.stringify(cli)}, ${JSON.stringify(refusals)});
+        await Promise.all(Array.from({ length: ${times} }, () => store().browse()));
+        console.log(store().refused());`,
+      ],
+      { stdio: ['ignore', 'pipe', 'inherit'] }
+    );
+    let said = '';
+    child.stdout.on('data', (data) => (said += data));
+    assert.deepEqual(await once(child, 'close'), [0, null]);
+    return said.trim();
+  };
+  // All of the others are refused while the first is on its way.
+  says();
+  const good = await slowly(() => run(1));
+  says('unverified');
+  await Promise.all([run(3), run(3)]);
+  assert.equal((await readdir(refusals)).length, 6);
+  assert.equal(await good(), 'true');
+  assert.equal((await readdir(refusals)).length, 6);
+  says();
+  assert.equal(await run(1), 'false');
+});
+
+test('what can’t be read counts as refused, until a check works', async () => {
+  await writeFile(refusals, 'not a folder');
+  const store = new DesktopStore(cli, refusals);
+  await assert.rejects(store.install(SOURCE, {}), Unverified);
+  says('unreachable');
+  assert.equal((await store.browse()).refused, true);
+  says();
+  assert.equal((await store.browse()).refused, false);
+});
+
+test(
+  'where it can’t be kept, the window that was told knows it all the same',
+  {
+    skip: process.platform === 'win32' && 'a folder can’t be locked like this there',
+  },
+  async () => {
+    const locked = join(home, 'locked');
+    await mkdir(locked);
+    await chmod(locked, 0o500);
+    const store = new DesktopStore(cli, join(locked, 'refused'));
+    assert.equal(store.refused(), false);
+    says('unverified');
+    await store.browse();
+    await assert.rejects(store.install(SOURCE, {}), Unverified);
+    says();
+    await store.browse();
+    assert.equal(store.refused(), false);
+  }
+);

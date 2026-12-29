@@ -129,10 +129,11 @@ command says why in a code, and only that code decides what the page says:
 
 If there is a saved list it prints that, with the same code as its `problem`.
 `fetchedAt` is when a list came from the Catalogue. After `unverified` nothing
-is installed from the Catalogue until a later check works. The file
-`~/.appliance/shell-catalogue-refused` is there for as long, so that this holds
-in every window and when Appliance is opened again. `DesktopStore.install` reads
-it each time, and the buttons only show it. The file has no say in what is trusted.
+is installed from the Catalogue until a later check works. So that this holds in
+every window and when Appliance is opened again, each refusal is an empty file in
+`~/.appliance/shell-catalogue-refused`. A check that worked removes those that
+were there when it began. `DesktopStore.install` looks each time, and the buttons
+only show it. The files have no say in what is trusted.
 
 On the web each applet is also a page of its own, `catalogue.html` and
 `workspace.html`, with a manifest and icon so that it can go on a home screen.
