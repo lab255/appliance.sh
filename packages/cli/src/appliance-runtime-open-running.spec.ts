@@ -86,6 +86,7 @@ import { installBundle, loadBlacklist } from './appliance-runtime-install';
 import { runRuntimeOpen } from './appliance-runtime-open';
 import { tinyOciTar } from './utils/bundle-oci-fixture';
 import { writeBundle } from './utils/bundle-write';
+import { revokeEntitlementGrant } from './utils/entitlements';
 import { withInstallLock } from './utils/install-lock';
 import { readInstalledApps } from './utils/installed-apps';
 import { readRuntimeRegistry, writeRuntimeRegistry } from './utils/runtime-registry';
@@ -560,6 +561,19 @@ describe('opening an app that runs', () => {
   it('starts it again if it has stopped by itself', async () => {
     running.clear();
     expect(await open()).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+  });
+
+  it('says in a code what it needs that is not allowed any more, and only to another program', async () => {
+    revokeEntitlementGrant('journal', 'port:http', { home: path.join(pin.home, 'state') });
+    const grant = { id: 'port:http', control: 'published-port', value: { name: 'http', guest: 8080, protocol: 'tcp' } };
+    const refused = { said: expect.stringContaining('required control is not granted'), told: [] };
+    for (const command of [undefined, run]) {
+      expect(await open({ accept: true, with: command })).toEqual({
+        question: { error: { code: 'not-granted', grant } },
+        ...refused,
+      });
+    }
+    expect(await open({ accept: true, isTTY: true })).toEqual(refused);
   });
 
   it('is still not started twice by run', async () => {

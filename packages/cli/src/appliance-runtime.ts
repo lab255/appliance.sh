@@ -49,6 +49,7 @@ import {
 import {
   answers,
   readOpenAnswer,
+  writeNotGranted,
   writeOpenQuestion,
   type OpenAnswer,
   type OpenDetails,
@@ -73,6 +74,7 @@ import {
   readEntitlementStore,
   requestedGrantsForManifest,
   stampEntitlementUsage,
+  UngrantedControlError,
 } from './utils/entitlements.js';
 import { askEngine, engineRuntimeStatusBackend, isWarmRuntimeState, runtimePsRows } from './utils/runtime-reconcile.js';
 import { unlessLocked, withInstallLock } from './utils/install-lock.js';
@@ -463,6 +465,8 @@ function printRunHelp(): void {
   console.log('The argument may also be an installed app name; use --accept-unknown-publisher for headless opens.');
   console.log('For other programs:');
   console.log('  --json-question  write the question about an unknown publisher as JSON to standard output');
+  console.log('                   or, if the app needs something that is not allowed, what that is:');
+  console.log('                   {"error":{"code":"not-granted","grant":{"id","control","value"}}}');
   console.log('  --answer-stdin   read the answer to it, written exactly like this, with true for 30 days:');
   console.log('                   {"subject":<as in the question>,"remember":false}');
 }
@@ -821,6 +825,7 @@ async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntim
       answer = { subject: { ...subject }, remember: false };
     }
   } catch (error) {
+    if (error instanceof UngrantedControlError && args.includes('--json-question')) await writeNotGranted(error.grant);
     fail(error instanceof Error ? error.message : String(error), error instanceof StartError ? 1 : 2);
   }
   const { record, copies, kind, installed, loaded, blacklist } = outcome;
