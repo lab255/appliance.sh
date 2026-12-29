@@ -80,8 +80,9 @@ script-generation assertions).
 Pull requests that change `packages/vm` also start real VMs on a hosted Windows
 machine ([workflow](.github/workflows/windows-vm.yml),
 [test](packages/vm/scripts/windows-lifecycle.mjs)). Now and then the machine
-stops reporting. The "Windows VM result" check then says so: run the failed jobs
-again.
+stops reporting, and its log is gone. The "Windows VM result" check then says so
+and shows free memory, disk and CPU until the end of the last step that ended.
+Run the failed jobs again.
 
 ### Live no-docker smoke (manual)
 

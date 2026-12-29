@@ -19,10 +19,10 @@ import {
 import { appPage, asks, byline, day, sameAs, vouched, wayTo } from './app-ui.ts';
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { buttons, caption, card, chip, dealRows, fill, heading, own, scroll, tile, title } from './parts.ts';
+import { buttons, caption, card, chip, fill, heading, own, scroll, tile, title } from './parts.ts';
 import type { Listing, Owned } from './shelf.ts';
 import { details, empty, failed, loading, offline, trouble } from './states.ts';
-import { colors } from './tokens.ts';
+import { colors, systemOf } from './tokens.ts';
 import { words } from './words.ts';
 
 /** The page at `place`, if it is one of the Catalogue's. `drawn`: in a browser, which has no toolbar for the search field and no dialog for files. */
@@ -149,6 +149,12 @@ function browseHead(desk: Desk, wide: { get(): boolean }) {
   });
 }
 
+/** A generous guess of what the categories take side by side. A Mac has the smallest letters, and always the same. */
+const sideBySide = (all: string[]) => {
+  const letter = systemOf(navigator.platform) === 'mac' ? 7 : 8;
+  return all.reduce((wide, name) => wide + [...name].length * letter + 29, 0);
+};
+
 /** The categories, side by side where they fit, and when the list was checked. */
 function narrower(desk: Desk, width: () => number, checked: Date | null) {
   const { shelf } = desk;
@@ -156,8 +162,8 @@ function narrower(desk: Desk, width: () => number, checked: Date | null) {
   const now = () => Math.max(0, all.indexOf(shelf.category.get()));
   const choose = (n: number) => shelf.category.set(n ? all[n] : '');
   // What the page leaves free on both sides, and what the time beside them takes.
-  const fits = computed(() => dealRows(all, width() - 40, true).length === 1);
-  const beside = computed(() => dealRows(all, width() - 220, true).length === 1);
+  const fits = computed(() => sideBySide(all) <= width() - 40);
+  const beside = computed(() => sideBySide(all) <= width() - 220);
   const today = checked?.toDateString() === new Date().toDateString();
   return Dyn(() =>
     Row(

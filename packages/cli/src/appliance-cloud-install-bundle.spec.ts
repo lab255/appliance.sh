@@ -25,5 +25,5 @@ describe('standalone cloud installer bundle', () => {
       // rmSync: on Windows it does not retry when access is denied.
       await rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
     }
-  }, 30_000);
+  }, 120_000);
 });

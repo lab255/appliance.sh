@@ -346,7 +346,7 @@ function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boo
       .align('center')
   )
     .background(colors.controlBackground)
-    .borderColor(() => (focused.get() ? colors.mark : colors.fieldBorder))
+    .borderColor(() => (focused.get() ? colors.focusRing : colors.fieldBorder))
     .borderWidth(() => (focused.get() ? 2 : 1))
     .cornerRadius(10)
     .padding(6)

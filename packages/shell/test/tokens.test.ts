@@ -197,7 +197,7 @@ const FIELDS = ['textinput', 'secureinput', 'numberinput', 'textarea', 'select']
 });
 /** The buttons' ring, and whether some of it is on the button. */
 const RING = /^2px solid (var\(.*\))$/.exec(declared(WEB_CSS, '.alu-button:focus-visible', 'outline')!)![1];
-const RING_OFF = ['.alu-button', '.alu-checkbox input', '.alu-switch input'].every(
+const RING_OFF = ['.alu-button', '.alu-checkbox input', '.alu-switch input', ".alu[role='radiogroup']"].every(
   (one) => parseInt(declared(WEB_CSS, `${one}:focus-visible`, 'outline-offset')!) >= 1
 );
 
@@ -249,16 +249,16 @@ for (const system of Object.keys(PALETTES) as System[]) {
       };
       for (const { edge: border, ring, fill } of FIELDS) {
         for (const place of everywhere) edge(role(border[2]), role(fill), place);
-        // With the focus it is another colour and wider. A rule for every input would come before the fields' own.
+        // With the focus it is a ring, in place of its edge. A rule for every input would come before the fields' own.
         assert.doesNotMatch(WEB_CSS, /\.alu input:focus/);
-        assert.notEqual(role(ring[2]), role(border[2]));
+        assert.equal(role(ring[2]), 'focusRing');
         assert.ok(+ring[1] > +border[1]);
         assert.deepEqual(low([[[role(ring[2])], everywhere, 3]]), []);
       }
       const box = /1px solid (var\([^)]*\))/.exec(declared(COMMENTS_CSS, '.write', 'border')!)![1];
       edge(role(box), inComments('.write', 'background'), [PANEL]);
-      assert.match(declared(COMMENTS_CSS, '.write:focus-within', 'box-shadow')!, /^0 0 0 1px var\(--alu-mark\)$/);
-      assert.match(read('src/comments-ui.ts'), /focused\.get\(\) \? colors\.mark : colors\.fieldBorder/);
+      assert.equal(declared(COMMENTS_CSS, '.write:focus-within', 'box-shadow'), '0 0 0 1px var(--alu-focus-ring)');
+      assert.match(read('src/comments-ui.ts'), /focused\.get\(\) \? colors\.focusRing : colors\.fieldBorder/);
       edge('fieldBorder', 'controlBackground', ['elevatedBackground']);
 
       const buttons = BUTTONS.flatMap(([, fills]) => fills);
@@ -277,6 +277,17 @@ for (const system of Object.keys(PALETTES) as System[]) {
     });
   }
 }
+
+test('whatever has the focus has a gray ring', () => {
+  for (const { focusRing } of Object.values(PALETTES)) {
+    const [r, g, b] = over(focusRing as string, [0, 0, 0]);
+    assert.ok(Math.max(r, g, b) - Math.min(r, g, b) <= 4, String(focusRing));
+  }
+  for (const css of [WEB_CSS, COMMENTS_CSS])
+    for (const [, selector, body] of css.replace(/\/\*[^]*?\*\//g, '').matchAll(/([^{}]*:focus[^{}]*)\{([^{}]*)\}/g))
+      for (const [, name] of body.matchAll(/(?:outline|border-color):[^;]*var\(--alu-([a-z-]+)\)/g))
+        assert.equal(name, 'focus-ring', selector.trim());
+});
 
 test('a state of a button is one background', () => {
   assert.doesNotMatch(WEB_CSS, /background-image|gradient/);

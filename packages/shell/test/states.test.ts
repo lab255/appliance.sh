@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { systemOf } from '../src/tokens.ts';
 import { button, click, finish, has, says, seen, start, ui, until, widgets } from './driver.ts';
 
 const go = new BroadcastChannel('shell-go');
@@ -287,6 +288,21 @@ test('why a project did not start scrolls where there is little room, and is not
   // What led to it has the rest.
   const [from, to] = seen(widgets().find((w) => w.text.trim() === 'Fetching tools…')!);
   assert.ok(to - from > 100 && to <= end(), `it is from ${from} to ${to}`);
+});
+
+// The letters of these tests are wider than a Mac's own.
+const skip = systemOf(navigator.platform) === 'mac';
+test('the categories fit beside each other, or are in a list', { skip }, async () => {
+  tell('store=works');
+  tell('browse');
+  await until('the list', () => has('Journal'));
+  for (const width of [380, 400, 420, 560]) {
+    await ui.act({ cmd: 'resize', window: 1, width, height: 760 });
+    await ui.settle();
+    const [x, , wide] = widgets().find((w) => w.a11yLabel === 'Category')!.frame;
+    assert.ok(x + wide <= width - 20, `it ends at ${x + wide} of ${width}`);
+  }
+  await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
 });
 
 test('a state is read with what is in it', async () => {
