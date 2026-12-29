@@ -7,9 +7,9 @@
  */
 
 import { createServer, STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { connect } from 'node:net';
+import { connect, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { WebSocketServer } from 'ws';
+import { WebSocketServer, type WebSocket } from 'ws';
 import { MAX_MESSAGE, SOCKET } from './api.ts';
 import type { Files } from './files.ts';
 import { converse, type Line, type Welcome } from './socket.ts';
@@ -20,6 +20,10 @@ import type { Way } from './ways.ts';
  * here. None is read, and as many as a browser keeps may not get in the way.
  */
 const MAX_HEADERS = (1024 + 64) * 1024;
+
+/** How many connections can be open at once, and how many of them for a page that has not said hello. */
+export const MOST = 32;
+export const MOST_NEW = 8;
 
 export class PortTaken extends Error {}
 
@@ -107,6 +111,8 @@ export async function openDoor({ way, files, welcome, planted, on = true, helloW
   const headers = headersOf(way);
   let isOn = on;
   const talks = new Set<Line['end']>();
+  const open = new Set<Socket>();
+  const unknown = new Set<WebSocket>();
   const sockets = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: MAX_MESSAGE });
   sockets.on('headers', (lines) => {
     for (const [name, value] of Object.entries(headers)) lines.push(`${name}: ${value}`);
@@ -126,10 +132,13 @@ export async function openDoor({ way, files, welcome, planted, on = true, helloW
       return reply(404, { 'Clear-Site-Data': '"storage"' });
     }
     // What the sign-in returns with is for the page. It is not read here.
-    const file = isOn && files.at.get(request.url!.split('?', 1)[0]);
+    const [path, query] = request.url!.split('?', 2);
+    const file = isOn && files.at.get(path);
     if (!file) return reply(404);
     if (request.method !== 'GET' && request.method !== 'HEAD') return reply(405, { Allow: 'GET, HEAD' });
-    reply(200, { 'Content-Type': file.type }, file.body);
+    // Whoever comes from Appliance or from the sign-in gets nothing that the browser has from before. The key stays.
+    const isNew = path === '/signin/return' || (path === '/' && query?.startsWith('open='));
+    reply(200, { 'Content-Type': file.type, ...(isNew && { 'Clear-Site-Data': '"cache"' }) }, file.body);
   };
 
   /** An answer where there is only a stream to write it to. */
@@ -142,6 +151,11 @@ export async function openDoor({ way, files, welcome, planted, on = true, helloW
 
   sockets.on('wsClientError', (_error, stream) => refuse(stream, 400));
   const serve = (server: Server) => {
+    server.on('connection', (socket) => {
+      if (open.size >= MOST) return socket.destroy();
+      open.add(socket);
+      socket.on('close', () => open.delete(socket));
+    });
     server.on('request', answer);
     server.on('checkContinue', answer);
     server.on('checkExpectation', answer);
@@ -153,10 +167,19 @@ export async function openDoor({ way, files, welcome, planted, on = true, helloW
       if (only(request, 'host') !== way.host) return refuse(stream, 421);
       if (!isOn || request.url !== SOCKET) return refuse(stream, 404);
       if (only(request, 'origin') !== way.origin) return refuse(stream, 403);
+      if (unknown.size >= MOST_NEW) return stream.destroy();
       sockets.handleUpgrade(request, stream, head, (socket) => {
-        const end = converse(socket, files.build, welcome, helloWithin);
+        unknown.add(socket);
+        const known: Welcome = (...hello) => {
+          unknown.delete(socket);
+          return welcome(...hello);
+        };
+        const end = converse(socket, files.build, known, helloWithin);
         talks.add(end);
-        socket.on('close', () => talks.delete(end));
+        socket.on('close', () => {
+          talks.delete(end);
+          unknown.delete(socket);
+        });
       });
     });
   };

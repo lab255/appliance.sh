@@ -5,10 +5,10 @@ import { networkInterfaces } from 'node:os';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { MAX_MESSAGE, SOCKET, type Call } from '../src/serve/api.ts';
-import { headersOf, openDoor, PortTaken } from '../src/serve/door.ts';
+import { headersOf, MOST, MOST_NEW, openDoor, PortTaken } from '../src/serve/door.ts';
 import { readFiles } from '../src/serve/files.ts';
 import type { Line } from '../src/serve/socket.ts';
-import { PORT, thisComputer } from '../src/serve/ways.ts';
+import { PORT, thisComputer, type Way } from '../src/serve/ways.ts';
 import {
   freePort,
   get,
@@ -313,6 +313,58 @@ test('a worker that another program left in the browser goes, with all it kept',
   }
   assert.equal(planted, 3);
   await asks('/worker.js');
+});
+
+test('what a browser has from before goes when it is opened from Appliance, or comes from the sign-in', async (t) => {
+  const { way, door } = await serve(t);
+  const clears = async (path: string) => (await get(way, path))!.headers['clear-site-data'];
+  // Not what it keeps for the page: its key is there.
+  for (const path of [`/?open=${'a'.repeat(22)}`, '/?open=', '/signin/return', '/signin/return?code=a&state=b'])
+    assert.equal(await clears(path), '"cache"', path);
+  for (const path of ['/', '/?', '/?a&open=b', '/?opened=a', '/?a?open=b', '/assets/main-1a2b.js?open=a', '/a?open=a'])
+    assert.equal(await clears(path), undefined, path);
+  door.turn(false);
+  assert.equal(await clears('/?open=a'), undefined);
+});
+
+/** A connection that says nothing, once it is there, and whether it is still open a little later. */
+async function silent(way: Way, host: string) {
+  const socket = connect({ host, port: way.port }).on('error', () => undefined);
+  await once(socket, 'connect');
+  const closed = once(socket, 'close').then(() => false);
+  return { socket, isOpen: () => Promise.race([closed, new Promise((done) => setTimeout(() => done(true), 100))]) };
+}
+
+test('so many connections can be open and no more, at both addresses together', async (t) => {
+  const { way } = await serve(t);
+  const hosts = hasTwo ? way.addresses : ['127.0.0.1'];
+  const all: Awaited<ReturnType<typeof silent>>[] = [];
+  for (let n = 0; n < MOST; n++) all.push(await silent(way, hosts[n % hosts.length]));
+  t.after(() => all.forEach(({ socket }) => socket.destroy()));
+  for (const host of hosts) assert.equal(await (await silent(way, host)).isOpen(), false, host);
+  assert.deepEqual(await Promise.all(all.map((one) => one.isOpen())), Array(MOST).fill(true), 'the others stay');
+  all[0].socket.destroy();
+  await new Promise((done) => setTimeout(done, 50));
+  assert.equal((await get(way, '/'))?.status, 200);
+});
+
+test('only a few of them can be for a page that has not said hello', async (t) => {
+  const { way } = await serve(t);
+  const pages = Array.from({ length: MOST_NEW }, () => new Page(way));
+  t.after(() => pages.forEach(({ socket }) => socket.terminate()));
+  for (const page of pages) await page.next('challenge');
+  const refused = async () => assert.equal(await knock(way), null);
+  await refused();
+  assert.equal((await get(way, '/'))?.status, 200, 'the page itself still comes');
+  // One that did is not counted, and neither is one that went.
+  pages[0].send(hello);
+  await new Promise((done) => setTimeout(done, 50));
+  pages.push(new Page(way));
+  await pages.at(-1)!.next('challenge');
+  await refused();
+  pages[1].socket.close();
+  await pages[1].closed;
+  assert.equal((await knock(way))?.status, 101);
 });
 
 test('turned off, it holds the port and nothing is there', async (t) => {
