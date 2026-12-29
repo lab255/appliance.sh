@@ -1,6 +1,6 @@
 /** How another program is asked about an app that nobody vouches for, and how it answers. */
 
-import type { InstalledApp } from '@appliance.sh/sdk';
+import type { EntitlementGrant, InstalledApp } from '@appliance.sh/sdk';
 import { z } from 'zod';
 import { DEFAULT_BUNDLE_LIMITS } from './utils/bundle-read.js';
 
@@ -55,8 +55,17 @@ const MAX_ANSWER_BYTES = DEFAULT_BUNDLE_LIMITS.maxManifestBytes + 8 * 1024;
 export async function writeOpenQuestion(subject: OpenSubject, shown: OpenDetails): Promise<void> {
   const details = JSON.stringify(shown);
   const line = `{"question":"unknown-publisher","subject":${subjectJson({ ...subject })},"shown":${details}}\n`;
-  // The process ends right after this. On Windows a pipe would not have it all by then.
-  await new Promise<void>((resolve) => process.stdout.write(line, () => resolve()));
+  await writeWhole(line);
+}
+
+/** In place of a question, as no answer helps: the app needs this, and it is not allowed now. */
+export async function writeNotGranted({ id, control, value }: EntitlementGrant): Promise<void> {
+  await writeWhole(`${JSON.stringify({ error: { code: 'not-granted', grant: { id, control, value } } })}\n`);
+}
+
+/** The process ends right after this. On Windows a pipe would not have it all by then. */
+function writeWhole(line: string): Promise<void> {
+  return new Promise((resolve) => process.stdout.write(line, () => resolve()));
 }
 
 /** The one way to write a subject: these fields, in this order. */
