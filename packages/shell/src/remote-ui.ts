@@ -1,6 +1,6 @@
 /** What a page in a browser shows of its connection: how it gets in, and why it is not in. */
 
-import { Button, Column, Composite, computed, Dyn, Row, Surface, type Child } from 'aluminium';
+import { Button, Column, computed, Dyn, Row, Surface, ui, type Child } from 'aluminium';
 import type { Connection, Over, Stand } from './connection.ts';
 import { caption, card, fill, heading, own, scroll, title } from './parts.ts';
 import { banner, empty, loading, type Way } from './states.ts';
@@ -13,7 +13,7 @@ const TRIES = 2;
 const isIn = (stand: Stand): boolean => stand.is === 'in' || (stand.is === 'lost' && stand.was);
 
 const OVER: Record<Over, { title: string; help: string; again?: string }> = words.remote.over;
-const ICONS: Partial<Record<Over, string>> = { stale: 'refresh', elsewhere: 'grid' };
+const ICONS: Partial<Record<Over, ui.IconName>> = { stale: 'refresh', elsewhere: 'grid' };
 
 /** What the person can do about it. Nothing starts by itself: another tab or somebody at the computer may have ended it. */
 function ways(remote: Connection, why: Over): Way[] {
@@ -120,7 +120,7 @@ export const remoteSettings = (remote: Connection): Child =>
           })
         ),
         Row(
-          Composite('Icon', { icon: 'info', size: 14, color: { token: 'SecondaryLabel' } }).shrink(0),
+          ui.Icon({ icon: 'info', size: 14, color: 'secondaryLabel', shrink: 0 }),
           caption(words.remote.onComputer).wrap().grow().width(0).minWidth(0)
         )
           .gap(8)

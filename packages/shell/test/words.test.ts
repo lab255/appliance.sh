@@ -46,7 +46,6 @@ function texts(source: string): { text: string; piece: boolean }[] {
   const found: { text: string; piece: boolean }[] = [];
   const named = (node: ts.Node): boolean => {
     const { parent } = node;
-    if (ts.isCallExpression(parent) && parent.expression.getText() === 'Composite') return parent.arguments[0] === node;
     if (ts.isElementAccessExpression(parent) || ts.isImportDeclaration(parent) || ts.isExternalModuleReference(parent))
       return true;
     for (let at: ts.Node = node; at.parent && !ts.isFunctionLike(at); at = at.parent) {
@@ -113,8 +112,8 @@ test('what looks for them finds them', () => {
     `toast(\`\${n} apps\`)`,
     `Button(on ? 'Hide' : words.show)`,
     `ask({ title: 'Remove', destructive: true })`,
-    `Composite('Banner', { title: 'It failed' })`,
-    `Composite('Segmented', { items: ['Together'] })`,
+    `ui.Banner({ title: 'It failed' })`,
+    `ui.Segmented({ items: ['Together'] })`,
     `row({ icon: 'search', section: 'My apps' })`,
     `const LABEL = 'Uninstall…';`,
     `Text('• Read')`,
@@ -123,7 +122,7 @@ test('what looks for them finds them', () => {
   const fine = [
     `import { a } from './A b.ts';`,
     `type Group = 'File' | 'View';`,
-    `Composite('Icon', { icon: 'search' })`,
+    `ui.Icon({ icon: 'search' })`,
     `sendOp({ style: 'Informational', buttons: yes ? [{ role: 'Destructive' }] : [] })`,
     `.testId(\`installed.\${id}.open\`).role('default').align('center')`,
     `const command = { group: 'View', icon: 'Settings' };`,

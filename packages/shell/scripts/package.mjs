@@ -237,17 +237,14 @@ files('aluminium-node', host, [
 const modules = join(host, 'node_modules');
 files('aluminium-ts', join(modules, 'aluminium'), [
   'package.json',
-  ...['index.js', 'reactive.js', 'schema.js', 'host/runner.js', 'host/worker.js', 'host/platform.js'],
+  ...['index.js', 'reactive.js', 'schema.js', 'rows.js', 'cells.js', 'shell.js', 'ui.js'],
+  ...['host/runner.js', 'host/worker.js', 'host/platform.js'],
 ]);
 const native = join(modules, '@aluminium/node-darwin-arm64');
 files('aluminium-node/npm/darwin-arm64', native, ['package.json']);
 // For the project that changes Appliance itself, to check its source against: see src/desktop-self.ts.
-files('aluminium-ts', join(shell, '.aluminium/packages/aluminium-ts'), [
-  'index.d.ts',
-  'wire.d.ts',
-  'reactive.d.ts',
-  'globals.d.ts',
-]);
+const types = readdirSync(join(aluminium, 'packages/aluminium-ts')).filter((file) => file.endsWith('.d.ts'));
+files('aluminium-ts', join(shell, '.aluminium/packages/aluminium-ts'), types);
 cpSync(join(aluminium, 'target/release/libaluminium_node.dylib'), join(native, 'aluminium.node'));
 
 // Node is called what the app is: macOS names a window's app after its program.

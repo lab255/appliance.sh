@@ -4,7 +4,7 @@
  * `theme/presets.rs` in its core, at the commit in scripts/aluminium.mjs.
  *
  * It holds the values because Aluminium takes token names from TypeScript only
- * on its icons. No other file here may have a colour or a text size of its own:
+ * on its own components. No other file here may have a colour or a text size of its own:
  * test/tokens.test.ts looks. A web page is built with this too, so it imports
  * nothing that runs.
  */

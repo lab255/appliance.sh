@@ -18,18 +18,15 @@ const plugin = async (home: string, id: string, name: string, code: string) => {
   await writeFile(join(home, '.appliance/shell-plugins', id, 'plugin.json'), JSON.stringify({ version: 1, id, name }));
   await writeFile(join(home, '.appliance/shell-plugins', id, 'main.ts'), code);
 };
-const toggle = (name: string) => {
-  // All of these say On and are toggled by that: the wanted one has to be the first.
-  assert.equal(widgets().find((w) => w.kind === 'Checkbox')?.a11yLabel, `Use ${name}`);
-  return ui.act({ cmd: 'toggle', label: 'On' });
-};
+/** All of these say On, so it is by the name each has besides. */
+const toggle = (name: string) => ui.act({ cmd: 'toggle', label: `Use ${name}` });
 
 const FOCUS = `
 import { Button, Column, Text, signal } from 'aluminium';
 import type { Child } from 'aluminium';
 const presses = signal(0);
 export default async function start(shell: any): Promise<void> {
-  shell.page({ id: 'hello', title: 'Hello Page', view: (): Child => Column(
+  shell.page({ id: 'hello', title: 'Hello Page', icon: 'no-such-icon', view: (): Child => Column(
     Text(() => 'Pressed ' + presses.get()),
     Button('Press Me').onClick(() => presses.set(presses.peek() + 1))
   ) });
@@ -74,6 +71,7 @@ test('a plugin draws around the board, adds a line, and presses buttons', async 
   await until('its board', () => has('Focus on Shop'));
   assert.ok(has('Build This Board'), 'the original is inside');
   assert.ok(has('Watching 1'));
+  assert.ok(has('Hello Page') && has('Plugins'), 'its icon has no known name, which costs the sidebar nothing');
   await click('Go Greet');
   await until('it ran in the appliance', () => log().includes('greeted 42'));
   assert.equal(await readFile(join(folder(), 'a-focus/kept'), 'utf8'), 'kept nothing');

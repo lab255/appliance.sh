@@ -8,7 +8,7 @@
  * title that is cut off in a narrow window.
  */
 
-import { Button, Column, Composite, onCleanup, Row, Show, signal, Surface, Text, type Child } from 'aluminium';
+import { Button, Column, onCleanup, Row, Show, signal, Surface, Text, ui, type Child } from 'aluminium';
 import type { Trouble } from './host.ts';
 import { buttons, caption, heading, ICON_BUTTON, iconButton, mark, mono, title } from './parts.ts';
 import { colors, systemOf } from './tokens.ts';
@@ -125,7 +125,7 @@ export function loading(
   return Column(
     Show(
       () => now.get() !== 'new',
-      () => Composite('ProgressView', { indeterminate: true, label: what })
+      () => ui.ProgressView({ indeterminate: true, label: what })
     ),
     Show(
       () => now.get() === 'slow',
@@ -153,7 +153,7 @@ export function empty({
   calm = false,
 }: {
   id: string;
-  icon: string;
+  icon: ui.IconName;
   title: string;
   message: string;
   /** Between what it says and what can be done. */
@@ -163,7 +163,7 @@ export function empty({
   calm?: boolean;
 }) {
   return Surface(
-    Composite('Icon', { icon, size: 40, color: colors.secondaryLabel }).shrink(0),
+    ui.Icon({ icon, size: 40, color: colors.secondaryLabel, shrink: 0 }),
     (page ? title(name) : heading(name)).textAlign('center').wrap(),
     Text(message).color(colors.secondaryLabel).textAlign('center').wrap().maxWidth(420),
     ...more,

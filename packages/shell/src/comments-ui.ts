@@ -3,7 +3,6 @@
 import {
   Button,
   Column,
-  Composite,
   computed,
   Dyn,
   Row,
@@ -14,6 +13,7 @@ import {
   Surface,
   Text,
   TextArea,
+  ui,
   type Child,
 } from 'aluminium';
 import { AGENTS_PAGE, type Desk, type Live, type Thread } from './desk.ts';
@@ -349,13 +349,13 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
     // The same place is a part of someone's board and of the app that shows it.
     ...(part && spot
       ? [
-          Composite('Segmented', {
+          ui.Segmented({
             items: [words.comments.thisBoard, words.comments.appliance],
             selected: own ? 1 : 0,
             a11yLabel: words.comments.about,
-          })
-            .onSelect((n) => desk.thread.set({ ...thread, about: n ? 'spot' : 'part' }))
-            .testId('comments.about'),
+            testId: 'comments.about',
+            onSelect: (n) => desk.thread.set({ ...thread, about: n ? 'spot' : 'part' }),
+          }),
         ]
       : []),
     Column(

@@ -1,10 +1,10 @@
 /** Changing Appliance itself: its source goes into an appliance, and comes back as edits. */
 
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Edit } from './diff.ts';
 import type { Self } from './host.ts';
 import { checked, copyIn, digest, readSource, type Source } from './self-files.ts';
@@ -15,6 +15,8 @@ type Ask = (name: string, command: string) => Promise<{ code: number; text: stri
 /** Where the source goes in the appliance, and which original it was made from. */
 const FOLDER = 'src';
 const BASE = '.appliance/shell/base';
+/** What the source needs to be checked, and nothing here can change. It is beside the source, as if it were in it. */
+const FIXED = 'serve/api.ts';
 
 const PACKAGE = {
   name: 'appliance-desktop',
@@ -36,7 +38,8 @@ const TSCONFIG = {
     allowImportingTsExtensions: true,
     erasableSyntaxOnly: true,
     verbatimModuleSyntax: true,
-    paths: { aluminium: ['./aluminium/index.d.ts'] },
+    rootDirs: [FOLDER, '.'],
+    paths: { aluminium: ['./aluminium/index.d.ts'], 'aluminium/wire.js': ['./aluminium/wire.d.ts'] },
   },
   include: [FOLDER],
 };
@@ -80,13 +83,14 @@ export class DesktopSelf implements Self {
     const files: [string, string][] = [
       ['package.json', json(PACKAGE)],
       ['tsconfig.json', json(TSCONFIG)],
-      ...['index.d.ts', 'wire.d.ts', 'reactive.d.ts', 'globals.d.ts']
-        .filter((file) => existsSync(join(types, file)))
+      ...(existsSync(types) ? readdirSync(types) : [])
+        .filter((file) => file.endsWith('.d.ts'))
         .map((file): [string, string] => [`aluminium/${file}`, readFileSync(join(types, file), 'utf8')]),
+      [FIXED, readFileSync(join(this.root, 'src', FIXED), 'utf8')],
       ...this.source(),
       [BASE, base],
     ];
-    await this.put(name, files, `rm -rf ${FOLDER} && mkdir -p ${FOLDER} aluminium .appliance/shell`);
+    await this.put(name, files, `rm -rf ${FOLDER} && mkdir -p ${FOLDER} aluminium ${dirname(FIXED)} .appliance/shell`);
   }
   private source = () => [...this.running].map(([file, text]): [string, string] => [`${FOLDER}/${file}`, text]);
 

@@ -63,6 +63,16 @@ test('a block asks for its command, then runs it and says how it went', async ()
   await until('how it went', () => has('Failed · exit 3') && log().includes('checked'));
 });
 
+test('a cleared terminal is empty, and has what comes next once', async () => {
+  await press({ Character: 'k' }, COMMAND);
+  await until('it is empty', () => !log().includes('pinned 42'));
+  assert.ok(log().includes('checked'), 'what a card printed stays');
+  await run('echo and $((40 + 1))');
+  await until('what comes next', () => log().split('\nand 41').length === 2);
+  await run('echo pinned $((6 * 7))');
+  await until('its output', () => log().includes('pinned 42'));
+});
+
 test('comment on a part, have an agent answer, and choose whether to use what it made', async () => {
   const file = join(home, '.appliance/shell/tide-clock.json');
   const board = async () => JSON.parse(await readFile(file, 'utf8'));

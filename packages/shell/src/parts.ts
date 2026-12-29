@@ -2,10 +2,10 @@
 
 import {
   Column,
-  Composite,
   computed,
   Dyn,
   onAppEvent,
+  onCleanup,
   Row,
   Scroll,
   sendOp,
@@ -13,6 +13,7 @@ import {
   signal,
   Surface,
   Text,
+  ui,
   useWindowSize,
   type Child,
   type Color,
@@ -66,6 +67,12 @@ export function buttons(all: { title: string; draw: () => Child }[], small = fal
   });
 }
 
+/** What the sidebar lists, and what is below that at its foot. */
+export type Rows = Record<
+  'items' | 'footer',
+  { key: string; title: string; icon: ui.IconName; badge?: string; section?: string }[]
+>;
+
 type Says = string | (() => string);
 // The text roles of tokens.ts. Body is plain `Text`, whose size is the system's
 // own and follows the person's setting, so a heading takes only its weight.
@@ -74,8 +81,7 @@ export const heading = (says: Says) => Text(says).fontWeight(text.heading.weight
 export const caption = (says: Says) => Text(says).fontSize(text.caption.size).color(colors.secondaryLabel);
 export const mono = (says: Says) => Text(says).fontFamily('mono').fontSize(text.mono.size);
 
-export const icon = (name: string) =>
-  Composite('Icon', { icon: name, size: 14, color: { token: 'SecondaryLabel' } }).shrink(0);
+export const icon = (name: ui.IconName) => ui.Icon({ icon: name, size: 14, color: 'secondaryLabel', shrink: 0 });
 
 /** What is drawn on it, and the colour it has where nothing else is said. Each has a shape of its own. */
 const SIGNS = {
@@ -100,10 +106,10 @@ export function mark(of: Sign, size = 14, color: Color = SIGNS[of]) {
   const part = (height: number, width = 2) =>
     Surface().width(width).height(height).background(colors.controlBackground);
   // Three, one on the other: of each, a Mac draws less than half of the colour.
-  const icon = (name: string) =>
+  const icon = (name: ui.IconName) =>
     Row(
       ...[0, -12, -12].map((left) =>
-        Composite('Icon', { icon: name, size: 12, color: colors.controlBackground }).margin({ left })
+        ui.Icon({ icon: name, size: 12, color: colors.controlBackground, margin: { left } })
       )
     );
   const draw: Record<Sign, () => Child> = {
@@ -247,7 +253,7 @@ export const ICON_BUTTON = Math.max(26, target);
 
 /** A button that is an icon. Its name is for assistive technology, and shown when pointed at. */
 export function iconButton(
-  name: string,
+  name: ui.IconName,
   label: string | (() => string),
   run: () => void,
   options: {
@@ -269,7 +275,7 @@ export function iconButton(
   const over = signal(false);
   const marked = () => on() && !quiet && enabled();
   const button = Surface(
-    Composite('Icon', {
+    ui.Icon({
       icon: name,
       size: Math.round(size / 2),
       color: () => (marked() ? colors.onMark : enabled() ? colors.label : colors.tertiaryLabel),
@@ -333,27 +339,29 @@ export function watchClears(transcript: Transcript): Transcript {
   return transcript;
 }
 
-/** A transcript on screen. A cleared one gets a new view: a log only grows. */
-export const log = (transcript: Transcript, maxLines: number, label: string) =>
+/** A transcript on screen. Each time it is drawn it is a new view, by its key: it is filled from the start. */
+export const log = (transcript: Transcript, maxLines: number) =>
   Dyn(() => {
     epochs.get(transcript)?.get();
-    return Composite('LogView', {
-      append: (write: (text: string) => void) => transcript.attach(write),
+    const handle = ui.LogView.handle();
+    onCleanup(transcript.attach((text) => handle.append(text)));
+    return ui.LogView({
+      key: nextId++,
+      handle,
       maxLines,
-      followTail: true,
-    })
-      .accessibilityLabel(label)
-      .grow()
-      .height(0)
-      .minHeight(0)
-      .alignSelf('stretch');
+      grow: true,
+      height: 0,
+      minHeight: 0,
+      alignSelf: 'stretch',
+    });
   });
 
 // ---------------------------------------------------------------------------
 // Alerts, toasts and commands. The core carries these out; the app sends
 // them as ops and hears the answers as events.
 
-let nextId = 1;
+/** Far from those that Aluminium gives what is made with its own functions, as a plugin may. */
+let nextId = 2 ** 32;
 const answers = new Map<number, (yes: boolean) => void>();
 /** The dialog for a file that is open. There is one at a time, and each is answered once. */
 let choosing: { id: number; then: (path: string | null) => void } | null = null;
