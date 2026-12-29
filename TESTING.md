@@ -73,7 +73,8 @@ in-VM api-server:
 | `src/backend/wsl.rs`        | `bootstrap_substitutes_every_marker` — the WSL bootstrap substitutes the `__APISERVER_*__` markers (win-path copy, token, guest port, launch env) and writes the token + the `/persist/.apiserver-ready` handoff                                                                                                                                   |
 
 Run with `cargo test` in `packages/vm` (no VM boot required — these are pure
-script-generation assertions).
+script-generation assertions). Pull requests run them on macOS, Linux and
+Windows, because the shells and tools there differ.
 
 ### Windows VMs (CI)
 
