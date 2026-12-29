@@ -83,6 +83,8 @@ if (readFileSync(join(here, '../../.nvmrc'), 'utf8').trim() !== NODE.version) fa
 if (!/^[A-Za-z0-9][A-Za-z0-9 ]*$/.test(name)) fail(`“${name}” is not a name for it`);
 if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(identifier)) fail(`“${identifier}” is not an identifier`);
 if (TAKEN.includes(identifier)) fail(`${identifier} is the released app’s`);
+// An empty variable, for example. It is neither a real identity nor none.
+if (options.identity !== undefined && !options.identity.trim()) fail('--identity is empty');
 if (options['or-older'] && (options.identity || options.dmg))
   fail('--or-older is for tests: not with --identity or --dmg');
 if (updates) fail('it has no updater yet, so there is nothing to give an address');

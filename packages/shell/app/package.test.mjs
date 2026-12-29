@@ -190,12 +190,17 @@ test('only a released Appliance is taken apart for it', () => {
     assert.match(made.stderr, /is not a released Appliance/);
   }
   // What people get never has the programs of an older one.
-  for (const real of [['--identity', 'none'], ['--dmg']]) {
-    const made = spawnSync(process.execPath, [here('../scripts/package.mjs'), '--or-older', ...real], {
+  for (const [why, ...args] of [
+    [/--or-older is for tests/, '--or-older', '--identity', 'none'],
+    [/--or-older is for tests/, '--or-older', '--dmg'],
+    [/--identity is empty/, '--or-older', '--identity='],
+    [/--identity is empty/, '--identity', ' '],
+  ]) {
+    const made = spawnSync(process.execPath, [here('../scripts/package.mjs'), ...args], {
       encoding: 'utf8',
     });
     assert.equal(made.status, 1);
-    assert.match(made.stderr, /--or-older is for tests/);
+    assert.match(made.stderr, why);
   }
   assert.ok(existsSync(inside('Info.plist')), 'the one that was made is still there');
   rmSync(mine, { recursive: true });
