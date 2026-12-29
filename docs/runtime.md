@@ -92,6 +92,10 @@ appliance runtime uninstall my-app
 Installation records the app in the current workspace target. Use `--profile` for another target. The CLI shows publisher and requested
 control prompts before accepting grants when confirmation is required.
 
+To install exactly the app that you looked at, add its digest: `--expect-digest sha256:…`. The CLI downloads the bundle once, compares that
+file, and installs that file. If it is another one, or the catalogue has another one by then, nothing is installed. Approvals given with
+`--grant-id` must then be about what this bundle asks for, and include all that it requires.
+
 ## Inspect and control running apps
 
 ```sh
