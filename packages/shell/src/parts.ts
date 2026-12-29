@@ -93,7 +93,8 @@ const SIGNS = {
 type Sign = keyof typeof SIGNS;
 /**
  * A small sign beside words that say the same. It is full of its colour: of an
- * icon's outline a Mac draws less than half, which is under 3:1.
+ * icon's outline a Mac draws less than half, which is under 3:1. The words are
+ * all that a screen reader is told.
  */
 export function mark(of: Sign, size = 14, color: Color = SIGNS[of]) {
   const part = (height: number, width = 2) =>
@@ -127,7 +128,8 @@ export function mark(of: Sign, size = 14, color: Color = SIGNS[of]) {
     .align('center')
     .justify('center')
     .cornerRadius(size / 2)
-    .background(color);
+    .background(color)
+    .accessibilityHidden();
 }
 
 /** Something with an edge of its own, on a page or in a grid. */
@@ -198,7 +200,13 @@ export function chip(state: () => State, of: string, { id, says }: { id: string;
       const { sign, color } = STATES[state()];
       // The one that is no disc.
       return sign === 'square'
-        ? Surface().width(10).height(10).margin(2).cornerRadius(2).background(colors.secondaryLabel)
+        ? Surface()
+            .width(10)
+            .height(10)
+            .margin(2)
+            .cornerRadius(2)
+            .background(colors.secondaryLabel)
+            .accessibilityHidden()
         : mark(sign, 14, color);
     }).shrink(0),
     caption(word)

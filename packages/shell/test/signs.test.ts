@@ -68,6 +68,14 @@ test('each state has a sign that is full of its colour', () => {
   }
 });
 
+test('a screen reader is told of no sign, only of what is said beside it', () => {
+  const hidden = (state: State) => {
+    const [first, ...rest] = signs.get(state)!;
+    return rest.some(({ SetProp }) => SetProp?.id === first.CreateNode.id && SetProp.prop?.AccessibilityHidden);
+  };
+  for (const state of STATES) assert.ok(hidden(state), state);
+});
+
 test('the signs differ without their colours', () => {
   const shape = (state: State) => {
     const [first] = signs.get(state)!;
