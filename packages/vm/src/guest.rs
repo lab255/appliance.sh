@@ -2677,6 +2677,8 @@ nohup setsid sh -c '
     set -- "$@" --env "$KEY=$DECODED"
   done < "$STATE/env.tsv"
   [ ! -s "$STATE/ctr.env" ] || set -- "$@" --env-file "$STATE/ctr.env"
+  # An image has none that works here, and a program has none at all.
+  [ ! -f /etc/appliance/runtime-resolv.conf ] || set -- "$@" --mount type=bind,src=/etc/appliance/runtime-resolv.conf,dst=/etc/resolv.conf,options=rbind:ro
   if [ "$KIND" = container ] && grep -q "^APPLIANCE_EGRESS_CA$(printf "\t")" "$STATE/env.tsv" && [ -f "$EGRESS_CA" ]; then
     set -- "$@" --mount type=bind,src="$EGRESS_CA",dst=/appliance-egress-ca.pem,options=rbind:ro
   fi
@@ -3249,6 +3251,7 @@ start_service() {
         set -- "$@" --env "$KEY=$DECODED"
       done < "$SERVICE/env.tsv"
       [ ! -s "$SERVICE/ctr.env" ] || set -- "$@" --env-file "$SERVICE/ctr.env"
+      [ ! -f /etc/appliance/runtime-resolv.conf ] || set -- "$@" --mount type=bind,src=/etc/appliance/runtime-resolv.conf,dst=/etc/resolv.conf,options=rbind:ro
       if [ "$KIND" = container ] && grep -q "^APPLIANCE_EGRESS_CA$(printf "\t")" "$SERVICE/env.tsv" && [ -f "$EGRESS_CA" ]; then
         set -- "$@" --mount type=bind,src="$EGRESS_CA",dst=/appliance-egress-ca.pem,options=rbind:ro
       fi
@@ -3861,6 +3864,13 @@ fn build_apkovl_for_readiness(
         )
         ?
         .as_bytes(),
+    )?;
+    // Where apps look up the hosts that they may connect to. WSL has no such
+    // file: its apps go through the proxy, which looks names up for them.
+    file(
+        "etc/appliance/runtime-resolv.conf",
+        0o644,
+        format!("nameserver {}\n", crate::netstack::GATEWAY_IP).as_bytes(),
     )?;
     // Transparent tmux config for the agent's reattachable sessions.
     file("etc/appliance/tmux.conf", 0o644, TMUX_CONF.as_bytes())?;
@@ -6400,6 +6410,18 @@ done >> "$CTR_ARGV"
             "compound",
             true,
         );
+    }
+
+    #[test]
+    fn every_app_is_told_where_names_are_looked_up() {
+        let mount = "[ ! -f /etc/appliance/runtime-resolv.conf ] || set -- \"$@\" --mount type=bind,src=/etc/appliance/runtime-resolv.conf,dst=/etc/resolv.conf,options=rbind:ro\n";
+        for (supervisor, runs) in [(RUNTIME_SUPERVISOR, "    ctr -n"), (RUNTIME_COMPOUND_SUPERVISOR, "        ctr -n")] {
+            let (before, after) = supervisor.split_once(mount).expect("the mount");
+            let run = format!("{runs} \"$CTR_NS\" run ");
+            assert!(!before.contains(&run));
+            assert_eq!(after.matches(&run).count(), 2, "for containers and programs");
+        }
+        assert!(!include_str!("backend/wsl.rs").contains("runtime-resolv.conf"), "WSL looks names up in its proxy");
     }
 
     #[test]

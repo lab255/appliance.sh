@@ -322,7 +322,10 @@ impl EgressPolicy {
     /// Allow this destination host? Deny rules win, then allow rules,
     /// then the default. `host` may carry a `:port` — it's stripped.
     pub fn allows(&self, host_port: &str) -> bool {
-        let host = host_port.rsplit_once(':').map_or(host_port, |(h, _)| h);
+        let host = match host_port.rsplit_once(':') {
+            Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
+            _ => host_port,
+        };
         // An IPv6 literal arrives bracketed (`[::1]`); the rsplit above
         // also trims a trailing `:port`, leaving the brackets — fine
         // for suffix matching, which only cares about names.
@@ -2859,6 +2862,22 @@ mod tests {
             "allowPorts": allow_ports
         })
         .to_string()
+    }
+
+    #[test]
+    fn only_a_port_is_left_out_of_a_host() {
+        let policy = EgressPolicy {
+            default: Action::Deny,
+            allow: vec!["example.com".into()],
+            deny: Vec::new(),
+            mitm: false,
+        };
+        for host in ["example.com", "example.com:443", "api.example.com:80", "Example.com."] {
+            assert!(policy.allows(host), "{host}");
+        }
+        for host in ["example.com:x", "example.com.other.test", "other.test:443"] {
+            assert!(!policy.allows(host), "{host}");
+        }
     }
 
     fn runtime_policy(app: &str, source: Ipv4Addr, port: u16) -> RuntimePolicy {

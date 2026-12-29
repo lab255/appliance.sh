@@ -646,7 +646,17 @@ fn spawn_dns(
         // F2 (§8.1 #1): the resolver applies the VM's default-deny policy
         // to the name (denied/absent ⇒ no answer, fail-closed)...
         let context = crate::egress::policy_for(&cfg.vm_name, src_ip);
-        let policy = context.policy();
+        let reply = |answer: &[u8]| {
+            let _ = out_tx.send(frame::build_udp_ipv4(
+                cfg.guest_mac,
+                cfg.gateway_mac,
+                cfg.gateway_ip,
+                src_ip,
+                frame::DNS_PORT,
+                src_port,
+                answer,
+            ));
+        };
         if matches!(context, crate::egress::PolicyContext::Unknown { .. }) {
             crate::traffic::record_unknown(
                 &cfg.vm_name,
@@ -658,23 +668,29 @@ fn spawn_dns(
             );
             return;
         }
-        if !super::dns::name_allowed(&qname, &policy) {
-            if let crate::egress::PolicyContext::Runtime(runtime) = &context {
-                crate::traffic::record_runtime(
-                    runtime,
-                    qname.as_deref().unwrap_or("<invalid-dns>"),
-                    53,
-                    "DNS",
-                    None,
-                    "deny",
-                    crate::traffic::TrafficDetails {
-                        reason: Some("policy"),
-                        ..Default::default()
-                    },
-                );
+        let query = match super::dns::verdict(&query, &qname, &context) {
+            super::dns::Verdict::Forward(query) => query,
+            super::dns::Verdict::Deny(answer) => {
+                if let crate::egress::PolicyContext::Runtime(runtime) = &context {
+                    crate::traffic::record_runtime(
+                        runtime,
+                        qname.as_deref().unwrap_or("<invalid-dns>"),
+                        53,
+                        "DNS",
+                        None,
+                        "deny",
+                        crate::traffic::TrafficDetails {
+                            reason: Some("policy"),
+                            ..Default::default()
+                        },
+                    );
+                }
+                if let Some(answer) = answer {
+                    reply(&answer);
+                }
+                return;
             }
-            return;
-        }
+        };
         let runtime_ports = match (&context, &qname) {
             (crate::egress::PolicyContext::Runtime(runtime), Some(host)) => {
                 Some(runtime.allowed_ports_for(host))
@@ -695,16 +711,7 @@ fn spawn_dns(
             ) {
                 return;
             }
-            let out = frame::build_udp_ipv4(
-                cfg.guest_mac,
-                cfg.gateway_mac,
-                cfg.gateway_ip,
-                src_ip,
-                frame::DNS_PORT,
-                src_port,
-                &resp,
-            );
-            let _ = out_tx.send(out);
+            reply(&resp);
         }
     });
 }

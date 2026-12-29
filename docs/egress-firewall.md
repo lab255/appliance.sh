@@ -35,6 +35,15 @@ or to link-local addresses, also when a rule allows them. It answers such a
 request with `403 Forbidden`. Other hosts in the local network follow the
 policy.
 
+On a Mac, names are looked up outside the VM too. A name goes to the resolver of
+this Mac only if a rule allows that host. The only others that do are local ones
+from the VM itself, such as `localhost` and the names of its cluster
+(`*.svc`, `*.cluster.local`). A packaged app, a container or a program, can look
+up just the hosts that it may connect to, and is told at once that other names do
+not exist. It can use no other resolver, and an allowed name opens no other port
+or host. A rule for `example.com` includes its subdomains, so whoever runs
+`example.com` can also see which of them an app looks up.
+
 The policy JSON contract keeps policy fields flattened at the top level, with
 `boundary` as the stable scalar. The sibling
 `enforcement {backend, bypassable, scope}` object describes the effective
@@ -68,7 +77,8 @@ VM-deleted apps lose the credential. Runtime proxy requests without a valid app
 credential receive `407 Proxy Authentication Required`; there is no VM-wide
 union fallback. Cooperative mode is bypassable: an app can ignore the proxy and
 use direct TCP, UDP other than DNS, or raw IP. DNS must go through the proxy
-using CONNECT by hostname; direct UDP 53 is dropped. `egress list` states the
+using CONNECT by hostname; direct UDP 53 is dropped. An app on Windows therefore
+cannot look up names itself, as it can on a Mac. `egress list` states the
 bypass limitation in its header and shows per-app rows without exposing
 credentials.
 These strict/cooperative and per-app assertions are covered by the [CLI mode
