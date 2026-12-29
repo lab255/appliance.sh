@@ -105,7 +105,7 @@ export interface Options {
   on?: boolean;
   /** How long a page has for its `hello`, in milliseconds. */
   helloWithin?: number;
-  /** How long a request can take to arrive, in milliseconds. */
+  /** How long a request can take to arrive, and a page not to read what waits for it, in milliseconds. */
   requestWithin?: number;
 }
 
@@ -184,7 +184,13 @@ export async function openDoor(options: Options): Promise<Door> {
           unknown.delete(socket);
           return welcome(...hello);
         };
-        const end = converse(socket, { build: files.build, welcome: known, broke, within: helloWithin });
+        const end = converse(socket, {
+          build: files.build,
+          welcome: known,
+          broke,
+          within: helloWithin,
+          readWithin: requestWithin,
+        });
         talks.add(end);
         socket.on('close', () => {
           talks.delete(end);

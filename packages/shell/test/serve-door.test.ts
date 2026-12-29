@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, connect, Server, Socket, type ListenOptions } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 import { MAX_MESSAGE, SOCKET, type Call } from '../src/serve/api.ts';
 import { headersOf, MOST, MOST_NEW, openDoor, PortTaken } from '../src/serve/door.ts';
 import { readFiles } from '../src/serve/files.ts';
-import type { Line, Welcome } from '../src/serve/socket.ts';
+import { MAX_UNREAD, type Line, type Welcome } from '../src/serve/socket.ts';
 import { PORT, thisComputer, type Way } from '../src/serve/ways.ts';
 import {
   freePort,
@@ -270,6 +270,9 @@ test('it hands out nothing before it has both addresses, and has both or none', 
   });
   const opened = openDoor({ way, files, ...nobody });
   const server = await reached;
+  // Also if something below is not so, or it would be open for good.
+  t.after(() => server.listenerCount('error') && server.emit('error', new Error('over')));
+  opened.catch(() => undefined);
   const early = connect({ host: '127.0.0.1', port: way.port });
   const said: string[] = [];
   early.on('data', (some) => said.push(String(some))).on('error', () => undefined);
@@ -684,36 +687,81 @@ test('what goes wrong for one page ends its connection, and nothing else', async
   assert.equal((await get(way, '/'))?.status, 200);
 });
 
-test('a page that does not read, or does not close, is cut off', async (t) => {
-  let its: Line;
+/** A page, and the wire that it reads from. */
+async function wired(t: TestContext, way: Way) {
+  const page = new Page(way);
+  t.after(() => page.socket.terminate());
+  await page.next('challenge');
+  return Object.assign(page, { wire: (page.socket as unknown as { _socket: Socket })._socket });
+}
+/** Wait until this is so, or not for ever. */
+async function until(is: () => unknown) {
+  const end = Date.now() + 5000;
+  while (!is() && Date.now() < end) await new Promise((done) => setTimeout(done, 5));
+  assert.ok(is());
+}
+const big = (id: number, size: number) => ({ is: 'result', id, value: 'a'.repeat(size) }) as const;
+
+test('a page that reads gets all of it, however much is sent at once', async (t) => {
+  let its!: Line;
+  const heard: number[] = [];
+  const { way } = await serve(t, {
+    welcome: (_hello, _nonce, line) => ((its = line), { call: (id) => heard.push(id), gone() {} }),
+    requestWithin: 300,
+  });
+  const page = await wired(t, way);
+  page.send(hello);
+  await until(() => its);
+  const sizes = [...Array(6).fill(900 * 1024), MAX_UNREAD + 1, 2 * MAX_UNREAD];
+  sizes.forEach((size, id) => its.send(big(id, size)));
+  await until(() => page.said.length === sizes.length);
+  assert.deepEqual(
+    page.said.map((one) => 'value' in one && (one.value as string).length),
+    sizes
+  );
+  await new Promise((done) => setTimeout(done, 500));
+  page.send(call);
+  await until(() => heard.length);
+  assert.equal(page.socket.readyState, WebSocket.OPEN);
+});
+
+test('a page that does not read is not heard, and is cut off if that goes on', async (t) => {
+  let its!: Line;
+  const heard: number[] = [];
   let gone = 0;
   const { way } = await serve(t, {
-    welcome: (_hello, _nonce, line) => ((its = line), { call() {}, gone: () => gone++ }),
-    helloWithin: 200,
+    welcome: (_hello, _nonce, line) => ((its = line), { call: (id) => heard.push(id), gone: () => gone++ }),
+    requestWithin: 600,
   });
-  const deaf = async () => {
-    const page = new Page(way);
-    t.after(() => page.socket.terminate());
-    await page.next('challenge');
-    return Object.assign(page, { raw: (page.socket as unknown as { _socket: Socket })._socket });
-  };
-  const slow = await deaf();
-  slow.send(hello);
-  while (!its!) await new Promise((done) => setTimeout(done, 5));
-  slow.raw.pause();
-  const url = 'a'.repeat(1024 * 1024);
-  const before = process.memoryUsage.rss();
-  for (let n = 0; n < 200; n++) its.send({ is: 'signin', url, state: hello.key.x });
-  assert.ok(process.memoryUsage.rss() - before < 100 * 1024 * 1024);
-  const until = Date.now() + 2000;
-  while (!gone && Date.now() < until) await new Promise((done) => setTimeout(done, 5));
-  assert.equal(gone, 1);
+  const page = await wired(t, way);
+  page.send(hello);
+  await until(() => its);
+  page.wire.pause();
+  its.send(big(1, 3 * MAX_UNREAD));
+  page.send(call);
+  await new Promise((done) => setTimeout(done, 200));
+  assert.deepEqual(heard, [], 'or it could ask for more and more');
+  page.wire.resume();
+  await until(() => heard.length);
+  assert.equal(gone, 0);
 
+  page.wire.pause();
+  for (const id of [2, 3]) its.send(big(id, 3 * MAX_UNREAD));
+  await until(() => gone);
+});
+
+test('a page that does not close is cut off', async (t) => {
+  const { way } = await serve(t, { helloWithin: 200 });
   // All there can be before their hello. None of them answers that it is over.
-  for (let n = 0; n < MOST_NEW; n++) (await deaf()).raw.pause();
+  for (let n = 0; n < MOST_NEW; n++) (await wired(t, way)).wire.pause();
   assert.equal(await knock(way), null);
-  await new Promise((done) => setTimeout(done, 1500));
-  assert.equal((await knock(way))?.status, 101);
+  const end = Date.now() + 5000;
+  let back = await knock(way);
+  while (!back && Date.now() < end) {
+    await new Promise((done) => setTimeout(done, 50));
+    back = await knock(way);
+  }
+  assert.equal(back?.status, 101);
 });
 
 test('a message can only be so long', async (t) => {

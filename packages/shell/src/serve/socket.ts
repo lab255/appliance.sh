@@ -8,7 +8,7 @@ import { API, check, heard, type Asked, type EndWhy, type FromServer, type Hello
 export const HELLO_WITHIN = 10_000;
 /** How long a page has to answer that the connection is closed. */
 const CLOSE_WITHIN = 1000;
-/** How much can wait for a page that does not read it, in bytes. */
+/** With more than this waiting for a page, in bytes, nothing that it asks is heard before some of it left. */
 export const MAX_UNREAD = 4 * 1024 * 1024;
 
 /** What can be said to a page. After `end` or `drop` it is closed, and nothing more is. */
@@ -51,19 +51,31 @@ export interface Talk {
   broke: Broke;
   /** How long a page has for its `hello`, in milliseconds. */
   within?: number;
+  /** How long nothing of what waits for a page may leave, in milliseconds. */
+  readWithin: number;
 }
 
 /** Returns how to end it. */
 export function converse(socket: WebSocket, its: Talk): Line['end'] {
-  const { build, welcome, broke, within = HELLO_WITHIN } = its;
+  const { build, welcome, broke, within = HELLO_WITHIN, readWithin } = its;
   const nonce = randomBytes(32).toString('base64url');
   let visit: Visit | null = null;
   let over = false;
   let cut: NodeJS.Timeout | undefined;
+  /** Runs while a page has too much to read, from when the last of it left. */
+  let unread: NodeJS.Timeout | undefined;
+  /** Something may have left. Whatever is sent at once is still here at first, also if the page reads all of it. */
+  const look = () => {
+    clearTimeout(unread);
+    unread = undefined;
+    if (over || socket.bufferedAmount <= MAX_UNREAD) return socket.isPaused ? socket.resume() : undefined;
+    socket.pause();
+    unread = setTimeout(() => socket.terminate(), readWithin).unref();
+  };
   /** Does nothing once it is closed, or about to be. */
   const say = (message: FromServer) => {
-    socket.send(JSON.stringify(message));
-    if (socket.bufferedAmount > MAX_UNREAD) socket.terminate();
+    socket.send(JSON.stringify(message), look);
+    if (!unread) look();
   };
 
   const drop = () => {
@@ -106,6 +118,7 @@ export function converse(socket: WebSocket, its: Talk): Line['end'] {
     over = true;
     clearTimeout(timer);
     clearTimeout(cut);
+    clearTimeout(unread);
     during(() => visit?.gone());
   });
 

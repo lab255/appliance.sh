@@ -4,6 +4,8 @@ import type { CallError, Returns } from './api.ts';
 
 /** How long after its end. */
 export const KEPT = 10 * 60_000;
+/** How many of one session. No person does so much in that time. */
+export const MOST_KEPT = 100;
 
 type Result = Returns<'ops.result'>;
 export type Outcome = { value: Extract<Result, { value: unknown }>['value'] } | { error: CallError };
@@ -29,12 +31,17 @@ export class Ops {
     return ops;
   }
 
-  /** Returns false if there is one with this number already. */
-  begin(session: string, op: string): boolean {
+  /**
+   * Returns why it can't be done, or null. None goes to make room, as it could be done again then.
+   * `busy`: something else is being done. Nothing is kept of such a call.
+   */
+  begin(session: string, op: string, busy: boolean): 'bad-request' | 'busy' | 'too-many' | null {
     const ops = this.of(session);
-    if (ops.has(op)) return false;
+    if (ops.has(op)) return 'bad-request';
+    if (busy) return 'busy';
+    if (ops.size >= MOST_KEPT) return 'too-many';
     ops.set(op, { outcome: null, until: Infinity });
-    return true;
+    return null;
   }
   end(session: string, op: string, outcome: Outcome): void {
     // Unless the session is over, and nobody can ask any more.

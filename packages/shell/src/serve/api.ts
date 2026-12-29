@@ -271,6 +271,9 @@ export type Asked = {
 /** What is wrong with one that is not good. */
 export type NotAsked = Extract<ErrorCode, 'not-allowed' | 'bad-request'>;
 
+/** Whether this is an answer to that call. */
+export const answers = (name: CallName, value: unknown): boolean => match(calls[name].returns, value);
+
 /** What a message from a browser says, or null if it is not one. */
 export function heard(message: string): FromBrowser | null {
   if (new TextEncoder().encode(message).length > MAX_MESSAGE) return null;
@@ -288,7 +291,7 @@ export function check({ name, args, op: its }: Call): Asked | NotAsked {
   // Its name comes from outside, and every object has more than was put in it.
   if (!Object.hasOwn(calls, name)) return 'not-allowed';
   const { changes, args: takes } = calls[name as CallName];
-  if (!match(changes ? op : none, changes ? its : {}) || (!changes && its !== undefined)) return 'bad-request';
+  if (changes ? !match(op, its) : its !== undefined) return 'bad-request';
   if (!match(takes, args)) return 'bad-request';
   return { name, args, ...(changes && { op: its }) } as Asked;
 }

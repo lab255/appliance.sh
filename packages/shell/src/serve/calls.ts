@@ -9,6 +9,7 @@
 import { Unavailable, Unverified } from '../host.ts';
 import type { Listing, Owned, Store } from '../shelf.ts';
 import {
+  answers,
   fits,
   calls,
   MAX_WHY,
@@ -25,6 +26,9 @@ import { Ops, type Outcome } from './ops.ts';
 /** How many calls of one session can be without an answer. */
 export const MAX_WAITING = 16;
 
+/** For how long something is installed from a list that was read, which can have become too old. */
+export const LISTED = 5 * 60_000;
+
 /** The call ends with this. */
 class Refused extends Error {
   readonly error: CallError;
@@ -35,7 +39,7 @@ class Refused extends Error {
 }
 const refuse = (code: Exclude<CallError['code'], 'failed' | 'needs-computer'>) => new Refused({ code });
 const asks = (about: 'publisher' | 'needs' | 'unvouched') => new Refused({ code: 'needs-computer', about });
-const failed = (why: string) => new Refused({ code: 'failed', why: why.slice(0, MAX_WHY) });
+const failed = (why: unknown) => new Refused({ code: 'failed', why: String(why).slice(0, MAX_WHY) });
 
 export interface Told {
   /** Tell one session, or all of them. */
@@ -57,9 +61,10 @@ export class Calls {
   private readonly port: number;
   private readonly tell: Told;
   private readonly ops: Ops;
+  private readonly now: () => number;
   private readonly waiting = new Map<string, number>();
   /** The list as it was last read here. What is installed comes from this one. */
-  private listed: Awaited<ReturnType<Store['browse']>> | null = null;
+  private listed: (Awaited<ReturnType<Store['browse']>> & { until: number }) | null = null;
   private browsing: Promise<Returns<'catalogue.browse'>> | null = null;
   private listing: Promise<Returns<'catalogue.installed'>> | null = null;
   /** For the whole computer, whoever asked. */
@@ -70,6 +75,7 @@ export class Calls {
     this.port = port;
     this.tell = tell;
     this.ops = new Ops(now);
+    this.now = now;
   }
 
   /** The session is over. What it started goes on. */
@@ -85,7 +91,11 @@ export class Calls {
     if (waiting >= MAX_WAITING) return { error: { code: 'too-many' } };
     this.waiting.set(session, waiting + 1);
     try {
-      return changes(asked) ? await this.change(session, asked) : { value: await this.read(session, asked) };
+      if (changes(asked)) return await this.change(session, asked);
+      const value = await this.read(session, asked);
+      // The command can be newer than this, and say what this has no word for.
+      if (!answers(asked.name, value)) throw failed('what came is not as this version knows it');
+      return { value };
     } catch (error) {
       return { error: errorOf(error) };
     } finally {
@@ -120,16 +130,15 @@ export class Calls {
   private async change(session: string, asked: Changing): Promise<Outcome> {
     const { op } = asked;
     // Sent again, it would be done again.
-    if (!this.ops.begin(session, op)) return { error: { code: 'bad-request' } };
+    const wrong = this.ops.begin(session, op, this.changing);
+    if (wrong) return { error: { code: wrong } };
     let outcome: Outcome;
-    if (this.changing) outcome = { error: { code: 'busy' } };
-    else {
-      this.changing = true;
-      try {
-        outcome = { value: await this.work(asked) };
-      } catch (error) {
-        outcome = { error: errorOf(error) };
-      }
+    this.changing = true;
+    try {
+      outcome = { value: await this.work(asked) };
+    } catch (error) {
+      outcome = { error: errorOf(error) };
+    } finally {
       this.changing = false;
     }
     this.ops.end(session, op, outcome);
@@ -149,8 +158,11 @@ export class Calls {
   }
 
   private async browse(): Promise<Returns<'catalogue.browse'>> {
-    this.listed = await this.store.browse();
-    const { listings, checked } = this.listed;
+    // If this fails, the one before it is not to be trusted either.
+    this.listed = null;
+    const found = await this.store.browse();
+    this.listed = { ...found, until: this.now() + LISTED };
+    const { listings, checked } = found;
     return { listings: listings.map(shown), stale: this.isStale(), ...(checked && { checked: checked.toISOString() }) };
   }
   /** Whether nothing can be installed from the list. A window can have been told since that a newer one is not good. */
@@ -177,7 +189,7 @@ export class Calls {
   }
 
   private async install(id: string, version: string): Promise<null> {
-    if (!this.listed) await this.browse();
+    if (!this.listed || this.listed.until <= this.now()) await this.browse();
     if (this.isStale()) throw refuse('stale-catalogue');
     const found = this.listed!.listings.find((one) => one.id === id && one.version === version);
     // It is an argument of the command, so it has to be an address and can't be an option.
@@ -202,7 +214,7 @@ export class Calls {
     if (!opens) throw refuse('no-page');
     const url = await this.touching(this.store.open(id));
     if (typeof url !== 'string') throw asks('unvouched');
-    if (!isApp(url, this.port)) throw failed('');
+    if (!isApp(url, this.port)) throw failed('its page is not on this computer');
     return { url };
   }
 
@@ -217,7 +229,7 @@ function errorOf(error: unknown): CallError {
   if (error instanceof Refused) return error.error;
   if (error instanceof Unavailable) return { code: 'unavailable' };
   if (error instanceof Unverified) return { code: 'stale-catalogue' };
-  return failed(error instanceof Error ? error.message : String(error)).error;
+  return failed(error instanceof Error ? error.message : error).error;
 }
 
 /** An app's own page on this computer. */
