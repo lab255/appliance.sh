@@ -4,6 +4,7 @@
  */
 
 import { fingerprintOf, type Browser } from './key.ts';
+import type { Broke } from './socket.ts';
 
 /** Without an answer for so long, it is a no. */
 export const ANSWER_WITHIN = 60_000;
@@ -17,11 +18,13 @@ export interface Question {
   /** The waiting page shows the same. */
   code: string;
 }
+/** Why `gone` is aborted if it was Appliance that sent the browser away. The person is not to blame for that. */
+export const SENT_AWAY = 'sent away';
 /** Ask the person. `over`: the answer counts no more, so the question can go. */
 export type Ask = (question: Question, over: AbortSignal) => Promise<boolean>;
 
-/** `later`: nobody was asked, as there were too many already. */
-export type Answer = 'yes' | 'no' | 'no answer' | 'later';
+/** `later`: nobody was asked, as there were too many already. `failed`: the question could not be put. */
+export type Answer = 'yes' | 'no' | 'no answer' | 'later' | 'failed';
 
 interface Waiting {
   key: string;
@@ -32,6 +35,7 @@ interface Waiting {
 
 export class Yes {
   private readonly put: Ask;
+  private readonly broke: Broke;
   private readonly given = new Set<string>();
   private readonly queue: Waiting[] = [];
   private asking = false;
@@ -39,8 +43,9 @@ export class Yes {
   private missed: number[] = [];
   private quietUntil = 0;
 
-  constructor(ask: Ask) {
+  constructor(ask: Ask, broke: Broke) {
     this.put = ask;
+    this.broke = broke;
   }
 
   has(key: string): boolean {
@@ -81,7 +86,8 @@ export class Yes {
       // It was sent away as the answer came.
       if (gone.aborted) got = 'no answer';
       if (got === 'yes') this.given.add(key);
-      else this.miss();
+      // Those say nothing of the person.
+      else if (got !== 'failed' && gone.reason !== SENT_AWAY) this.miss();
       answer(got);
     }
     this.asking = false;
@@ -98,7 +104,12 @@ export class Yes {
         // Whatever is not a yes is a no.
         (async () => this.put(question, over.signal))().then(
           (is) => (is === true ? 'yes' : 'no'),
-          () => 'no' as const
+          (error) => {
+            // Nobody waits for it any more.
+            if (over.signal.aborted) return 'no answer';
+            this.broke(error);
+            return 'failed';
+          }
         ),
         new Promise<Answer>((resolve) => over.signal.addEventListener('abort', () => resolve('no answer'))),
       ]);

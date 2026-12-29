@@ -16,15 +16,23 @@ interface Ticket {
   key: string | null;
 }
 
+/** Nobody used it in time. */
+const isOver = ({ made, key }: Ticket) => key === null && Date.now() - made >= UNUSED;
+
 export class Tickets {
   /** Those that were used are in the order in which they last were. */
   private readonly all = new Map<string, Ticket>();
 
-  make(): string {
+  /** `connected`: those of the pages that are connected now. They go last. */
+  make(connected: ReadonlySet<string>): string {
+    for (const [ticket, its] of this.all) if (isOver(its)) this.all.delete(ticket);
     if (this.all.size >= MOST_TICKETS) {
-      const [oldest] = this.all.keys();
-      const unused = [...this.all].find(([, { key }]) => key === null);
-      this.all.delete(unused?.[0] ?? oldest);
+      const all = [...this.all];
+      const [first] =
+        all.find(([ticket, { key }]) => key !== null && !connected.has(ticket)) ??
+        all.find(([, { key }]) => key === null) ??
+        all[0];
+      this.all.delete(first);
     }
     const ticket = randomBytes(16).toString('base64url');
     this.all.set(ticket, { made: Date.now(), key: null });
@@ -34,7 +42,7 @@ export class Tickets {
   /** Whether it is good for this key, which the browser has shown that it has. From then on it is for this key only. */
   take(ticket: string | undefined, key: string): boolean {
     const its = ticket === undefined ? undefined : this.all.get(ticket);
-    if (!its || (its.key === null ? Date.now() - its.made >= UNUSED : its.key !== key)) return false;
+    if (!its || isOver(its) || (its.key !== null && its.key !== key)) return false;
     its.key = key;
     this.all.delete(ticket!);
     this.all.set(ticket!, its);

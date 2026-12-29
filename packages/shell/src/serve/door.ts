@@ -13,7 +13,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { MAX_MESSAGE, SOCKET } from './api.ts';
 import type { Files } from './files.ts';
 import { browserOf, type Browser } from './key.ts';
-import { converse, type Broke, type Line, type Welcome } from './socket.ts';
+import { converse, safely, type Broke, type Line, type Welcome } from './socket.ts';
 import type { Way } from './ways.ts';
 
 /**
@@ -112,7 +112,8 @@ export interface Options {
 
 /** Listen. Throws `PortTaken` if another program does. */
 export async function openDoor(options: Options): Promise<Door> {
-  const { way, files, welcome, planted, broke, on = true, helloWithin, requestWithin = 10_000 } = options;
+  const { way, files, welcome, planted, on = true, helloWithin, requestWithin = 10_000 } = options;
+  const broke = safely(options.broke);
   const headers = headersOf(way);
   let isOn = on;
   /** It has every address. No request is taken before. */

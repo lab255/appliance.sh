@@ -54,8 +54,11 @@ export async function freePort(): Promise<number> {
 export const nobody = {
   welcome: () => ({ call() {}, gone() {} }),
   planted() {},
+  /** Later, as whoever tells it does not hear. It ends the test. */
   broke(error: unknown) {
-    throw error;
+    setImmediate(() => {
+      throw error;
+    });
   },
 };
 
