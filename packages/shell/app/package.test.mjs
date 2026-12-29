@@ -80,6 +80,11 @@ test('each program in it is signed, with only the rights it needs', () => {
     .filter((file) => readFileSync(file).subarray(0, 4).equals(Buffer.from('cffaedfe', 'hex')))
     .map((file) => file.slice(inside('').length + 1));
   assert.deepEqual(found.sort(), Object.keys(expected).sort(), 'there is no other program in it');
+  // Node runs any script it is given. What a person allows the app is not for that.
+  assert.match(
+    spawnSync('codesign', ['-dv', node], { encoding: 'utf8' }).stderr,
+    new RegExp(`^Identifier=${build.identifier}\\.node$`, 'm')
+  );
   for (const [file, rights] of Object.entries(expected)) {
     const { stdout, stderr } = spawnSync('codesign', ['-d', '-v', '--entitlements', '-', '--xml', inside(file)], {
       encoding: 'utf8',

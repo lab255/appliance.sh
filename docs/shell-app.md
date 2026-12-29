@@ -53,7 +53,8 @@ there. `appliance` and the engine are run by their full path. The usual folders 
 
 ## Rights
 
-Everything has the hardened runtime.
+Everything has the hardened runtime. Node is signed as `<identifier>.node`, not as the app, because it runs any script it
+is given.
 
 | Program                               | Rights                                 |
 | ------------------------------------- | -------------------------------------- |

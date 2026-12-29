@@ -244,8 +244,13 @@ plist(inside('Info.plist'), {
 // From the inside out: each seals what is in it. Node compiles JavaScript as it
 // runs. Signed for this computer only, nothing shows that it and Aluminium are
 // from the same people, so the check that they are has to be left out.
+// Node runs whatever it is given, so it is not signed as the app: a script that
+// someone else starts with it is not to be taken for the app by macOS.
 sign(join(native, 'aluminium.node'), `${identifier}.aluminium`);
-sign(inside('MacOS', nodeName), identifier, ['allow-jit', ...(options.identity ? [] : ['disable-library-validation'])]);
+sign(inside('MacOS', nodeName), `${identifier}.node`, [
+  'allow-jit',
+  ...(options.identity ? [] : ['disable-library-validation']),
+]);
 sign(bundle, identifier);
 run('codesign', '--verify', '--deep', '--strict', bundle);
 
