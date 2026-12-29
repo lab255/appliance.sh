@@ -98,7 +98,13 @@ type Sign = keyof typeof SIGNS;
 export function mark(of: Sign, size = 14, color: Color = SIGNS[of]) {
   const part = (height: number, width = 2) =>
     Surface().width(width).height(height).background(colors.controlBackground);
-  const icon = (name: string) => Composite('Icon', { icon: name, size: 10, color: colors.controlBackground });
+  // Three, one on the other: of each, a Mac draws less than half of the colour.
+  const icon = (name: string) =>
+    Row(
+      ...[0, -12, -12].map((left) =>
+        Composite('Icon', { icon: name, size: 12, color: colors.controlBackground }).margin({ left })
+      )
+    );
   const draw: Record<Sign, () => Child> = {
     good: () => icon('check'),
     bad: () => icon('close'),
