@@ -1,3 +1,48 @@
+## 1.72.0 (2026-12-29)
+
+### Features
+
+- **cli:** say in a code which permission an app lacks to open ([#260](https://github.com/lab255/appliance.sh/pull/260))
+- **cli:** install only the app that was looked at ([#266](https://github.com/lab255/appliance.sh/pull/266))
+- **shell:** one place for words, a state chip and five shared states ([#247](https://github.com/lab255/appliance.sh/pull/247))
+- **shell:** the calls a page in a browser can make ([#251](https://github.com/lab255/appliance.sh/pull/251))
+- **shell:** one address for a browser, with the page and its connection ([#256](https://github.com/lab255/appliance.sh/pull/256))
+- **shell:** show the Catalogue as cards, and give each app a page ([#257](https://github.com/lab255/appliance.sh/pull/257))
+- **shell:** what the calls of a page do ([#267](https://github.com/lab255/appliance.sh/pull/267))
+- **shell:** who a page is, and the yes of the person here ([#273](https://github.com/lab255/appliance.sh/pull/273))
+- **shell:** ask on the app's page before an install ([#272](https://github.com/lab255/appliance.sh/pull/272))
+- **shell:** sign in with a browser, as the account of this computer ([#276](https://github.com/lab255/appliance.sh/pull/276))
+- **shell:** turn changes to Appliance itself on and off in Settings ([#271](https://github.com/lab255/appliance.sh/pull/271))
+- **shell:** make the focus rings gray ([#274](https://github.com/lab255/appliance.sh/pull/274))
+- **shell:** show what is installed as one list, and choose an app's file in a dialog ([#281](https://github.com/lab255/appliance.sh/pull/281))
+
+### Bug Fixes
+
+- start an app whose only image has no name ([#253](https://github.com/lab255/appliance.sh/pull/253))
+- a lock is no longer taken from a program that still runs ([#254](https://github.com/lab255/appliance.sh/pull/254))
+- open an app that was installed again with the same version ([#255](https://github.com/lab255/appliance.sh/pull/255))
+- end the copy out of a VM with its last byte ([#262](https://github.com/lab255/appliance.sh/pull/262))
+- start Docker in a VM again when it fails ([#268](https://github.com/lab255/appliance.sh/pull/268))
+- a lock says whose it is from the start ([#264](https://github.com/lab255/appliance.sh/pull/264))
+- **cli:** install nothing from the saved list when the new one was refused ([#261](https://github.com/lab255/appliance.sh/pull/261))
+- **cli:** stop an install when a new block list fails its check ([#263](https://github.com/lab255/appliance.sh/pull/263))
+- **cli:** install nothing with a block list that has expired ([#269](https://github.com/lab255/appliance.sh/pull/269))
+- **cli:** say what to check when the block list has expired ([#270](https://github.com/lab255/appliance.sh/pull/270))
+- **shell:** keep the comment buttons while a panel opens or closes ([#259](https://github.com/lab255/appliance.sh/pull/259))
+- **shell:** draw the signs of notes in their full colour ([#277](https://github.com/lab255/appliance.sh/pull/277))
+- **shell:** give each state a sign that can be seen, and told without its colour ([#278](https://github.com/lab255/appliance.sh/pull/278))
+- **shell:** signing in with a browser: its age, its place and the kind of a token ([#280](https://github.com/lab255/appliance.sh/pull/280))
+- **ui:** a toast's timer ends with the toast ([#279](https://github.com/lab255/appliance.sh/pull/279))
+
+### CI
+
+- show where a Windows machine froze ([#275](https://github.com/lab255/appliance.sh/pull/275))
+- run the engine tests on Linux in pull requests ([#283](https://github.com/lab255/appliance.sh/pull/283))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.71.0 (2026-12-29)
 
 ### Bug Fixes
