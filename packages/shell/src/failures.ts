@@ -2,6 +2,7 @@
 
 import { signal } from 'aluminium';
 import { Unavailable } from './host.ts';
+import { tell } from './parts.ts';
 import { words } from './words.ts';
 
 /** What can be done about it. */
@@ -61,8 +62,11 @@ export class Failures {
    */
   attempt(place = this.here(), only?: string): Fail {
     if (!only || this.all.peek().get(place)?.title === only) this.clear(place);
-    return (title, error, ways) =>
-      this.all.update((all) => new Map(all).set(place, { title, ...this.about(error, ways) }));
+    return (title, error, ways) => {
+      const what = { title, ...this.about(error, ways) };
+      this.all.update((all) => new Map(all).set(place, what));
+      tell(withWhy(title, what.why));
+    };
   }
 
   clear(place: string): void {
@@ -85,6 +89,9 @@ export class Failures {
     return { why, ...(more && { said }), ...(again && !known?.forGood ? { again } : instead && { instead }) };
   }
 }
+
+/** What did not work and why, to be heard. Of a longer reason only the first line, which says it. */
+export const withWhy = (title: string, why: string) => `${title}. ${sentence(why.trim().split('\n')[0])}`;
 
 /** Reasons are written to follow a colon. A first word that may be a name, of a file or a server, stays as it is. */
 function sentence(why: string): string {

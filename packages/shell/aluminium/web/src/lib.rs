@@ -39,6 +39,8 @@ extern "C" {
     fn wake();
     /// One JSON batch of `AppEvent`s for the app.
     fn events(ptr: *const u8, len: usize);
+    /// What this backend can do, as JSON, once: while the core is made.
+    fn capable(ptr: *const u8, len: usize);
     fn log(ptr: *const u8, len: usize);
     /// Milliseconds since 1970, UTC.
     fn now() -> f64;
@@ -185,7 +187,14 @@ pub extern "C" fn alu_create(platform: u32, body_size: f32, sidebar: u32) {
             Some(SystemColor::SelectedContentBackground.into());
         theme.with_color(ColorToken::SidebarBackground, Rgba::rgb(r, g, b))
     }));
-    core.set_capabilities(capabilities());
+    let capabilities = capabilities();
+    match serde_json::to_vec(&capabilities) {
+        Ok(json) => unsafe { capable(json.as_ptr(), json.len()) },
+        Err(e) => console(&format!(
+            "aluminium web: the capabilities did not encode: {e}"
+        )),
+    }
+    core.set_capabilities(capabilities);
     core.set_measurer(DomMeasurer);
     core.set_metrics(DomMetrics {
         platform,

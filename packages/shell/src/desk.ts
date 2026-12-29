@@ -16,7 +16,7 @@ import {
 } from './applets.ts';
 import type { Edit } from './diff.ts';
 import { Extensions, type Reach, type View } from './extend.ts';
-import { Failures, type Ways } from './failures.ts';
+import { Failures, type Ways, withWhy } from './failures.ts';
 import { brief, FEEDBACK, partAt, PROPOSAL, selfBrief, spotAt, TASK } from './feedback.ts';
 import {
   APPS,
@@ -52,7 +52,7 @@ import {
   type Spot,
 } from './model.ts';
 import { Transcript } from './output.ts';
-import { ask, toast, watchClears } from './parts.ts';
+import { ask, commandSays, commandState, tell, toast, watchClears } from './parts.ts';
 import { active, agentsOf, CODE_OFF, commandFor, type Installed, type Part, type Plugin } from './plugins.ts';
 import { Shelf } from './shelf.ts';
 import { words } from './words.ts';
@@ -483,7 +483,9 @@ export class Desk {
     try {
       from = await this.host.converts(live.name);
     } catch (error) {
-      return live.machine.error.set((error as Error).message);
+      const why = (error as Error).message;
+      live.machine.error.set(why);
+      return tell(withWhy(words.project.startFailed(live.board.peek().name), why));
     }
     if (!from) return this.boot(live, from);
     ask(
@@ -528,7 +530,12 @@ export class Desk {
     );
   }
 
-  private setPower({ machine }: Live, during: 'starting' | 'stopping', after: Power, go: (sink: Sink) => void): void {
+  private setPower(
+    { machine, board }: Live,
+    during: 'starting' | 'stopping',
+    after: Power,
+    go: (sink: Sink) => void
+  ): void {
     const before = machine.power.peek();
     if (before === 'starting' || before === 'stopping') return;
     machine.setup.clear();
@@ -536,15 +543,23 @@ export class Desk {
       machine.error.set(null);
       machine.power.set(during);
     });
-    const finish = (status: Status) =>
+    const starts = during === 'starting';
+    const { isReady, isShutDown, startFailed, stopFailed, noStart, noStop } = words.project;
+    // Said of the one this was done to, also if there are others on its machine.
+    const finish = (status: Status) => {
+      if (status.is !== 'failed' && status.is !== 'done') return;
+      const { name } = board.peek();
+      if (status.is === 'done' && status.code === 0) {
+        machine.power.set(after);
+        return tell((starts ? isReady : isShutDown)(name));
+      }
+      const why = status.is === 'failed' ? status.why : starts ? noStart : noStop;
       batch(() => {
-        if (status.is === 'failed') machine.error.set(status.why);
-        else if (status.is === 'done' && status.code !== 0) {
-          machine.error.set(during === 'starting' ? words.project.noStart : words.project.noStop);
-        } else if (status.is === 'done') return machine.power.set(after);
-        else return;
+        machine.error.set(why);
         machine.power.set(before);
       });
+      tell(withWhy((starts ? startFailed : stopFailed)(name), why));
+    };
     go({ write: (text) => machine.setup.write(text), status: finish });
   }
 
@@ -673,18 +688,29 @@ export class Desk {
     const run = live.runs.get(block.id);
     if (!run) return;
     const source = block.source.trim();
-    if (block.kind === 'preview' && isAddress(source)) return void this.showPage(live, block.id, source);
+    if (block.kind === 'preview' && isAddress(source)) return void this.showPage(live, block, source);
     if (!runs(block.kind) || !source) return this.customize(block.id);
     if (live.machine.power.peek() !== 'running') return;
     run.out.clear();
     this.host.run(live.name, block.id, source, {
       write: (text) => run.out.write(text),
-      status: (status) => run.status.set(status),
+      status: (status) => {
+        run.status.set(status);
+        this.tellEnd(live, block, status);
+      },
     });
+  }
+  /** Said of what ends by itself, or fails. Not of what a person stops, or what ends with its project. */
+  private tellEnd(live: Live, { title, kind }: Block, status: Status): void {
+    const state = commandState(status, kind === 'service');
+    if (live.machine.power.peek() !== 'running') return;
+    if (state === 'failed' || (state === 'done' && kind !== 'service'))
+      tell(words.state.of(title, commandSays(status)));
   }
 
   /** Load a preview's page, with the comments made on it. */
-  private async showPage(live: Live, id: string, address: string): Promise<void> {
+  private async showPage(live: Live, block: Block, address: string): Promise<void> {
+    const { id } = block;
     const run = live.runs.get(id)!;
     if (run.status.peek().is === 'running') return;
     run.status.set({ is: 'running' });
@@ -702,7 +728,9 @@ export class Desk {
         run.page.set(url);
       });
     } catch (error) {
-      run.status.set({ is: 'failed', why: (error as Error).message });
+      const status = { is: 'failed', why: (error as Error).message } as const;
+      run.status.set(status);
+      this.tellEnd(live, block, status);
     }
   }
   private readonly watchers = new Set<{ live: Live; tell: () => void }>();
@@ -849,6 +877,8 @@ export class Desk {
     if (!plugins.plain) await this.extensions.follow(found, again);
   }
   private async startPlugins(): Promise<void> {
+    // A browser may not have them read, and would be told that they can’t be.
+    if (this.host.remote) return;
     const suspects = await this.host.plugins.suspects().catch(() => []);
     await this.findPlugins();
     const crashed = suspects.length ? [words.plugins.turnedOff(suspects)] : [];

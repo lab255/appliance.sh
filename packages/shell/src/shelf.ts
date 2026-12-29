@@ -1,9 +1,10 @@
 /** The appliances there are to get, and the ones that are installed. No views here. */
 
 import { batch, computed, signal, type Signal } from 'aluminium';
+import { PLAYER } from './applets.ts';
 import { Failures, type Ways } from './failures.ts';
 import { AtComputer, CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
-import { ask, chooseFile, toast } from './parts.ts';
+import { ask, chooseFile, tell, toast } from './parts.ts';
 import { words } from './words.ts';
 
 export type Tier = 'first-party' | 'known' | 'unknown';
@@ -226,6 +227,8 @@ export class Shelf {
   /** Why this app was not installed, for its page. `why`: null if it changed since it was looked at. */
   readonly stopped = signal<{ id: string; why: Trouble | null } | null>(null);
   private about: string | null = null;
+  /** That the app that is open stopped by itself was said. */
+  private ended = false;
   private asked = 0;
   private opening = 0;
   private listing = 0;
@@ -342,10 +345,19 @@ export class Shelf {
         this.owned.set(owned);
         this.listed.set(true);
       });
+      this.tellEnd(owned);
       void this.readPermissions();
     } catch (error) {
       if (turn === this.listing) this.ownTrouble.set(troubleOf(error as Error));
     }
+  }
+
+  /** The app that a person is in is gone: nothing else they do there works. */
+  private tellEnd(owned: Owned[]): void {
+    const open = this.page.peek() !== null && owned.find(({ id }) => PLAYER + id === this.failures.here());
+    if (!open || !open.trouble || this.ended) return;
+    this.ended = true;
+    tell(words.app.stopped(open.name), 'assertive');
   }
 
   /** This app's page is shown, or none is. */
@@ -480,7 +492,9 @@ export class Shelf {
       }
       if (this.file.peek() === source) this.file.set('');
       await this.list();
-      toast(words.installed.isInstalled);
+      // A file has a name of its own, which says less than that of the app in it.
+      const now = this.owned.peek()?.find((o) => o.digest === consent.digest);
+      toast(words.installed.isInstalled(now?.name ?? name));
     };
     const ways = {
       // Of what was agreed to, nothing is kept: only which file it is.
@@ -533,6 +547,7 @@ export class Shelf {
   async open(id: string, accepted?: Accepted): Promise<void> {
     // What an earlier one answers is not about the one that is shown now.
     const turn = ++this.opening;
+    this.ended = false;
     batch(() => {
       this.page.set(null);
       this.pageTrouble.set(null);

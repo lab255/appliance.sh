@@ -3,7 +3,7 @@
 // sides, and can it be told from what is next to it? test/tokens.test.ts reads
 // the stylesheets, and can't see that another rule wins or that a parent cuts.
 // It presses the marks of comments in an app's page too: those are where only a
-// browser knows which one a press is on.
+// browser knows which one a press is on. And it reads what a screen reader is told.
 //
 //   pnpm run build && pnpm run focus
 //
@@ -513,7 +513,38 @@ async function marks(system: keyof typeof SYSTEMS) {
   await page.close();
 }
 
+/** What a screen reader is told: what is announced is in the page once each time, and nothing else says it too. */
+async function told() {
+  const page = await open('catalogue.html', 'mac', [1120, 760], false);
+  const wait = async (what: string) => {
+    for (let n = 0; n < 100; n++) {
+      if (await page.run(what)) return;
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    faults.push(`what is announced: there is never ${what}`);
+  };
+  const lines = (kind: string) => `[...document.querySelectorAll('[aria-live=${kind}] > *')].map((e) => e.textContent)`;
+  const is = (kind: string, all: string[]) => wait(`JSON.stringify(${lines(kind)}) === '${JSON.stringify(all)}'`);
+  // It is drawn anew once the list is there.
+  await wait(`document.body.textContent.includes('Recipe Box') &&
+    (document.querySelector('[data-testid="browse.search"]')?.focus(), document.activeElement.matches('input'))`);
+  await page.send('Input.insertText', { text: 'feed' });
+  await is('polite', ['1 app']);
+  // The same again is heard again.
+  await page.send('Input.insertText', { text: ' ' });
+  await is('polite', ['1 app', '1 app']);
+  await page.run(`globalThis[Symbol.for('aluminium.host')].send(JSON.stringify([
+    { Announce: { window: 1, message: 'Now', priority: 'Assertive' } },
+    { ShowToast: { window: 1, toast: { id: 'toast', message: 'Done', action: null, timeout_ms: 5000 } } }]))`);
+  await is('assertive', ['Now']);
+  await is('polite', ['1 app', '1 app', 'Done']);
+  // The toast is one.
+  await wait(`document.querySelector('[role=status]')?.getAttribute('aria-live') === 'off'`);
+  await page.close();
+}
+
 try {
+  await told();
   await Promise.all((Object.keys(SYSTEMS) as (keyof typeof SYSTEMS)[]).map(marks));
   // A narrow window is a phone's, and a low one a phone's with the keyboard or the browser's own bars.
   for (const [size, more] of [

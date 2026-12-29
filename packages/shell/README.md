@@ -274,7 +274,7 @@ screens at three widths, made by `screens/run.mjs`, for looking at.
 On Linux it also presses real keys in a real window (`screens/keys.test.ts`), which
 the headless one can't stand in for, and Tab in the web version in Chrome
 (`screens/focus.ts`): each control has to show a ring that nothing cuts and that can
-be told from what is round it. With Chrome here, or another Chromium in `CHROME`:
+be told from what is round it. It also reads what a screen reader is told there. With Chrome here, or another Chromium in `CHROME`:
 
 ```sh
 pnpm run build && pnpm run focus
@@ -285,6 +285,8 @@ draft: marking it as ready runs it.
 
 ## Known limits
 
+- What fails, finishes or is found is announced to screen readers. Tests show that the
+  system or the browser takes it. Nobody has listened to it in one yet.
 - A project built in the Workspace can't be installed from there yet. Package
   it with `appliance package`, then use **Add from a File** in the Catalogue.
 - Turning the Workspace off, or going back to one window, closes the other window

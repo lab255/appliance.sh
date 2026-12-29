@@ -88,7 +88,8 @@ export function webUrl(text) {
 
 /**
  * Load the core and mount it in `root`. Resolves to the seam `host.js` runs
- * an app on: `ops(json)` applies a batch, `start()` shows the first frame,
+ * an app on: `capabilities` is what the core can do, as JSON,
+ * `ops(json)` applies a batch, `start()` shows the first frame,
  * and `onEvents(json)` is called with what the app should hear.
  */
 export async function mount(root, source, onEvents) {
@@ -96,20 +97,27 @@ export async function mount(root, source, onEvents) {
   const timers = new Map();
   const text = { decode: new TextDecoder(), encode: new TextEncoder() };
   let wasm;
+  let capabilities;
   let win = 1;
   let applying = false;
   const queue = [];
 
   root.classList.add('alu-root');
-  const live = document.createElement('div');
-  live.className = 'alu-live';
-  live.setAttribute('aria-live', 'polite');
+  /** What a screen reader reads out, by priority. */
+  const live = Object.fromEntries(
+    ['Polite', 'Assertive'].map((priority) => {
+      const el = document.createElement('div');
+      el.className = 'alu-live';
+      el.setAttribute('aria-live', priority.toLowerCase());
+      return [priority, el];
+    })
+  );
   const set = getComputedStyle(root);
   const bodySize = parseFloat(set.getPropertyValue('--alu-body-size'));
   const sidebar = parseInt(set.getPropertyValue('--alu-sidebar-background').trim().slice(1), 16);
   const ruler = document.createElement('div');
   ruler.className = 'alu-ruler';
-  document.body.append(live, ruler);
+  document.body.append(live.Polite, live.Assertive, ruler);
 
   const read = (ptr, len) => text.decode.decode(new Uint8Array(wasm.memory.buffer, ptr, len));
 
@@ -697,11 +705,11 @@ export async function mount(root, source, onEvents) {
         break;
       case 'AccessibilityIdentifier':
         el.dataset.testid = value;
-        // What did not work is said when it comes into view. There is no role for that to be given.
-        if (value === 'failure') el.setAttribute('role', 'alert');
         break;
       case 'AccessibilityRole':
         if (ROLES[value]) el.setAttribute('role', ROLES[value]);
+        // As elsewhere, the role says nothing by itself: what is to be heard is announced.
+        if (value === 'Status') el.setAttribute('aria-live', 'off');
         break;
       case 'AccessibilitySelected':
         el.setAttribute('aria-selected', value);
@@ -868,8 +876,12 @@ export async function mount(root, source, onEvents) {
     ScrollToVisible({ id }) {
       widgets.get(id)?.el.scrollIntoView({ block: 'nearest' });
     },
-    Announce({ message }) {
-      live.textContent = message;
+    Announce({ message, priority }) {
+      // A line for each: two at once are both read, and so is one that comes again.
+      const line = document.createElement('div');
+      line.textContent = message;
+      live[priority].append(line);
+      setTimeout(() => line.remove(), 10_000);
     },
     ReloadWebView({ id }) {
       const el = widgets.get(id)?.el;
@@ -909,6 +921,9 @@ export async function mount(root, source, onEvents) {
         const batch = read(ptr, len);
         queueMicrotask(() => onEvents(batch));
       },
+      capable: (ptr, len) => {
+        capabilities = read(ptr, len);
+      },
       log: (ptr, len) => console.warn(read(ptr, len)),
       now: () => Date.now(),
       offset: () => -new Date().getTimezoneOffset(),
@@ -923,6 +938,7 @@ export async function mount(root, source, onEvents) {
     while (queue.length) send(queue.shift());
   };
   return {
+    capabilities,
     ops(json) {
       wasm.alu_ops(...pass(json), running ? 1 : 0);
       if (running) settle();

@@ -6,6 +6,8 @@ import {
   computed,
   Divider,
   Dyn,
+  effect,
+  onCleanup,
   Row,
   Select,
   Show,
@@ -29,13 +31,27 @@ import {
   own,
   pressedByReturn,
   scroll,
+  tell,
+  tells,
   tile,
   title,
   type Rows,
 } from './parts.ts';
+import { withWhy } from './failures.ts';
 import type { Listing, Owned } from './shelf.ts';
 import { opened } from './remote-ui.ts';
-import { atComputer, banner, details, empty, failed, loading, offline, trouble } from './states.ts';
+import {
+  atComputer,
+  atComputerSays,
+  banner,
+  details,
+  empty,
+  failed,
+  loading,
+  offline,
+  trouble,
+  troubleSays,
+} from './states.ts';
 import { colors, systemOf } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -51,10 +67,38 @@ export function cataloguePage(desk: Desk, place: string, width: () => number, dr
 
 /** What a card needs to be read, with the space beside it. */
 const CARD = 340;
+/** After the last key, how long until it is said what a search found. In milliseconds. */
+const TYPED = 500;
 
 function browse(desk: Desk, width: () => number, drawn: boolean) {
   const { shelf } = desk;
   const per = computed(() => Math.min(3, Math.max(1, Math.floor(width() / CARD))));
+  const old = computed(() => {
+    const listings = shelf.listings.get();
+    if (!listings || !shelf.stale.get()) return null;
+    const { unverified, unverifiedOld, offline, offlineHelp, offlineEmpty } = words.browse;
+    if (shelf.refused.get()) return { title: unverified, message: unverifiedOld };
+    return { title: offline, message: listings.length ? offlineHelp : offlineEmpty };
+  });
+  tells(() => {
+    const why = shelf.trouble.get();
+    if (why) return troubleSays(why, words.browse, desk.host.packaged).join('. ');
+    const now = !shelf.looking.get() && old.get();
+    return now ? `${now.title}. ${now.message}` : '';
+  });
+  let typed = false;
+  effect(() => {
+    shelf.query.get();
+    shelf.category.get();
+    // Only what is searched for from here on.
+    if (!typed) return void (typed = true);
+    const timer = setTimeout(() => {
+      if (!shelf.listings.peek()) return;
+      const { length } = shelf.found.peek();
+      tell(length ? words.browse.found(length) : words.browse.none);
+    }, TYPED);
+    onCleanup(() => clearTimeout(timer));
+  });
   return scroll(
     ...(drawn
       ? [
@@ -85,10 +129,9 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
         if (why) return trouble('browse.trouble', why, words.browse, () => void shelf.refresh(), desk.host.packaged);
         const listings = shelf.listings.get();
         if (!listings) return loading(words.browse.loading, { cancel: () => shelf.stopBrowsing() });
-        const old = shelf.stale.get();
-        const refused = shelf.refused.get();
+        const note = old.get();
         // There is nothing to search in. An old list is told below, as there may be something by now.
-        if (!listings.length && !old) {
+        if (!listings.length && !note) {
           return empty({
             id: 'browse.empty',
             icon: 'grid',
@@ -110,22 +153,17 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
         }
         const checked = shelf.checked.get();
         const parts: Child[] = [];
-        if (old)
+        if (note)
           parts.push(
             offline({
               id: 'browse.offline',
-              title: refused ? words.browse.unverified : words.browse.offline,
-              message: refused
-                ? words.browse.unverifiedOld
-                : listings.length
-                  ? words.browse.offlineHelp
-                  : words.browse.offlineEmpty,
+              ...note,
               checked: checked ? day(checked) : undefined,
               again: () => void shelf.browse(),
               busy: () => shelf.looking.get(),
             })
           );
-        if (listings.length) parts.push(narrower(desk, width, old ? null : checked));
+        if (listings.length) parts.push(narrower(desk, width, note ? null : checked));
         return Column(
           ...parts,
           Dyn(() => {
@@ -314,6 +352,15 @@ function installed(desk: Desk, width: () => number, drawn: boolean) {
   };
   const openFile = { title: words.installed.openFile, id: 'installed.open-file', run: () => shelf.choose() };
   const wide = computed(() => width() >= ROW);
+  const says = {
+    ...words.installed,
+    unavailable: words.browse.unavailable,
+    unavailableHelp: words.browse.unavailableHelp,
+  };
+  tells(() => {
+    const why = shelf.ownTrouble.get();
+    return why ? troubleSays(why, says, desk.host.packaged).join('. ') : '';
+  });
   return scroll(
     Column(
       Row(
@@ -340,15 +387,7 @@ function installed(desk: Desk, width: () => number, drawn: boolean) {
     ).align('stretch'),
     Dyn(() => {
       const why = shelf.ownTrouble.get();
-      if (why)
-        return trouble(
-          'installed.trouble',
-          why,
-          { ...words.installed, unavailable: words.browse.unavailable, unavailableHelp: words.browse.unavailableHelp },
-          () => void shelf.list(),
-          desk.host.packaged,
-          !asked()
-        );
+      if (why) return trouble('installed.trouble', why, says, () => void shelf.list(), desk.host.packaged, !asked());
       const all = shelf.owned.get();
       if (!all) return loading(words.installed.loading, { cancel: () => shelf.stopListing() });
       if (!all.length) {
@@ -499,6 +538,12 @@ function row(desk: Desk, item: Owned, beside: boolean) {
 function player(desk: Desk, id: string) {
   const { shelf } = desk;
   const name = () => shelf.owned.get()?.find((o) => o.id === id)?.name ?? id;
+  tells(() => {
+    const [why, lacks] = [shelf.pageTrouble.get(), shelf.lacks.get()];
+    const title = words.app.failed(shelf.owned.peek()?.find((o) => o.id === id)?.name ?? id);
+    if (why?.is === 'computer') return atComputerSays(why.why);
+    return why ? withWhy(title, why.why) : lacks ? `${title}. ${words.app.lacks(lacks)}` : '';
+  });
   return Column(
     Row(
       heading(name).truncation('end').grow().minWidth(0),
