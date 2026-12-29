@@ -77,6 +77,7 @@ export const mono = (says: Says) => Text(says).fontFamily('mono').fontSize(text.
 export const icon = (name: string) =>
   Composite('Icon', { icon: name, size: 14, color: { token: 'SecondaryLabel' } }).shrink(0);
 
+/** What is drawn on it, and the colour it has where nothing else is said. Each has a shape of its own. */
 const SIGNS = {
   good: colors.success,
   bad: colors.danger,
@@ -84,22 +85,34 @@ const SIGNS = {
   info: colors.info,
   /** For how long, or since when. */
   time: colors.warning,
+  runs: colors.success,
+  none: colors.secondaryLabel,
+  /** Nothing on it. */
+  dot: colors.secondaryLabel,
 };
+type Sign = keyof typeof SIGNS;
 /**
  * A small sign beside words that say the same. It is full of its colour: of an
  * icon's outline a Mac draws less than half, which is under 3:1.
  */
-export function mark(of: keyof typeof SIGNS, size = 14) {
+export function mark(of: Sign, size = 14, color: Color = SIGNS[of]) {
   const part = (height: number, width = 2) =>
     Surface().width(width).height(height).background(colors.controlBackground);
   const icon = (name: string) => Composite('Icon', { icon: name, size: 10, color: colors.controlBackground });
-  const draw = {
+  const draw: Record<Sign, () => Child> = {
     good: () => icon('check'),
     bad: () => icon('close'),
     warning: () => Column(part(5), part(2)).gap(1),
     info: () => Column(part(2), part(5)).gap(1),
     // The hands of a clock, which meet in the middle.
     time: () => Column(part(4), part(2, 5)).align('start').margin({ left: 3, bottom: 4 }),
+    // A triangle, which nothing here can draw in one.
+    runs: () =>
+      Row(...[8, 6, 6, 4, 4, 2].map((height) => part(height, 1)))
+        .align('center')
+        .margin({ left: 1 }),
+    none: () => part(2, 6),
+    dot: () => part(0, 0),
   };
   return Surface(draw[of]())
     .width(size)
@@ -108,7 +121,7 @@ export function mark(of: keyof typeof SIGNS, size = 14) {
     .align('center')
     .justify('center')
     .cornerRadius(size / 2)
-    .background(SIGNS[of]);
+    .background(color);
 }
 
 /** Something with an edge of its own, on a page or in a grid. */
@@ -151,18 +164,18 @@ export type State =
   | 'ready'
   | 'waiting';
 /** `working`: what runs to its end, not for as long as it is wanted. */
-const STATES: Record<State, { icon: string; color: Color; says: string }> = {
-  running: { icon: 'play', color: colors.success, says: words.state.running },
-  working: { icon: 'play', color: colors.info, says: words.state.running },
-  starting: { icon: 'clock', color: colors.info, says: words.state.starting },
-  stopping: { icon: 'clock', color: colors.info, says: words.state.stopping },
-  stopped: { icon: 'stop', color: colors.secondaryLabel, says: words.state.stopped },
-  failed: { icon: 'error', color: colors.danger, says: words.state.failed },
-  missing: { icon: 'warning', color: colors.warning, says: words.state.missing },
-  done: { icon: 'success', color: colors.success, says: words.state.done },
-  idle: { icon: 'remove', color: colors.secondaryLabel, says: words.state.idle },
-  ready: { icon: 'check', color: colors.secondaryLabel, says: words.state.ready },
-  waiting: { icon: 'clock', color: colors.secondaryLabel, says: words.state.waiting },
+const STATES: Record<State, { sign: Sign | 'stopped'; color?: Color; says: string }> = {
+  running: { sign: 'runs', says: words.state.running },
+  working: { sign: 'runs', color: colors.info, says: words.state.running },
+  starting: { sign: 'time', color: colors.info, says: words.state.starting },
+  stopping: { sign: 'time', color: colors.info, says: words.state.stopping },
+  stopped: { sign: 'stopped', says: words.state.stopped },
+  failed: { sign: 'bad', says: words.state.failed },
+  missing: { sign: 'warning', says: words.state.missing },
+  done: { sign: 'good', says: words.state.done },
+  idle: { sign: 'none', says: words.state.idle },
+  ready: { sign: 'dot', says: words.state.ready },
+  waiting: { sign: 'time', color: colors.secondaryLabel, says: words.state.waiting },
 };
 /** The word for it, where the system draws the rest: a row of the sidebar. */
 export const stateWord = (state: State) => STATES[state].says;
@@ -176,8 +189,11 @@ export function chip(state: () => State, of: string, { id, says }: { id: string;
   const word = says ?? (() => stateWord(state()));
   return Row(
     Dyn(() => {
-      const { icon, color } = STATES[state()];
-      return Composite('Icon', { icon, size: 12, color });
+      const { sign, color } = STATES[state()];
+      // A full square has all of its colour, and is no disc.
+      return sign === 'stopped'
+        ? Composite('Icon', { icon: 'stop', size: 14, color: colors.secondaryLabel })
+        : mark(sign, 14, color);
     }).shrink(0),
     caption(word)
       .accessibilityLabel(() => words.state.of(of, word()))
