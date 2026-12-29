@@ -37,7 +37,10 @@ export async function getFile(vm: string, name: string, destination: string, soc
     throw new Error(`VM '${vm}' has no file '${name}' to copy out.`);
   }
   if (rest.length) agent.unshift(rest);
-  await pipeline(untilSize(agent, size), fs.createWriteStream(destination));
+  const file = fs.createWriteStream(destination);
+  // `untilSize` can wait for the VM just then, and nothing else would end that.
+  file.once('error', () => agent.destroy());
+  await pipeline(untilSize(agent, size), file);
   const received = fs.statSync(destination).size;
   if (received !== size) {
     fs.rmSync(destination, { force: true });

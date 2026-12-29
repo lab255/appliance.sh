@@ -79,6 +79,12 @@ it('is ready with the last byte, when the VM still keeps the connection open', a
   }
 });
 
+it('ends at once when the file cannot be written, also while it waits for the VM', async () => {
+  const { dir, socket, closed } = await agent(new Map([['a', Buffer.alloc(100)]]), { cut: 90, staysOpen: true });
+  await expect(getFile('vm', 'a', dir, socket)).rejects.toThrow('EISDIR');
+  await closed();
+});
+
 it('says so when a file is missing, cut short, or badly named', async () => {
   const { dir, socket } = await agent(new Map([['a', Buffer.alloc(50_000)]]), { cut: 10 });
   const out = path.join(dir, 'out');
