@@ -45,7 +45,7 @@ test('a browser signs in as the account of this computer', async (t) => {
     redirect_uri: 'http://localhost:43105/signin/return',
     // No name, no mail address, and nothing that lasts.
     scope: 'openid',
-    max_age: '43200',
+    max_age: '42900',
     code_challenge_method: 'S256',
   });
   for (const random of [state, nonce, code_challenge]) assert.match(random, /^[\w-]{43}$/);
@@ -235,7 +235,10 @@ test('a sign-in takes five minutes at most', async (t) => {
     [WITHIN - 1, 'good'],
     [WITHIN, 'not good'],
   ] as const) {
-    const { code, state } = site.visit((await signIn.begin(BROWSER))!.url);
+    const { url } = (await signIn.begin(BROWSER))!;
+    // The oldest one that the site lets through without asking who it is.
+    const at = seconds() - Number(new URL(url).searchParams.get('max_age'));
+    const { code, state } = site.visit(url, is === 'good' ? { at } : {});
     t.mock.timers.tick(time);
     assert.equal(await signIn.finish(BROWSER, { code, state }), is);
   }

@@ -25,6 +25,8 @@ export const WITHIN = 5 * 60_000;
 export const MOST_WAITING = 5;
 /** Who signed in to the site longer ago does so again. In seconds. */
 export const MAX_AGE = 12 * 60 * 60;
+/** The site is asked for less, or one that it lets through could be too old by the time the code is here. */
+export const ASKED_AGE = MAX_AGE - WITHIN / 1000;
 const ANSWER_WITHIN = 10_000;
 
 export interface AccountOptions {
@@ -90,7 +92,7 @@ export class AccountSignIn implements SignIn {
 
     const its = {
       ...{ response_type: 'code', client_id: CLIENT, redirect_uri: this.back, scope: 'openid' },
-      ...{ state, nonce, max_age: String(MAX_AGE) },
+      ...{ state, nonce, max_age: String(ASKED_AGE) },
       code_challenge: createHash('sha256').update(verifier).digest('base64url'),
       code_challenge_method: 'S256',
     };
