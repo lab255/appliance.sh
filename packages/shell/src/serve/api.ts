@@ -235,6 +235,9 @@ export const fromBrowser = {
   call: fields({ is: one('call'), id: whole, name: text, args: any }, { op }),
 } as const;
 
+/** The database in which a browser keeps its key. */
+export const KEPT_IN = 'appliance';
+
 export const ends = one(
   'signed-out',
   'ended',
@@ -246,6 +249,8 @@ export const ends = one(
   'elsewhere',
   /** The page was opened by something else, and Appliance has to open it. */
   'open-from-app',
+  /** Another program may have used the key, so it is over. The next page has a new one. */
+  'new-key',
   'stale',
   'off',
   'try-later'
@@ -283,6 +288,20 @@ export type Asked = {
     ? { op: string }
     : { op?: undefined });
 }[CallName];
+/** Bytes as they are written in a message. */
+export const written = (bytes: Uint8Array): string =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+
+/** What the proof in a `hello` is about: how it is called, and its text, whose hash is signed. */
+export const broughtBy = (its: Hello['with']): [kind: 'none' | 'code' | 'session', text: string] =>
+  !its ? ['none', ''] : 'code' in its ? ['code', `${its.code}\n${its.state}`] : ['session', its.session];
+/** What a browser signs with its key. `hash`: SHA-256, in base64url. */
+export const toProve = (its: { origin: string; nonce: string; build: string; kind: string; hash: string }): string =>
+  ['appliance-desktop-web hello v1', its.origin, its.nonce, its.build, its.kind, its.hash].join('\n');
+
 /** What is wrong with one that is not good. */
 export type NotAsked = Extract<ErrorCode, 'not-allowed' | 'bad-request'>;
 

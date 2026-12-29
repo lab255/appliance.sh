@@ -338,6 +338,7 @@
       "other-account",
       "elsewhere",
       "open-from-app",
+      "new-key",
       "stale",
       "off",
       "try-later"
@@ -689,6 +690,7 @@
             "other-account",
             "elsewhere",
             "open-from-app",
+            "new-key",
             "stale",
             "off",
             "try-later"

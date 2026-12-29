@@ -126,6 +126,12 @@ export class AccountSignIn implements SignIn {
     return subject === its ? 'good' : 'another account';
   }
 
+  forget(): string[] {
+    const keys = [...this.waiting.values()].map(({ key }) => key);
+    this.waiting.clear();
+    return keys;
+  }
+
   private get back(): string {
     return this.way.origin + RETURN;
   }

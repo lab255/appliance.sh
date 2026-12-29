@@ -138,6 +138,7 @@ export function empty({
   icon,
   title: name,
   message,
+  more = [],
   actions = [],
   page = false,
   calm = false,
@@ -146,6 +147,8 @@ export function empty({
   icon: string;
   title: string;
   message: string;
+  /** Between what it says and what can be done. */
+  more?: Child[];
   actions?: Way[];
   page?: boolean;
   calm?: boolean;
@@ -154,6 +157,7 @@ export function empty({
     Composite('Icon', { icon, size: 40, color: colors.secondaryLabel }).shrink(0),
     (page ? title(name) : heading(name)).textAlign('center').wrap(),
     Text(message).color(colors.secondaryLabel).textAlign('center').wrap().maxWidth(420),
+    ...more,
     ...(actions.length ? [ways(actions, !calm)] : [])
   )
     .gap(12)
@@ -259,6 +263,12 @@ export const offline = ({
 /** This computer can't do it. `message` says what does work. */
 export const unavailable = (what: { id: string; title?: string; message: string; actions?: Way[] }) =>
   banner('unavailable', what);
+
+/** Nothing is wrong, but it goes on in Appliance itself. */
+export const atComputer = (id: string, message: string, actions: Way[] = []): Child =>
+  Column(banner('note', { id, title: words.remote.goOn, message }), ...(actions.length ? [ways(actions)] : []))
+    .gap(12)
+    .align('stretch');
 
 /**
  * Whatever it is that keeps something from being shown, and trying again.

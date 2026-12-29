@@ -9,6 +9,7 @@ import { headersOf, MOST, MOST_NEW, openDoor, PortTaken } from '../src/serve/doo
 import { readFiles } from '../src/serve/files.ts';
 import { MAX_UNREAD, type Line, type Welcome } from '../src/serve/socket.ts';
 import { PORT, thisComputer, type Way } from '../src/serve/ways.ts';
+import { LAST_WORKER } from '../src/serve/worker.ts';
 import {
   freePort,
   get,
@@ -21,7 +22,9 @@ import {
   writePage,
   type Answer,
   type Listed,
+  goes,
 } from './serving.ts';
+import { words } from '../src/words.ts';
 
 const call: Call = { is: 'call', id: 1, name: 'catalogue.browse', args: {} };
 
@@ -302,22 +305,32 @@ test('it does not start if the second address fails in another way', async (t) =
   await assert.rejects(once(connect({ host: '127.0.0.1', port: way.port }), 'connect'));
 });
 
-test('a worker that another program left in the browser goes, with all it kept', async (t) => {
+test('whoever asks for the script of a worker gets one that ends itself, always the same', async (t) => {
   let planted = 0;
   const { way, door } = await serve(t, { planted: () => planted++ });
-  const asks = async (path: string) => {
+  const asks = async (path: string, more: Record<string, string> = {}) => {
     const before = planted;
-    const answer = await get(way, path, { 'Service-Worker': 'script' });
-    assert.equal(answer?.status, 404, path);
-    assert.equal(answer.headers['clear-site-data'], '"storage"');
-    assert.equal(answer.headers['cache-control'], 'no-store');
-    assert.equal(answer.body, '');
+    const answer = await get(way, path, { 'Service-Worker': 'script', ...more });
+    assert.equal(answer?.status, 200, path);
+    const { headers, body } = answer;
+    assert.equal(body, LAST_WORKER);
+    assert.equal(headers['content-type'], 'text/javascript; charset=utf-8');
+    assert.equal(headers['cache-control'], 'no-store');
+    assert.equal(headers['x-content-type-options'], 'nosniff');
+    // With the first it could be for more than it was. With the second Firefox keeps it.
+    for (const name of ['service-worker-allowed', 'clear-site-data']) assert.ok(!(name in headers), name);
     assert.equal(planted, before + 1, 'and whoever is let in hears of it');
   };
   // Also where there is a file: it could be made to work as one.
-  for (const path of ['/worker.js', '/', '/assets/main-1a2b.js']) await asks(path);
+  for (const path of ['/worker.js', '/', '/assets/main-1a2b.js', '/a/b?c=d']) await asks(path);
+  await asks('/worker.js', { 'User-Agent': 'Firefox/162.0', Referer: `${way.origin}/a` });
+  const isOther = async (path: string, its?: string, method?: string) => {
+    const answer = await get(way, path, its === undefined ? {} : { 'Service-Worker': its }, method);
+    assert.ok(!answer!.body.includes('unregister') && answer!.headers['clear-site-data'] !== '"storage"', path);
+    return answer!.status;
+  };
   // A browser asks for some paths by itself, and a page of anybody can have it ask for one.
-  for (const path of ['/favicon.ico', '/']) assert.ok(!('clear-site-data' in (await get(way, path))!.headers), path);
+  assert.deepEqual([await isOther('/favicon.ico'), await isOther('/worker.js'), await isOther('/')], [404, 404, 200]);
   // Nor is it enough to look like the browser that asks for a worker.
   for (const [method, its] of [
     ['GET', 'scripts'],
@@ -325,7 +338,7 @@ test('a worker that another program left in the browser goes, with all it kept',
     ['POST', 'script'],
     ['HEAD', 'script'],
   ])
-    assert.ok(!('clear-site-data' in (await get(way, '/', { 'Service-Worker': its }, method))!.headers), method + its);
+    await isOther('/', its, method);
 
   // A page of anybody would do it again and again, if it was let.
   const preflight = {
@@ -340,7 +353,8 @@ test('a worker that another program left in the browser goes, with all it kept',
       assert.ok(!headers.some((name) => /^access-control-|^clear-site-data$/.test(name)), `${path}: ${headers}`);
     }
   }
-  assert.equal(planted, 3);
+  assert.equal(planted, 5);
+  // It is off now.
   await asks('/worker.js');
 });
 
@@ -354,6 +368,48 @@ test('what a browser has from before goes when it is opened from Appliance, or c
     assert.equal(await clears(path), undefined, path);
   door.turn(false);
   assert.equal(await clears('/?open=a'), undefined);
+});
+
+test('a ticket is delivered only if the browser itself goes to its page', async (t) => {
+  const delivered: string[] = [];
+  const { way, door } = await serve(t, { delivered: (ticket) => void delivered.push(ticket) });
+  const ticket = 'a'.repeat(22);
+  const asks = async (change: Record<string, string>, path = `/?open=${ticket}`, method?: string) => {
+    await get(way, path, { ...goes, ...change }, method);
+    return delivered.splice(0);
+  };
+  assert.deepEqual(await asks({}), [ticket]);
+  // As workers pass it on in Chrome and in Firefox, and as a browser asks ahead for one.
+  const others: Record<string, string>[] = [
+    { 'Sec-Fetch-Dest': 'empty' },
+    { 'Sec-Fetch-Mode': 'same-origin', 'Sec-Fetch-Dest': 'empty' },
+    { 'Sec-Fetch-Mode': 'cors' },
+    { 'Service-Worker-Navigation-Preload': 'true' },
+    { 'Sec-Fetch-Dest': 'iframe' },
+    { 'Service-Worker': 'script' },
+  ];
+  for (const change of others) assert.deepEqual(await asks(change), [], JSON.stringify(change));
+  assert.deepEqual(await asks({}, undefined, 'HEAD'), []);
+  for (const path of [
+    '/',
+    `/?a&open=${ticket}`,
+    `/signin/return?open=${ticket}`,
+    `/assets/main-1a2b.js?open=${ticket}`,
+  ])
+    assert.deepEqual(await asks({}, path), [], path);
+  door.turn(false);
+  assert.deepEqual(await asks({}), []);
+});
+
+test('a browser that does not say what it asks for is told that it is too old', async (t) => {
+  const { way } = await serve(t);
+  const body = async (path: string, change: Record<string, string> = {}) => (await get(way, path, change))!.body;
+  const old = await body('/?open=a');
+  assert.ok(old.includes(words.remote.tooOld) && !old.includes('<script'));
+  // Some said the one before the other.
+  assert.equal(await body('/?open=a', { 'Sec-Fetch-Mode': 'navigate' }), old);
+  assert.notEqual(await body('/?open=a', goes), old);
+  assert.notEqual(await body('/'), old);
 });
 
 /** A connection that says nothing, once it is there, and whether it is still open a little later. */
@@ -680,7 +736,7 @@ test('what goes wrong for one page ends its connection, and nothing else', async
   assert.deepEqual(errors.splice(0), ['welcome']);
 
   const planted = await get(way, '/a', { 'Service-Worker': 'script' });
-  assert.equal(planted?.headers['clear-site-data'], '"storage"');
+  assert.equal(planted?.body, LAST_WORKER);
   assert.deepEqual(errors.splice(0), ['planted']);
   // As when the computer has no room for one more connection.
   for (const n of [1, 2]) servers.at(-1)!.emit('error', new Error(`accept ${n}`));

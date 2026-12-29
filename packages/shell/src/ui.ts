@@ -71,6 +71,7 @@ import {
 } from './parts.ts';
 import { active, BUILT_IN, type Plugin } from './plugins.ts';
 import { pluginsPage } from './plugins-ui.ts';
+import { guarded, remoteSettings } from './remote-ui.ts';
 import { banner, empty, failed, loading, trouble, ways } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
@@ -92,6 +93,68 @@ export interface Platform {
   mac: boolean;
   /** The window has no toolbar of its own, as in a browser: draw its buttons. */
   drawToolbar?: boolean;
+}
+
+/** All that is in the window. */
+function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
+  const size = useWindowSize();
+  const width = computed(() => size.get().width - (size.get().width < NARROW ? 0 : SIDEBAR));
+  const narrow = computed(() => size.get().width < NARROW);
+  const cramped = computed(() => narrow.get() || size.get().height < LOW);
+  const small = () => cramped.get();
+  // Shown over the page, the sidebar closes after a choice only in
+  // Aluminium apps written in Rust. A new split starts with it closed.
+  const made = signal(0);
+  const chosen = () => narrow.peek() && made.set(made.peek() + 1);
+  const split = () =>
+    Composite(
+      'NavigationSplit',
+      { collapseBelow: NARROW, autosave: 'main.split' },
+      {
+        sidebar: sidebar(desk, () => !narrow.get(), chosen),
+        content: page(desk, () => width.get(), small, mac, drawToolbar),
+      }
+    ).grow();
+  // By key, as anything else would be updated in place and stay open.
+  const both = List(() => [made.get()], split, String)
+    .grow()
+    .height(0)
+    .minHeight(0)
+    .alignSelf('stretch');
+  const above = () => {
+    const parts: Child[] = desk.host.notice ? [caption(desk.host.notice).wrap().grow()] : [];
+    // They are all for projects.
+    if (drawToolbar && !desk.host.remote) parts.push(windowButtons(desk, mac, narrow.get()));
+    if (parts.length === 0) return Column();
+    const strip = narrow.get()
+      ? Column(...parts)
+      : Row(...parts)
+          .align('center')
+          .justify('end');
+    return strip.padding([12, 6]).gap(8);
+  };
+  // Where the sidebar folds away the switch is at the thumb's end instead.
+  const below = Show(
+    () => narrow.get(),
+    () => switcher(desk, true)
+  ).shrink(0);
+  const strips = Dyn(() => {
+    // What runs is about projects, and so is what a plugin says of it.
+    const all = desk.applet.get() === 'workspace' ? desk.extensions.strips() : [];
+    return all.length
+      ? Column(
+          Divider(),
+          Row(...all)
+            .gap(16)
+            .align('center')
+            .padding([12, 6])
+        ).align('stretch')
+      : Column();
+  });
+  return Surface(Dyn(above).shrink(0), both, strips.shrink(0), below, popover(desk, size, small, mac))
+    .align('stretch')
+    .grow()
+    .testId('window');
 }
 
 /** Opens the window. Returns what it shows, for whoever wants to steer it. */
@@ -123,63 +186,8 @@ export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
         const looking = setInterval(() => void desk.look(), 3000);
         onCleanup(() => clearInterval(looking));
       });
-      const size = useWindowSize();
-      const width = computed(() => size.get().width - (size.get().width < NARROW ? 0 : SIDEBAR));
-      const narrow = computed(() => size.get().width < NARROW);
-      const cramped = computed(() => narrow.get() || size.get().height < LOW);
-      const small = () => cramped.get();
-      // Shown over the page, the sidebar closes after a choice only in
-      // Aluminium apps written in Rust. A new split starts with it closed.
-      const made = signal(0);
-      const chosen = () => narrow.peek() && made.set(made.peek() + 1);
-      const split = () =>
-        Composite(
-          'NavigationSplit',
-          { collapseBelow: NARROW, autosave: 'main.split' },
-          {
-            sidebar: sidebar(desk, () => !narrow.get(), chosen),
-            content: page(desk, () => width.get(), small, mac, drawToolbar),
-          }
-        ).grow();
-      // By key, as anything else would be updated in place and stay open.
-      const both = List(() => [made.get()], split, String)
-        .grow()
-        .height(0)
-        .minHeight(0)
-        .alignSelf('stretch');
-      const above = () => {
-        const parts: Child[] = host.notice ? [caption(host.notice).wrap().grow()] : [];
-        if (drawToolbar) parts.push(windowButtons(desk, mac, narrow.get()));
-        if (parts.length === 0) return Column();
-        const strip = narrow.get()
-          ? Column(...parts)
-          : Row(...parts)
-              .align('center')
-              .justify('end');
-        return strip.padding([12, 6]).gap(8);
-      };
-      // Where the sidebar folds away the switch is at the thumb's end instead.
-      const below = Show(
-        () => narrow.get(),
-        () => switcher(desk, true)
-      ).shrink(0);
-      const strips = Dyn(() => {
-        // What runs is about projects, and so is what a plugin says of it.
-        const all = desk.applet.get() === 'workspace' ? desk.extensions.strips() : [];
-        return all.length
-          ? Column(
-              Divider(),
-              Row(...all)
-                .gap(16)
-                .align('center')
-                .padding([12, 6])
-            ).align('stretch')
-          : Column();
-      });
-      return Surface(Dyn(above).shrink(0), both, strips.shrink(0), below, popover(desk, size, small, mac))
-        .align('stretch')
-        .grow()
-        .testId('window');
+      const all = () => content(desk, mac, drawToolbar);
+      return host.remote ? guarded(host.remote, all) : all();
     }
   );
   return desk;
@@ -440,7 +448,7 @@ function page(desk: Desk, width: () => number, small: () => boolean, mac: boolea
   const shown = Dyn(() => {
     if (!desk.prefs.get()) return Column();
     const place = desk.place.get();
-    if (place === SETTINGS) return settingsPage(desk);
+    if (place === SETTINGS) return desk.host.remote ? remoteSettings(desk.host.remote) : settingsPage(desk);
     if (place === PLUGINS) return own('plugins', pluginsPage(desk));
     if (place.startsWith('ext:')) {
       return own(

@@ -8,7 +8,7 @@ import { Sessions, type SessionsOptions, type SignIn } from '../src/serve/sessio
 import type { Line } from '../src/serve/socket.ts';
 import { thisComputer } from '../src/serve/ways.ts';
 import type { Question } from '../src/serve/yes.ts';
-import { freePort, get, Key, nobody, op, Page, Recorder, serve, token } from './serving.ts';
+import { freePort, get, goes, Key, nobody, op, Page, Recorder, serve, token } from './serving.ts';
 
 const way = thisComputer();
 /** What is the same with a ticket and without is tried without. */
@@ -84,17 +84,24 @@ function start(t: TestContext, way = open) {
       if (!begun.delete(key) || its !== state) return 'not good';
       return code === 'other' ? 'another account' : code === 'good' ? 'good' : 'not good';
     },
+    forget: () => {
+      const keys = [...begun];
+      begun.clear();
+      return keys;
+    },
   };
   const broken: unknown[][] = [];
   /** What can be put in their place later. */
-  const options: Pick<SessionsOptions, 'ask' | 'log' | 'broke'> = {
+  const options: Pick<SessionsOptions, 'ask' | 'tell' | 'log' | 'broke'> = {
     ask: (question, over) => new Promise((say) => asked.push({ ...question, say, over })),
+    tell: async () => undefined,
     log: (entry) => log.push(lineOf(entry, new Date())),
     broke: (error, ...its) => broken.push([(error as Error).message, ...its]),
   };
   const sessions = new Sessions({
     ...{ way, store, signIn: account },
     ask: (...its) => options.ask(...its),
+    tell: (...its) => options.tell(...its),
     log: (entry) => options.log(entry),
     broke: (...its) => options.broke(...its),
   });
@@ -346,7 +353,7 @@ test('what goes wrong for one page ends its connection, and no other', async (t)
 });
 
 test('what has to end ends, also if it cannot be written down', async (t) => {
-  const { sessions, broken, options, signIn, enter, pass } = start(t);
+  const { sessions, broken, options, enter, pass } = start(t);
   const all = [await enter(), await enter(), await enter()];
   options.log = () => {
     throw new Error('no room');
@@ -356,9 +363,8 @@ test('what has to end ends, also if it cannot be written down', async (t) => {
   sessions.planted('Chrome');
   assert.deepEqual(sessions.guests(), []);
   for (const { tab, key } of all) {
-    assert.deepEqual(await tab.hears(), ['end ended', 'closed']);
-    assert.deepEqual(await signIn(key).hears(), [`wait ${key.code}`], 'it needs a new yes');
-    sessions.endAll('off');
+    assert.deepEqual(await tab.hears(), ['end new-key', 'closed']);
+    assert.deepEqual(await new Tab(sessions, key).hears(), ['end new-key', 'closed']);
   }
   const { tab } = await enter();
   await pass(30 * MINUTE);
@@ -852,17 +858,89 @@ test('a session goes to the page that brings the code, and to no other with the 
   assert.deepEqual(await planted.hears(), ['not-allowed']);
 });
 
-test('a worker that another program planted ends every session, and every yes', async (t) => {
+test('once another program left a worker, every key that was known is over for good', async (t) => {
   const { sessions, asked, log, signIn, enter } = start(t);
   const [one, two] = [await enter(), await enter()];
-  const waits = signIn(new Key());
+  const waits = new Key();
+  const waiting = signIn(waits);
+  // Its page is at the account site, and this one was asked about and said no to.
+  const [away, no] = [new Key(), new Key()];
+  new Tab(sessions, away).leave();
   await settle();
+  asked.at(-1)!.say(false);
+  await settle();
+  const refused = signIn(no);
+  await settle();
+  asked.at(-1)!.say(false);
+  await settle();
+  const count = asked.length;
   sessions.planted('Firefox');
-  for (const tab of [one.tab, two.tab, waits]) assert.ok((await tab.hears()).includes('end ended'));
+  for (const tab of [one.tab, two.tab]) assert.deepEqual(await tab.hears(), ['end new-key', 'closed']);
+  assert.ok((await waiting.hears()).includes('end refused') && (await refused.hears()).includes('end refused'));
   assert.deepEqual(sessions.guests(), []);
   assert.ok(log.includes('2026-01-01T00:00:00.000Z Firefox - worker of another program (this computer)'));
-  assert.deepEqual(await signIn(one.key).hears(), [`wait ${one.key.code}`]);
-  assert.equal(asked.length, 4);
+  // Whatever it brings, and however often.
+  for (const key of [one.key, two.key, waits, away, no])
+    for (const its of [undefined, { session: one.session }, { code: 'good', state: token('state') }])
+      assert.deepEqual(await new Tab(sessions, key, its).hears(), ['end new-key', 'closed']);
+  assert.equal(asked.length, count, 'nobody is asked about it');
+  // The browser has a new one, for which there has to be a yes.
+  const { key } = await enter();
+  assert.equal(asked.length, count + 1);
+  assert.equal(sessions.guests()[0].code, key.code);
+});
+
+test('a question that is open goes when another program left a worker', async (t) => {
+  const { sessions, asked, signIn } = start(t);
+  const key = new Key();
+  const tab = signIn(key);
+  await settle();
+  sessions.planted('Chrome');
+  assert.ok(asked[0].over.aborted);
+  asked[0].say(true);
+  assert.deepEqual((await tab.hears()).slice(-2), ['end new-key', 'closed']);
+  assert.deepEqual(sessions.guests(), []);
+});
+
+test('a key whose code is being looked at is over, too', async (t) => {
+  const { sessions, asked, state } = start(t);
+  const key = new Key();
+  await new Tab(sessions, key).hears();
+  const tab = new Tab(sessions, key, { code: 'good', state });
+  sessions.planted('Chrome');
+  assert.deepEqual(await tab.hears(), ['end new-key', 'closed']);
+  assert.deepEqual(await new Tab(sessions, key).hears(), ['end new-key', 'closed']);
+  assert.equal(asked.length, 0);
+});
+
+test('the person is told of a worker once, however often a browser asks for it', async (t) => {
+  const { sessions, asked, broken, options, log, state, enter } = start(t);
+  const told: { browser: string; seen(): void; failed(error: Error): void }[] = [];
+  options.tell = (browser) => new Promise((seen, failed) => told.push({ browser, seen, failed }));
+  const lines = () => log.filter((line) => line.includes('worker of another program')).length;
+  sessions.planted('Safari');
+  sessions.planted('Safari');
+  await settle();
+  assert.deepEqual([told.length, told[0].browser, lines()], [1, 'Safari', 1]);
+  // Until they saw it nobody is let in, and nobody is asked about.
+  const fresh = new Key();
+  for (const its of [undefined, { code: 'good', state }])
+    assert.deepEqual(await new Tab(sessions, fresh, its).hears(), ['end new-key', 'closed']);
+  assert.deepEqual([asked.length, told.length, lines()], [0, 1, 1]);
+  told[0].seen();
+  await settle();
+  await enter();
+  sessions.planted('Chrome');
+  assert.deepEqual([told.length, lines()], [2, 2]);
+  told[1].failed(new Error('no window'));
+  await settle();
+  assert.deepEqual(broken.pop(), ['no window']);
+  // They did not see it, so it is told again to whoever comes next.
+  assert.deepEqual(await new Tab(sessions, new Key()).hears(), ['end new-key', 'closed']);
+  assert.deepEqual([told.length, lines()], [3, 2]);
+  told[2].seen();
+  await settle();
+  await enter();
 });
 
 test('a browser that has a yes and no page open can be sent away, too', async (t) => {
@@ -921,14 +999,20 @@ function opened(t: TestContext) {
   const its = start(t, way);
   const come = (key: Key, open?: string, what?: Hello['with']) =>
     new Tab(its.sessions, key, what, (hello) => ({ ...hello, ...(open && { open }) }));
-  const enter = async (key = new Key(), ticket = its.sessions.ticket()) => {
+  /** One whose page a browser was given. */
+  const made = () => {
+    const ticket = its.sessions.ticket();
+    its.sessions.delivered(ticket);
+    return ticket;
+  };
+  const enter = async (key = new Key(), ticket = made()) => {
     assert.deepEqual(await come(key, ticket).hears(), ['signin']);
     const tab = come(key, ticket, { code: 'good', state: its.state });
     await settle();
     its.asked.at(-1)!.say(true);
     return { key, ticket, tab, session: await tab.session() };
   };
-  return { ...its, come, enter };
+  return { ...its, made, come, enter };
 }
 const NOT_OPENED = ['end open-from-app', 'closed'];
 
@@ -940,6 +1024,7 @@ test('a page that was not opened from Appliance gets nothing, whatever else it h
     store: new Recorder(),
     signIn: null!,
     ask: null!,
+    tell: null!,
     log: () => undefined,
     broke: nobody.broke,
   });
@@ -966,10 +1051,86 @@ test('a page that was not opened from Appliance gets nothing, whatever else it h
   assert.equal(await come(key, ticket, { session }).session(), session);
 });
 
+test('a key that is over is not let in by a ticket, its own or a new one', async (t) => {
+  const { sessions, asked, state, made, come, enter } = opened(t);
+  const [one, two] = [await enter(), new Key()];
+  // Of this one there is nothing but the ticket: it did not come back from the account site.
+  const ticket = made();
+  await come(two, ticket, { code: 'other', state: token('guess') }).hears();
+  sessions.planted('Chrome');
+  await settle();
+  for (const [key, own] of [
+    [one.key, one.ticket],
+    [two, ticket],
+  ] as const)
+    for (const open of [own, made()])
+      for (const its of [undefined, { code: 'good', state }])
+        assert.deepEqual(await come(key, open, its).hears(), ['end new-key', 'closed']);
+  assert.equal(asked.length, 1);
+  await enter();
+});
+
+test('no ticket is left once another program left a worker', async (t) => {
+  const { sessions, made, come, enter } = opened(t);
+  const { ticket } = await enter();
+  const tickets = [ticket, made(), sessions.ticket()];
+  sessions.planted('Chrome');
+  await settle();
+  // Its page may have been read, and the keys that it could bring are new ones.
+  for (const one of tickets) assert.deepEqual(await come(new Key(), one).hears(), NOT_OPENED);
+  await enter();
+});
+
+test('whoever has a ticket whose page nobody was given is another program', async (t) => {
+  const { sessions, asked, log, options, made, come, enter } = opened(t);
+  const told: { browser: string; seen(): void }[] = [];
+  options.tell = (browser) => new Promise((seen) => told.push({ browser, seen }));
+  const { key, tab } = await enter();
+  const [ticket, other] = [sessions.ticket(), made()];
+  const came = new Key();
+  log.length = 0;
+  const page = come(came, ticket);
+  page.call('catalogue.browse');
+  assert.deepEqual(await page.hears(), ['end new-key', 'closed']);
+  assert.deepEqual(await tab.hears(), ['end new-key', 'closed']);
+  assert.ok(log.some((line) => line.endsWith('Chrome - worker of another program (this computer)')));
+  assert.deepEqual([told.length, told[0].browser, asked.length], [1, 'Chrome', 1]);
+  assert.deepEqual(await come(new Key(), made()).hears(), ['end new-key', 'closed']);
+  told[0].seen();
+  await settle();
+  assert.deepEqual(await come(new Key(), other).hears(), NOT_OPENED);
+  for (const over of [key, came]) assert.deepEqual(await come(over, made()).hears(), ['end new-key', 'closed']);
+  await enter();
+  // One that is not there at all is only a bookmark.
+  sessions.delivered(token('guess').slice(0, 21) + 'A');
+  assert.deepEqual(await come(new Key(), token('guess').slice(0, 21) + 'A').hears(), NOT_OPENED);
+  assert.equal(told.length, 1);
+});
+
+test('a key that was over is one like any other once Appliance started again', async (t) => {
+  const before = opened(t);
+  const { key, ticket, session } = await before.enter();
+  before.sessions.planted('Chrome');
+  t.mock.timers.reset();
+  const { asked, state, sessions, made, come } = opened(t);
+  // Nothing that it has from before is good.
+  for (const its of [undefined, { session }, { code: 'good', state }])
+    assert.deepEqual(await come(key, ticket, its).hears(), NOT_OPENED);
+  const now = made();
+  assert.deepEqual(await come(key, now, { session }).hears(), ['end expired', 'closed']);
+  assert.deepEqual(await come(key, now, { code: 'good', state }).hears(), ['end try-later', 'closed']);
+  assert.deepEqual(await come(key, now).hears(), ['signin']);
+  const tab = come(key, now, { code: 'good', state });
+  assert.deepEqual(await tab.hears(), [`wait ${key.code}`]);
+  assert.deepEqual([asked.length, sessions.guests()], [1, []]);
+  asked[0].say(true);
+  await tab.session();
+});
+
 test('a ticket is for the first browser that shows its key with it', async (t) => {
-  const { sessions, come } = opened(t);
+  const { sessions, made, come } = opened(t);
   const [one, two] = [new Key(), new Key()];
-  const ticket = sessions.ticket();
+  const ticket = made();
   const nobody = new Tab(sessions, one, undefined, (hello) => ({ ...hello, key: two.jwk, open: ticket }));
   assert.deepEqual(await nobody.hears(), ['closed'], 'it has not shown the key');
   assert.deepEqual(await come(two, ticket).hears(), ['signin'], 'so the ticket is still there');
@@ -978,8 +1139,8 @@ test('a ticket is for the first browser that shows its key with it', async (t) =
 });
 
 test('a ticket that nobody used ends after ten minutes, and one that was used stays', async (t) => {
-  const { sessions, come, pass } = opened(t);
-  const [used, late, unused] = [sessions.ticket(), sessions.ticket(), sessions.ticket()];
+  const { made, come, pass } = opened(t);
+  const [used, late, unused] = [made(), made(), made()];
   const key = new Key();
   assert.deepEqual(await come(key, used).hears(), ['signin']);
   await pass(10 * MINUTE - 1);
@@ -991,10 +1152,10 @@ test('a ticket that nobody used ends after ten minutes, and one that was used st
 });
 
 test('there are eight tickets at most, and those of pages that are open go last', async (t) => {
-  const { sessions, come } = opened(t);
+  const { made, come } = opened(t);
   // Of one browser, as eight of it could not be told from those of others.
   const key = new Key();
-  const make = (count: number) => Array.from({ length: count }, () => sessions.ticket());
+  const make = (count: number) => Array.from({ length: count }, () => made());
   const uses = async (ticket: string) => {
     const tab = come(key, ticket);
     return { tab, works: (await tab.hears())[0] === 'signin' };
@@ -1025,35 +1186,35 @@ test('there are eight tickets at most, and those of pages that are open go last'
 });
 
 test('a page that is open keeps its ticket when there are too many that nobody used', async (t) => {
-  const { sessions, come } = opened(t);
+  const { made, come } = opened(t);
   const key = new Key();
-  const used = sessions.ticket();
+  const used = made();
   await come(key, used).hears();
-  const [first] = Array.from({ length: 8 }, () => sessions.ticket());
+  const [first] = Array.from({ length: 8 }, () => made());
   assert.deepEqual(await come(key, first).hears(), NOT_OPENED);
   assert.deepEqual(await come(key, used).hears(), ['signin']);
 });
 
 test('a ticket that is over takes no room', async (t) => {
-  const { sessions, come, pass } = opened(t);
+  const { made, come, pass } = opened(t);
   const key = new Key();
-  const used = sessions.ticket();
+  const used = made();
   const tab = come(key, used);
   await tab.hears();
-  for (let n = 0; n < 7; n++) sessions.ticket();
+  for (let n = 0; n < 7; n++) made();
   tab.leave();
   await pass(10 * MINUTE);
-  sessions.ticket();
+  made();
   assert.deepEqual(await come(key, used).hears(), ['signin']);
 });
 
 test('a sign-in knows the ticket that its page was opened with', async (t) => {
-  const { sessions, account, state, come } = opened(t);
+  const { sessions, account, state, made, come } = opened(t);
   const told: unknown[] = [];
   account.begin = async (_key, ticket, fresh) => (told.push(ticket, ...(fresh ? ['fresh'] : [])), null);
   account.finish = async (_key, _its, ticket) => (told.push(ticket), 'not good');
   const key = new Key();
-  const [one, two] = [sessions.ticket(), sessions.ticket()];
+  const [one, two] = [made(), made()];
   await come(key, one).hears();
   await come(key, two, { code: 'good', state }).hears();
   assert.deepEqual(told, [one, two]);
@@ -1091,14 +1252,17 @@ test('over the wires: from hello to a call, and the log holds no secret', async 
     signIn: {
       begin: async () => ({ url: `https://account.example/?state=${state}`, state }),
       finish: async (_key, its) => (its.code === code ? 'good' : 'not good'),
+      forget: () => [],
     },
     ask: async () => true,
+    tell: async () => undefined,
     log: (entry) => log.push(entry),
     broke: nobody.broke,
   });
-  await serve(t, { way: here, welcome: sessions.welcome, planted: sessions.planted });
+  await serve(t, { way: here, welcome: sessions.welcome, planted: sessions.planted, delivered: sessions.delivered });
   const key = new Key();
   const ticket = sessions.ticket();
+  assert.equal((await get(here, `/?open=${ticket}`, goes))?.status, 200);
   const first = new Page(here);
   first.send(key.hello((await first.next('challenge')).nonce, undefined, here.origin, ticket));
   assert.match((await first.next('signin')).url, /^https:/);
@@ -1125,7 +1289,7 @@ test('over the wires: from hello to a call, and the log holds no secret', async 
 
   const agent = 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0';
   await get(here, '/worker.js', { 'Service-Worker': 'script', 'User-Agent': agent });
-  assert.equal((await page.next('end')).why, 'ended');
+  assert.equal((await page.next('end')).why, 'new-key');
   assert.equal(log.find(({ what }) => what === 'worker of another program')?.browser, 'Firefox');
 
   const written = log.map((entry) => lineOf(entry, new Date())).join('\n');

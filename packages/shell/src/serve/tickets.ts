@@ -14,7 +14,12 @@ interface Ticket {
   readonly made: number;
   /** Of the first browser that brought it. It is for no other. */
   key: string | null;
+  /** The page that it opened came from here, and not from something in the browser. */
+  isDelivered: boolean;
 }
+
+/** `unseen`: somebody has it, and nobody was given the page that it opens. */
+export type Taken = 'good' | 'not good' | 'unseen';
 
 /** Nobody used it in time. */
 const isOver = ({ made, key }: Ticket) => key === null && Date.now() - made >= UNUSED;
@@ -35,17 +40,33 @@ export class Tickets {
       this.all.delete(first);
     }
     const ticket = randomBytes(16).toString('base64url');
-    this.all.set(ticket, { made: Date.now(), key: null });
+    this.all.set(ticket, { made: Date.now(), key: null, isDelivered: false });
     return ticket;
   }
 
+  /** Of the browsers that brought one. */
+  keys(): string[] {
+    return [...this.all.values()].flatMap(({ key }) => key ?? []);
+  }
+
+  /** A browser was given the page for it. */
+  deliver(ticket: string): void {
+    const its = this.all.get(ticket);
+    if (its) its.isDelivered = true;
+  }
+  /** None is good any more. */
+  clear(): void {
+    this.all.clear();
+  }
+
   /** Whether it is good for this key, which the browser has shown that it has. From then on it is for this key only. */
-  take(ticket: string | undefined, key: string): boolean {
+  take(ticket: string | undefined, key: string): Taken {
     const its = ticket === undefined ? undefined : this.all.get(ticket);
-    if (!its || isOver(its) || (its.key !== null && its.key !== key)) return false;
+    if (!its || isOver(its) || (its.key !== null && its.key !== key)) return 'not good';
+    if (!its.isDelivered) return 'unseen';
     its.key = key;
     this.all.delete(ticket!);
     this.all.set(ticket!, its);
-    return true;
+    return 'good';
   }
 }

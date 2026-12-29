@@ -110,7 +110,7 @@ jobs:
         run: dbus-run-session -- xvfb-run --auto-servernum -s '-screen 0 1920x1080x24' node --test screens/keys.test.ts
       - name: Build the web version
         if: ${{ !cancelled() }}
-        run: pnpm run build
+        run: pnpm run build && pnpm run build:desktop
       # GitHub's Linux has Chrome.
       - name: Look at the focus of each control on the web (Linux)
         if: ${{ !cancelled() && runner.os == 'Linux' }}

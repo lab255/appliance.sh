@@ -1,5 +1,6 @@
 import type { AgentId, AgentSettings, AgentState } from './agents.ts';
 import type { Applet, Prefs } from './applets.ts';
+import type { Connection } from './connection.ts';
 import type { Edit } from './diff.ts';
 import type { Start } from './extend.ts';
 import type { Board, Note, Spot } from './model.ts';
@@ -19,9 +20,12 @@ export class Changed extends Error {
   readonly code = 'changed';
 }
 
+/** Only somebody at the computer itself can do it, in Appliance. The message says why. */
+export class AtComputer extends Error {}
+
 /** Why something can't be shown. `why`: what the program that was asked said. */
 export interface Trouble {
-  is: 'failed' | 'unverified' | 'unreachable' | 'unavailable' | 'cancelled';
+  is: 'failed' | 'unverified' | 'unreachable' | 'unavailable' | 'computer' | 'cancelled';
   why: string;
 }
 export const troubleOf = (error: Error): Trouble => ({
@@ -32,7 +36,9 @@ export const troubleOf = (error: Error): Trouble => ({
         ? 'unverified'
         : error instanceof Unreachable
           ? 'unreachable'
-          : 'failed',
+          : error instanceof AtComputer
+            ? 'computer'
+            : 'failed',
   why: error.message,
 });
 /** The person did not want to wait for it. */
@@ -144,6 +150,11 @@ export interface Host {
   readonly notice?: string;
   /** Everything it needs came with it, so what is missing can only come back by installing it again. */
   readonly packaged?: boolean;
+  /**
+   * Set in a browser: all is asked of Appliance over this, and it is asked only for what a
+   * browser may have done. An app opens in a tab of its own.
+   */
+  readonly remote?: Connection;
   /** This window is for one applet only. */
   readonly only: Applet | null;
   prefs(): Promise<Prefs>;

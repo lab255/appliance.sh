@@ -1,0 +1,17 @@
+/* The page that Appliance hands out itself. It may have no style but what is in
+   a file, so the colours are in here too: vite.real.config.ts puts them in. */
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--alu-window-background);
+}
+#app {
+  height: 100%;
+}
+#failed {
+  padding: 24px;
+  color: var(--alu-label);
+  font-family: system-ui;
+}

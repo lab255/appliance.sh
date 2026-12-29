@@ -62,6 +62,10 @@ export class Yes {
   keys(): Iterable<string> {
     return this.given;
   }
+  /** All that a person was asked about, too. */
+  known(): Iterable<string> {
+    return [...this.given, ...this.shown.keys()];
+  }
   takeBack(key: string): void {
     this.given.delete(key);
   }

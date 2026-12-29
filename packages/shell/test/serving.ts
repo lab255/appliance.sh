@@ -54,6 +54,7 @@ export async function freePort(): Promise<number> {
 export const nobody = {
   welcome: () => ({ call() {}, gone() {} }),
   planted() {},
+  delivered() {},
   /** Later, as whoever tells it does not hear. It ends the test. */
   broke(error: unknown) {
     setImmediate(() => {
@@ -118,6 +119,8 @@ export function get(way: Way, path: string, change: Record<string, string | null
   const lines = Object.entries(headers).flatMap(([name, value]) => (value === null ? [] : [`${name}: ${value}`]));
   return send(way, [`${method} ${path} HTTP/1.1`, ...lines, '', ''].join('\r\n'));
 }
+/** As a browser itself asks for a page that it goes to. */
+export const goes = { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
 /** A request to open the connection. */
 export const knock = (way: Way, change: Record<string, string | null> = {}, path = SOCKET, method = 'GET') =>
   get(

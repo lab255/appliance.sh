@@ -5,7 +5,7 @@ import { BROWSE, PLAYER } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { buttons, caption, card, heading, mark, scroll, tile, title } from './parts.ts';
 import type { Asking, Listing, Owned, Permission, Tier } from './shelf.ts';
-import { banner, empty, failed, loading, trouble, unavailable } from './states.ts';
+import { atComputer, banner, empty, failed, loading, trouble, unavailable } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -126,6 +126,7 @@ function stopped({ shelf, host }: Desk, id: string): Child[] {
   const now = shelf.stopped.get();
   if (now?.id !== id) return [];
   if (!now.why) return [banner('warning', { id: 'app.changed', message: words.page.changed })];
+  if (now.why.is === 'computer') return [atComputer('app.at-computer', now.why.why)];
   const { broken: title, brokenHelp: message } = words.states;
   const { unavailable: none, unavailableHelp: help } = words.browse;
   return [
@@ -266,7 +267,7 @@ function facts(item: Listing | undefined, have: Owned | undefined) {
     Row(
       fact(words.page.version, version),
       ...(item && have && have.version !== version ? [fact(words.page.have, have.version)] : []),
-      fact(words.page.license, license),
+      ...(license ? [fact(words.page.license, license)] : []),
       ...(item?.categories.length ? [fact(words.page.category, item.categories.join(', '))] : [])
     )
       .gap(12)
@@ -287,6 +288,7 @@ export const sameAs = (item: Listing | undefined, have: Owned | undefined): List
 /** What it may do, each to be taken back. `asked`: see `head`. */
 function can(desk: Desk, item: Listing | undefined, have: Owned | undefined, asked: boolean) {
   const { shelf } = desk;
+  if (desk.host.remote) return Column(caption(words.remote.permissions).wrap()).align('stretch');
   if (!have) return Column(caption(words.page.asksFirst).wrap()).align('stretch');
   const row = (permission: Permission) => {
     const { id, text, unused, notYet } = permission;

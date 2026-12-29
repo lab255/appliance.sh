@@ -70,6 +70,19 @@ test('nothing that works in a project, or changes Appliance, is loaded by the se
   assert.deepEqual(all.filter((from) => !from.startsWith(src)).sort(), known);
 });
 
+test('nothing that lets a browser in is written down', () => {
+  // The keys, the yes and the tickets are over when Appliance is. This is all that there is to do with files.
+  const uses = (readdirSync(join(src, 'serve'), { recursive: true }) as string[])
+    .filter((name) => name.endsWith('.ts'))
+    .flatMap((name) => {
+      const text = readFileSync(join(src, 'serve', name), 'utf8');
+      return [...text.matchAll(/.*(?:\bfs\b|[Ss]torage\b|setItem|\bwrite\w*File|createWriteStream).*/g)].map(
+        ([line]) => `${name}: ${line.trim()}`
+      );
+    });
+  assert.deepEqual(uses, ["files.ts: import { readFileSync } from 'node:fs';"]);
+});
+
 test('a file that is loaded through another is found', (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'loads-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
@@ -188,10 +201,10 @@ test('a browser cannot have a ticket made, only Appliance can', async (t) => {
   assert.deepEqual(uses, ['sessions.ts: new Tickets', 'sessions.ts: tickets.make']);
 
   const way = thisComputer(await freePort());
-  const signIn = { begin: async () => null, finish: async () => 'not good' as const };
+  const signIn = { begin: async () => null, finish: async () => 'not good' as const, forget: () => [] };
   const { broke } = nobody;
-  const [ask, log] = [async () => false, () => undefined];
-  const sessions = new Sessions({ way, store: new Recorder(), signIn, ask, log, broke });
+  const [ask, tell, log] = [async () => false, async () => undefined, () => undefined];
+  const sessions = new Sessions({ way, store: new Recorder(), signIn, ask, tell, log, broke });
   const make = t.mock.method(sessions, 'ticket');
   await serve(t, { way, welcome: sessions.welcome, planted: sessions.planted });
   for (const path of ['/ticket', '/tickets', '/open', '/api/v1/ticket', '/api/v1/open'])
