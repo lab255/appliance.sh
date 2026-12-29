@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { alert, button, click, finish, focused, has, press, start, ui, until, widgets } from './driver.ts';
+import { alert, button, click, finish, focused, has, input, press, start, ui, until, widgets } from './driver.ts';
 
 const go = new BroadcastChannel('shell-go');
 before(() => start(undefined, undefined, './states-app.ts'));
@@ -112,12 +112,30 @@ test('one from a file is asked about where it was added', async () => {
   await click('Install');
   await until('what it asks for', () => has('own asks to'));
   assert.deepEqual(box(NET), [true, false]);
+  // Its path is above the question, and can't become another's.
+  const path = () => [input().text, input().enabled, button('Install')?.enabled];
+  assert.deepEqual(path(), ['/own.zip', false, false]);
   tell('app:recipe-box');
   await until('another page, without that', () => has('Back') && !!button('Get') && !has('own asks to'));
   tell('installed');
   await until('the question', () => has('own asks to'));
+  assert.deepEqual(path(), ['/own.zip', false, false]);
   await click('Cancel');
   await until('no question', () => !has('own asks to'));
+  assert.deepEqual(path(), ['/own.zip', true, true]);
+});
+
+test('Return leaves a question about a file where it is, also with nothing installed', async () => {
+  tell('store=empty');
+  tell('installed');
+  await until('that there is nothing', () => !!button('Browse the Catalogue') && button('Install')?.enabled === true);
+  await click('Install');
+  await until('what it asks for', () => has('own asks to'));
+  await press('Enter');
+  await ui.settle();
+  assert.ok(button('Browse the Catalogue') && !button('Back') && !card('Journal'));
+  if (has('own asks to')) await click('Cancel');
+  tell('store=works');
 });
 
 test('what an installed app may do is on its page, and is taken back after a question', async () => {
@@ -194,9 +212,9 @@ for (const read of [false, true])
     await click('Get');
     await until('what it asks for', () => !!button('Allow and Install'));
     await told('now=next');
-    // It is behind the question, so none of it can be seen.
+    // What was asked is not about what the page shows by then, so it is asked no more.
     if (read) await told('look');
-    await click('Allow and Install');
+    else await click('Allow and Install');
     await until('that it changed', () =>
       has('This app changed while you were looking at it. Look again before you install it.')
     );

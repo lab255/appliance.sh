@@ -248,8 +248,10 @@ function listing(desk: Desk, item: Listing) {
 
 function installed(desk: Desk) {
   const { shelf } = desk;
-  const file = signal('');
-  const add = () => file.peek().trim() && void shelf.install(file.peek().trim());
+  const { file, adding } = shelf;
+  const add = () => file.peek().trim() && !adding.peek() && void shelf.install(file.peek().trim());
+  /** Return is for the question then, whose first button says no. */
+  const asked = () => adding.get() && !!shelf.asking.get();
   return scroll(
     title(words.installed.title),
     Dyn(() => {
@@ -260,7 +262,8 @@ function installed(desk: Desk) {
           why,
           { ...words.installed, unavailable: words.browse.unavailable, unavailableHelp: words.browse.unavailableHelp },
           () => void shelf.list(),
-          desk.host.packaged
+          desk.host.packaged,
+          !asked()
         );
       const all = shelf.owned.get();
       if (!all) return loading(words.installed.loading, { cancel: () => shelf.stopListing() });
@@ -271,6 +274,7 @@ function installed(desk: Desk) {
           title: words.installed.empty,
           message: words.installed.emptyHelp,
           actions: [{ title: words.installed.browse, id: 'installed.browse', run: () => desk.go(BROWSE) }],
+          calm: asked(),
         });
       }
       return Column(...all.map((item) => ownedCard(desk, item)))
@@ -285,6 +289,7 @@ function installed(desk: Desk) {
           .placeholder(words.installed.fileExample)
           .accessibilityLabel(words.installed.file)
           .testId('installed.file')
+          .enabled(() => !adding.get())
           .onSubmit(add)
           .grow(),
         Button(() =>
@@ -293,15 +298,14 @@ function installed(desk: Desk) {
             : words.installed.install
         )
           .testId('installed.add')
-          .enabled(() => file.get().trim() !== '' && !shelf.busy.get())
+          .enabled(() => file.get().trim() !== '' && !adding.get() && !shelf.busy.get())
           .onClick(add)
       ).gap(8),
       caption(words.installed.fileHelp).wrap(),
       Dyn(() => {
         const now = shelf.asking.get();
-        // What one in the Catalogue asks for is on its page.
-        const isListed = shelf.listings.get()?.some(({ source }) => source === now?.source);
-        if (!now || (isListed && now.source !== file.peek().trim())) return Column();
+        // Under its path. What one in the Catalogue asks for is on its page.
+        if (!now || !adding.get()) return Column();
         const have = shelf.owned.get()?.find(({ id }) => id === now.name);
         return Column(asks(desk, now, have?.name ?? now.name, !!have))
           .maxWidth(420)

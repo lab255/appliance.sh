@@ -66,7 +66,8 @@ phone app yet.
   stays so. What it can do without starts unticked, and what
   doesn’t work yet can’t be ticked. The keyboard starts on
   **Cancel**, and Return alone never installs or allows anything. An app from a
-  file is asked about on **Installed**, where it was added.
+  file is asked about on **Installed**, under its path, which can’t be changed until
+  there is an answer. If the Catalogue has another file by then, the question ends.
 - **What was on the screen is what is installed**, for **Get**, **Update** and
   **Install Again**. If the Catalogue has another file by then, nothing is
   installed, and the page says so and shows what is there now. If the

@@ -63,7 +63,8 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
   const owned = computed(() => shelf.owned.get()?.find((o) => o.id === id));
   const asking = computed(() => {
     const now = shelf.asking.get();
-    return now && now.source === listed.get()?.source ? now : null;
+    const item = listed.get();
+    return now && now.source === item?.source && now.consent.digest === item.digest ? now : null;
   });
   const wide = computed(() => width() >= BESIDE);
   // What is missing may still be on its way.
@@ -96,7 +97,7 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
       const updates = !!have && !!item && have.version !== item.version;
       const beside = Column(
         ...(now ? [asks(desk, now, (have ?? item!).name, !!have, updates)] : []),
-        ...(have || !now ? [can(desk, item, have)] : [])
+        ...(have || !now ? [can(desk, item, have, !!now)] : [])
       )
         .gap(20)
         .align('stretch');
@@ -282,8 +283,8 @@ const about = (item: Listing) =>
 export const sameAs = (item: Listing | undefined, have: Owned | undefined): Listing | null =>
   item?.digest && item.digest === have?.digest ? item : null;
 
-/** What it may do, each to be taken back. */
-function can(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
+/** What it may do, each to be taken back. `asked`: see `head`. */
+function can(desk: Desk, item: Listing | undefined, have: Owned | undefined, asked: boolean) {
   const { shelf } = desk;
   if (!have) return Column(caption(words.page.asksFirst).wrap()).align('stretch');
   const row = (permission: Permission) => {
@@ -328,7 +329,8 @@ function can(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
           why,
           { ...words.page, unavailable: words.browse.unavailable, unavailableHelp: words.browse.unavailableHelp },
           () => void shelf.readPermissions(),
-          desk.host.packaged
+          desk.host.packaged,
+          !asked
         );
       const all = shelf.permissions.get();
       if (!all) return loading(words.page.canLoading);

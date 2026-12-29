@@ -170,6 +170,13 @@ export class Shelf {
   readonly busy = signal<string | null>(null);
   /** What has to be allowed before the app from `source` is installed. */
   readonly asking = signal<Asking | null>(null);
+  /** The path of an app's file, to add it. */
+  readonly file = signal('');
+  /** Its file is being installed or asked about, so the path stays what this is about. */
+  readonly adding = computed(() => {
+    const path = this.file.get().trim();
+    return path !== '' && (this.busy.get() === path || this.asking.get()?.source === path);
+  });
   /** The page of the appliance that is open. */
   readonly page = signal<string | null>(null);
   readonly pageTrouble = signal<string | null>(null);
@@ -242,6 +249,18 @@ export class Shelf {
       if (trouble.is === 'unverified') this.refused.set(true);
       if (this.listings.peek()) this.stale.set(true);
       else this.trouble.set(trouble);
+    });
+    if (found) this.dropOld();
+  }
+  /** Ask no more about a file that the Catalogue has another of by now. While it is installed, that looks itself. */
+  private dropOld(): void {
+    const now = this.asking.peek();
+    if (!now?.consent.digest || this.busy.peek() === now.source) return;
+    const listed = this.listings.peek()?.find(({ source }) => source === now.source);
+    if (listed?.digest === now.consent.digest) return;
+    batch(() => {
+      this.asking.set(null);
+      if (listed && listed.id === this.about) this.stopped.set({ id: listed.id, why: null });
     });
   }
   /** Show what `Store.refused` says now. It is the store that keeps to it. */
@@ -347,6 +366,8 @@ export class Shelf {
       this.heed();
       const listed = this.listings.peek()?.find((l) => l.source === source);
       const consent = { ...asked, digest: asked.digest ?? listed?.digest };
+      // From a file: whatever was typed since, this is the one it is about.
+      if (!consent.digest) this.file.set(source);
       // Also if it was asked about while the list was still good.
       if (this.stale.peek() && listed) {
         this.asking.set(null);
@@ -367,16 +388,19 @@ export class Shelf {
         const needs = question.needs.map((need) => ({ ...need, chosen: signal(need.required) }));
         return this.asking.set({ source, consent, name: question.name, needs });
       }
+      if (this.file.peek().trim() === source) this.file.set('');
       await this.list();
       toast(words.installed.isInstalled);
     });
+    this.dropOld();
   }
 
   /** The question was agreed to: carry on. */
   agree(): void {
     const now = this.asking.peek();
     if (!now) return;
-    const needs = now.needs.filter(({ chosen }) => chosen.peek()).map(({ id }) => id);
+    // Whatever its box says, nothing is allowed that does nothing yet.
+    const needs = now.needs.filter(({ chosen, notYet }) => chosen.peek() && !notYet).map(({ id }) => id);
     void this.install(now.source, { ...now.consent, needs });
   }
 
