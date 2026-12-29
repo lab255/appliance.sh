@@ -65,6 +65,7 @@ import {
   type RuntimeRecord,
   type RuntimeState,
 } from './utils/runtime-registry.js';
+import { forgetOutdated, noteOutdated, readOutdated } from './utils/pool-restart.js';
 import {
   applianceHome,
   assertManifestEntitled,
@@ -980,8 +981,7 @@ async function startInLock(
     };
     upsertRuntimeRecord(record);
     try {
-      const restartPending = Boolean(before?.poolRestartPending);
-      await prepareRuntimePlan(plan, loaded, staged, record, effectiveGrants, restartPending);
+      await prepareRuntimePlan(plan, loaded, staged, record, effectiveGrants, Boolean(before?.poolRestartPending));
       // The VM can have taken minutes.
       const refusal = await blockedSince(blacklist, loaded);
       if (refusal) throw refusal;
@@ -1038,7 +1038,7 @@ async function followRun(args: string[], record: RuntimeRecord): Promise<void> {
 
 /**
  * `staged`: the unpacked copy to put in its place, if it is not there already.
- * `restartPending`: the pool should have been restarted for an earlier start, which failed.
+ * `notedBefore`: an earlier version noted that the pool has to be restarted, for a start that failed.
  */
 async function prepareRuntimePlan(
   plan: RuntimePlan,
@@ -1046,24 +1046,33 @@ async function prepareRuntimePlan(
   staged: string | null,
   { principalIp }: RuntimeRecord,
   effectiveGrants: EntitlementGrant[],
-  restartPending: boolean
+  notedBefore: boolean
 ): Promise<void> {
+  const root = runtimeRoot();
+  const vm = runtimePoolProcess();
+  const outdated = readOutdated(root)[plan.appId];
+  // 0: the engine did not say then which one it was.
+  const isOutdated = outdated === undefined ? notedBefore : !vm || !outdated || outdated === vm;
+  // Before anything changes, and until it is known: this can be cut off at any
+  // point, and the engine says only once that a share is new.
+  if (vm !== null) noteOutdated(root, plan.appId, vm ?? 0);
   if (staged) placeRuntimeBundle(staged, plan.share.hostPath);
-  const installChanged = staged !== null;
   progress(chalk.cyan('» reconciling the pooled appliance-runtime VM (2 vCPU / 4096 MiB)'));
   const prepared = engineJson(['runtime', 'prepare', RUNTIME_POOL_VM, JSON.stringify(plan)]);
+  const restartRequired =
+    vm !== null &&
+    runtimePoolRestartRequired(
+      staged !== null || isOutdated,
+      Boolean(prepared.restartRequired),
+      prepared.shareTransport === 'drvfs'
+    );
+  if (!restartRequired) noteOutdated(root, plan.appId, null);
+  updateRuntimeRecord(plan.appId, { poolRestartPending: restartRequired });
   installEffectiveRuntimePolicy(manifestToRuntimePolicy(loaded.manifest, principalIp, effectiveGrants));
   stampUsageBestEffort(
     loaded.manifest.name,
     effectiveGrants.filter((grant) => grant.control === 'egress-host').map((grant) => grant.id)
   );
-  const restartRequired =
-    runtimePoolRestartRequired(
-      installChanged || restartPending,
-      Boolean(prepared.restartRequired),
-      prepared.shareTransport === 'drvfs'
-    ) && !runtimePoolIsStopped();
-  updateRuntimeRecord(plan.appId, { poolRestartPending: restartRequired });
   if (restartRequired) {
     progress(
       chalk.yellow("pool restart required to attach the app's boot-time VirtioFS share; running apps will pause")
@@ -1073,11 +1082,15 @@ async function prepareRuntimePlan(
     // Workloads must not race the asynchronous VZ shutdown: the next boot
     // must attach the reconciled share regardless of payload kind.
     await waitForRuntimePoolStop();
+    // The next one has the files of all apps as they are now, also if this start fails.
+    for (const { appId, poolRestartPending } of readRuntimeRegistry()) {
+      if (poolRestartPending) updateRuntimeRecord(appId, { poolRestartPending: false });
+    }
+    forgetOutdated(root);
   }
   if (bringUpPool() !== 0) {
     throw new Error(`pooled VM '${RUNTIME_POOL_VM}' failed to become core-ready`);
   }
-  updateRuntimeRecord(plan.appId, { poolRestartPending: false });
 }
 
 function startRuntimePlan(plan: RuntimePlan, effectiveGrants: EntitlementGrant[]): void {
@@ -1676,21 +1689,27 @@ function numberOrUndefined(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-/** Only when the engine says so: it may be between process teardown and status-file cleanup. */
-function runtimePoolIsStopped(): boolean {
+/**
+ * The process of the pooled VM, another one after each start. Null: it is off.
+ * Undefined: the engine does not say, as between the end of the process and
+ * the cleanup of its files.
+ */
+function runtimePoolProcess(): number | null | undefined {
   const status = runVmCapture(['status', RUNTIME_POOL_VM]);
-  if (status.status !== 0) return false;
+  if (status.status !== 0) return undefined;
   try {
-    return (JSON.parse(status.stdout) as { running?: unknown }).running === false;
+    const { running, pid } = JSON.parse(status.stdout) as { running?: unknown; pid?: unknown };
+    if (running === false) return null;
+    return running === true && typeof pid === 'number' ? pid : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 async function waitForRuntimePoolStop(timeoutMs = 30_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (runtimePoolIsStopped()) return;
+    if (runtimePoolProcess() === null) return;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   throw new Error(`timed out waiting for ${RUNTIME_POOL_VM} to stop for payload share reconciliation`);

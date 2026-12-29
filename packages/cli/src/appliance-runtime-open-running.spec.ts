@@ -105,8 +105,11 @@ let silent: boolean;
 /** The VM runs, but does not say yet what runs in it. With `never`, also not once it is up. */
 let booting: 'no' | 'until up' | 'never';
 /** It says why, or nothing that can be read, or its pool cannot be restarted. */
-let starting: 'works' | 'fails' | 'breaks' | 'waits';
+let starting: 'works' | 'fails' | 'breaks' | 'waits' | 'is late';
 let poolRuns: boolean;
+/** Another one after each start of the pool. */
+let poolProcess: number;
+let takesPolicy: boolean;
 /** The next `prepare` says that the pool has to be restarted, once. */
 let hasNewShare: boolean;
 /** With `virtiofs`, the VM keeps the folders that it was started with. */
@@ -138,13 +141,16 @@ function engine([group, verb, , about, offset]: string[], options: { stdio?: unk
     poolRuns = false;
   }
   if (group === 'up') {
+    if (!poolRuns) poolProcess += 1;
     poolRuns = true;
+    if (starting === 'is late') return { status: 1, stdout: '' };
     if (booting === 'until up') booting = 'no';
     else if (booting === 'never') told.push('wait for the VM');
   }
   // Only Windows asks. What it does under WSL has tests of its own.
   if (group === 'egress') return say({ enforcement: { backend: 'stand-in' } });
-  if (group !== 'runtime') return say({ running: poolRuns });
+  if (group === 'runtime-policy' && !takesPolicy) return { status: 1, stdout: '' };
+  if (group !== 'runtime') return say({ running: poolRuns, ...(poolRuns ? { pid: poolProcess } : {}) });
   if (verb === 'status') {
     duringStatus();
     if (booting !== 'no') return { status: 1, stdout: '' };
@@ -220,6 +226,8 @@ beforeEach(() => {
   booting = 'no';
   starting = 'works';
   poolRuns = true;
+  poolProcess = 100;
+  takesPolicy = true;
   hasNewShare = false;
   transport = 'drvfs';
   duringFetch = duringStatus = () => undefined;
@@ -667,6 +675,54 @@ describe('opening an app that runs', () => {
     expect(await open({ accept: true })).toMatchObject({ url: expect.stringMatching(PAGE), told: steps });
     running.clear();
     expect(await open({ accept: true })).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+  });
+
+  describe('for another file with the same version, when the start was cut off', () => {
+    const again = () => open({ accept: true });
+    beforeEach(async () => {
+      await install('1.0.0', { publisher: 'Someone else' });
+      transport = 'virtiofs';
+      running.clear();
+    });
+
+    it('restarts no pool that has started since, but was late', async () => {
+      starting = 'is late';
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool'] });
+      expect(row().appId).toBe('journal');
+      starting = 'works';
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+    });
+
+    it('restarts no pool that someone else has restarted', async () => {
+      starting = 'waits';
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool'] });
+      starting = 'works';
+      poolProcess += 1;
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+    });
+
+    it('still restarts it after the app was stopped', async () => {
+      starting = 'waits';
+      await again();
+      await open({ with: () => runRuntimeCommand('stop', ['journal']) });
+      expect(readRuntimeRegistry()).toEqual([]);
+      starting = 'works';
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool', 'start 1.0.0'] });
+      running.clear();
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+    });
+
+    it('still restarts it if the engine did not take the policy', async () => {
+      running.clear();
+      await again();
+      running.clear();
+      // The engine says it only at the first of the two.
+      hasNewShare = true;
+      takesPolicy = false;
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0'] });
+      takesPolicy = true;
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool', 'start 1.0.0'] });
+    });
   });
 
   it('is not stopped by an update that has no page', async () => {
