@@ -236,7 +236,8 @@ export const ends = one(
 /** What a browser is sent. */
 export const fromServer = {
   challenge: fields({ is: one('challenge'), nonce: bytes(32), api: whole, build }),
-  signin: fields({ is: one('signin'), url: text }),
+  /** The page keeps the `state`, and brings a code back only for a sign-in that it began. */
+  signin: fields({ is: one('signin'), url: text, state: bytes(32) }),
   /** A person is being asked. The window that asks shows the same `fingerprint`, in Crockford's base32. */
   wait: fields({ is: one('wait'), fingerprint: like('[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}') }),
   ready: fields({ is: one('ready'), session: bytes(32), endsAt: time }),

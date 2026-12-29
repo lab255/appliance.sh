@@ -471,6 +471,10 @@
         },
         "url": {
           "is": "text"
+        },
+        "state": {
+          "is": "text",
+          "like": "[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"
         }
       },
       "some": {}
