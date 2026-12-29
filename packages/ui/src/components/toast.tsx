@@ -32,6 +32,16 @@ export function useToast(): ToastContextValue {
   return ctx;
 }
 
+/** Dismisses the toast it is in after a while. The timer ends with it, as there may be no window later. */
+function DismissLater({ id, variant, dismiss }: Omit<ToastItem, 'message'> & { dismiss: (id: number) => void }) {
+  React.useEffect(() => {
+    // Errors linger longer; every toast is also manually dismissible.
+    const timer = window.setTimeout(() => dismiss(id), variant === 'error' ? 8000 : 4000);
+    return () => window.clearTimeout(timer);
+  }, [id, variant, dismiss]);
+  return null;
+}
+
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const { immediate, transition, exitTransition } = useTransition();
   const [toasts, setToasts] = React.useState<ToastItem[]>([]);
@@ -41,16 +51,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const toast = React.useCallback(
-    (message: string, opts?: { variant?: ToastVariant }) => {
-      const id = nextId.current++;
-      const variant = opts?.variant ?? 'success';
-      setToasts((prev) => [...prev, { id, message, variant }]);
-      // Errors linger longer; every toast is also manually dismissible.
-      window.setTimeout(() => dismiss(id), variant === 'error' ? 8000 : 4000);
-    },
-    [dismiss]
-  );
+  const toast = React.useCallback((message: string, opts?: { variant?: ToastVariant }) => {
+    const id = nextId.current++;
+    const variant = opts?.variant ?? 'success';
+    setToasts((prev) => [...prev, { id, message, variant }]);
+  }, []);
 
   const value = React.useMemo(() => ({ toast }), [toast]);
 
@@ -87,6 +92,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                   styles[t.variant]
                 )}
               >
+                <DismissLater id={t.id} variant={t.variant} dismiss={dismiss} />
                 <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
                 <div className="min-w-0 flex-1 break-words text-[var(--color-foreground)]">{t.message}</div>
                 <IconTooltip label="Dismiss notification">
