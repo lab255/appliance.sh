@@ -80,10 +80,13 @@ export function singleImage(data: Buffer, platform: string): Buffer[] {
 
   if (found.size === 0) {
     const only = others.size ? ` It has ${[...others].sort().join(', ')}.` : '';
-    throw new Error(`The image file has no image for ${platform}.${only}`);
+    throw new Error(`The image file has no image for ${platform}.${only} Build or save it for ${platform}.`);
   }
   if (found.size > 1) {
-    throw new Error(`The image file has ${found.size} images for ${platform}, and may have only one.`);
+    throw new Error(
+      `The image file has ${found.size} images for ${platform}, and a package takes one. Save only the one for the app ` +
+        `(docker save <image> -o <file>), or give the name of the image to --image instead of a file.`
+    );
   }
   const [[digest, { type, blobs }]] = found;
   const index = {

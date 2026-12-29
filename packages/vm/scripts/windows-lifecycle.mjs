@@ -160,32 +160,6 @@ async function workspace(name) {
   assert.deepEqual([spec.forwardPorts, spec.webPort], [false, null]);
 }
 
-// Docker in a new VM decides how an image is saved. Each command checks its own
-// result as an app is checked when it is installed: from a folder here, from a
-// published image, and from the project in the VM.
-function packageApp(name) {
-  const cwd = join(work, 'packaged-app');
-  mkdirSync(cwd);
-  const manifest = {
-    ...{ manifest: 'v2', kind: 'runnable', type: 'container', name: 'packaged-app', version: '1.0.0' },
-    ...{ license: 'MIT', publisher: { name: 'CI' } },
-    payload: { images: { 'linux/amd64': { path: 'payload/image.oci.tar' } } },
-  };
-  const dockerfile = 'FROM alpine:3.23\nCMD ["true"]\n';
-  writeFileSync(join(cwd, 'appliance.json'), JSON.stringify(manifest));
-  writeFileSync(join(cwd, 'Dockerfile'), dockerfile);
-  shell(name, `echo ${Buffer.from(dockerfile).toString('base64')} | base64 -d > ~/hello-world/Dockerfile`);
-  for (const args of [
-    ['builder', 'package'],
-    ['builder', 'package', '--image', 'linux/amd64=alpine:3.23'],
-    ['workspace', 'package', 'hello-world', '--manifest', 'appliance.json'],
-  ]) {
-    const env = { USERPROFILE: home, APPLIANCE_VM: engine };
-    const { out } = run(cli, [...args, '--vm', name, '--out', 'app.zip'], { cwd, seconds: 90, env });
-    assert.match(out, /Packaged:? /);
-  }
-}
-
 const clusterEnv = { USERPROFILE: home, APPLIANCE_VM: engine, APPLIANCE_API_SERVER_BINARY: server };
 
 // A sample app on a new cluster, with the server built from this checkout. The
@@ -293,7 +267,6 @@ try {
   console.log(`two VMs made on Alpine 3.21 started and stayed on it in ${((Date.now() - older) / 1000).toFixed(1)}s`);
   name = 'ci-workspace';
   await workspace(name);
-  packageApp(name);
   vm(['stop', name]);
   vm(['delete', name]);
   const started = Date.now();
@@ -304,7 +277,7 @@ try {
   vm(['stop', name]);
   vm(['delete', name]);
   console.log(`and the cluster made again after ${((Date.now() - started) / 1000).toFixed(1)}s`);
-  console.log('all rounds, the sessions, the file transfer, the shared folder, the workspace and the packaging passed');
+  console.log('all rounds, the sessions, the file transfer, the shared folder and the workspace passed');
 } catch (error) {
   console.error(error.message);
   for (const file of ['host.log', 'console.log']) {

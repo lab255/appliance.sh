@@ -92,7 +92,7 @@ describe('the image file in a package', () => {
       put(files, other, { ...json(files, blob(other.digest)), annotations: { other: 'yes' } });
       list.push(other);
     });
-    expect(() => single(two)).toThrow('has 2 images for linux/arm64');
+    expect(() => single(two)).toThrow(/has 2 images for linux\/arm64, .* or give the name of the image to --image/);
   });
 
   it('refuses a file without the platform, and says what it has', () => {

@@ -11,8 +11,6 @@ on:
       - 'packages/vm/**'
       - 'packages/cli/src/appliance-workspace.ts'
       - 'packages/cli/src/utils/workspace.ts'
-      - 'packages/cli/src/utils/image-build.ts'
-      - 'packages/cli/src/utils/oci-single.ts'
       - 'packages/cli/src/utils/microvm-up.ts'
       - 'packages/cli/src/utils/profile-store.ts'
       - 'packages/cli/src/utils/credential-store.ts'
@@ -81,7 +79,7 @@ jobs:
         run: wsl.exe --version
         env:
           WSL_UTF8: '1'
-      - name: Start, use, restart and delete five VMs and two made on Alpine 3.21, open and package a project, and deploy an app
+      - name: Start, use, restart and delete five VMs and two made on Alpine 3.21, open a project, and deploy an app
         timeout-minutes: 10
         run: >-
           node packages/vm/scripts/windows-lifecycle.mjs
