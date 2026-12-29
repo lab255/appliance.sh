@@ -1,0 +1,552 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer, connect, Server, type ListenOptions } from 'node:net';
+import { networkInterfaces } from 'node:os';
+import { test } from 'node:test';
+import { WebSocket } from 'ws';
+import { MAX_MESSAGE, SOCKET, type Call } from '../src/serve/api.ts';
+import { headersOf, openDoor, PortTaken } from '../src/serve/door.ts';
+import { readFiles } from '../src/serve/files.ts';
+import type { Line } from '../src/serve/socket.ts';
+import { PORT, thisComputer } from '../src/serve/ways.ts';
+import {
+  freePort,
+  get,
+  hello,
+  knock,
+  nobody,
+  Page,
+  send,
+  serve,
+  writePage,
+  type Answer,
+  type Listed,
+} from './serving.ts';
+
+const call: Call = { is: 'call', id: 1, name: 'catalogue.browse', args: {} };
+
+test('the address is this one, as the sign-in returns to it', () => {
+  assert.equal(PORT, 43105);
+  assert.deepEqual(thisComputer(), {
+    addresses: ['127.0.0.1', '::1'],
+    port: 43105,
+    host: 'localhost:43105',
+    origin: 'http://localhost:43105',
+  });
+});
+
+test('the page and its files are handed out', async (t) => {
+  const { way } = await serve(t);
+  for (const path of ['/', '/signin/return', '/signin/return?code=a&state=b']) {
+    const answer = await get(way, path);
+    assert.equal(answer?.status, 200, path);
+    assert.equal(answer.headers['content-type'], 'text/html; charset=utf-8');
+    assert.match(answer.body, /<title>Appliance/);
+  }
+  const code = await get(way, '/assets/main-1a2b.js');
+  assert.equal(code?.headers['content-type'], 'text/javascript; charset=utf-8');
+  assert.equal(code.body, 'export {};');
+  assert.equal((await get(way, '/assets/core-3c4d.wasm'))?.headers['content-type'], 'application/wasm');
+
+  const head = await get(way, '/', {}, 'HEAD');
+  assert.equal(head?.status, 200);
+  assert.equal(head.headers['content-length'], '39');
+  assert.equal(head.body, '');
+});
+
+test('no other path is there, however it is written', async (t) => {
+  const { way } = await serve(t);
+  const paths = [
+    ...['/desktop.html', '/files.json', '/not-listed.txt', '/assets', '/assets/', '/signin', '/signin/return/', SOCKET],
+    ...[
+      '/../not-listed.txt',
+      '/assets/../not-listed.txt',
+      '/assets/%2e%2e/not-listed.txt',
+      '/%2e%2e/%2e%2e/etc/passwd',
+    ],
+    ...['//', '//assets/main-1a2b.js', '/assets//main-1a2b.js', '/assets\\main-1a2b.js', '/assets/main-1a2b.js%00'],
+    ...['/./', '/%2F', '/ASSETS/main-1a2b.js', '/assets/%6dain-1a2b.js', '/__proto__', '/constructor', '*', '/;/'],
+  ];
+  for (const path of paths) {
+    const answer = await get(way, path);
+    assert.equal(answer?.status, 404, path);
+    assert.equal(answer.body, '', path);
+  }
+  assert.notEqual((await get(way, '/assets/main-1a2b.js\0'))?.status, 200);
+  for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH', 'TRACE']) {
+    const answer = await get(way, '/', {}, method);
+    assert.equal(answer?.status, 405, method);
+    assert.equal(answer.headers.allow, 'GET, HEAD');
+    assert.equal(answer.body, '');
+  }
+});
+
+test('a request for another host gets nothing', async (t) => {
+  const { way } = await serve(t);
+  const { host, port } = way;
+  const others = [
+    ...[`127.0.0.1:${port}`, `[::1]:${port}`, 'localhost', `localhost:${port + 1}`, `${host}.`, `localhost.:${port}`],
+    ...[`app.localhost:${port}`, 'a.example', '', `${host}, ${host}`, `a@${host}`, `LOCALHOST:${port}`, `${host}/`],
+  ];
+  const nothing = (answer: Answer | null, what: string) => {
+    assert.ok(answer, what);
+    assert.notEqual(answer.status, 200, what);
+    assert.notEqual(answer.status, 101, what);
+    assert.equal(answer.body, '', what);
+  };
+  for (const other of [...others, null]) {
+    nothing(await get(way, '/', { Host: other }), `${other}`);
+    nothing(await knock(way, { Host: other }), `${other}, to connect`);
+  }
+  const twice = `Host: ${host}\r\nHost: ${host}\r\n`;
+  nothing(await send(way, `GET / HTTP/1.1\r\n${twice}Connection: close\r\n\r\n`), 'twice');
+  nothing(await send(way, `GET / HTTP/1.1\r\nHost: a.example\r\n${twice}Connection: close\r\n\r\n`), 'three times');
+  nothing(await send(way, 'GET / HTTP/1.0\r\n\r\n'), 'an old one without');
+  nothing(await get(way, `http://${host}/`), 'an absolute request line');
+  nothing(await get(way, 'http://a.example/'), 'a request for a proxy');
+  assert.equal(await send(way, `CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`), null);
+});
+
+test('only the page itself can open the connection', async (t) => {
+  const { way } = await serve(t);
+  const { host, port } = way;
+  assert.equal((await knock(way))?.status, 101);
+  const others = [
+    ...[
+      null,
+      '',
+      'null',
+      `http://localhost:${port + 1}`,
+      `http://127.0.0.1:${port}`,
+      `http://[::1]:${port}`,
+      `https://${host}`,
+      `${host}`,
+    ],
+    ...[
+      'http://localhost',
+      `http://${host}/`,
+      `http://${host}.`,
+      'https://a.example',
+      `http://${host}, http://${host}`,
+    ],
+    ...[`HTTP://${host}`, `http://a.example/http://${host}`],
+  ];
+  for (const Origin of others) assert.equal((await knock(way, { Origin }))?.status, 403, String(Origin));
+  assert.equal((await knock(way, { origin: way.origin }))?.status, 403, 'twice');
+
+  for (const path of ['/', `${SOCKET}/`, `${SOCKET}?a`, '/api/v2/socket', `//${SOCKET}`, `http://${host}${SOCKET}`])
+    assert.equal((await knock(way, {}, path))?.status, 404, path);
+  const ways: Record<string, string | null>[] = [
+    { Upgrade: 'h2c' },
+    { 'Sec-WebSocket-Version': '7' },
+    { 'Sec-WebSocket-Version': null },
+    { 'Sec-WebSocket-Key': 'short' },
+    { 'Sec-WebSocket-Protocol': ',,' },
+  ];
+  for (const wrong of ways) assert.equal((await knock(way, wrong))?.status, 400, JSON.stringify(wrong));
+  assert.equal((await knock(way, {}, SOCKET, 'POST'))?.status, 400);
+});
+
+test('every answer has these headers, and none sets a cookie', async (t) => {
+  const { way } = await serve(t);
+  const { host } = way;
+  const wanted = {
+    'content-security-policy':
+      "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; " +
+      `connect-src 'self' ws://${host}; frame-src 'none'; worker-src 'none'; ` +
+      "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'no-referrer',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'cross-origin-opener-policy': 'same-origin',
+    'cross-origin-resource-policy': 'same-origin',
+    'origin-agent-cluster': '?1',
+  };
+  assert.deepEqual(
+    Object.keys(headersOf(way)).map((name) => name.toLowerCase()),
+    Object.keys(wanted)
+  );
+  const answers: [string, number, Promise<Answer | null>][] = [
+    ['the page', 200, get(way, '/')],
+    ['a file', 200, get(way, '/assets/main-1a2b.js')],
+    ['only the head', 200, get(way, '/', {}, 'HEAD')],
+    ['no such path', 404, get(way, '/a')],
+    ['no such method', 405, get(way, '/', {}, 'POST')],
+    ['another host', 421, get(way, '/', { Host: 'a.example' })],
+    ['no host', 421, get(way, '/', { Host: null })],
+    ['asked to go on', 405, get(way, '/', { Expect: '100-continue', 'Content-Length': '1' }, 'POST')],
+    ['expected more', 200, get(way, '/', { Expect: 'a' })],
+    ['not a request', 400, send(way, 'hello\r\n\r\n')],
+    ['two lengths', 400, get(way, '/', { 'Content-Length': '1', 'Transfer-Encoding': 'chunked' }, 'POST')],
+    ['too long', 431, get(way, '/', { Cookie: 'a'.repeat(1200 * 1024) })],
+    ['connected', 101, knock(way)],
+    ['another origin', 403, knock(way, { Origin: 'null' })],
+    ['connects elsewhere', 404, knock(way, {}, '/')],
+    ['connects to another host', 421, knock(way, { Host: 'a.example' })],
+    ['connects in another way', 400, knock(way, { 'Sec-WebSocket-Version': '7' })],
+  ];
+  for (const [what, status, asked] of answers) {
+    const answer = await asked;
+    assert.equal(answer?.status, status, what);
+    for (const [name, value] of Object.entries(wanted)) assert.equal(answer.headers[name], value, `${what}: ${name}`);
+    assert.ok(!('set-cookie' in answer.headers), what);
+    for (const name of Object.keys(answer.headers)) assert.doesNotMatch(name, /^access-control-/, what);
+  }
+});
+
+test('cookies that others left change nothing', async (t) => {
+  const { way } = await serve(t);
+  const plain = await get(way, '/');
+  const Cookie = `a=${'b'.repeat(1024 * 1024 - 2)}`;
+  const full = await get(way, '/', { Cookie });
+  delete plain!.headers.date;
+  delete full!.headers.date;
+  assert.deepEqual(full, plain);
+  assert.equal((await knock(way, { Cookie }))?.status, 101);
+});
+
+const addresses = Object.values(networkInterfaces()).flatMap((all) => all ?? []);
+/** Not every computer has the second address. */
+const hasTwo = addresses.some(({ address }) => address === '::1');
+
+test('it is the same at either address that a browser may try', { skip: !hasTwo }, async (t) => {
+  const { way } = await serve(t);
+  const request = `GET / HTTP/1.1\r\nHost: ${way.host}\r\nConnection: close\r\n\r\n`;
+  for (const address of ['127.0.0.1', '::1']) {
+    const answer = await send(way, request, address);
+    assert.equal(answer?.status, 200, address);
+    assert.match(answer.body, /<title>Appliance/);
+    const page = new Page(way, address === '::1' ? 6 : 4);
+    await page.next('challenge');
+    page.socket.close();
+  }
+});
+
+test('the second address is not needed if this computer does not have it', async (t) => {
+  const way = thisComputer(await freePort());
+  const files = readFiles(writePage(t));
+  // Kept for examples, so no computer has it.
+  const none = '2001:db8::1';
+  const door = await openDoor({ way: { ...way, addresses: ['127.0.0.1', none] }, files, ...nobody });
+  assert.equal((await get(way, '/'))?.status, 200);
+  await door.close();
+  for (const addresses of [[none], [none, '127.0.0.1']])
+    await assert.rejects(openDoor({ way: { ...way, addresses }, files, ...nobody }), { code: 'EADDRNOTAVAIL' });
+});
+
+test('it hands out nothing before it has both addresses, and has both or none', async (t) => {
+  const way = thisComputer(await freePort());
+  const files = readFiles(writePage(t));
+  const { listen } = Server.prototype;
+  /** What happens at the second one, once the first is there. */
+  let second!: (server: Server) => void;
+  const reached = new Promise<Server>((resolve) => (second = resolve));
+  t.mock.method(Server.prototype, 'listen', function (this: Server, ...its: Parameters<typeof listen>) {
+    return (its[0] as { host: string }).host === '::1' ? (second(this), this) : listen.apply(this, its);
+  });
+  const opened = openDoor({ way, files, ...nobody });
+  const server = await reached;
+  const early = connect({ host: '127.0.0.1', port: way.port });
+  const said: string[] = [];
+  early.on('data', (some) => said.push(String(some))).on('error', () => undefined);
+  early.write(`GET / HTTP/1.1\r\nHost: ${way.host}\r\n\r\n`);
+  await new Promise((done) => setTimeout(done, 100));
+  assert.deepEqual(said, []);
+
+  // Another program was faster.
+  server.emit('error', Object.assign(new Error('in use'), { code: 'EADDRINUSE' }));
+  await assert.rejects(opened, PortTaken);
+  await assert.rejects(once(connect({ host: '127.0.0.1', port: way.port }), 'connect'));
+});
+
+test('it does not start if the second address fails in another way', async (t) => {
+  const way = thisComputer(await freePort());
+  const files = readFiles(writePage(t));
+  const { listen } = Server.prototype;
+  t.mock.method(Server.prototype, 'listen', function (this: Server, ...its: Parameters<typeof listen>) {
+    if ((its[0] as { host: string }).host !== '::1') return listen.apply(this, its);
+    this.emit('error', Object.assign(new Error('not allowed'), { code: 'EACCES' }));
+    return this;
+  });
+  await assert.rejects(openDoor({ way, files, ...nobody }), { code: 'EACCES' });
+  await assert.rejects(once(connect({ host: '127.0.0.1', port: way.port }), 'connect'));
+});
+
+test('a worker that another program left in the browser goes, with all it kept', async (t) => {
+  let planted = 0;
+  const { way, door } = await serve(t, { planted: () => planted++ });
+  const asks = async (path: string) => {
+    const before = planted;
+    const answer = await get(way, path, { 'Service-Worker': 'script' });
+    assert.equal(answer?.status, 404, path);
+    assert.equal(answer.headers['clear-site-data'], '"storage"');
+    assert.equal(answer.headers['cache-control'], 'no-store');
+    assert.equal(answer.body, '');
+    assert.equal(planted, before + 1, 'and whoever is let in hears of it');
+  };
+  // Also where there is a file: it could be made to work as one.
+  for (const path of ['/worker.js', '/', '/assets/main-1a2b.js']) await asks(path);
+  // A browser asks for some paths by itself, and a page of anybody can have it ask for one.
+  for (const path of ['/favicon.ico', '/']) assert.ok(!('clear-site-data' in (await get(way, path))!.headers), path);
+  // Nor is it enough to look like the browser that asks for a worker.
+  for (const [method, its] of [
+    ['GET', 'scripts'],
+    ['GET', ''],
+    ['POST', 'script'],
+    ['HEAD', 'script'],
+  ])
+    assert.ok(!('clear-site-data' in (await get(way, '/', { 'Service-Worker': its }, method))!.headers), method + its);
+
+  // A page of anybody would do it again and again, if it was let.
+  const preflight = {
+    Origin: 'https://a.example',
+    'Access-Control-Request-Method': 'GET',
+    'Access-Control-Request-Headers': 'service-worker',
+  };
+  for (const on of [true, false]) {
+    door.turn(on);
+    for (const path of ['/', '/worker.js', SOCKET]) {
+      const headers = Object.keys((await get(way, path, preflight, 'OPTIONS'))!.headers);
+      assert.ok(!headers.some((name) => /^access-control-|^clear-site-data$/.test(name)), `${path}: ${headers}`);
+    }
+  }
+  assert.equal(planted, 3);
+  await asks('/worker.js');
+});
+
+test('turned off, it holds the port and nothing is there', async (t) => {
+  const { way, door } = await serve(t, { on: false });
+  const isOff = async () => {
+    for (const path of ['/', '/signin/return', '/assets/main-1a2b.js', '/a']) {
+      const answer = await get(way, path);
+      assert.equal(answer?.status, 404, path);
+      assert.equal(answer.headers['x-frame-options'], 'DENY');
+      assert.equal(answer.body, '');
+    }
+    assert.equal((await knock(way))?.status, 404);
+    await assert.rejects(openDoor({ way, files: readFiles(writePage(t)), ...nobody }), PortTaken);
+  };
+  await isOff();
+  door.turn(true);
+  assert.equal((await get(way, '/'))?.status, 200);
+  const page = new Page(way);
+  await page.next('challenge');
+  door.turn(false);
+  assert.equal((await page.next('end')).why, 'off');
+  assert.equal(await page.closed, 1000);
+  await isOff();
+});
+
+test('it does not start on a port that is taken', async (t) => {
+  const files = readFiles(writePage(t));
+  const all: ListenOptions[] = [{ host: '127.0.0.1' }, { host: '0.0.0.0' }];
+  if (hasTwo) all.push({ host: '::1' }, { host: '::' }, { host: '::', ipv6Only: true });
+  for (const its of all) {
+    const what = JSON.stringify(its);
+    const way = thisComputer(await freePort());
+    const other = createServer((socket) => socket.on('error', () => undefined).end('another program'));
+    t.after(() => other.close());
+    other.listen({ ...its, port: way.port });
+    await once(other, 'listening');
+    const listening = () => process.getActiveResourcesInfo().filter((one) => one === 'TCPServerWrap').length;
+    const before = listening();
+    await assert.rejects(openDoor({ way, files, ...nobody }), PortTaken, what);
+    // Nor on any other instead, and the one that has it goes on.
+    assert.ok(listening() <= before, what);
+    await new Promise((done) => other.close(done));
+    await (await openDoor({ way, files, ...nobody })).close();
+  }
+});
+
+test('of two that start at once, one has the port', async (t) => {
+  const way = thisComputer(await freePort());
+  const files = readFiles(writePage(t));
+  const two = [1, 2].map(() => openDoor({ way, files, ...nobody }));
+  const [one, other] = (await Promise.allSettled(two)).sort((a, b) => a.status.localeCompare(b.status));
+  assert.ok(one.status === 'fulfilled' && other.status === 'rejected');
+  assert.ok(other.reason instanceof PortTaken);
+  await one.value.close();
+});
+
+test('no other computer reaches it', async (t) => {
+  const { way } = await serve(t);
+  const reaches = (host: string) =>
+    new Promise<boolean>((resolve) => {
+      const socket = connect({ host, port: way.port, timeout: 1000 });
+      const done = (is: boolean) => (socket.destroy(), resolve(is));
+      socket
+        .on('connect', () => done(true))
+        .on('error', () => done(false))
+        .on('timeout', () => done(false));
+    });
+  assert.ok(await reaches('127.0.0.1'));
+  for (const { address, scopeid } of addresses)
+    if (!way.addresses.includes(address) && !scopeid)
+      assert.ok(!(await reaches(address)), 'an address of this computer');
+});
+
+test('a file that is not the one that was listed stops it', async (t) => {
+  assert.equal(readFiles(writePage(t)).build, 'build-1');
+  assert.deepEqual([...readFiles(writePage(t)).at.keys()].sort(), [
+    '/',
+    '/assets/core-3c4d.wasm',
+    '/assets/main-1a2b.js',
+    '/signin/return',
+  ]);
+  const [HTML, sha256] = ['text/html; charset=utf-8', '0'.repeat(64)];
+  const with1 = (change: object) => (files: Listed[]) => files.map((f, n) => (n === 1 ? { ...f, ...change } : f));
+  const wrong: [string, (files: Listed[]) => unknown, RegExp][] = [
+    ['another file', with1({ sha256 }), /not the file it was/],
+    ['one that is not there', with1({ path: 'assets/gone.js' }), /ENOENT/],
+    ['outside the folder', with1({ path: '../a.js' }), /not a list/],
+    ['outside, by way of it', with1({ path: 'assets/../../a.js' }), /not a list/],
+    ['another folder', with1({ path: 'not-listed.txt' }), /not a list/],
+    ['a second page', with1({ type: HTML }), /not to be/],
+    ['another type', with1({ type: 'text/plain' }), /not a list/],
+    ['a page that is none', (all) => all.map((f) => ({ ...f, type: 'image/png' })), /not to be/],
+    ['no page', (files) => files.slice(1), /not listed/],
+    ['one twice', (files) => [...files, files[1]], /twice/],
+    ['no list', () => ({}), /not a list/],
+  ];
+  for (const [what, change, why] of wrong) assert.throws(() => readFiles(writePage(t, change)), why, what);
+});
+
+test('each connection starts with its own number', async (t) => {
+  const heard: unknown[] = [];
+  const { way } = await serve(t, {
+    welcome: (said, nonce, line) => {
+      heard.push([said, nonce]);
+      return { call: ({ id }) => line.send({ is: 'result', id, value: null }), gone: () => heard.push('gone') };
+    },
+  });
+  const [one, two] = [new Page(way), new Page(way)];
+  const { nonce, ...rest } = await one.next('challenge');
+  assert.deepEqual(rest, { is: 'challenge', api: 1, build: 'build-1' });
+  assert.equal(Buffer.from(nonce, 'base64url').length, 32);
+  assert.notEqual((await two.next('challenge')).nonce, nonce);
+
+  one.send(hello);
+  one.send(call);
+  assert.deepEqual(await one.next('result'), { is: 'result', id: 1, value: null });
+  assert.deepEqual(heard, [[hello, nonce]]);
+  assert.equal(one.socket.extensions, '', 'nothing is compressed');
+  one.socket.close();
+  await one.closed;
+  while (heard.length < 2) await new Promise((done) => setTimeout(done, 5));
+  assert.deepEqual(heard.slice(1), ['gone']);
+});
+
+test('a page that does not start with hello is closed', async (t) => {
+  const heard: string[] = [];
+  const { way } = await serve(t, {
+    welcome: () => (heard.push('hello'), { call: () => heard.push('call'), gone() {} }),
+    helloWithin: 300,
+  });
+  const says = async (...messages: (string | Buffer)[]) => {
+    const page = new Page(way);
+    await page.next('challenge');
+    for (const message of messages) page.socket.send(message);
+    const code = await page.closed;
+    assert.deepEqual(page.said, []);
+    return [code, heard.splice(0)];
+  };
+  const [first, asks] = [JSON.stringify(hello), JSON.stringify(call)];
+  assert.deepEqual(await says(), [1000, []], 'says nothing');
+  assert.deepEqual(await says(asks), [1000, []], 'asks at once');
+  for (const wrong of ['', '{}', 'null', '[', JSON.stringify({ ...hello, more: 1 }), Buffer.from(first)])
+    assert.deepEqual(await says(wrong, first, asks), [1000, []], String(wrong));
+  // Later too: this is no page of ours.
+  assert.deepEqual(await says(first, first, asks), [1000, ['hello']], 'says hello twice');
+  assert.deepEqual(await says(first, '{}', asks), [1000, ['hello']], 'says something else');
+  assert.deepEqual(await says(first, asks, Buffer.from(asks), asks), [1000, ['hello', 'call']], 'in bytes');
+});
+
+test('a page that says hello in time stays', async (t) => {
+  const { way } = await serve(t, { helloWithin: 200 });
+  const page = new Page(way);
+  await page.next('challenge');
+  page.send(hello);
+  await new Promise((done) => setTimeout(done, 500));
+  assert.equal(page.socket.readyState, WebSocket.OPEN);
+});
+
+test('a page of another build is told so, whatever else it says', async (t) => {
+  const { way } = await serve(t, { welcome: () => assert.fail('it was let in') });
+  for (const other of [
+    { ...hello, build: 'build-2' },
+    { ...hello, api: 2 },
+    { is: 'hello', api: 2, more: [] },
+  ]) {
+    const page = new Page(way);
+    page.said.push(await page.next('challenge'));
+    page.said.length = 0;
+    page.send(other);
+    assert.deepEqual(await page.next('end'), { is: 'end', why: 'stale' });
+    assert.equal(await page.closed, 1000);
+  }
+});
+
+test('a message can only be so long', async (t) => {
+  const got: number[] = [];
+  const { way } = await serve(t, {
+    welcome: () => ({ call: ({ args }) => got.push((args as string).length), gone() {} }),
+  });
+  const page = new Page(way);
+  await page.next('challenge');
+  page.send(hello);
+  const room = MAX_MESSAGE - JSON.stringify({ ...call, args: '' }).length;
+  page.send({ ...call, args: 'a'.repeat(room) });
+  page.send({ ...call, args: 'a'.repeat(room + 1) });
+  assert.equal(await page.closed, 1009);
+  assert.deepEqual(got, [room]);
+});
+
+test('after the end nothing more is said or heard', async (t) => {
+  let its: Line;
+  const heard: string[] = [];
+  const { way } = await serve(t, {
+    welcome: (_hello, _nonce, line) => {
+      its = line;
+      return { call: () => heard.push('call'), gone: () => heard.push('gone') };
+    },
+  });
+  const page = new Page(way);
+  await page.next('challenge');
+  page.send(hello);
+  page.send(call);
+  while (!heard.length) await new Promise((done) => setTimeout(done, 5));
+  its!.end('idle');
+  its!.end('ended');
+  its!.send({ is: 'signin', url: 'https://a.example/', state: hello.key.x });
+  page.send(call);
+  assert.equal(await page.closed, 1000);
+  assert.deepEqual(page.said, [{ is: 'end', why: 'idle' }]);
+  while (heard.length < 2) await new Promise((done) => setTimeout(done, 5));
+  assert.deepEqual(heard, ['call', 'gone']);
+});
+
+test('closed, it says so to every page and leaves the port', async (t) => {
+  const { way, door } = await serve(t);
+  const pages = [new Page(way), new Page(way)];
+  for (const page of pages) await page.next('challenge');
+  pages[1].send(hello);
+  // One that has not asked for anything yet, and one that never answers.
+  const idle = connect({ host: way.addresses[0], port: way.port });
+  await once(idle, 'connect');
+  await new Promise((done) => setTimeout(done, 50));
+  idle.on('error', () => undefined);
+  const deaf = new Page(way);
+  await deaf.next('challenge');
+  (deaf.socket as unknown as { _socket: { pause(): void } })._socket.pause();
+
+  const began = performance.now();
+  await door.close();
+  assert.ok(performance.now() - began < 3000);
+  for (const page of pages) {
+    assert.deepEqual(await page.next('end').catch(() => page.said), { is: 'end', why: 'off' });
+    assert.equal(await page.closed, 1000);
+  }
+  await assert.rejects(once(connect({ host: way.addresses[0], port: way.port }), 'connect'));
+  await (await openDoor({ way, files: readFiles(writePage(t)), ...nobody })).close();
+});
