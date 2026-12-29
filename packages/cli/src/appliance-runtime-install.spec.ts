@@ -214,7 +214,7 @@ describe('runtime install', () => {
       assertBlacklistStaleness(verified, new Date(when), networkInstall, preOpen);
     expect(at('2026-09-03T00:00:00.000Z', true, false)).not.toThrow();
     expect(at('2026-09-03T00:00:00.001Z', true, false)).toThrow(
-      'The saved list of blocked apps has expired, and no new one could be read. Connect to the internet and try again.'
+      "The saved list of blocked apps has expired, and no new one could be read. Check the internet connection and the computer's clock, and try again."
     );
     expect(at('2026-09-10T00:00:00.000Z', false, true)).not.toThrow();
     expect(at('2026-09-10T00:00:00.001Z', false, true)).toThrow('more than seven days stale');

@@ -173,7 +173,10 @@ describe('what is wrong with the catalogue', () => {
     const expired = new Date('2026-10-08T00:00:01Z');
     const late = await load(fetcher, expired, { networkInstall: true }).catch((error) => error);
     if (code === 'unverified') expect(catalogueProblem(late)).toEqual({ code, reason });
-    else expect(late.message).toMatch(/list of blocked apps has expired.* Connect to the internet and try again/);
+    else
+      expect(late.message).toMatch(
+        /list of blocked apps has expired.* Check the internet connection and the computer's clock/
+      );
     expect(await load(fetcher, expired, { networkInstall: false, preOpen: true })).toMatchObject(kept);
     expect(await load(fetcher, expired, { networkInstall: false })).toMatchObject(kept);
     expect(fs.readFileSync(saved, 'utf8')).toBe(before);
