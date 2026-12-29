@@ -113,6 +113,8 @@ export class Shelf {
   readonly ownTrouble = signal<Trouble | null>(null);
   readonly query = signal('');
   readonly category = signal('');
+  /** How often they were put back, for a field that has its own text. */
+  readonly cleared = signal(0);
   /** What is being installed, opened or removed, by id or source. */
   readonly busy = signal<string | null>(null);
   readonly asking = signal<{ source: string; consent: Consent; question: Question } | null>(null);
@@ -140,6 +142,15 @@ export class Shelf {
         [l.name, l.about, l.publisher, ...l.categories].join('\n').toLowerCase().includes(words)
     );
   });
+
+  /** Search for nothing, in every category. */
+  showAll(): void {
+    batch(() => {
+      this.query.set('');
+      this.category.set('');
+      this.cleared.update((n) => n + 1);
+    });
+  }
 
   async refresh(): Promise<void> {
     await Promise.all([this.list(), this.browse()]);

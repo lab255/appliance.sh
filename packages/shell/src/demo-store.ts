@@ -28,7 +28,7 @@ export class DemoStore implements Store {
     this.have.set(id, { id, name, version, publisher, tier, running: false, opens: true });
   }
   async browse() {
-    return { listings: LISTINGS, stale: false };
+    return { listings: LISTINGS, stale: false, checked: new Date() };
   }
   refused() {
     return false;

@@ -155,8 +155,9 @@ export function wordsFor(system: System) {
       update: 'Update',
       installed: 'Installed',
       installing,
-      facts: (publisher: string, vouched: string, version: string, license: string) =>
-        `${publisher} · ${vouched} · ${version} · ${license}`,
+      checked: (when: string) => `Checked ${when}`,
+      checkedAt: (time: string) => `Checked at ${time}`,
+      by: (publisher: string, vouched: string) => `${publisher} · ${vouched}`,
       firstParty: 'By Appliance',
       known: 'Known publisher',
       unknown: 'Unknown publisher',

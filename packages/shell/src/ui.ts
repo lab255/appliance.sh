@@ -28,7 +28,7 @@ import {
   useWindowSize,
   type Child,
 } from 'aluminium';
-import { appletOf, PLUGINS, SETTINGS, type Applet } from './applets.ts';
+import { appletOf, BROWSE, PLUGINS, SETTINGS, type Applet } from './applets.ts';
 import type { AgentKind, AgentState } from './agents.ts';
 import { floating, notesOn, pin, popover } from './comments-ui.ts';
 import { cataloguePage, catalogueRows, settingsPage, switcher } from './catalogue-ui.ts';
@@ -63,6 +63,7 @@ import {
   scroll,
   setCommands,
   setCommandState,
+  setToolbar,
   stateWord,
   title,
   type Command,
@@ -304,8 +305,22 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
       return command;
     });
     const all = [...own, ...added];
-    setCommands(all, building && native ? ['shell', 'customize', 'shut-down'] : [], mac);
+    setCommands(all, mac);
     there.set(new Set(all.map((c) => c.id)));
+  });
+  const { shelf } = desk;
+  const searches = computed(() => desk.place.get() === BROWSE && !!shelf.listings.get()?.length);
+  effect(() => {
+    if (!native) return;
+    // Only what is set can be in it.
+    const known = there.get();
+    shelf.cleared.get();
+    setToolbar(
+      ['shell', 'customize', 'shut-down'].filter((id) => known.has(id)),
+      searches.get()
+        ? { placeholder: words.browse.search, text: shelf.query.peek(), run: (text) => shelf.query.set(text) }
+        : undefined
+    );
   });
   effect(() => {
     const known = there.get();
@@ -395,7 +410,7 @@ function page(desk: Desk, width: () => number, small: () => boolean, mac: boolea
         desk.extensions.page(place, (why) => Column(caption(why).wrap()).padding(20))
       );
     }
-    if (appletOf(place) === 'catalogue') return cataloguePage(desk, place, width);
+    if (appletOf(place) === 'catalogue') return cataloguePage(desk, place, width, keys);
     if (!desk.loaded.get())
       return Column(loading(words.project.loading, { cancel: () => desk.stopLoading() })).padding(20);
     const problem = desk.problem.get();

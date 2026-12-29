@@ -48,8 +48,10 @@ phone app yet.
 
 ### The Catalogue
 
-- **Browse** lists the signed catalogue: who publishes each app, whether
-  they are known, its version and license. **Get** becomes **Open**.
+- **Browse** shows the signed catalogue as cards: an app's name, who publishes
+  it, whether they are known, and what it is for. **Get** becomes **Open**. The
+  search field is in the window's toolbar, or on the page where there is none.
+  An app has its first letter for an icon until the catalogue has icons.
 - **Before installing** it asks about an unknown publisher, then lists what the
   app wants to reach. What it can do without starts unticked.
 - **Installed** opens, stops and uninstalls, and adds an app from a file.

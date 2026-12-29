@@ -1,7 +1,6 @@
 /** The Catalogue's pages, and Settings. */
 
 import {
-  batch,
   Button,
   Checkbox,
   Column,
@@ -16,20 +15,30 @@ import {
   Text,
   TextInput,
   type Child,
+  type Color,
 } from 'aluminium';
 import { BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { buttons, caption, chip, fill, heading, own, scroll, title } from './parts.ts';
+import { buttons, caption, chip, dealRows, fill, heading, own, scroll, tile, title } from './parts.ts';
 import type { Listing, Owned, Question, Tier } from './shelf.ts';
 import { details, empty, failed, loading, offline, trouble } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
-/** What a publisher's name is worth. */
-const VOUCHED: Record<Tier, string> = {
-  'first-party': words.browse.firstParty,
-  known: words.browse.known,
-  unknown: words.browse.unknown,
+/** What a publisher's name is worth, as an icon and in words. */
+const VOUCHED: Record<Tier, { icon: string; color: Color; says: (publisher: string) => string }> = {
+  'first-party': { icon: 'success', color: colors.success, says: () => words.browse.firstParty },
+  known: { icon: 'success', color: colors.success, says: (name) => words.browse.by(name, words.browse.known) },
+  unknown: { icon: 'warning', color: colors.warning, says: (name) => words.browse.by(name, words.browse.unknown) },
+};
+const vouched = ({ publisher, tier }: { publisher: string; tier: Tier }) => {
+  const { icon, color, says } = VOUCHED[tier];
+  return Row(
+    Composite('Icon', { icon, size: 12, color }).shrink(0),
+    caption(says(publisher)).truncation('end').grow().minWidth(0)
+  )
+    .gap(4)
+    .align('center');
 };
 
 const card = (id: string, ...children: Child[]) =>
@@ -38,28 +47,38 @@ const card = (id: string, ...children: Child[]) =>
     .borderColor(colors.groupBorder)
     .borderWidth(1)
     .cornerRadius(8)
-    .padding(14)
+    .padding(12)
     .gap(8)
     .align('stretch')
     .testId(id);
 
-/** The page at `place`, if it is one of the Catalogue's. */
-export function cataloguePage(desk: Desk, place: string, width: () => number): Child {
+/** The page at `place`, if it is one of the Catalogue's. `drawn`: the window has no toolbar for the search field. */
+export function cataloguePage(desk: Desk, place: string, width: () => number, drawn: boolean): Child {
   const { shelf } = desk;
   if (place.startsWith(PLAYER)) return player(desk, place.slice(PLAYER.length));
   if (place === BUILD) return own('build', build(desk));
   return Dyn(() => {
     const asking = shelf.asking.get();
     if (asking) return own('consent', consent(desk, asking.question));
-    return place === INSTALLED ? own('installed', installed(desk)) : own('browse', browse(desk, width));
+    return place === INSTALLED ? own('installed', installed(desk)) : own('browse', browse(desk, width, drawn));
   }).grow();
 }
 
-function browse(desk: Desk, width: () => number) {
+/** What a card needs to be read, with the space beside it. */
+const CARD = 340;
+
+function browse(desk: Desk, width: () => number, drawn: boolean) {
   const { shelf } = desk;
-  const wide = computed(() => width() >= 640);
+  const per = computed(() => Math.min(3, Math.max(1, Math.floor(width() / CARD))));
   return scroll(
-    title(words.catalogue),
+    ...(drawn
+      ? [
+          browseHead(
+            desk,
+            computed(() => per.get() > 1)
+          ),
+        ]
+      : []),
     Dyn(() => {
       const why = shelf.trouble.get();
       if (why) return trouble('browse.trouble', why, words.browse, () => void shelf.refresh(), desk.host.packaged);
@@ -86,32 +105,10 @@ function browse(desk: Desk, width: () => number) {
           ],
         });
       }
-      const categories = shelf.categories.get();
-      const all = [words.browse.all, ...categories];
+      const checked = shelf.checked.get();
       const parts: Child[] = [];
-      if (listings.length)
+      if (old)
         parts.push(
-          Row(
-            TextInput()
-              .bind(shelf.query)
-              .placeholder(words.browse.search)
-              .accessibilityLabel(words.browse.searchLabel)
-              .testId('browse.search')
-              .grow(),
-            ...(categories.length
-              ? [
-                  Select(all)
-                    .selected(() => Math.max(0, all.indexOf(shelf.category.get())))
-                    .accessibilityLabel(words.browse.category)
-                    .testId('browse.category')
-                    .onSelect((n) => shelf.category.set(n ? all[n] : '')),
-                ]
-              : [])
-          ).gap(8)
-        );
-      if (old) {
-        const checked = shelf.checked.get()?.toLocaleDateString(undefined, { dateStyle: 'long' });
-        parts.unshift(
           offline({
             id: 'browse.offline',
             title: refused ? words.browse.unverified : words.browse.offline,
@@ -120,12 +117,12 @@ function browse(desk: Desk, width: () => number) {
               : listings.length
                 ? words.browse.offlineHelp
                 : words.browse.offlineEmpty,
-            checked,
+            checked: checked ? day(checked) : undefined,
             again: () => void shelf.browse(),
             busy: () => shelf.looking.get(),
           })
         );
-      }
+      if (listings.length) parts.push(narrower(desk, width, old ? null : checked));
       return Column(
         ...parts,
         Dyn(() => {
@@ -137,25 +134,16 @@ function browse(desk: Desk, width: () => number) {
               icon: 'search',
               title: words.browse.none,
               message: words.browse.noneHelp,
-              actions: [
-                {
-                  title: words.browse.showAll,
-                  id: 'browse.all',
-                  run: () =>
-                    batch(() => {
-                      shelf.query.set('');
-                      shelf.category.set('');
-                    }),
-                },
-              ],
+              actions: [{ title: words.browse.showAll, id: 'browse.all', run: () => shelf.showAll() }],
             });
           }
-          const per = wide.get() ? 2 : 1;
           const rows: Child[] = [];
-          for (let n = 0; n < found.length; n += per) {
-            const cards: Child[] = found.slice(n, n + per).map((l) => listing(desk, l).grow().width(0).minWidth(0));
-            // An odd one out is as wide as the others, with the padding and border of a card.
-            if (cards.length < per) cards.push(Column().grow().width(0).padding(15));
+          for (let n = 0; n < found.length; n += per.get()) {
+            const cards: Child[] = found
+              .slice(n, n + per.get())
+              .map((item) => listing(desk, item).grow().width(0).minWidth(0));
+            // Those missing from the last row are as wide as the others, with the padding and border of a card.
+            while (cards.length < per.get()) cards.push(Column().grow().width(0).padding(13));
             rows.push(
               Row(...cards)
                 .gap(12)
@@ -170,6 +158,70 @@ function browse(desk: Desk, width: () => number) {
         .gap(16)
         .align('stretch');
     })
+  );
+}
+
+const day = (when: Date) => when.toLocaleDateString(undefined, { dateStyle: 'long' });
+
+/** What a window with a toolbar has there: the name of the page, and the search field. */
+function browseHead(desk: Desk, wide: { get(): boolean }) {
+  const { shelf } = desk;
+  const some = computed(() => !!shelf.listings.get()?.length);
+  return Dyn(() => {
+    if (!some.get()) return title(words.catalogue);
+    const search = TextInput()
+      .bind(shelf.query)
+      .placeholder(words.browse.search)
+      .accessibilityLabel(words.browse.searchLabel)
+      .testId('browse.search');
+    return wide.get()
+      ? Row(title(words.catalogue).grow(), search.width(220)).gap(12).align('center')
+      : Column(title(words.catalogue), Row(search.grow())).gap(12).align('stretch');
+  });
+}
+
+/** The categories, side by side where they fit, and when the list was checked. */
+function narrower(desk: Desk, width: () => number, checked: Date | null) {
+  const { shelf } = desk;
+  const all = [words.browse.all, ...shelf.categories.get()];
+  const now = () => Math.max(0, all.indexOf(shelf.category.get()));
+  const choose = (n: number) => shelf.category.set(n ? all[n] : '');
+  // What the page leaves free on both sides, and what the time beside them takes.
+  const fits = computed(() => dealRows(all, width() - 40, true).length === 1);
+  const beside = computed(() => dealRows(all, width() - 220, true).length === 1);
+  const today = checked?.toDateString() === new Date().toDateString();
+  return Dyn(() =>
+    Row(
+      ...(all.length < 2
+        ? []
+        : fits.get()
+          ? [
+              Composite('Segmented', { items: all, selected: now, a11yLabel: words.browse.category })
+                .onSelect(choose)
+                .testId('browse.category'),
+            ]
+          : [
+              Select(all)
+                .selected(now)
+                .accessibilityLabel(words.browse.category)
+                .testId('browse.category')
+                .onSelect(choose),
+            ]),
+      Column().grow(),
+      ...(checked && beside.get()
+        ? [
+            caption(
+              today
+                ? words.browse.checkedAt(checked.toLocaleTimeString(undefined, { timeStyle: 'short' }))
+                : words.browse.checked(day(checked))
+            )
+              .shrink(0)
+              .testId('browse.checked'),
+          ]
+        : [])
+    )
+      .gap(12)
+      .align('center')
   );
 }
 
@@ -194,23 +246,31 @@ function listing(desk: Desk, item: Listing) {
   return card(
     `browse.${item.id}`,
     Row(
-      heading(item.name).truncation('end').grow().minWidth(0),
-      Button(label)
-        .controlSize('small')
-        .accessibilityLabel(() => words.choice(label(), item.name))
-        .testId(`browse.${item.id}.get`)
-        .enabled(() => {
-          const is = now();
-          return is === 'open' || (['get', 'update'].includes(is) && !shelf.busy.get() && !shelf.stale.get());
-        })
-        .onClick(() => (now() === 'open' ? desk.go(PLAYER + item.id) : void shelf.install(item.source)))
+      tile(item.name),
+      Column(
+        Row(
+          Column(heading(item.name).truncation('end'), vouched(item)).gap(2).align('stretch').grow().minWidth(0),
+          Button(label)
+            .accessibilityLabel(() => words.choice(label(), item.name))
+            .testId(`browse.${item.id}.get`)
+            .enabled(() => {
+              const is = now();
+              return is === 'open' || (['get', 'update'].includes(is) && !shelf.busy.get() && !shelf.stale.get());
+            })
+            .onClick(() => (now() === 'open' ? desk.go(PLAYER + item.id) : void shelf.install(item.source)))
+        )
+          .gap(8)
+          .align('start'),
+        Text(item.about).color(colors.secondaryLabel).wrap().lineLimit(2).truncation('end')
+      )
+        .gap(6)
+        .align('stretch')
+        .grow()
+        .width(0)
+        .minWidth(0)
     )
-      .gap(8)
-      .align('center'),
-    Text(item.about).wrap().lineLimit(3).truncation('end'),
-    caption(words.browse.facts(item.publisher, VOUCHED[item.tier], item.version, item.license))
-      .color(item.tier === 'unknown' ? colors.warning : colors.secondaryLabel)
-      .wrap()
+      .gap(12)
+      .align('start')
   );
 }
 
