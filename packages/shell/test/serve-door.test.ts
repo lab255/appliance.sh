@@ -736,8 +736,10 @@ test('a page that does not read is not heard, and is cut off if that goes on', a
   const page = await wired(t, way);
   page.send(hello);
   await until(() => its);
+  // Windows takes two answers of any size before one has to wait here.
+  const sendLots = () => [1, 2, 3, 4].forEach((id) => its.send(big(id, 1.5 * MAX_UNREAD)));
   page.wire.pause();
-  its.send(big(1, 3 * MAX_UNREAD));
+  sendLots();
   page.send(call);
   await new Promise((done) => setTimeout(done, 200));
   assert.deepEqual(heard, [], 'or it could ask for more and more');
@@ -746,7 +748,7 @@ test('a page that does not read is not heard, and is cut off if that goes on', a
   assert.equal(gone, 0);
 
   page.wire.pause();
-  for (const id of [2, 3]) its.send(big(id, 3 * MAX_UNREAD));
+  sendLots();
   await until(() => gone);
 });
 
