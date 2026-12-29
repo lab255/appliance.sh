@@ -7034,7 +7034,7 @@ done; wait $!
 "#);
             guest.program("pidof", "[ ! -e \"$T/no-daemon\" ]\n");
             guest.program("rc-service", r#"echo "$*" >> "$T/services"
-if { : >&9; } 2>/dev/null; then echo "the daemon would keep the lock" >> "$T/did"; fi
+if ( : >&9 ) 2>/dev/null; then echo "the daemon would keep the lock" >> "$T/did"; fi
 rm "$T/no-daemon"; : > "$T/broken"
 "#);
             guest.program("ctr", r#"case " $(cat "$T/broken" 2>/dev/null) " in *" $* "*|*" all "*) echo "broken: $*" >&2; exit 1;; esac
