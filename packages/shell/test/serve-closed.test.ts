@@ -46,28 +46,41 @@ function reaches(files: string[]): string[] {
   return [...seen];
 }
 
+/** What works in a project, or changes Appliance. */
+const others = [
+  'desktop-host',
+  'desktop-self',
+  'desktop-plugins',
+  'desktop-agents',
+  'desktop-pages',
+  'session',
+  'tunnel',
+].map((name) => join(src, `${name}.ts`));
+
 test('nothing that works in a project, or changes Appliance, is loaded by the server', () => {
   const serve = (readdirSync(join(src, 'serve'), { recursive: true }) as string[])
     .filter((name) => name.endsWith('.ts'))
     .map((name) => join(src, 'serve', name));
   assert.ok(serve.length >= 5);
-  const never = [
-    'desktop-host',
-    'desktop-self',
-    'desktop-plugins',
-    'desktop-agents',
-    'desktop-pages',
-    'session',
-    'tunnel',
-  ];
-  const files = new Set(readdirSync(src));
-  for (const name of never) assert.ok(files.has(`${name}.ts`), `${name}.ts has another name now`);
+  const files = new Set(readdirSync(src).map((name) => join(src, name)));
+  for (const file of others) assert.ok(files.has(file), `${file} has another name now`);
 
   const all = reaches(serve);
-  for (const name of never) assert.ok(!all.includes(join(src, `${name}.ts`)), `${name}.ts`);
+  for (const file of others) assert.ok(!all.includes(file), file);
   // Nor the means to load or run what is not in here.
   const known = ['node:crypto', 'node:fs', 'node:http', 'node:net', 'node:path', 'ws'];
   assert.deepEqual(all.filter((from) => !from.startsWith(src)).sort(), known);
+});
+
+test('nor by the program that it runs in, which is never an edited copy', () => {
+  const program = fileURLToPath(new URL('../bin/serve.mjs', import.meta.url));
+  const all = reaches([program]);
+  assert.ok(all.includes(join(src, 'serve/main.ts')));
+  for (const file of others) assert.ok(!all.includes(file), file);
+  assert.ok(!all.some((from) => /plugin|self|worked out/.test(from.replace(src, ''))), all.join('\n'));
+  // Only the command of Appliance is run, in these two.
+  const runs = all.filter((file) => file.startsWith(src) && loads(file).includes('node:child_process'));
+  assert.deepEqual(runs.map((file) => file.replace(src, '')).sort(), ['desktop-account.ts', 'desktop-store.ts']);
 });
 
 test('nothing that lets a browser in is written down', () => {
@@ -198,7 +211,8 @@ test('a browser cannot have a ticket made, only Appliance can', async (t) => {
       const text = readFileSync(join(src, 'serve', name), 'utf8');
       return [...text.matchAll(/\bnew Tickets\b|\btickets\.make\b|\.ticket\(/g)].map(([use]) => `${name}: ${use}`);
     });
-  assert.deepEqual(uses, ['sessions.ts: new Tickets', 'sessions.ts: tickets.make']);
+  // The other is what Appliance asks for one, over its own pipe.
+  assert.deepEqual(uses, ['main.ts: .ticket(', 'sessions.ts: new Tickets', 'sessions.ts: tickets.make']);
 
   const way = thisComputer(await freePort());
   const signIn = { begin: async () => null, finish: async () => 'not good' as const, forget: () => [] };
