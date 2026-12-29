@@ -2759,18 +2759,23 @@ OWN=$2
 FILE=$3
 LOG=$4
 shift 4
+log() { { printf '%s\n' "$1" >> "$LOG"; } 2>/dev/null; }
+no_log() { echo 'the log of the app could not be written'; exit 2; }
 unpack() {
   CODE=0
   # Without --local the output has a space for each hyphen of the name, and an
   # image that was built in a VM, under a name of its own, is refused.
   OUTPUT=$(ctr -n "$CTR_NS" images import --local "$@" --base-name "$OWN" "$FILE" 2>&1) || CODE=$?
-  printf '%s\n' "$OUTPUT" >> "$LOG"
+  LOGGED=0
+  log "$OUTPUT" || LOGGED=$?
+  # First why it was not unpacked: a full disk can stop the log as well.
   [ "$CODE" -eq 0 ] || {
     # Parts of it can come from the file, and it is shown in a terminal.
     REASON=$(printf '%s\n' "$OUTPUT" | tail -n 1 | sed 's/.*: //' | LC_ALL=C tr -d '\000-\037\177' | cut -c1-300)
     printf 'its image could not be unpacked: %s\n' "$REASON"
     exit 2
   }
+  [ "$LOGGED" -eq 0 ] || no_log
 }
 unpack "$@"
 IMAGE=$(printf '%s\n' "$OUTPUT" | awk -v own="$OWN" '
@@ -2789,7 +2794,7 @@ if [ -z "$IMAGE" ]; then
       if (!(digest in seen)) { seen[digest] = 1; image = $2; images++ }
     }
     END { if (wrong || images > 1) print "?"; else if (images == 1) print image }')
-  case "$IMAGE" in ''|'?') ;; *) echo 'named by digest: made by an older Appliance' >> "$LOG";; esac
+  case "$IMAGE" in ''|'?') ;; *) log 'named by digest: made by an older Appliance' || no_log;; esac
 fi
 case "$IMAGE" in
   '') echo 'container image import produced no image'; exit 2;;
@@ -6018,6 +6023,12 @@ mod tests {
     /// is an import that fails. Also gives the options of each import.
     #[cfg(unix)]
     fn image_to_start(own: &str, named: &[(&str, &str)], unnamed: Option<&[(&str, &str)]>) -> (String, Vec<String>) {
+        image_to_start_with_log(own, named, unnamed, 0)
+    }
+
+    /// With a log that cannot be written from the import `fails_at` on, if not 0.
+    #[cfg(unix)]
+    fn image_to_start_with_log(own: &str, named: &[(&str, &str)], unnamed: Option<&[(&str, &str)]>, fails_at: u32) -> (String, Vec<String>) {
         use std::os::unix::fs::PermissionsExt as _;
         use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -6028,6 +6039,7 @@ mod tests {
         // Without `--local` that output has a space for each hyphen of a name.
         let ctr = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$CALLS"
+[ "$(wc -l < "$CALLS")" -ne "$FAILS_AT" ] || { rm -f "$LOG"; mkdir "$LOG"; }
 case " $* " in
   *" --digests "*) printf %s "$DIGESTS"; case "$DIGESTS" in ctr:*) exit 1;; esac;;
   *" --local "*) printf %s "$NAMED";;
@@ -6042,18 +6054,23 @@ esac
             .args(["--platform", "linux/arm64"])
             .env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()))
             .env("CALLS", dir.join("calls"))
+            .env("LOG", dir.join("log"))
+            .env("FAILS_AT", fails_at.to_string())
             .env("NAMED", lines(named))
             .env("DIGESTS", unnamed.map_or(format!("ctr: \u{1b}[31munexpected\u{7} EOF{}", " x".repeat(200)), lines))
             .output()
             .unwrap();
         let calls = fs::read_to_string(dir.join("calls")).unwrap().lines().map(String::from).collect();
-        let log = fs::read_to_string(dir.join("log")).unwrap();
+        let log = fs::read_to_string(dir.join("log"));
         let _ = fs::remove_dir_all(&dir);
         let image = String::from_utf8_lossy(&output.stdout).trim().to_string();
         assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
         // A reason always comes with a failure, and an image never does.
         assert_eq!(output.status.code(), Some(if image.contains(' ') { 2 } else { 0 }), "{image}");
-        assert_eq!(log.contains("made by an older Appliance"), image.contains("@sha256:") && named.is_empty(), "{log}");
+        if fails_at == 0 {
+            let log = log.unwrap();
+            assert_eq!(log.contains("made by an older Appliance"), image.contains("@sha256:") && named.is_empty(), "{log}");
+        }
         (image, calls)
     }
 
@@ -6119,6 +6136,23 @@ esac
                 assert!(image_of(&[(&by_digest(&one), &one), (&name, &digest)]).contains("more than one image"), "{name}");
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reason_is_said_also_if_the_log_cannot_be_written() {
+        let own = "appliance.local/my-app";
+        let one = "a1".repeat(32);
+        let by_digest = format!("{own}@sha256:{one}");
+        let images: &[(&str, &str)] = &[(&by_digest, &one)];
+        for fails_at in [1, 2] {
+            let (reason, _) = image_to_start_with_log(own, &[], None, fails_at);
+            let of_log = "the log of the app could not be written";
+            assert_eq!(reason == of_log, fails_at == 1, "{reason}");
+            assert!(fails_at == 1 || reason.contains("could not be unpacked: "), "{reason}");
+            assert_eq!(image_to_start_with_log(own, &[], Some(images), fails_at).0, of_log);
+        }
+        assert_eq!(image_to_start_with_log(own, &[(&format!("{own}:1"), "22")], None, 2).0, format!("{own}:1"));
     }
 
     #[test]
