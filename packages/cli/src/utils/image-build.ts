@@ -19,6 +19,7 @@ export type BuildImage = (source: ImageSource, platform: string, destination: st
 export function imageBuilder(projectDir: string, vm?: string): BuildImage {
   if (vm) return vmImages(vm, hostContext(vm));
   if (spawnSync('docker', ['buildx', 'inspect'], { stdio: 'ignore' }).status === 0) return hostImages(projectDir);
+  if (process.platform === 'win32') return vmImages(DEFAULT_SANDBOX_VM, hostContext(DEFAULT_SANDBOX_VM));
   const shared = readVmSpec(DEFAULT_SANDBOX_VM);
   if (shared?.docker && shared.dev && vmStatus(DEFAULT_SANDBOX_VM)?.running) {
     return vmImages(DEFAULT_SANDBOX_VM, hostContext(DEFAULT_SANDBOX_VM));
@@ -106,6 +107,16 @@ export function contextExcludes(context: string): string[] {
 }
 
 export function vmImages(vm: string, contextIn: Context): BuildImage {
+  // The engine has no way there yet to carry files in and out of a VM.
+  if (process.platform === 'win32') {
+    return () => {
+      throw new Error(
+        "Packaging in a VM doesn't work on Windows yet. What works:\n" +
+          '  - with Docker Desktop running: `appliance package` in the folder of the app, without --vm\n' +
+          '  - with an image file you have already: `appliance package --image linux/amd64=<file.tar>`'
+      );
+    };
+  }
   return async (source, platform, destination) => {
     const id = `package-${randomBytes(6).toString('hex')}`;
     const file = `${id}.oci.tar`;

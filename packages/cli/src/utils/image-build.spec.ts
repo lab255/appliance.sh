@@ -2,11 +2,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { applianceV2Input } from '@appliance.sh/sdk';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { packageRunnableAppliance } from './build-package.js';
 import { tinyOciTar } from './bundle-oci-fixture.js';
 import { verifyBundle } from './bundle-read.js';
-import { contextExcludes, type ImageSource } from './image-build.js';
+import { contextExcludes, guestContext, imageBuilder, vmImages, type ImageSource } from './image-build.js';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
@@ -63,6 +63,23 @@ it('builds each service of a compound app for every platform it ships', async ()
   await expect(packageRunnableAppliance({ ...options, builds: ['web=.'] })).rejects.toThrow('--build db=');
   await expect(packageRunnableAppliance({ ...options, builds: ['web=.'], images: ['web=x'] })).rejects.toThrow('both');
   await expect(packageRunnableAppliance({ ...options, builds: ['nope=.'] })).rejects.toThrow('does not match');
+});
+
+it('says on Windows what works there, before it starts anything', () => {
+  const { platform } = process;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  // No Docker is found.
+  vi.stubEnv('PATH', folder());
+  try {
+    for (const build of [vmImages('vm', guestContext('/x')), imageBuilder('.', 'vm'), imageBuilder('.')]) {
+      expect(() => build({ context: '.' }, 'linux/amd64', 'out')).toThrow(
+        /VM doesn't work on Windows yet.*without --vm/s
+      );
+    }
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+    vi.unstubAllEnvs();
+  }
 });
 
 it('leaves out only plainly named ignored folders, and none when a rule brings something back', () => {

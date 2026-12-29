@@ -160,7 +160,11 @@ describe('runnable payload packaging', () => {
           outputPath: path.join(dir, 'missing-docker.appliance.zip'),
           images: ['org/fixture:latest'],
         })
-      ).rejects.toThrow('Building the images needs Docker');
+      ).rejects.toThrow(
+        process.platform === 'win32'
+          ? "Packaging in a VM doesn't work on Windows yet"
+          : 'Building the images needs Docker'
+      );
     } finally {
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;
