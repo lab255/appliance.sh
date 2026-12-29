@@ -2766,7 +2766,9 @@ unpack() {
   OUTPUT=$(ctr -n "$CTR_NS" images import --local "$@" --base-name "$OWN" "$FILE" 2>&1) || CODE=$?
   printf '%s\n' "$OUTPUT" >> "$LOG"
   [ "$CODE" -eq 0 ] || {
-    printf 'its image could not be unpacked: %s\n' "$(printf '%s\n' "$OUTPUT" | tail -n 1 | sed 's/.*: //')"
+    # Parts of it can come from the file, and it is shown in a terminal.
+    REASON=$(printf '%s\n' "$OUTPUT" | tail -n 1 | sed 's/.*: //' | LC_ALL=C tr -d '\000-\037\177' | cut -c1-300)
+    printf 'its image could not be unpacked: %s\n' "$REASON"
     exit 2
   }
 }
@@ -6027,7 +6029,7 @@ mod tests {
         let ctr = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$CALLS"
 case " $* " in
-  *" --digests "*) printf %s "$DIGESTS"; [ "$DIGESTS" != 'ctr: unexpected EOF' ];;
+  *" --digests "*) printf %s "$DIGESTS"; case "$DIGESTS" in ctr:*) exit 1;; esac;;
   *" --local "*) printf %s "$NAMED";;
   *) printf %s "$NAMED" | tr - ' ';;
 esac
@@ -6041,7 +6043,7 @@ esac
             .env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()))
             .env("CALLS", dir.join("calls"))
             .env("NAMED", lines(named))
-            .env("DIGESTS", unnamed.map_or("ctr: unexpected EOF".into(), lines))
+            .env("DIGESTS", unnamed.map_or(format!("ctr: \u{1b}[31munexpected\u{7} EOF{}", " x".repeat(200)), lines))
             .output()
             .unwrap();
         let calls = fs::read_to_string(dir.join("calls")).unwrap().lines().map(String::from).collect();
@@ -6100,7 +6102,9 @@ esac
 
             assert!(image_of(&[(&by_digest(&one), &one), (&by_digest(&two), &two)]).contains("more than one image"));
             assert!(image_of(&[]).contains("produced no image"));
-            assert!(image_to_start(own, &[], None).0.contains("could not be unpacked: unexpected EOF"));
+            let (reason, _) = image_to_start(own, &[], None);
+            assert!(reason.contains("could not be unpacked: [31munexpected EOF x x"), "{reason}");
+            assert!(reason.len() < 350 && !reason.contains(char::is_control), "{reason}");
             // Only the name that containerd makes from the content, and nothing beside it.
             for (name, digest) in [
                 (by_digest(&two), one.clone()),
