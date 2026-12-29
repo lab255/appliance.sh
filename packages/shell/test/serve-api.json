@@ -1,0 +1,643 @@
+{
+  "API": 1,
+  "SOCKET": "/api/v1/socket",
+  "MAX_MESSAGE": 65536,
+  "MAX_WHY": 2000,
+  "calls": {
+    "catalogue.browse": {
+      "changes": false,
+      "args": {
+        "is": "fields",
+        "all": {},
+        "some": {}
+      },
+      "returns": {
+        "is": "fields",
+        "all": {
+          "listings": {
+            "is": "list",
+            "of": {
+              "is": "fields",
+              "all": {
+                "id": {
+                  "is": "text"
+                },
+                "name": {
+                  "is": "text"
+                },
+                "version": {
+                  "is": "text"
+                },
+                "about": {
+                  "is": "text"
+                },
+                "license": {
+                  "is": "text"
+                },
+                "publisher": {
+                  "is": "text"
+                },
+                "tier": {
+                  "is": "one",
+                  "of": ["first-party", "known", "unknown"]
+                },
+                "categories": {
+                  "is": "list",
+                  "of": {
+                    "is": "text"
+                  }
+                }
+              },
+              "some": {}
+            }
+          },
+          "stale": {
+            "is": "flag"
+          }
+        },
+        "some": {
+          "checked": {
+            "is": "text",
+            "like": "\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z"
+          }
+        }
+      }
+    },
+    "catalogue.installed": {
+      "changes": false,
+      "args": {
+        "is": "fields",
+        "all": {},
+        "some": {}
+      },
+      "returns": {
+        "is": "list",
+        "of": {
+          "is": "fields",
+          "all": {
+            "id": {
+              "is": "text"
+            },
+            "name": {
+              "is": "text"
+            },
+            "version": {
+              "is": "text"
+            },
+            "publisher": {
+              "is": "text"
+            },
+            "tier": {
+              "is": "one",
+              "of": ["first-party", "known", "unknown"]
+            },
+            "running": {
+              "is": "flag"
+            },
+            "opens": {
+              "is": "flag"
+            }
+          },
+          "some": {
+            "trouble": {
+              "is": "text"
+            }
+          }
+        }
+      }
+    },
+    "catalogue.install": {
+      "changes": true,
+      "args": {
+        "is": "fields",
+        "all": {
+          "id": {
+            "is": "text",
+            "like": "[a-z0-9]+(?:[.-][a-z0-9]+)*",
+            "max": 200
+          },
+          "version": {
+            "is": "text",
+            "max": 100
+          }
+        },
+        "some": {}
+      },
+      "returns": {
+        "is": "nothing"
+      }
+    },
+    "catalogue.open": {
+      "changes": true,
+      "args": {
+        "is": "fields",
+        "all": {
+          "id": {
+            "is": "text",
+            "like": "[a-z0-9]+(?:[.-][a-z0-9]+)*",
+            "max": 200
+          }
+        },
+        "some": {}
+      },
+      "returns": {
+        "is": "fields",
+        "all": {
+          "url": {
+            "is": "text",
+            "like": "http://127\\.0\\.0\\.1:[1-9]\\d{0,4}/\\S*"
+          }
+        },
+        "some": {}
+      }
+    },
+    "catalogue.stop": {
+      "changes": true,
+      "args": {
+        "is": "fields",
+        "all": {
+          "id": {
+            "is": "text",
+            "like": "[a-z0-9]+(?:[.-][a-z0-9]+)*",
+            "max": 200
+          }
+        },
+        "some": {}
+      },
+      "returns": {
+        "is": "nothing"
+      }
+    },
+    "ops.result": {
+      "changes": false,
+      "args": {
+        "is": "fields",
+        "all": {
+          "op": {
+            "is": "text",
+            "like": "[A-Za-z0-9_-]{22}"
+          }
+        },
+        "some": {}
+      },
+      "returns": {
+        "is": "either",
+        "of": [
+          {
+            "is": "fields",
+            "all": {
+              "pending": {
+                "is": "yes"
+              }
+            },
+            "some": {}
+          },
+          {
+            "is": "fields",
+            "all": {
+              "done": {
+                "is": "yes"
+              },
+              "value": {
+                "is": "either",
+                "of": [
+                  {
+                    "is": "nothing"
+                  },
+                  {
+                    "is": "fields",
+                    "all": {
+                      "url": {
+                        "is": "text",
+                        "like": "http://127\\.0\\.0\\.1:[1-9]\\d{0,4}/\\S*"
+                      }
+                    },
+                    "some": {}
+                  }
+                ]
+              }
+            },
+            "some": {}
+          },
+          {
+            "is": "fields",
+            "all": {
+              "done": {
+                "is": "yes"
+              },
+              "error": {
+                "is": "either",
+                "of": [
+                  {
+                    "is": "fields",
+                    "all": {
+                      "code": {
+                        "is": "one",
+                        "of": [
+                          "not-allowed",
+                          "bad-request",
+                          "stale-catalogue",
+                          "not-listed",
+                          "not-installed",
+                          "ambiguous",
+                          "no-page",
+                          "busy",
+                          "unavailable",
+                          "too-many",
+                          "unknown"
+                        ]
+                      }
+                    },
+                    "some": {}
+                  },
+                  {
+                    "is": "fields",
+                    "all": {
+                      "code": {
+                        "is": "one",
+                        "of": ["needs-computer"]
+                      },
+                      "about": {
+                        "is": "one",
+                        "of": ["publisher", "needs", "unvouched"]
+                      }
+                    },
+                    "some": {}
+                  },
+                  {
+                    "is": "fields",
+                    "all": {
+                      "code": {
+                        "is": "one",
+                        "of": ["failed"]
+                      },
+                      "why": {
+                        "is": "text",
+                        "max": 2000
+                      }
+                    },
+                    "some": {}
+                  }
+                ]
+              }
+            },
+            "some": {}
+          }
+        ]
+      }
+    },
+    "session.end": {
+      "changes": false,
+      "args": {
+        "is": "fields",
+        "all": {},
+        "some": {}
+      },
+      "returns": {
+        "is": "nothing"
+      }
+    }
+  },
+  "events": {
+    "installed.changed": {
+      "is": "fields",
+      "all": {},
+      "some": {}
+    },
+    "op.done": {
+      "is": "fields",
+      "all": {
+        "op": {
+          "is": "text",
+          "like": "[A-Za-z0-9_-]{22}"
+        }
+      },
+      "some": {}
+    },
+    "session.ending": {
+      "is": "fields",
+      "all": {
+        "minutes": {
+          "is": "whole"
+        }
+      },
+      "some": {}
+    }
+  },
+  "ends": {
+    "is": "one",
+    "of": [
+      "signed-out",
+      "ended",
+      "expired",
+      "idle",
+      "refused",
+      "no-answer",
+      "other-account",
+      "elsewhere",
+      "stale",
+      "off",
+      "try-later"
+    ]
+  },
+  "fromBrowser": {
+    "hello": {
+      "is": "fields",
+      "all": {
+        "is": {
+          "is": "one",
+          "of": ["hello"]
+        },
+        "api": {
+          "is": "whole"
+        },
+        "build": {
+          "is": "text",
+          "like": "[A-Za-z0-9._-]{1,64}"
+        },
+        "key": {
+          "is": "fields",
+          "all": {
+            "kty": {
+              "is": "one",
+              "of": ["EC"]
+            },
+            "crv": {
+              "is": "one",
+              "of": ["P-256"]
+            },
+            "x": {
+              "is": "text",
+              "like": "[A-Za-z0-9_-]{43}"
+            },
+            "y": {
+              "is": "text",
+              "like": "[A-Za-z0-9_-]{43}"
+            }
+          },
+          "some": {}
+        },
+        "proof": {
+          "is": "text",
+          "like": "[A-Za-z0-9_-]{86}"
+        }
+      },
+      "some": {
+        "with": {
+          "is": "either",
+          "of": [
+            {
+              "is": "fields",
+              "all": {
+                "code": {
+                  "is": "text",
+                  "like": "[!-~]+",
+                  "max": 2048
+                },
+                "state": {
+                  "is": "text",
+                  "like": "[A-Za-z0-9_-]{43}"
+                }
+              },
+              "some": {}
+            },
+            {
+              "is": "fields",
+              "all": {
+                "session": {
+                  "is": "text",
+                  "like": "[A-Za-z0-9_-]{43}"
+                }
+              },
+              "some": {}
+            }
+          ]
+        }
+      }
+    },
+    "call": {
+      "is": "fields",
+      "all": {
+        "is": {
+          "is": "one",
+          "of": ["call"]
+        },
+        "id": {
+          "is": "whole"
+        },
+        "name": {
+          "is": "text"
+        },
+        "args": {
+          "is": "any"
+        }
+      },
+      "some": {
+        "op": {
+          "is": "text",
+          "like": "[A-Za-z0-9_-]{22}"
+        }
+      }
+    }
+  },
+  "fromServer": {
+    "challenge": {
+      "is": "fields",
+      "all": {
+        "is": {
+          "is": "one",
+          "of": ["challenge"]
+        },
+        "nonce": {
+          "is": "text",
+          "like": "[A-Za-z0-9_-]{43}"
+        },
+        "api": {
+          "is": "whole"
+        },
+        "build": {
+          "is": "text",
+          "like": "[A-Za-z0-9._-]{1,64}"
+        }
+      },
+      "some": {}
+    },
+    "signin": {
+      "is": "fields",
+      "all": {
+        "is": {
+          "is": "one",
+          "of": ["signin"]
+        },
+        "url": {
+          "is": "text"
+        }
+      },
+      "some": {}
+    },
+    "wait": {
+      "is": "fields",
+      "all": {
+        "is": {
+          "is": "one",
+          "of": ["wait"]
+        },
+        "fingerprint": {
+          "is": "text",
+          "like": "[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}"
+        }
+      },
+      "some": {}
+    },
+    "ready": {
+      "is": "fields",
+      "all": {
+        "is": {
+          "is": "one",
+          "of": ["ready"]
+        },
+        "session": {
+          "is": "text",
+          "like": "[A-Za-z0-9_-]{43}"
+        },
+        "endsAt": {
+          "is": "text",
+          "like": "\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z"
+        }
+      },
+      "some": {}
+    },
+    "result": {
+      "is": "either",
+      "of": [
+        {
+          "is": "fields",
+          "all": {
+            "is": {
+              "is": "one",
+              "of": ["result"]
+            },
+            "id": {
+              "is": "whole"
+            },
+            "value": {
+              "is": "any"
+            }
+          },
+          "some": {}
+        },
+        {
+          "is": "fields",
+          "all": {
+            "is": {
+              "is": "one",
+              "of": ["result"]
+            },
+            "id": {
+              "is": "whole"
+            },
+            "error": {
+              "is": "either",
+              "of": [
+                {
+                  "is": "fields",
+                  "all": {
+                    "code": {
+                      "is": "one",
+                      "of": [
+                        "not-allowed",
+                        "bad-request",
+                        "stale-catalogue",
+                        "not-listed",
+                        "not-installed",
+                        "ambiguous",
+                        "no-page",
+                        "busy",
+                        "unavailable",
+                        "too-many",
+                        "unknown"
+                      ]
+                    }
+                  },
+                  "some": {}
+                },
+                {
+                  "is": "fields",
+                  "all": {
+                    "code": {
+                      "is": "one",
+                      "of": ["needs-computer"]
+                    },
+                    "about": {
+                      "is": "one",
+                      "of": ["publisher", "needs", "unvouched"]
+                    }
+                  },
+                  "some": {}
+                },
+                {
+                  "is": "fields",
+                  "all": {
+                    "code": {
+                      "is": "one",
+                      "of": ["failed"]
+                    },
+                    "why": {
+                      "is": "text",
+                      "max": 2000
+                    }
+                  },
+                  "some": {}
+                }
+              ]
+            }
+          },
+          "some": {}
+        }
+      ]
+    },
+    "event": {
+      "is": "fields",
+      "all": {
+        "is": {
+          "is": "one",
+          "of": ["event"]
+        },
+        "name": {
+          "is": "one",
+          "of": ["installed.changed", "op.done", "session.ending"]
+        },
+        "data": {
+          "is": "any"
+        }
+      },
+      "some": {}
+    },
+    "end": {
+      "is": "fields",
+      "all": {
+        "is": {
+          "is": "one",
+          "of": ["end"]
+        },
+        "why": {
+          "is": "one",
+          "of": [
+            "signed-out",
+            "ended",
+            "expired",
+            "idle",
+            "refused",
+            "no-answer",
+            "other-account",
+            "elsewhere",
+            "stale",
+            "off",
+            "try-later"
+          ]
+        }
+      },
+      "some": {}
+    }
+  }
+}

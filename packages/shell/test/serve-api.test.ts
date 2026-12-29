@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import * as api from '../src/serve/api.ts';
+
+const { calls, check, events, fits, fromBrowser, fromServer, heard } = api;
+const written = new URL('serve-api.json', import.meta.url);
+
+const op = 'A'.repeat(22);
+const b32 = 'B'.repeat(43);
+const install = {
+  is: 'call',
+  id: 1,
+  op,
+  name: 'catalogue.install',
+  args: { id: 'journal', version: '1.2.0' },
+} as const;
+const hello = {
+  is: 'hello',
+  api: 1,
+  build: 'abc123',
+  key: { kty: 'EC', crv: 'P-256', x: b32, y: b32 },
+  proof: 'C'.repeat(86),
+} as const;
+const ask = (name: string, args: unknown, its?: string) =>
+  check({ is: 'call', id: 1, name, args, ...(its && { op: its }) });
+const hears = (message: unknown) => heard(JSON.stringify(message)) !== null;
+
+test('a message that changes its shape needs a new number', () => {
+  const { API, SOCKET, MAX_MESSAGE, MAX_WHY, ends } = api;
+  const now = { API, SOCKET, MAX_MESSAGE, MAX_WHY, calls, events, ends, fromBrowser, fromServer };
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(now)),
+    JSON.parse(readFileSync(written, 'utf8')),
+    'What a browser and Appliance say to each other is not as in serve-api.json. Raise API, then write it there.'
+  );
+  assert.equal(SOCKET, '/api/v1/socket');
+});
+
+test('there are these calls, and no others', () => {
+  assert.deepEqual(
+    Object.entries(calls).map(([name, { changes }]) => [name, changes]),
+    [
+      ['catalogue.browse', false],
+      ['catalogue.installed', false],
+      ['catalogue.install', true],
+      ['catalogue.open', true],
+      ['catalogue.stop', true],
+      ['ops.result', false],
+      ['session.end', false],
+    ]
+  );
+  // What every object has, and what the desktop has for itself.
+  const never = ['__proto__', 'constructor', 'hasOwnProperty', 'toString', 'valueOf', '', 'catalogue', 'browse'];
+  for (const name of [...never, 'catalogue.uninstall', 'Catalogue.browse', 'catalogue.browse ', 'shell', 'self.use'])
+    for (const its of [undefined, op]) assert.equal(ask(name, {}, its), 'not-allowed', name);
+});
+
+test('a call takes its own arguments and nothing else', () => {
+  assert.deepEqual(check(install), { name: install.name, args: install.args, op });
+  assert.deepEqual(ask('catalogue.browse', {}), { name: 'catalogue.browse', args: {} });
+  assert.deepEqual(ask('ops.result', { op }), { name: 'ops.result', args: { op } });
+
+  const { id, version } = install.args;
+  const wrong: unknown[] = [
+    ...[undefined, null, 'journal', 1, true, [], [id, version], {}],
+    ...[{ id }, { version }, { id: null, version }, { id: [id], version }, { id, version: 1 }],
+    ...['source', 'consent', 'accepted', 'needs', 'unknown', 'toString'].map((more) => ({ id, version, [more]: true })),
+    JSON.parse(`{"id":"${id}","version":"${version}","__proto__":{}}`),
+    // Has them, but not itself.
+    Object.create({ id, version }),
+    { id, version: 'v'.repeat(101) },
+  ];
+  for (const args of wrong) assert.equal(ask('catalogue.install', args, op), 'bad-request', JSON.stringify(args));
+  for (const name of ['catalogue.browse', 'catalogue.installed', 'session.end'])
+    for (const args of [null, [], { id }]) assert.equal(ask(name, args), 'bad-request', name);
+});
+
+test('an id is one that the Catalogue could have', () => {
+  const opens = (id: string) => typeof ask('catalogue.open', { id }, op) !== 'string';
+  for (const id of ['a', 'journal', 'notes-suite', 'io.example.notes-2', 'a'.repeat(200)]) assert.ok(opens(id), id);
+  const never = ['', '-', '--json', '-a', 'a-', 'a--b', '.', '..', '../a', 'a/b', 'a\\b', 'A', 'a b', ' a', 'a\n', 'é'];
+  for (const id of [...never, 'a\0', 'https://a.example/a.zip', 'a'.repeat(201)]) assert.ok(!opens(id), id);
+  // One that nearly fits is refused as fast.
+  const began = performance.now();
+  assert.ok(!opens(`${'a-'.repeat(99)}a!`));
+  assert.ok(performance.now() - began < 100);
+});
+
+test('what changes something has a number to ask for later, and only that', () => {
+  for (const [name, { changes }] of Object.entries(calls)) {
+    const args = name === 'ops.result' ? { op } : { id: 'journal', ...(name.endsWith('install') && { version: '1' }) };
+    const its = /install$|open$|stop$|ops/.test(name) ? args : {};
+    assert.equal(typeof ask(name, its, changes ? op : undefined), 'object', name);
+    assert.equal(ask(name, its, changes ? undefined : op), 'bad-request', name);
+  }
+});
+
+test('from a browser come these two messages', () => {
+  assert.deepEqual(heard(JSON.stringify(install)), install);
+  assert.deepEqual(heard(JSON.stringify(hello)), hello);
+  assert.ok(hears({ ...hello, with: { session: b32 } }));
+  assert.ok(hears({ ...hello, with: { code: 'a.b-c', state: b32 } }));
+
+  for (const message of ['', 'null', '1', '[]', '{}', '{', 'hello', '[{"is":"hello"}]'])
+    assert.equal(heard(message), null);
+  // What only Appliance says, it does not hear.
+  for (const is of Object.keys(fromServer)) assert.ok(!hears({ ...install, is }), is);
+  for (const id of [-1, 1.5, 2 ** 53, '1', null]) assert.ok(!hears({ ...install, id }), String(id));
+  for (const its of ['', 'A'.repeat(21), 'A'.repeat(23), `${'A'.repeat(21)}=`, 1, null])
+    assert.ok(!hears({ ...install, op: its }), String(its));
+  assert.ok(!hears({ ...install, consent: {} }));
+});
+
+test('a key comes without its private half', () => {
+  const { key } = hello;
+  for (const wrong of [
+    { ...key, d: b32 },
+    { ...key, ext: true },
+    { ...key, kty: 'oct' },
+    { ...key, crv: 'P-384' },
+    { ...key, x: b32.slice(1) },
+    { ...key, y: undefined },
+    {},
+    b32,
+  ])
+    assert.ok(!hears({ ...hello, key: wrong }), JSON.stringify(wrong));
+  for (const its of [
+    {},
+    { code: 'a' },
+    { state: b32 },
+    { code: 'a', state: b32, session: b32 },
+    { code: 'a b', state: b32 },
+  ])
+    assert.ok(!hears({ ...hello, with: its }), JSON.stringify(its));
+});
+
+test('what a browser is told has no address but that of an open app', () => {
+  const { returns } = calls['catalogue.browse'];
+  const listing = {
+    ...{ id: 'journal', name: 'Journal', version: '1', about: 'A diary.', license: 'MIT', publisher: 'Someone' },
+    ...{ tier: 'known', categories: ['Writing'] },
+  };
+  assert.ok(fits(returns, { listings: [listing], stale: false, checked: new Date(0).toISOString() }));
+  assert.ok(!fits(returns, { listings: [{ ...listing, source: 'https://a.example/a.zip' }], stale: false }));
+
+  const shows = (url: string) => fits(calls['catalogue.open'].returns, { url });
+  for (const url of ['http://127.0.0.1:8080/', 'http://127.0.0.1:1/a/b?c#d']) assert.ok(shows(url), url);
+  for (const url of [
+    ...['https://127.0.0.1:80/', 'http://localhost:80/', 'http://127.0.0.1/', 'http://127.0.0.1:80', 'undefined'],
+    ...['http://127.0.0.1:80@a.example/', 'http://127.0.0.1:080/', 'http://127.0.0.1:123456/', 'javascript:alert(1)'],
+    ...[' http://127.0.0.1:80/', 'http://127.0.0.1:80/ a', 'http://127.0.0.1:80/\n', 'http://127.0.0.10:80/'],
+  ])
+    assert.ok(!shows(url), url);
+});
+
+test('an error is one of these, and says no more than it has to', () => {
+  const { result } = fromServer;
+  const fails = (error: object) => fits(result, { is: 'result', id: 1, error });
+  const plain = [
+    ...['not-allowed', 'bad-request', 'stale-catalogue', 'not-listed', 'not-installed', 'ambiguous', 'no-page'],
+    ...['busy', 'unavailable', 'too-many', 'unknown'],
+  ];
+  for (const code of plain) {
+    assert.ok(fails({ code }), code);
+    for (const more of [{ why: '' }, { about: 'needs' }]) assert.ok(!fails({ code, ...more }), code);
+  }
+  assert.ok(!fails({ code: 'other' }));
+
+  for (const about of ['publisher', 'needs', 'unvouched']) assert.ok(fails({ code: 'needs-computer', about }), about);
+  for (const wrong of [{}, { about: 'other' }, { about: 'needs', needs: ['egress:a.example'] }, { why: '' }])
+    assert.ok(!fails({ code: 'needs-computer', ...wrong }), JSON.stringify(wrong));
+
+  assert.ok(fails({ code: 'failed', why: 'w'.repeat(api.MAX_WHY) }));
+  assert.ok(!fails({ code: 'failed', why: 'w'.repeat(api.MAX_WHY + 1) }));
+  assert.ok(!fails({ code: 'failed' }));
+
+  assert.ok(!fits(result, { is: 'result', id: 1 }));
+  assert.ok(!fits(result, { is: 'result', id: 1, value: null, error: { code: 'busy' } }));
+});
+
+test('what a person compares can be read in one way', () => {
+  const shows = (fingerprint: string) => fits(fromServer.wait, { is: 'wait', fingerprint });
+  assert.ok(shows('K7QM-2XTR'));
+  for (const wrong of ['K7QM2XTR', 'k7qm-2xtr', 'K7QM-2XT', 'I7QM-2XTR', 'L7QM-2XTR', 'O7QM-2XTR', 'U7QM-2XTR'])
+    assert.ok(!shows(wrong), wrong);
+});
+
+test('the page can read this too', () => {
+  const source = readFileSync(new URL('../src/serve/api.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /^import|\bprocess\b|\bBuffer\b/m);
+});
