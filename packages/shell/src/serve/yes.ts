@@ -8,7 +8,10 @@ import type { Broke } from './socket.ts';
 
 /** Without an answer for so long, it is a no. */
 export const ANSWER_WITHIN = 60_000;
-/** After so many without a yes, in this time, nothing is asked for a while. */
+/**
+ * After so many without a yes, in this time, nothing is asked for a while. A question whose browser goes away counts
+ * too, but only once for each: a page that is loaded again asks again.
+ */
 export const TIMES = 3;
 export const IN = 10 * 60_000;
 export const QUIET = 15 * 60_000;
@@ -40,7 +43,7 @@ export class Yes {
   private readonly queue: Waiting[] = [];
   private asking = false;
   /** When there was no yes. */
-  private missed: number[] = [];
+  private missed: { at: number; left?: string }[] = [];
   private quietUntil = 0;
 
   constructor(ask: Ask, broke: Broke) {
@@ -87,7 +90,7 @@ export class Yes {
       if (gone.aborted) got = 'no answer';
       if (got === 'yes') this.given.add(key);
       // Those say nothing of the person.
-      else if (got !== 'failed' && gone.reason !== SENT_AWAY) this.miss();
+      else if (got !== 'failed' && gone.reason !== SENT_AWAY) this.miss(gone.aborted ? key : undefined);
       answer(got);
     }
     this.asking = false;
@@ -121,9 +124,11 @@ export class Yes {
     }
   }
 
-  private miss(): void {
+  /** `left`: the key of a browser that went away. */
+  private miss(left?: string): void {
     const now = Date.now();
-    this.missed = [...this.missed.filter((at) => now - at < IN), now];
+    this.missed = this.missed.filter((one) => now - one.at < IN && (!left || one.left !== left));
+    this.missed.push({ at: now, left });
     if (this.missed.length >= TIMES) this.quietUntil = now + QUIET;
   }
 }

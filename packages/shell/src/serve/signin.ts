@@ -25,9 +25,12 @@ export const WITHIN = 5 * 60_000;
 export const MOST_WAITING = 5;
 /** Who signed in to the site longer ago does so again. In seconds. */
 export const MAX_AGE = 12 * 60 * 60;
-/** The site is asked for less, or one that it lets through could be too old by the time the code is here. */
-export const ASKED_AGE = MAX_AGE - WITHIN / 1000;
 const ANSWER_WITHIN = 10_000;
+/**
+ * The site is asked for less, or one that it lets through could be too old by the time its token is here:
+ * the code can take all of that time, and there are three answers of the site to wait for.
+ */
+export const ASKED_AGE = MAX_AGE - (WITHIN + 3 * ANSWER_WITHIN) / 1000;
 
 export interface AccountOptions {
   way: Way;
@@ -74,7 +77,7 @@ export class AccountSignIn implements SignIn {
     this.within = within;
   }
 
-  async begin(key: string, ticket?: string): ReturnType<SignIn['begin']> {
+  async begin(key: string, ticket?: string, fresh = false): ReturnType<SignIn['begin']> {
     const now = Date.now();
     // A browser that starts again is not at the one before any more.
     for (const [state, one] of this.waiting) if (one.key === key || one.until <= now) this.waiting.delete(state);
@@ -92,7 +95,7 @@ export class AccountSignIn implements SignIn {
 
     const its = {
       ...{ response_type: 'code', client_id: CLIENT, redirect_uri: this.back, scope: 'openid' },
-      ...{ state, nonce, max_age: String(ASKED_AGE) },
+      ...{ state, nonce, max_age: String(fresh ? 0 : ASKED_AGE) },
       code_challenge: createHash('sha256').update(verifier).digest('base64url'),
       code_challenge_method: 'S256',
     };

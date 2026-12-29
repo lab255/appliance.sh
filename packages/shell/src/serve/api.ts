@@ -227,6 +227,8 @@ export const fromBrowser = {
     {
       /** What Appliance put in the address when it opened the browser. */
       open: bytes(16),
+      /** Without `with`: to sign in as somebody else than who is signed in to the site. */
+      fresh: yes,
       with: either(fields({ code: like('[!-~]+', 2048), state: bytes(32) }), fields({ session: bytes(32) })),
     }
   ),

@@ -390,6 +390,9 @@
           "is": "text",
           "like": "[A-Za-z0-9_-]{21}[AQgw]"
         },
+        "fresh": {
+          "is": "yes"
+        },
         "with": {
           "is": "either",
           "of": [

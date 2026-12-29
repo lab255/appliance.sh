@@ -459,6 +459,35 @@ test('after three without a yes nobody is asked for a while', async (t) => {
   assert.equal(sessions.guests().length, 2);
 });
 
+test('a page that is loaded again while its question is there counts once', async (t) => {
+  const { asked, signIn, pass } = start(t);
+  const key = new Key();
+  const leaves = async (its: Key) => {
+    const tab = signIn(its);
+    await settle();
+    tab.leave();
+    await settle();
+  };
+  for (let n = 0; n < 5; n++) await leaves(key);
+  assert.equal(asked.length, 5);
+  assert.ok(asked.every(({ over }) => over.aborted));
+  // Each other one counts, and so does the person's own no to this one.
+  await leaves(new Key());
+  const tab = signIn(key);
+  await settle();
+  asked.at(-1)!.say(false);
+  assert.deepEqual((await tab.hears()).slice(1), ['end refused', 'closed']);
+  assert.deepEqual(await signIn(key).hears(), ['end try-later', 'closed']);
+  // The last time counts, not the first.
+  await pass(15 * MINUTE);
+  await leaves(key);
+  await pass(6 * MINUTE);
+  await leaves(key);
+  await pass(6 * MINUTE);
+  for (let n = 0; n < 2; n++) await leaves(new Key());
+  assert.deepEqual(await signIn(new Key()).hears(), ['end try-later', 'closed']);
+});
+
 test('a browser that goes away before it is its turn is not asked about', async (t) => {
   const { asked, signIn } = start(t);
   const [one, two, three] = [signIn(new Key()), signIn(new Key()), signIn(new Key())];
@@ -1000,13 +1029,17 @@ test('a ticket that is over takes no room', async (t) => {
 test('a sign-in knows the ticket that its page was opened with', async (t) => {
   const { sessions, account, state, come } = opened(t);
   const told: unknown[] = [];
-  account.begin = async (_key, ticket) => (told.push(ticket), null);
+  account.begin = async (_key, ticket, fresh) => (told.push(ticket, ...(fresh ? ['fresh'] : [])), null);
   account.finish = async (_key, _its, ticket) => (told.push(ticket), 'not good');
   const key = new Key();
   const [one, two] = [sessions.ticket(), sessions.ticket()];
   await come(key, one).hears();
   await come(key, two, { code: 'good', state }).hears();
   assert.deepEqual(told, [one, two]);
+
+  // The person wants to be somebody else.
+  await new Tab(sessions, key, undefined, (hello) => ({ ...hello, open: one, fresh: true })).hears();
+  assert.deepEqual(told.slice(2), [one, 'fresh']);
 });
 
 test('a browser is called by one of these names, whatever it says it is', () => {

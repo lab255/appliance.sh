@@ -34,9 +34,10 @@ export const WRONG = 3;
 export interface SignIn {
   /**
    * Where a browser with this key signs in, and what comes back with it, or null if it can’t now.
-   * `ticket` is what its page was opened with. It is not in the address.
+   * `ticket` is what its page was opened with. It is not in the address. `fresh`: whoever is signed in
+   * to the site already has to show again who they are, and so can be somebody else.
    */
-  begin(key: string, ticket?: string): Promise<{ url: string; state: string } | null>;
+  begin(key: string, ticket?: string, fresh?: boolean): Promise<{ url: string; state: string } | null>;
   /** What came of it, after a `begin` with this key and ticket. Only `good` is the account of this computer. */
   finish(key: string, its: { code: string; state: string }, ticket?: string): Promise<SignedIn>;
 }
@@ -210,7 +211,7 @@ export class Sessions {
     const { needsTicket } = this.way;
     if (!needsTicket || this.tickets.take(hello.open, key)) {
       if (needsTicket) visitor.ticket = hello.open;
-      void this.enter(visitor, hello.with).catch(failed);
+      void this.enter(visitor, hello).catch(failed);
     } else {
       this.note('not opened from Appliance', visitor);
       this.leave(visitor, 'open-from-app');
@@ -237,10 +238,10 @@ export class Sessions {
     visitor.line.end(why);
   }
 
-  private async enter(visitor: Visitor, its: Hello['with']): Promise<void> {
+  private async enter(visitor: Visitor, { with: its, fresh }: Hello): Promise<void> {
     const { key, line, ticket } = visitor;
     if (!its) {
-      const begun = await this.signIn.begin(key, ticket).catch((error) => this.failed(visitor, error));
+      const begun = await this.signIn.begin(key, ticket, fresh).catch((error) => this.failed(visitor, error));
       if (!begun) return this.leave(visitor, 'try-later');
       this.note('sent to sign in', visitor);
       const { url, state } = begun;

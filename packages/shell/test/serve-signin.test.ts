@@ -32,6 +32,14 @@ async function start(t: TestContext) {
   return { site, computer, signIn, all, claiming };
 }
 
+test('a person who is signed in to the site can sign in as somebody else', async (t) => {
+  const { site, signIn } = await start(t);
+  const { url } = (await signIn.begin(BROWSER, undefined, true))!;
+  // Else the site would send the same one back at once.
+  assert.equal(new URL(url).searchParams.get('max_age'), '0');
+  assert.equal(await signIn.finish(BROWSER, site.visit(url)), 'good');
+});
+
 test('a browser signs in as the account of this computer', async (t) => {
   const { site, signIn } = await start(t);
   const begun = (await signIn.begin(BROWSER))!;
@@ -45,7 +53,7 @@ test('a browser signs in as the account of this computer', async (t) => {
     redirect_uri: 'http://localhost:43105/signin/return',
     // No name, no mail address, and nothing that lasts.
     scope: 'openid',
-    max_age: '42900',
+    max_age: '42870',
     code_challenge_method: 'S256',
   });
   for (const random of [state, nonce, code_challenge]) assert.match(random, /^[\w-]{43}$/);
