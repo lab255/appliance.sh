@@ -27,14 +27,14 @@ test('a new computer opens the Catalogue, with nothing about building', async ()
 
 test('getting one asks first, and then it can be used', async () => {
   await click('Get');
-  await until('its page', () => !!button('Install') && has('A diary that stays here.'));
+  await until('its page', () => has('Back') && !!button('Get') && has('A diary that stays here.'));
   assert.ok(has('MIT') && has('1.2.0') && !has('Allow and Install'));
-  await click('Install');
+  await click('Get');
   await until('what it asks for', () => has('Allow and Install'));
   assert.ok(widgets().some((w) => w.text.includes('Keep files of its own')));
   await click('Cancel');
-  await until('its page again', () => !!button('Install'));
-  await click('Install');
+  await until('its page again', () => has('Back') && !!button('Get'));
+  await click('Get');
   await until('what it asks for', () => has('Allow and Install'));
   await click('Allow and Install');
   await until('it is there', () => !!button('Open'));

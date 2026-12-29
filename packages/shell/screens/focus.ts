@@ -404,7 +404,7 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
   await go('Browse');
   await press('Get: Recipe Box');
   await check('an app’s page');
-  await press('Install');
+  await press('Get');
   await check('getting an appliance');
   await page.close();
 

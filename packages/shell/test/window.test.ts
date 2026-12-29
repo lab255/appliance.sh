@@ -57,6 +57,7 @@ test('what is taken back is gone, and the rest stays', async () => {
   await until('what it can do', () => has('Connect to weather.example.com'));
   const left = () => widgets().filter((w) => w.kind === 'Button' && /^take back: /i.test(w.a11yLabel ?? '')).length;
   const before = left();
+  assert.ok(!button('Install Again'));
   await click('Take Back: Connect to weather.example.com');
   await until('the question', () => !!alert());
   events.postMessage({ Alert: { button: 0 } });

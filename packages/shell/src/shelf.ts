@@ -41,6 +41,8 @@ export interface Need {
   id: string;
   text: string;
   required: boolean;
+  /** Nothing can give it this yet, even if it is agreed to. */
+  notYet?: true;
 }
 
 /** Something an installed app was allowed to do. */
@@ -54,6 +56,14 @@ export interface Permission {
   without: 'closed' | 'forgets' | 'works';
   /** It was not used for 30 days, or never if there is no `since`. */
   unused?: { since?: Date };
+  /** It has no use of it yet, as nothing can give it this. */
+  notYet?: true;
+}
+
+export interface Permissions {
+  can: Permission[];
+  /** Something was taken back since it was installed. */
+  less: boolean;
 }
 
 /** What has to be agreed to before it is installed. */
@@ -73,6 +83,11 @@ export interface Unvouched {
   name: string;
   publisher: string;
   subject: object;
+}
+
+/** One that can't be opened without this, which it may not do now. */
+export interface Lacking {
+  lacks: string;
 }
 
 /** To open it all the same: this time, or without asking again for 30 days. */
@@ -105,11 +120,12 @@ export interface Store {
   /**
    * Start it if it is not running, and return where its page is. If nobody
    * vouches for who made it, return that instead, unless exactly that is `accepted`.
+   * The same if it lacks something it needs.
    */
-  open(id: string, accepted?: Accepted): Promise<string | Unvouched>;
+  open(id: string, accepted?: Accepted): Promise<string | Unvouched | Lacking>;
   stop(id: string): Promise<void>;
   /** What an installed one may do. */
-  permissions(id: string): Promise<Permission[]>;
+  permissions(id: string): Promise<Permissions>;
   /** It may no longer do this. What has to stop for that, stops. */
   takeBack(id: string, permission: string): Promise<void>;
   /** Remove it and its data. */
@@ -141,8 +157,10 @@ export class Shelf {
   readonly pageTrouble = signal<string | null>(null);
   /** What is being opened waits for a yes. `again`: it is not what the last yes was about. */
   readonly unvouched = signal<(Unvouched & { again: boolean }) | null>(null);
+  /** What the one being opened needs and may not do. */
+  readonly lacks = signal<string | null>(null);
   /** What the app may do whose page is shown, once it is known, or why it is not. */
-  readonly permissions = signal<Permission[] | null>(null);
+  readonly permissions = signal<Permissions | null>(null);
   readonly permissionTrouble = signal<Trouble | null>(null);
   private about: string | null = null;
   private asked = 0;
@@ -328,11 +346,13 @@ export class Shelf {
       this.page.set(null);
       this.pageTrouble.set(null);
       this.unvouched.set(null);
+      this.lacks.set(null);
     });
     try {
       const now = await this.store.open(id, accepted);
       if (turn === this.opening) {
         if (typeof now === 'string') this.page.set(now);
+        else if ('lacks' in now) this.lacks.set(now.lacks);
         else this.unvouched.set({ ...now, again: Boolean(accepted) });
       }
       await this.list();

@@ -107,11 +107,10 @@ function head(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
   const all: { title: string; draw: () => Child }[] = [];
   if (item) {
     const { is, label, may } = wayTo(desk, item);
-    const says = () => (is() === 'get' ? words.installed.install : label());
     all.push({
       title: words.browse.installing,
       draw: () =>
-        Button(says)
+        Button(label)
           // A key that is still down from opening this page may not install anything.
           .role(() => (is() === 'open' ? 'default' : 'normal'))
           .testId('app.get')
@@ -176,15 +175,20 @@ function facts(item: Listing | undefined, have: Owned | undefined) {
 const about = (item: Listing) =>
   Column(heading(words.page.about), Text(item.about).color(colors.secondaryLabel).wrap()).gap(6).align('stretch');
 
+/** What to install again, for what was taken back. Only the same one: another's would take its place. */
+export const sameAs = (item: Listing | undefined, have: Owned | undefined): Listing | null =>
+  item && item.version === have?.version && item.publisher === have.publisher ? item : null;
+
 /** What it may do, each to be taken back. */
 function can(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
   const { shelf } = desk;
   if (!have) return Column(caption(words.page.asksFirst).wrap()).align('stretch');
   const row = (permission: Permission) => {
-    const { id, text, unused } = permission;
+    const { id, text, unused, notYet } = permission;
     return Row(
       Column(
         Text(text).wrap(),
+        ...(notYet ? [caption(words.asks.notYet).wrap()] : []),
         ...(unused
           ? [
               Row(
@@ -211,8 +215,7 @@ function can(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
       .gap(8)
       .align('center');
   };
-  // Only the same one: another's would take its place.
-  const again = item && item.version === have.version && item.publisher === have.publisher ? item : null;
+  const again = sameAs(item, have);
   return Column(
     Dyn(() => {
       const why = shelf.permissionTrouble.get();
@@ -229,24 +232,28 @@ function can(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
       return card(
         'app.can',
         heading(words.page.can(have.name)).wrap(),
-        ...all.flatMap((permission) => [Divider(), row(permission)]),
-        ...(all.length ? [Divider()] : []),
-        caption(all.length ? words.asks.nothingElse : words.page.canNothing).wrap()
+        ...all.can.flatMap((permission) => [Divider(), row(permission)]),
+        ...(all.can.length ? [Divider()] : []),
+        caption(all.can.length ? words.asks.nothingElse : words.page.canNothing).wrap()
       );
     }),
-    ...(again
-      ? [
-          Column(
+    Dyn(() =>
+      shelf.permissions.get()?.less
+        ? Column(
             caption(words.page.againHelp).wrap(),
-            Row(
-              Button(words.page.again)
-                .testId('app.again')
-                .enabled(() => !shelf.busy.get() && !shelf.stale.get())
-                .onClick(() => void shelf.install(again.source))
-            )
-          ).gap(8),
-        ]
-      : [])
+            ...(again
+              ? [
+                  Row(
+                    Button(words.page.again)
+                      .testId('app.again')
+                      .enabled(() => !shelf.busy.get() && !shelf.stale.get())
+                      .onClick(() => void shelf.install(again.source))
+                  ),
+                ]
+              : [])
+          ).gap(8)
+        : Column()
+    )
   )
     .gap(12)
     .align('stretch');

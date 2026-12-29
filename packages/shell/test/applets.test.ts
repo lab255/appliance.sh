@@ -115,9 +115,14 @@ test('the day of a list is when it came, and is left out if that is not known', 
 test('what an app may do is listed, and taken back', async () => {
   const store = new DesktopStore(cli, refusal());
   const [{ source, id }] = (await store.browse()).listings;
-  assert.deepEqual(await store.permissions(id), []);
+  const nothing = { can: [], less: false };
+  assert.deepEqual(await store.permissions(id), nothing);
+  // Left out from the start is not taken back, and neither is what an earlier one was allowed.
+  await store.install(source, { needs: ['mount:data'] });
+  assert.equal((await store.permissions(id)).less, false);
   await store.install(source, { needs: ['mount:data', 'egress:example.org', 'resources:runtime', 'mount:photos'] });
-  const all = await store.permissions(id);
+  const { can: all, less } = await store.permissions(id);
+  assert.equal(less, false);
   assert.deepEqual(all, [
     { id: 'mount:data', text: 'Keep files of its own (data)', without: 'forgets' },
     {
@@ -128,13 +133,19 @@ test('what an app may do is listed, and taken back', async () => {
     },
     // It is called unused, but nothing keeps when it was.
     { id: 'resources:runtime', text: 'Use up to 512 MB of memory', without: 'closed' },
-    { id: 'mount:photos', text: 'Read a folder on this computer (photos)', without: 'works' },
+    { id: 'mount:photos', text: 'Read a folder on this computer (photos)', without: 'works', notYet: true },
   ]);
+  await store.takeBack(id, 'mount:photos');
+  assert.equal(await store.open(id), 'http://127.0.0.1:4555/');
   await store.takeBack(id, 'egress:example.org');
-  assert.deepEqual(await store.permissions(id), [all[0], all[2], all[3]]);
+  assert.deepEqual(await store.permissions(id), { can: [all[0], all[2]], less: true });
+  // It needs that one. A command that doesn't say so in a code only fails.
+  assert.deepEqual(await store.open(id), { lacks: 'Connect to example.org' });
+  process.env.NO_CODES = '1';
+  await assert.rejects(store.open(id), /not granted/).finally(() => delete process.env.NO_CODES);
   await assert.rejects(store.takeBack(id, 'egress:example.org'), /not active/);
   await store.uninstall(id);
-  assert.deepEqual(await store.permissions(id), []);
+  assert.deepEqual(await store.permissions(id), nothing);
 });
 
 test('install, open, stop and uninstall, agreeing to each thing first', async () => {

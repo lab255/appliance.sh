@@ -240,6 +240,8 @@ export function wordsFor(system: System) {
       needs: (name: string) => `${name} asks to`,
       need: (text: string) => `• ${text}`,
       without: 'It also works without these:',
+      /** Under something that an app asks for, or was allowed. */
+      notYet: 'Doesn’t work yet',
       nothingElse: 'It can do nothing else outside its own machine.',
       allow: t('Allow and install'),
       installing,
@@ -266,6 +268,8 @@ export function wordsFor(system: System) {
       slow: 'An app can take a minute the first time it is opened.',
       failed: (name: string) => `${name} didn’t open`,
       failedHelp: 'What you have saved in it is still there.',
+      lacks: (text: string) =>
+        `It needs this, which isn’t allowed now: “${text}”. To allow it, install the app again. What it has saved is kept.`,
       back: t('Back to installed'),
       itself: 'It stopped unexpectedly',
       exit: (code: number) => `Exit code: ${code}`,

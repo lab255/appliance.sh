@@ -22,7 +22,7 @@ test('a card opens the page, which says what the app is and asks before it is in
   tell('browse');
   await until('the list', () => !!card('Recipe Box'));
   await ui.act({ cmd: 'clickId', id: card('Recipe Box')!.id });
-  await until('its page', () => has('Back') && has('Recipe Box') && !!button('Install'));
+  await until('its page', () => has('Back') && has('Recipe Box') && !!button('Get'));
   for (const fact of ['Plum & Rye · Known publisher', '1.2.0', 'MIT', 'Home']) assert.ok(has(fact), fact);
   assert.ok(starts('If it needs anything from this computer') && !button('Take Back'));
   assert.ok(!button('Install Again') && !button('Open'));
@@ -32,17 +32,17 @@ test('a card opens the page, which says what the app is and asks before it is in
 
 test('Return alone installs nothing and agrees to nothing', async () => {
   tell('app:recipe-box');
-  await until('its page', () => !!button('Install'));
+  await until('its page', () => has('Back') && !!button('Get'));
   await press('Enter');
   await ui.settle();
-  assert.ok(button('Install')?.enabled && !has('Allow and Install'));
-  await click('Install');
+  assert.ok(button('Get')?.enabled && !has('Allow and Install'));
+  await click('Get');
   await until('what it asks for', () => !!button('Allow and Install'));
   await press('Enter');
   await ui.settle();
   assert.ok(button('Allow and Install')?.enabled);
   await click('Cancel');
-  await until('its page again', () => !!button('Install'));
+  await until('its page again', () => has('Back') && !!button('Get'));
 });
 
 test('what an installed app may do is on its page, and is taken back after a question', async () => {
@@ -52,6 +52,9 @@ test('what an installed app may do is on its page, and is taken back after a que
   await until('what it can do', () => has('Journal can') && has('Connect to weather.example.com'));
   assert.ok(has('Keep files of its own (data)') && starts('Not used since '));
   assert.equal(widgets().filter((w) => w.text.startsWith('Not used since ')).length, 1);
+  // Only what no app can have yet says so, and there is nothing to allow again.
+  assert.equal(widgets().filter((w) => w.text === 'Doesn’t work yet').length, 1);
+  assert.ok(!button('Install Again') && !starts('To allow something you took back'));
 
   // What each costs is not the same, and is said first.
   for (const [what, costs] of [
@@ -76,12 +79,27 @@ test('one that is nowhere says so', async () => {
   await until('the list', () => !!card('Journal'));
 });
 
+test('one that lacks what it needs says what that is, and is installed again', async () => {
+  tell('less=yes');
+  tell('open:journal');
+  await until('what it needs', () =>
+    starts('It needs this, which isn’t allowed now: “Connect to weather.example.com”')
+  );
+  assert.ok(has('Journal didn’t open') && !button('Try Again'));
+  await click('Install Again');
+  await until('that it is being installed', () => has('Journal can') && button('Install Again')?.enabled === false);
+  await until('that it was', () => button('Install Again')?.enabled === true);
+  tell('less=no');
+});
+
 test('from an old list there is nothing to install, and the page says why', async () => {
+  tell('less=yes');
   tell('store=old');
   tell('app:recipe-box');
-  await until('why', () => button('Install')?.enabled === false && has('The Catalogue can’t be checked now'));
+  await until('why', () => button('Get')?.enabled === false && has('The Catalogue can’t be checked now'));
   tell('app:journal');
   await until('that it still opens', () => button('Open')?.enabled === true);
+  await until('what it can do', () => has('Journal can'));
   assert.equal(button('Install Again')?.enabled, false);
   tell('store=works');
 });

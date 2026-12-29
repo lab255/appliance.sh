@@ -11,9 +11,11 @@ const { setTimeout: wait } = globalThis;
 Object.assign(globalThis, { setTimeout: (run: () => void, ms?: number) => wait(run, ms === 10_000 ? 500 : ms) });
 
 const host = new DemoHost();
-const { browse, installed, open } = host.store;
+const { browse, installed, open, permissions } = host.store;
 const never = () => new Promise<never>(() => undefined);
 let store = 'works';
+/** Something was taken back from every app. */
+let less = false;
 const answer = async <T>(works: () => Promise<T>): Promise<T> => {
   if (store === 'waits') return never();
   if (store === 'fails') throw new Error('it did not say why');
@@ -34,7 +36,9 @@ Object.assign(host.store, {
             ? { listings, stale: false, saved: true }
             : { listings: store === 'none' ? [] : listings, stale: false };
     }),
-  open: (id: string) => answer(() => open.call(host.store, id)),
+  open: (id: string) =>
+    answer(async () => (less ? { lacks: 'Connect to weather.example.com' } : open.call(host.store, id))),
+  permissions: async (id: string) => ({ ...(await permissions.call(host.store, id)), less }),
   installed: () =>
     answer(async () => {
       if (store === 'empty') return [];
@@ -64,6 +68,7 @@ go.onmessage = (event) => {
     void desk.shelf.refresh();
   } else if (what === 'now') store = how;
   else if (what === 'look') void desk.shelf.browse();
+  else if (what === 'less') less = how === 'yes';
   else if (what === 'packaged') Object.assign(host, { packaged: how === 'yes' });
   else desk.go(data);
 };

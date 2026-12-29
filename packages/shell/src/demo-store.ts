@@ -1,4 +1,15 @@
-import type { Accepted, Consent, Listing, Owned, Permission, Question, Store, Tier, Unvouched } from './shelf.ts';
+import type {
+  Accepted,
+  Consent,
+  Listing,
+  Owned,
+  Permission,
+  Permissions,
+  Question,
+  Store,
+  Tier,
+  Unvouched,
+} from './shelf.ts';
 import { words } from './words.ts';
 
 const listing = (name: string, about: string, publisher: string, tier: Tier, category: string): Listing => {
@@ -19,6 +30,8 @@ const LISTINGS = [
 export class DemoStore implements Store {
   private readonly have = new Map<string, Owned>();
   private readonly may = new Map<string, Permission[]>();
+  /** Those that something was taken back from. */
+  private readonly less = new Set<string>();
   private readonly remembered = new Set<string>();
   private readonly page?: (name: string) => string;
   /** `page`: a page to show for an appliance, where there can be one. */
@@ -33,7 +46,7 @@ export class DemoStore implements Store {
         without: 'closed',
         unused: { since: new Date(2026, 10, 2, 12) },
       },
-      { id: 'files', text: words.asks.folder('Pictures', true), without: 'works' },
+      { id: 'files', text: words.asks.folder('Pictures', true), without: 'works', notYet: true },
     ]);
   }
   private add({ id, name, version, license, publisher, tier }: Listing): void {
@@ -59,19 +72,20 @@ export class DemoStore implements Store {
         name,
         needs: [
           { id: 'net', text: words.asks.connect(`${item.id}.example.com`), required: true },
-          { id: 'files', text: words.asks.folder('Pictures', true), required: false },
+          { id: 'files', text: words.asks.folder('Pictures', true), required: false, notYet: true },
         ],
       };
     }
     await new Promise((resolve) => setTimeout(resolve, 600));
     this.add(item);
+    this.less.delete(item.id);
     if (needs)
       this.may.set(
         item.id,
         needs.map((need) =>
           need === 'net'
             ? { id: need, text: words.asks.connect(`${item.id}.example.com`), without: 'closed' }
-            : { id: need, text: words.asks.folder('Pictures', true), without: 'works' }
+            : { id: need, text: words.asks.folder('Pictures', true), without: 'works', notYet: true }
         )
       );
     return null;
@@ -92,10 +106,11 @@ export class DemoStore implements Store {
     const owned = this.have.get(id);
     if (owned) owned.running = false;
   }
-  async permissions(id: string): Promise<Permission[]> {
-    return [...(this.may.get(id) ?? [])];
+  async permissions(id: string): Promise<Permissions> {
+    return { can: [...(this.may.get(id) ?? [])], less: this.less.has(id) };
   }
   async takeBack(id: string, permission: string): Promise<void> {
+    this.less.add(id);
     this.may.set(
       id,
       (this.may.get(id) ?? []).filter((p) => p.id !== permission)
@@ -104,6 +119,7 @@ export class DemoStore implements Store {
   async uninstall(id: string): Promise<void> {
     this.have.delete(id);
     this.may.delete(id);
+    this.less.delete(id);
     this.remembered.delete(id);
   }
 }

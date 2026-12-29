@@ -93,7 +93,7 @@ function runtime([command, id, ...rest]) {
     slowly('slow-list');
     console.log(
       JSON.stringify(
-        Object.values(all).map(({ state, granted: _, ...app }) => ({
+        Object.values(all).map(({ state, granted: _, given: __, ...app }) => ({
           target: '',
           app,
           descriptor: { ui: { type: 'web' }, state },
@@ -117,7 +117,7 @@ function runtime([command, id, ...rest]) {
       );
     }
     const granted = rest.filter((_, n) => rest[n - 1] === '--grant-id');
-    return keep({ ...all, [app.appId]: { ...app, state: 'stopped', granted } });
+    return keep({ ...all, [app.appId]: { ...app, state: 'stopped', granted, given: granted } });
   }
   if (command === 'entitlements') {
     const [app, grant] = rest;
@@ -128,8 +128,18 @@ function runtime([command, id, ...rest]) {
     const records = Object.values(all).map(({ appId, granted }) => ({
       appId,
       state: 'installed',
+      installerId: 'desktop:2',
       grants: GRANTS.filter((g) => granted.includes(g.id)),
     }));
+    if (id === 'show') {
+      const now = records.find((record) => record.appId === app);
+      if (!now) refuse(`No entitlement history exists for '${app}'.`);
+      // All that was ever allowed, the first time it was installed, and this time.
+      const before = GRANTS.filter((g) => all[app].given.includes(g.id));
+      return console.log(
+        JSON.stringify([{ ...now, installerId: 'desktop:1', grants: GRANTS }, { ...now, grants: before }, now])
+      );
+    }
     if (id === 'list') return console.log(JSON.stringify(records));
     // As the real one, which has no way to know when memory was last used.
     const unused = records.flatMap(({ appId, grants }) =>
@@ -152,6 +162,14 @@ function runtime([command, id, ...rest]) {
     const { name, version, publisher, digest = 'sha256:1' } = all[id];
     // As in the real one, an app can have any name, and an error quotes it.
     if (all[id].unseen) refuse(`'${name}' has no web UI`);
+    const taken = GRANTS.find(
+      (g) => g.control !== 'mount' && all[id].given.includes(g.id) && !all[id].granted.includes(g.id)
+    );
+    if (taken) {
+      if (rest.includes('--json-question') && !process.env.NO_CODES)
+        console.log(JSON.stringify({ error: { code: 'not-granted', grant: taken } }));
+      refuse(`Runtime start refused: required control is not granted: ${taken.id}.`);
+    }
     const subject = { appId: id, name, version, digest, publisher: publisher.name };
     const text = rest.includes('--answer-stdin') ? readFileSync(0, 'utf8') : '{}';
     const answer = JSON.parse(text);

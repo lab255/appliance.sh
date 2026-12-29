@@ -16,8 +16,11 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const run = async (command: string, ...args: string[]) =>
   (await promisify(execFile)(command, args, { timeout: 60_000 })).stdout.trim();
 
-/** Takes a picture of this window, with the tools each system or its CI image has. */
-async function camera(): Promise<(file: string) => Promise<string>> {
+/**
+ * Takes a picture of this window, with the tools each system or its CI image has.
+ * `all`: of the whole screen, as a question on a Mac is a window of its own.
+ */
+async function camera(): Promise<(file: string, all?: boolean) => Promise<string>> {
   const pid = String(process.pid);
   if (process.platform === 'win32') {
     const script = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', here('./window.ps1'), pid];
@@ -25,7 +28,7 @@ async function camera(): Promise<(file: string) => Promise<string>> {
   }
   if (process.platform === 'darwin') {
     const id = await run('swift', here('./window.swift'), pid);
-    return (file) => run('screencapture', '-x', '-o', '-l', id, file);
+    return (file, all) => run('screencapture', '-x', ...(all ? [] : ['-o', '-l', id]), file);
   }
   const id = (await run('xdotool', 'search', '--onlyvisible', '--pid', pid)).split('\n').at(-1)!;
   return (file) => run('import', '-window', id, file);
@@ -47,10 +50,10 @@ async function tour(): Promise<void> {
   for (let n = 0; n < 200 && !desk.loaded.peek(); n++) await wait(50);
   await wait(3000);
   const take = await camera();
-  const shot = async (name: string) => {
+  const shot = async (name: string, all?: boolean) => {
     await wait(1000);
     const file = join(folder, `${name}.png`);
-    await take(file);
+    await take(file, all);
     const wide = readFileSync(file).readUInt32BE(16);
     if (wide < width) throw new Error(`${name} is only ${wide} wide`);
   };
@@ -92,6 +95,13 @@ async function tour(): Promise<void> {
   await shot('11-plugins');
   desk.go('settings');
   await shot('12-settings');
+  if (process.platform !== 'darwin') return;
+  // The last one, as nobody answers it.
+  desk.go('app:journal');
+  for (let n = 0; n < 200 && !desk.shelf.permissions.peek(); n++) await wait(50);
+  const journal = desk.shelf.owned.peek()!.find((o) => o.id === 'journal')!;
+  desk.shelf.takeBack(journal, desk.shelf.permissions.peek()!.can[1]);
+  await shot('13-take-back', true);
 }
 tour()
   .then(

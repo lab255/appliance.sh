@@ -15,11 +15,11 @@ import {
   TextInput,
   type Child,
 } from 'aluminium';
-import { appPage, byline, day, vouched, wayTo } from './app-ui.ts';
+import { appPage, byline, day, sameAs, vouched, wayTo } from './app-ui.ts';
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { buttons, caption, card, chip, dealRows, fill, heading, own, scroll, tile, title } from './parts.ts';
-import type { Listing, Owned, Question } from './shelf.ts';
+import type { Listing, Need, Owned, Question } from './shelf.ts';
 import { details, empty, failed, loading, offline, trouble } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
@@ -378,14 +378,21 @@ function consent(desk: Desk, question: Question) {
     needs.needs.filter((need) => need.required === required);
   const must = list(question, true);
   const may = list(question, false);
+  /** `left`: where the words above it begin. */
+  const later = ({ notYet }: Need, left = 0) => (notYet ? [caption(words.asks.notYet).wrap().margin({ left })] : []);
   return scroll(
     title(words.asks.needs(question.name)),
-    ...(must.length ? [Column(...must.map((need) => Text(words.asks.need(need.text)).wrap())).gap(6)] : []),
+    ...(must.length
+      ? [Column(...must.flatMap((need) => [Text(words.asks.need(need.text)).wrap(), ...later(need)])).gap(6)]
+      : []),
     ...(may.length
       ? [
           Column(
             caption(words.asks.without),
-            ...may.map((need) => Checkbox(need.text).bind(chosen.get(need.id)!).testId(`consent.${need.id}`))
+            ...may.flatMap((need) => [
+              Checkbox(need.text).bind(chosen.get(need.id)!).testId(`consent.${need.id}`),
+              ...later(need, 22),
+            ])
           ).gap(6),
         ]
       : []),
@@ -427,6 +434,36 @@ function player(desk: Desk, id: string) {
               said,
               actions: [
                 { title: words.tryAgain, id: 'player.again', run: () => void shelf.open(id) },
+                { title: words.app.back, id: 'player.back', run: () => desk.go(INSTALLED) },
+              ],
+            })
+          );
+        }
+        const lacks = shelf.lacks.get();
+        if (lacks) {
+          const again = sameAs(
+            shelf.listings.get()?.find((l) => l.id === id),
+            shelf.owned.get()?.find((o) => o.id === id)
+          );
+          return scroll(
+            failed({
+              id: 'player.lacks',
+              title: words.app.failed(name()),
+              message: words.app.lacks(lacks),
+              actions: [
+                // Its page, as that is where the questions are asked.
+                ...(again
+                  ? [
+                      {
+                        title: words.page.again,
+                        id: 'player.install',
+                        run: () => {
+                          desk.go(ABOUT + id);
+                          void shelf.install(again.source);
+                        },
+                      },
+                    ]
+                  : []),
                 { title: words.app.back, id: 'player.back', run: () => desk.go(INSTALLED) },
               ],
             })

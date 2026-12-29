@@ -14,7 +14,9 @@ import type {
   Listing,
   Need,
   Owned,
+  Lacking,
   Permission,
+  Permissions,
   Question,
   Store,
   Tier,
@@ -86,10 +88,21 @@ export function questionIn(said: string): Question | null {
     requiredGrantIds: string[];
   };
   const needs = grants.map(
-    (grant): Need => ({ id: grant.id, text: needText(grant), required: requiredGrantIds.includes(grant.id) })
+    (grant): Need => ({
+      id: grant.id,
+      text: needText(grant),
+      required: requiredGrantIds.includes(grant.id),
+      ...(isFolder(grant) ? { notYet: true } : {}),
+    })
   );
   return { about: 'needs', name: appId, needs };
 }
+
+/**
+ * A folder of this computer. `appliance` asks for one, but shares none with any app so far:
+ * `unattachedMountWarnings` there says so each time an app starts.
+ */
+const isFolder = (grant: Grant) => grant.control === 'mount' && grant.value.source === 'host';
 
 /** `out`: what it wrote besides its error, to standard output. */
 class CommandError extends Error {
@@ -110,6 +123,16 @@ export function unvouchedIn(out: string): Unvouched | null {
     if (question !== 'unknown-publisher') return null;
     const { name, publisher } = subject;
     return typeof name === 'string' && typeof publisher === 'string' ? { name, publisher, subject } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What it refused to open an app without, which is not for the text of an error to say either. */
+function lackingIn(out: string): Lacking | null {
+  try {
+    const { code, grant } = JSON.parse(out).error;
+    return code === 'not-granted' ? { lacks: needText(grant) } : null;
   } catch {
     return null;
   }
@@ -289,7 +312,7 @@ export class DesktopStore implements Store {
     }
   }
 
-  async open(id: string, accepted?: Accepted): Promise<string | Unvouched> {
+  async open(id: string, accepted?: Accepted): Promise<string | Unvouched | Lacking> {
     let said: string;
     try {
       // Read only if it is written like this, with the subject as it came.
@@ -297,8 +320,8 @@ export class DesktopStore implements Store {
       const reads = accepted ? ['--answer-stdin'] : [];
       said = await this.tell(answer, 'open', id, '--print', '--json-question', ...reads);
     } catch (error) {
-      const unvouched = error instanceof CommandError ? unvouchedIn(error.out) : null;
-      if (unvouched) return unvouched;
+      const instead = error instanceof CommandError ? (unvouchedIn(error.out) ?? lackingIn(error.out)) : null;
+      if (instead) return instead;
       throw error;
     }
     const url = said.trim().split('\n').pop() ?? '';
@@ -308,27 +331,34 @@ export class DesktopStore implements Store {
   async stop(id: string): Promise<void> {
     await this.run('stop', id);
   }
-  async permissions(id: string): Promise<Permission[]> {
+  async permissions(id: string): Promise<Permissions> {
+    type Entitlements = { appId: string; state: string; installerId: string; grants: Grant[] };
     const read = async (...args: string[]) => JSON.parse(await this.run('entitlements', ...args, '--json'));
-    const [records, suggested] = (await Promise.all([read('list'), read('--suggest-revoke')])) as [
-      { appId: string; state: string; grants: Grant[] }[],
+    const [known, suggested] = (await Promise.all([read('list'), read('--suggest-revoke')])) as [
+      Entitlements[],
       { appId: string; grant: Grant; lastUsedAt?: string }[],
     ];
-    const record = records.find((r) => r.appId === id && r.state === 'installed');
-    return (record?.grants ?? []).map((grant): Permission => {
+    // It fails for one that nothing is known of.
+    const history = known.some((r) => r.appId === id) ? ((await read('show', id)) as Entitlements[]) : [];
+    const now = history.at(-1);
+    if (now?.state !== 'installed') return { can: [], less: false };
+    const can = now.grants.map((grant): Permission => {
       const unused = suggested.find((s) => s.appId === id && s.grant.id === grant.id);
-      const { control } = grant;
       return {
         id: grant.id,
         text: needText(grant),
         // It starts only with all it asks for but its mounts.
-        without: control !== 'mount' ? 'closed' : grant.value.source === 'host' ? 'works' : 'forgets',
+        without: grant.control !== 'mount' ? 'closed' : isFolder(grant) ? 'works' : 'forgets',
         // Nothing keeps when it last used memory, so that always looks unused.
-        ...(unused && control !== 'resources'
+        ...(unused && grant.control !== 'resources'
           ? { unused: unused.lastUsedAt ? { since: new Date(unused.lastUsedAt) } : {} }
           : {}),
+        ...(isFolder(grant) ? { notYet: true } : {}),
       };
     });
+    // Each time it is installed has an id of its own, which stays when something is taken back.
+    const had = history.filter((r) => r.installerId === now.installerId).flatMap((r) => r.grants);
+    return { can, less: had.some(({ id }) => !now.grants.some((grant) => grant.id === id)) };
   }
   async takeBack(id: string, permission: string): Promise<void> {
     await this.run('entitlements', 'revoke', id, permission, '--yes', '--json');

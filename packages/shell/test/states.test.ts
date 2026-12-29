@@ -111,8 +111,8 @@ test('a yes to an earlier question gets nothing from a list that was refused sin
   tell('browse');
   await until('the list', listed);
   await click('Get: Recipe Box');
-  await until('its page', () => !!button('Install'));
-  await click('Install');
+  await until('its page', () => has('Back') && !!button('Get'));
+  await click('Get');
   await until('what it asks for', () => has('Allow and Install'));
   tell('now=refused');
   tell('look');
@@ -120,7 +120,7 @@ test('a yes to an earlier question gets nothing from a list that was refused sin
   await click('Allow and Install');
   await until('why not', () => has('Not installed: The Catalogue couldn’t be verified'));
   await until('its page again, and why it can’t be installed', () => {
-    return button('Install')?.enabled === false && has('The Catalogue couldn’t be verified');
+    return button('Get')?.enabled === false && has('The Catalogue couldn’t be verified');
   });
   tell('now=works');
   await click('Back');
