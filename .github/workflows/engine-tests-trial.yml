@@ -6,19 +6,16 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: windows-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: git checkout -q 64afeb56
+      - run: git checkout -q fa37661766c0d4276ebea63ca06ac75a7bcfa0fc
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: packages/vm
-      - run: |
-          cd packages/vm; cargo test --no-run
-          for i in 1 2 3; do cargo test an_app_start_starts_containerd_if_boot_could_not -- --nocapture 2>&1 | grep -B2 -A12 panicked || true; done
-          ls -l /bin/sh; command -v flock timeout setsid pgrep
+      - run: cd packages/vm; cargo test
