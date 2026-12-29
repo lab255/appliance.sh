@@ -742,7 +742,7 @@
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
     "component": "RuntimeDetail",
-    "handler": "onClick={() => { const onLog = (e: { message: string }) => setLog((prev) => [...prev.slice(-199), e.message]); // Dev once dev: the engine flag is one-way, so a dev VM // always re-provisions through `dev up`. const wantDev = devMode || status?.dev === true; void run('up', () => (wantDev ? vm.devUp(onLog, { mount: mountPath ?? undefined }) : vm.up(onLog))); }}"
+    "handler": "onClick={() => { const onLog = (e: { message: string }) => setLog((prev) => [...prev.slice(-199), e.message]); const wantDev = devMode || status?.dev === true; void run('up', () => (wantDev ? vm.devUp(onLog, { mount: mountPath ?? undefined }) : vm.up(onLog))); }}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",

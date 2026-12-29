@@ -7,10 +7,25 @@ import path from 'node:path';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const ts = createRequire(path.join(root, 'packages/app/package.json'))('typescript');
 
-const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
+/** The words of a piece of code. Text in quotes is one word and keeps its spaces; comments are none. */
+function words(node) {
+  if (node.getChildCount() === 0) return node.getText() === '' ? [] : [node];
+  return node.getChildren().flatMap(words);
+}
 
-/** Without what the formatter changes when a handler moves: spaces, line breaks and trailing commas. */
-const compact = (text) => text.replace(/\s+/g, '').replace(/,(?=[)\]}])/g, '');
+/** The code on one line, with a space wherever words were apart. */
+const oneLine = (node) =>
+  words(node)
+    .map((word, index, all) => (index > 0 && word.getStart() > all[index - 1].getEnd() ? ' ' : '') + word.getText())
+    .join('');
+
+const parse = (source) => ts.createSourceFile('source.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+
+/** The same for one handler however it is laid out: the formatter moves words and adds last commas. */
+function identity(handler) {
+  const text = words(parse(/^on\w+=/.test(handler) ? `<a ${handler} />` : handler)).map((word) => word.getText());
+  return JSON.stringify(text.filter((word, index) => word !== ',' || !/^[)\]}]$/.test(text[index + 1])));
+}
 
 /** The outermost named function or constant around a node: the component. */
 function componentOf(node) {
@@ -35,16 +50,19 @@ function isHandler(node) {
 export function handlersIn(source) {
   const found = [];
   const visit = (node) => {
-    if (isHandler(node)) found.push({ component: componentOf(node), handler: oneLine(node.getText()) });
+    if (isHandler(node)) found.push({ component: componentOf(node), handler: oneLine(node) });
     ts.forEachChild(node, visit);
   };
-  visit(ts.createSourceFile('source.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX));
+  visit(parse(source));
   return found;
 }
 
 /** How a row of the table names a handler: its component, then the start of the handler. */
 export function rowName({ component, handler }) {
-  const text = handler.replace(/^on\w+=\{(.*)\}$/, '$1').replaceAll('`', '');
+  const text = handler
+    .replace(/^on\w+=\{(.*)\}$/s, '$1')
+    .replaceAll('`', '')
+    .replace(/\s+/g, ' ');
   const start = text.length > 80 ? `${text.slice(0, 80).trim()}…` : text;
   // A bare bar would end the cell of the table.
   return `\`${component}: ${start.replaceAll('|', '\\|')}\``;
@@ -72,7 +90,7 @@ export function checkAnchors(document, anchors, readSource) {
     assert.equal(verdict, known, `${where}: two verdicts for one name: ${name}`);
     verdicts.set(`${file}\n${name}`, verdict);
 
-    const key = [file, anchor.component, compact(anchor.handler)].join('\n');
+    const key = [file, anchor.component, identity(anchor.handler)].join('\n');
     listed.set(key, { where, anchor, count: (listed.get(key)?.count ?? 0) + 1 });
   });
 
@@ -81,7 +99,7 @@ export function checkAnchors(document, anchors, readSource) {
     if (!read.has(anchor.file)) read.set(anchor.file, handlersIn(readSource(anchor.file)));
     const same = read
       .get(anchor.file)
-      .filter((one) => one.component === anchor.component && compact(one.handler) === compact(anchor.handler));
+      .filter((one) => one.component === anchor.component && identity(one.handler) === identity(anchor.handler));
     assert.equal(
       same.length,
       count,

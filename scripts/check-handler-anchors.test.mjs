@@ -31,6 +31,29 @@ test('rejects a handler that changed or is gone', () => {
   );
 });
 
+test('notices a change inside a quoted text, also of a space', () => {
+  const retry = anchor('Form', "onRefetch={() => client.invalidateQueries({ queryKey: ['host'] })}");
+  const code = (key) => form(`<R onRefetch={() =>\n  client.invalidateQueries({\n    queryKey: [${key}],\n  })\n} />`);
+  check([retry], code("'host'"));
+  for (const other of ["'host '", "'ho st'", "' host'", "'host,'"])
+    assert.throws(() => check([retry], code(other)), changed);
+
+  // Two spaces, a line break and a comma before a bracket are text here, not layout.
+  for (const text of ["'a  b'", '`a\n  ${b}  c`', "'(a,)'", '`${a},)`', '/a  b,]/']) {
+    const source = form(`<a onClick={() => open(${text})} />`);
+    const [{ component, handler }] = handlersIn(source);
+    check([anchor(component, handler)], source);
+    const other = source.replace(text, text.replace(/\s+|,(?=[)\]])/, ' ,'));
+    assert.throws(() => check([anchor(component, handler)], other), changed);
+  }
+});
+
+test('a last comma is layout, but a hole in a list is not', () => {
+  const list = anchor('Form', 'onClick={() => open([a, b])}');
+  check([list], form('<a onClick={() => open([a, b,],)} />'));
+  assert.throws(() => check([list], form('<a onClick={() => open([a, b,,])} />')), changed);
+});
+
 test('does not take a comment or a string for a handler', () => {
   for (const gone of [
     '{/*\n<Button onClick={save} />\n*/}',
