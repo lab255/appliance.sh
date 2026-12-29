@@ -1,1002 +1,1252 @@
 [
   {
     "file": "packages/app/src/pages/settings-team.tsx",
-    "source": "onSubmit={(e) => {\ne.preventDefault();"
+    "component": "InviteComposer",
+    "handler": "onSubmit={(e) => { e.preventDefault(); if (name.trim() && linkBase) create.mutate(name.trim()); }}"
   },
   {
     "file": "packages/app/src/pages/settings-team.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => name.trim() && create.mutate(name.trim())}>"
+    "component": "InviteComposer",
+    "handler": "onClick={() => name.trim() && create.mutate(name.trim())}"
   },
   {
     "file": "packages/app/src/pages/settings-team.tsx",
-    "source": "<Button size=\"sm\" variant=\"outline\" onClick={copyLink}>"
+    "component": "InviteComposer",
+    "handler": "onClick={copyLink}"
   },
   {
     "file": "packages/app/src/pages/settings-team.tsx",
-    "source": "onRefetch={() => invitesQuery.refetch()}"
+    "component": "PendingInvites",
+    "handler": "onRefetch={() => invitesQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/settings-team.tsx",
-    "source": "onClick={() => revoke(invite.id, invite.name)}"
+    "component": "PendingInvites",
+    "handler": "onClick={() => revoke(invite.id, invite.name)}"
   },
   {
     "file": "packages/app/src/pages/settings-team.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => void revoke(revokeError.id, revokeError.name)}>"
+    "component": "PendingInvites",
+    "handler": "onClick={() => void revoke(revokeError.id, revokeError.name)}"
   },
   {
     "file": "packages/app/src/pages/settings-team.tsx",
-    "source": "onRefetch={() => keysQuery.refetch()}"
+    "component": "MembersList",
+    "handler": "onRefetch={() => keysQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/settings-team.tsx",
-    "source": "onClick={() => revoke(key.id, key.name)}"
+    "component": "MembersList",
+    "handler": "onClick={() => revoke(key.id, key.name)}"
   },
   {
     "file": "packages/app/src/pages/settings-team.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => void revoke(revokeError.id, revokeError.name)}>"
+    "component": "MembersList",
+    "handler": "onClick={() => void revoke(revokeError.id, revokeError.name)}"
   },
   {
     "file": "packages/app/src/pages/deployments/detail.tsx",
-    "source": "onRefetch={() => deploymentQuery.refetch()}"
+    "component": "DeploymentDetailPage",
+    "handler": "onRefetch={() => deploymentQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/deployments/list.tsx",
-    "source": "onRefetch={() => deploymentsQuery.refetch()}"
+    "component": "DeploymentsPage",
+    "handler": "onRefetch={() => deploymentsQuery.refetch()}"
   },
   {
     "file": "packages/ui/src/components/toast.tsx",
-    "source": "onClick={() => dismiss(t.id)}"
+    "component": "ToastProvider",
+    "handler": "onClick={() => dismiss(t.id)}"
   },
   {
     "file": "packages/ui/src/components/command-snippet.tsx",
-    "source": "onClick={onCopy}"
+    "component": "CommandSnippet",
+    "handler": "onClick={onCopy}"
   },
   {
     "file": "packages/ui/src/components/combobox.tsx",
-    "source": "onClick={() => setOpen(true)}"
+    "component": "Combobox",
+    "handler": "onClick={() => setOpen(true)}"
   },
   {
     "file": "packages/ui/src/components/combobox.tsx",
-    "source": "onClick={() => select(option)}"
+    "component": "Combobox",
+    "handler": "onClick={() => select(option)}"
   },
   {
     "file": "packages/ui/src/components/live-url.tsx",
-    "source": "onClick={(e) => e.stopPropagation()}"
+    "component": "LiveUrl",
+    "handler": "onClick={(e) => e.stopPropagation()}"
   },
   {
     "file": "packages/ui/src/components/live-url.tsx",
-    "source": "onClick={onCopy}"
+    "component": "LiveUrl",
+    "handler": "onClick={onCopy}"
   },
   {
     "file": "packages/ui/src/components/log-pane.tsx",
-    "source": "onClick={() => setOpen(!open)}"
+    "component": "LogPane",
+    "handler": "onClick={() => setOpen(!open)}"
   },
   {
     "file": "packages/ui/src/components/log-pane.tsx",
-    "source": "onClick={() => void onCopy()}"
+    "component": "LogPane",
+    "handler": "onClick={() => void onCopy()}"
   },
   {
     "file": "packages/ui/src/components/confirm-dialog.tsx",
-    "source": "<Button ref={cancelRef} variant=\"outline\" size=\"sm\" onClick={() => settle(false)}>"
+    "component": "ConfirmProvider",
+    "handler": "onClick={() => settle(false)}"
   },
   {
     "file": "packages/ui/src/components/confirm-dialog.tsx",
-    "source": "onClick={() => settle(true)}"
+    "component": "ConfirmProvider",
+    "handler": "onClick={() => settle(true)}"
   },
   {
     "file": "packages/ui/src/components/banner.tsx",
-    "source": "onClick={onDismiss}"
+    "component": "Banner",
+    "handler": "onClick={onDismiss}"
   },
   {
     "file": "packages/ui/src/components/long-operation.tsx",
-    "source": "onClick={() => setLogForcedOpen(true)}"
+    "component": "LongOperation",
+    "handler": "onClick={() => setLogForcedOpen(true)}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/unknown-publisher-dialog.tsx",
-    "source": "<Button ref={cancelRef} variant=\"outline\" size=\"sm\" disabled={busy} onClick={onCancel}>"
+    "component": "UnknownPublisherDialogContent",
+    "handler": "onClick={onCancel}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/unknown-publisher-dialog.tsx",
-    "source": "<Button size=\"sm\" disabled={busy} onClick={onAccept}>"
+    "component": "UnknownPublisherDialogContent",
+    "handler": "onClick={onAccept}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/unknown-publisher-dialog.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" disabled={busy} onClick={onRemember}>"
+    "component": "UnknownPublisherDialogContent",
+    "handler": "onClick={onRemember}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/grant-dialog.tsx",
-    "source": "<Button ref={cancelRef} variant=\"outline\" size=\"sm\" disabled={busy} onClick={onCancel}>"
+    "component": "GrantDialogContent",
+    "handler": "onClick={onCancel}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/grant-dialog.tsx",
-    "source": "<Button size=\"sm\" disabled={busy} onClick={() => onGrant([...selected])}>"
+    "component": "GrantDialogContent",
+    "handler": "onClick={() => onGrant([...selected])}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "source": "onClick={onOpen}"
+    "component": "InstalledAppCard",
+    "handler": "onClick={onOpen}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "source": "onClick={onStop}"
+    "component": "InstalledAppCard",
+    "handler": "onClick={onStop}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" disabled={busy} onClick={onLogs} aria-label={`Logs for ${app.name}`}>"
+    "component": "InstalledAppCard",
+    "handler": "onClick={onLogs}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "source": "onClick={() => {\nif (!installing) onClick();"
+    "component": "InstallFromFileButton",
+    "handler": "onClick={() => { if (!installing) onClick(); }}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "source": "action={!filtered && onInstall ? <InstallFromFileButton onClick={onInstall} busy={busy} /> : undefined}"
+    "component": "InstalledAppsEmptyState",
+    "handler": "onClick={onInstall}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => navigate('/catalogue')}>"
+    "component": "InstalledAppsPage",
+    "handler": "onClick={() => navigate('/catalogue')}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "source": "<InstallFromFileButton onClick={() => void pickAndInstall()} busy={busy} />"
+    "component": "InstalledAppsPage",
+    "handler": "onClick={() => void pickAndInstall()}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<button type=\"button\" className=\"underline\" onClick={() => setPhase('target')}>"
+    "component": "DeployPage",
+    "handler": "onClick={() => setPhase('target')}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button size=\"sm\" onClick={() => void startRuntime()} disabled={starting || targetLoading}>"
+    "component": "TargetStep",
+    "handler": "onClick={() => void startRuntime()}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "onClick={() => aws.setEnv(e)}"
+    "component": "TargetStep",
+    "handler": "onClick={() => aws.setEnv(e)}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button size=\"sm\" onClick={aws.onConfirm}>"
+    "component": "TargetStep",
+    "handler": "onClick={aws.onConfirm}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button size=\"sm\" variant=\"outline\" onClick={aws.onCancel}>"
+    "component": "TargetStep",
+    "handler": "onClick={aws.onCancel}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button size=\"sm\" onClick={aws.onPickFolder} disabled={aws.busy || baseProbeLoading}>"
+    "component": "TargetStep",
+    "handler": "onClick={aws.onPickFolder}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "onClick={onNext}"
+    "component": "TargetStep",
+    "handler": "onClick={onNext}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={onSelect}>"
+    "component": "TargetRow",
+    "handler": "onClick={onSelect}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button onClick={onPick} disabled={pickBusy}>"
+    "component": "PickStep",
+    "handler": "onClick={onPick}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "onClick={() => onPickRecent(entry)}"
+    "component": "PickStep",
+    "handler": "onClick={() => onPickRecent(entry)}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "onClick={(event) => {\nonForgetRecent(entry.path);"
+    "component": "PickStep",
+    "handler": "onClick={(event) => { onForgetRecent(entry.path); setForgotten(entry); const item = event.currentTarget.closest('li'); window.setTimeout( () => ( item?.nextElementSibling?.querySelector('button') ?? item?.previousElementSibling?.querySelector('button') )?.focus(), 0 ); }}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "onClick={() => {\nonRestoreRecent(forgotten);"
+    "component": "PickStep",
+    "handler": "onClick={() => { onRestoreRecent(forgotten); setForgotten(null); }}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button onClick={onNext} disabled={!canNext}>\nNext: review settings <ChevronRight className=\"h-4 w-4\" />"
+    "component": "PickStep",
+    "handler": "onClick={onNext}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={addEnv}>"
+    "component": "ConfigureStep",
+    "handler": "onClick={addEnv}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button variant=\"ghost\" size=\"icon\" onClick={() => removeEnv(idx)}>"
+    "component": "ConfigureStep",
+    "handler": "onClick={() => removeEnv(idx)}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button variant=\"outline\" onClick={onBack}>"
+    "component": "ConfigureStep",
+    "handler": "onClick={onBack}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button onClick={onNext} disabled={!canNext}>\n<Rocket className=\"h-4 w-4\" /> Build & deploy"
+    "component": "ConfigureStep",
+    "handler": "onClick={onNext}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={onRetry}>"
+    "component": "RunStep",
+    "handler": "onClick={onRetry}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button onClick={onDone}>Back to Apps</Button>"
+    "component": "RunStep",
+    "handler": "onClick={onDone}"
   },
   {
     "file": "packages/app/src/pages/apps/deploy.tsx",
-    "source": "<Button variant=\"outline\" onClick={onDone}>"
+    "component": "RunStep",
+    "handler": "onClick={onDone}"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "source": "onClick={() => setFilter('')}"
+    "component": "Overview",
+    "handler": "onClick={() => setFilter('')}"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "source": "<Button variant=\"ghost\" onClick={() => setCreating(true)}>"
+    "component": "Overview",
+    "handler": "onClick={() => setCreating(true)}"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "source": "<form onSubmit={onCreate} className=\"space-y-3\">"
+    "component": "Overview",
+    "handler": "onSubmit={onCreate}"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "source": "onClick={() => {\nsetCreating(false);"
+    "component": "Overview",
+    "handler": "onClick={() => { setCreating(false); setNewName(''); setNewDescription(''); setMutationError(null); }}"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "source": "onRefetch={() =>\nPromise.all(["
+    "component": "Overview",
+    "handler": "onRefetch={() => Promise.all([ projectsQuery.refetch(), deploymentsQuery.refetch(), ...environmentQueries.map((q) => q.refetch()), ]) }"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "source": "onClick={() => onDelete(project)}"
+    "component": "AppCard",
+    "handler": "onClick={() => onDelete(project)}"
   },
   {
     "file": "packages/app/src/pages/apps/index.tsx",
-    "source": "<Button size=\"lg\" onClick={() => navigate('/projects/deploy')}>"
+    "component": "EmptyApps",
+    "handler": "onClick={() => navigate('/projects/deploy')}"
   },
   {
     "file": "packages/app/src/pages/runtime-catalogue.tsx",
-    "source": "onClick={() => setCategory(item)}"
+    "component": "CatalogueContent",
+    "handler": "onClick={() => setCategory(item)}"
   },
   {
     "file": "packages/app/src/pages/runtime-catalogue.tsx",
-    "source": "onClick={async () => {\nif (installingEntry !== null) return;"
+    "component": "CatalogueContent",
+    "handler": "onClick={async () => { if (installingEntry !== null) return; await paintPending(() => { setInstallingEntry(entry.appId); setInstallMessage(null); }); try { setInstallMessage( onInstall ? await onInstall(entry) : 'Installation is available in the Appliance desktop app.' ); } catch (cause) { console.error('[catalogue] install failed', cause); setInstallMessage(errorMessage(cause, 'Installation failed.')); } finally { setInstallingEntry(null); } }}"
   },
   {
     "file": "packages/app/src/pages/projects/detail.tsx",
-    "source": "onRefetch={() => projectQuery.refetch()}"
+    "component": "ProjectDetailPage",
+    "handler": "onRefetch={() => projectQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/projects/detail.tsx",
-    "source": "onRefetch={() => environmentsQuery.refetch()}"
+    "component": "ProjectDetailPage",
+    "handler": "onRefetch={() => environmentsQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/projects/detail.tsx",
-    "source": "onRefetch={() => deploymentsQuery.refetch()}"
+    "component": "ProjectDetailPage",
+    "handler": "onRefetch={() => deploymentsQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/projects/detail.tsx",
-    "source": "<Button variant=\"destructive\" onClick={onDelete} disabled={deleteMutation.isPending}>"
+    "component": "ProjectDetailPage",
+    "handler": "onClick={onDelete}"
   },
   {
     "file": "packages/app/src/pages/mode-choice.tsx",
-    "source": "onClick={() => onSelect(choice.mode)}"
+    "component": "ModeChoicePage",
+    "handler": "onClick={() => onSelect(choice.mode)}"
   },
   {
     "file": "packages/app/src/pages/environments/detail.tsx",
-    "source": "onRefetch={() => envQuery.refetch()}"
+    "component": "EnvironmentDetailPage",
+    "handler": "onRefetch={() => envQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/environments/detail.tsx",
-    "source": "<Button onClick={() => deployMutation.mutate()} disabled={busy}>"
+    "component": "EnvironmentDetailPage",
+    "handler": "onClick={() => deployMutation.mutate()}"
   },
   {
     "file": "packages/app/src/pages/environments/detail.tsx",
-    "source": "onRefetch={() => deploymentsQuery.refetch()}"
+    "component": "EnvironmentDetailPage",
+    "handler": "onRefetch={() => deploymentsQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/environments/detail.tsx",
-    "source": "<Button variant=\"destructive\" onClick={onDestroy} disabled={busy}>"
+    "component": "EnvironmentDetailPage",
+    "handler": "onClick={onDestroy}"
   },
   {
     "file": "packages/app/src/pages/environments/detail.tsx",
-    "source": "<RefetchButton size=\"sm\" variant=\"outline\" onRefetch={retry} disabled={fetching}>"
+    "component": "HealthSection",
+    "handler": "onRefetch={retry}"
   },
   {
     "file": "packages/app/src/pages/environments/workloads-panel.tsx",
-    "source": "onRefetch={() => workloadsQuery.refetch()}"
+    "component": "WorkloadsPanel",
+    "handler": "onRefetch={() => workloadsQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/environments/workloads-panel.tsx",
-    "source": "onClick={async () => {\nif (switching) return;"
+    "component": "WorkloadsPanel",
+    "handler": "onClick={async () => { if (switching) return; await paintPending(() => setSwitching(true)); try { await host.selectCluster(clusterId); await queryClient.invalidateQueries({ queryKey: ['host', 'config'] }); } catch (err) { toast(err instanceof Error ? err.message : String(err), { variant: 'error' }); } finally { setSwitching(false); } }}"
   },
   {
     "file": "packages/app/src/pages/environments/workloads-panel.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => onShell(p)}>"
+    "component": "PodsTable",
+    "handler": "onClick={() => onShell(p)}"
   },
   {
     "file": "packages/app/src/pages/environments/workloads-panel.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => onLogs(p)}>"
+    "component": "PodsTable",
+    "handler": "onClick={() => onLogs(p)}"
   },
   {
     "file": "packages/app/src/pages/environments/workloads-panel.tsx",
-    "source": "onClick={onClose}"
+    "component": "PodLogsDrawer",
+    "handler": "onClick={onClose}"
   },
   {
     "file": "packages/app/src/pages/environments/workloads-panel.tsx",
-    "source": "onClick={(e) => e.stopPropagation()}"
+    "component": "PodLogsDrawer",
+    "handler": "onClick={(e) => e.stopPropagation()}"
   },
   {
     "file": "packages/app/src/pages/environments/workloads-panel.tsx",
-    "source": "<Button ref={closeRef} variant=\"ghost\" size=\"sm\" onClick={onClose}>"
+    "component": "PodLogsDrawer",
+    "handler": "onClick={onClose}"
   },
   {
     "file": "packages/app/src/pages/cloud/panels.tsx",
-    "source": "<Button onClick={() => void deployHere()} disabled={busy}>"
+    "component": "DeployToCloudCard",
+    "handler": "onClick={() => void deployHere()}"
   },
   {
     "file": "packages/app/src/pages/cloud/panels.tsx",
-    "source": "onClick={() => selectMutation.mutate(cluster.id)}"
+    "component": "CloudLifecyclePanels",
+    "handler": "onClick={() => selectMutation.mutate(cluster.id)}"
   },
   {
     "file": "packages/app/src/pages/cloud/panels.tsx",
-    "source": "<Button size=\"sm\" onClick={onUpdate} disabled={busy || !canUpdate}>"
+    "component": "SelfUpdateAvailableNotice",
+    "handler": "onClick={onUpdate}"
   },
   {
     "file": "packages/app/src/pages/cloud/panels.tsx",
-    "source": "<Button size=\"sm\" onClick={onRun} disabled={status === 'running' || !canUpdate}>"
+    "component": "UpdateBaselinePanel",
+    "handler": "onClick={onRun}"
   },
   {
     "file": "packages/app/src/pages/cloud/panels.tsx",
-    "source": "onClick={() => void onRun()}"
+    "component": "UpdateApiServerPanel",
+    "handler": "onClick={() => void onRun()}"
   },
   {
     "file": "packages/app/src/pages/cloud/panels.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={onRetry}>"
+    "component": "InstallerOperation",
+    "handler": "onClick={onRetry}"
   },
   {
     "file": "packages/app/src/pages/cloud/panels.tsx",
-    "source": "<Button size=\"sm\" onClick={onRun} disabled={status === 'running' || !stateBackendUrlValid}>"
+    "component": "StateMigrationPanel",
+    "handler": "onClick={onRun}"
   },
   {
     "file": "packages/app/src/pages/cloud/panels.tsx",
-    "source": "<Button variant=\"destructive\" size=\"sm\" onClick={onRun} disabled={status === 'running' || !nameConfirmed}>"
+    "component": "DestroyClusterPanel",
+    "handler": "onClick={onRun}"
   },
   {
     "file": "packages/app/src/pages/cloud/index.tsx",
-    "source": "onClick={() => selectMutation.mutate()}"
+    "component": "CloudRow",
+    "handler": "onClick={() => selectMutation.mutate()}"
   },
   {
     "file": "packages/app/src/pages/cloud/index.tsx",
-    "source": "<Button variant=\"ghost\" size=\"icon\" onClick={() => void remove()} disabled={removeMutation.isPending}>"
+    "component": "CloudRow",
+    "handler": "onClick={() => void remove()}"
   },
   {
     "file": "packages/app/src/pages/cloud/index.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => selectMutation.mutate()}>"
+    "component": "CloudRow",
+    "handler": "onClick={() => selectMutation.mutate()}"
   },
   {
     "file": "packages/app/src/pages/cloud/index.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => removeMutation.mutate()}>"
+    "component": "CloudRow",
+    "handler": "onClick={() => removeMutation.mutate()}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/wizard.tsx",
-    "source": "onSubmit={(values) => navigate('/cloud/bootstrap/run', { state: values })}"
+    "component": "BootstrapWizardPage",
+    "handler": "onSubmit={(values) => navigate('/cloud/bootstrap/run', { state: values })}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/wizard.tsx",
-    "source": "onSubmit={(values) => {\nif (values.mode === 'microvm' && values.intent) localStorage.setItem('appliance.firstRunIntent', values.intent);"
+    "component": "BootstrapWizardPage",
+    "handler": "onSubmit={(values) => { if (values.mode === 'microvm' && values.intent) localStorage.setItem('appliance.firstRunIntent', values.intent); navigate('/cloud/bootstrap/run', { state: values }); }}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/wizard.tsx",
-    "source": "onClick={() => onPick('local')}"
+    "component": "ModePicker",
+    "handler": "onClick={() => onPick('local')}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/wizard.tsx",
-    "source": "onClick={() => onPick('aws')}"
+    "component": "ModePicker",
+    "handler": "onClick={() => onPick('aws')}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/wizard.tsx",
-    "source": "<Button variant=\"ghost\" onClick={onCancel}>"
+    "component": "ModePicker",
+    "handler": "onClick={onCancel}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/wizard.tsx",
-    "source": "onClick={available ? onClick : undefined}"
+    "component": "ModeCard",
+    "handler": "onClick={available ? onClick : undefined}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/wizard.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" className=\"-ml-2\" onClick={onBack}>"
+    "component": "LocalRuntimeForm",
+    "handler": "onClick={onBack}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/wizard.tsx",
-    "source": "<form className=\"space-y-5\" onSubmit={handleSubmit}>"
+    "component": "LocalRuntimeForm",
+    "handler": "onSubmit={handleSubmit}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/wizard.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" className=\"-ml-2\" onClick={onBack}>"
+    "component": "AwsForm",
+    "handler": "onClick={onBack}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/wizard.tsx",
-    "source": "<form className=\"space-y-4\" onSubmit={handleSubmit}>"
+    "component": "AwsForm",
+    "handler": "onSubmit={handleSubmit}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "source": "<Button size=\"sm\" onClick={() => runFrom(failedPhase, true)} disabled={retrying}>"
+    "component": "AwsProgress",
+    "handler": "onClick={() => runFrom(failedPhase, true)}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "source": "<Button onClick={() => navigate('/projects')} disabled={handoff === 'saving'}>"
+    "component": "AwsProgress",
+    "handler": "onClick={() => navigate('/projects')}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "source": "<Button size=\"sm\" onClick={() => void start(true)} disabled={retrying}>"
+    "component": "MicroVmProgress",
+    "handler": "onClick={() => void start(true)}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "source": "<Button onClick={() => navigate(clusterRequested ? '/projects/deploy' : '/agents')}>"
+    "component": "MicroVmProgress",
+    "handler": "onClick={() => navigate(clusterRequested ? '/projects/deploy' : '/agents')}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "source": "<Button variant=\"outline\" onClick={() => navigate('/agents')}>"
+    "component": "MicroVmProgress",
+    "handler": "onClick={() => navigate('/agents')}"
   },
   {
     "file": "packages/app/src/pages/bootstrap/progress.tsx",
-    "source": "<Button variant=\"outline\" onClick={openShell}>"
+    "component": "MicroVmProgress",
+    "handler": "onClick={openShell}"
   },
   {
     "file": "packages/app/src/pages/settings-account.tsx",
-    "source": "<Button disabled={busy || !status} onClick={() => void run('signIn')}>"
+    "component": "AccountSection",
+    "handler": "onClick={() => void run('signIn')}"
   },
   {
     "file": "packages/app/src/pages/settings-account.tsx",
-    "source": "<Button variant=\"outline\" onClick={() => void run('signOut')}>"
+    "component": "AccountSection",
+    "handler": "onClick={() => void run('signOut')}"
   },
   {
     "file": "packages/app/src/pages/settings-account.tsx",
-    "source": "<RefetchButton size=\"sm\" variant=\"outline\" onRefetch={() => retryRead.current()}>"
+    "component": "AccountSection",
+    "handler": "onRefetch={() => retryRead.current()}"
   },
   {
     "file": "packages/app/src/pages/settings.tsx",
-    "source": "onClick={async () => {\nawait paintPending(() => setLoading(true));"
+    "component": "EntitlementsSection",
+    "handler": "onClick={async () => { await paintPending(() => setLoading(true)); await refresh(); }}"
   },
   {
     "file": "packages/app/src/pages/settings.tsx",
-    "source": "<Button size=\"sm\" disabled={busy} onClick={onRevoke}>"
+    "component": "EntitlementSuggestionRow",
+    "handler": "onClick={onRevoke}"
   },
   {
     "file": "packages/app/src/pages/settings.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" disabled={busy} onClick={onKeep}>"
+    "component": "EntitlementSuggestionRow",
+    "handler": "onClick={onKeep}"
   },
   {
     "file": "packages/app/src/pages/settings.tsx",
-    "source": "onClick={onReview}"
+    "component": "EntitlementSuggestionRow",
+    "handler": "onClick={onReview}"
   },
   {
     "file": "packages/app/src/pages/settings.tsx",
-    "source": "onClick={() => void setMode(option.mode).catch(() => undefined)}"
+    "component": "ModeSection",
+    "handler": "onClick={() => void setMode(option.mode).catch(() => undefined)}"
   },
   {
     "file": "packages/app/src/pages/settings.tsx",
-    "source": "<Button size=\"sm\" onClick={onInstall}>"
+    "component": "UpdatesSection",
+    "handler": "onClick={onInstall}"
   },
   {
     "file": "packages/app/src/pages/settings.tsx",
-    "source": "onClick={onRelaunch}"
+    "component": "UpdatesSection",
+    "handler": "onClick={onRelaunch}"
   },
   {
     "file": "packages/app/src/pages/settings.tsx",
-    "source": "onClick={onCheck}"
+    "component": "UpdatesSection",
+    "handler": "onClick={onCheck}"
   },
   {
     "file": "packages/app/src/pages/settings.tsx",
-    "source": "onClick={() => {\ndismissOnboarding();"
+    "component": "PreferencesSection",
+    "handler": "onClick={() => { dismissOnboarding(); setWillShow(false); }}"
   },
   {
     "file": "packages/app/src/pages/settings.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={onReplay}>"
+    "component": "PreferencesSection",
+    "handler": "onClick={onReplay}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "onClick={() => wslMode !== mode && void act(() => egress.setWslMode(mode))}"
+    "component": "EgressPanel",
+    "handler": "onClick={() => wslMode !== mode && void act(() => egress.setWslMode(mode))}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "onClick={() => policy.default !== value && void act(() => egress.setDefault(value))}"
+    "component": "EgressPanel",
+    "handler": "onClick={() => policy.default !== value && void act(() => egress.setDefault(value))}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" disabled={busy || !host_.trim()} onClick={() => addRule('allow')}>"
+    "component": "EgressPanel",
+    "handler": "onClick={() => addRule('allow')}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" disabled={busy || !host_.trim()} onClick={() => addRule('deny')}>"
+    "component": "EgressPanel",
+    "handler": "onClick={() => addRule('deny')}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "onClick={() => {\nsetResetConfirm(false);"
+    "component": "EgressPanel",
+    "handler": "onClick={() => { setResetConfirm(false); void act(() => egress.reset()); }}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "<Button size=\"sm\" variant=\"ghost\" onClick={() => setResetConfirm(false)}>"
+    "component": "EgressPanel",
+    "handler": "onClick={() => setResetConfirm(false)}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" disabled={busy} onClick={() => setResetConfirm(true)}>"
+    "component": "EgressPanel",
+    "handler": "onClick={() => setResetConfirm(true)}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "<Button size=\"sm\" variant=\"ghost\" onClick={scheduleClear}>"
+    "component": "EgressPanel",
+    "handler": "onClick={scheduleClear}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "<Button size=\"sm\" variant=\"outline\" onClick={undoClear}>"
+    "component": "EgressPanel",
+    "handler": "onClick={undoClear}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "onRefetch={() => trafficQuery.refetch()}"
+    "component": "EgressPanel",
+    "handler": "onRefetch={() => trafficQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "<RefetchButton size=\"sm\" variant=\"outline\" onRefetch={() => refresh()}>"
+    "component": "EgressPanel",
+    "handler": "onRefetch={() => refresh()}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "onClick={() => onAllow(d.host)}"
+    "component": "DeniedAttempts",
+    "handler": "onClick={() => onAllow(d.host)}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "onClick={onClear}"
+    "component": "TrafficView",
+    "handler": "onClick={onClear}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "onClick={() => onBlock(e.host)}"
+    "component": "TrafficView",
+    "handler": "onClick={() => onBlock(e.host)}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "onClick={() => onAllow(e.host)}"
+    "component": "TrafficView",
+    "handler": "onClick={() => onAllow(e.host)}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "onClick={() => onAllow(e.host)}"
+    "component": "TrafficView",
+    "handler": "onClick={() => onAllow(e.host)}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "onClick={() => onBlock(e.host)}"
+    "component": "TrafficView",
+    "handler": "onClick={() => onBlock(e.host)}"
   },
   {
     "file": "packages/app/src/pages/machine/egress-panel.tsx",
-    "source": "onClick={() => onRemove(h)}"
+    "component": "RuleList",
+    "handler": "onClick={() => onRemove(h)}"
   },
   {
     "file": "packages/app/src/pages/machine/credential-helper-editor.tsx",
-    "source": "onClick={() => void pickProgram()}"
+    "component": "CredentialHelperEditor",
+    "handler": "onClick={() => void pickProgram()}"
   },
   {
     "file": "packages/app/src/pages/machine/credential-helper-editor.tsx",
-    "source": "<Button id=\"credential-helper-add-arg\" type=\"button\" size=\"sm\" variant=\"ghost\" onClick={() => addArg()}>"
+    "component": "CredentialHelperEditor",
+    "handler": "onClick={() => addArg()}"
   },
   {
     "file": "packages/app/src/pages/machine/credential-helper-editor.tsx",
-    "source": "onClick={() => removeArg(index)}"
+    "component": "CredentialHelperEditor",
+    "handler": "onClick={() => removeArg(index)}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "onRefetch={() => statusQuery.refetch()}"
+    "component": "RuntimeDetail",
+    "handler": "onRefetch={() => statusQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "onClick={() =>\nterminals.openSession({"
+    "component": "RuntimeDetail",
+    "handler": "onClick={() => terminals.openSession({ target: name, engine: 'microvm', clusterName: name, mode: status.dev ? 'dev' : 'host', }) }"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => setHostingConfirm(true)}>"
+    "component": "RuntimeDetail",
+    "handler": "onClick={() => setHostingConfirm(true)}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "<Button size=\"sm\" onClick={() => void setUpHosting()}>"
+    "component": "RuntimeDetail",
+    "handler": "onClick={() => void setUpHosting()}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "<Button onClick={() => run('install', () => host.vm!.install())} disabled={busy !== null}>"
+    "component": "RuntimeDetail",
+    "handler": "onClick={() => run('install', () => host.vm!.install())}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "onClick={() => {\nconst onLog = (e: { message: string }) => setLog((prev) => [...prev.slice(-199), e.message]);"
+    "component": "RuntimeDetail",
+    "handler": "onClick={() => { const onLog = (e: { message: string }) => setLog((prev) => [...prev.slice(-199), e.message]); // Dev once dev: the engine flag is one-way, so a dev VM // always re-provisions through `dev up`. const wantDev = devMode || status?.dev === true; void run('up', () => (wantDev ? vm.devUp(onLog, { mount: mountPath ?? undefined }) : vm.up(onLog))); }}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "onClick={() => run('stop', () => vm.stop())}"
+    "component": "RuntimeDetail",
+    "handler": "onClick={() => run('stop', () => vm.stop())}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "<Button variant=\"destructive\" onClick={onDelete} disabled={busy !== null || !status?.exists}>"
+    "component": "RuntimeDetail",
+    "handler": "onClick={onDelete}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "onClick={async () => {\nif (pickingFolder || busy !== null) return;"
+    "component": "RuntimeDetail",
+    "handler": "onClick={async () => { if (pickingFolder || busy !== null) return; await paintPending(() => setPickingFolder(true)); try { const picked = await host.local?.pickDirectory(); if (picked) setMountPath(picked); } catch (err) { toast(err instanceof Error ? err.message : String(err), { variant: 'error' }); } finally { setPickingFolder(false); } }}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "onClick={() => {\nsetRemovedMount(mountPath);"
+    "component": "RuntimeDetail",
+    "handler": "onClick={() => { setRemovedMount(mountPath); setMountPath(null); }}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "onClick={() => {\nsetMountPath(removedMount);"
+    "component": "RuntimeDetail",
+    "handler": "onClick={() => { setMountPath(removedMount); setRemovedMount(null); }}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "onClick={() => {\nconst onLog = (event: { message: string }) =>"
+    "component": "RuntimeDetail",
+    "handler": "onClick={() => { const onLog = (event: { message: string }) => setLog((previous) => [...previous.slice(-199), event.message]); const wantDev = devMode || status?.dev === true; void run('up', () => wantDev ? vm.devUp(onLog, { mount: mountPath ?? undefined }) : vm.up(onLog) ); }}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "onClick={() =>\nterminals.openSession({"
+    "component": "RuntimeDetail",
+    "handler": "onClick={() => terminals.openSession({ target: name, engine: 'microvm', clusterName: name, mode: status.dev ? 'dev' : 'host', }) }"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "onClick={() => void deployHere()}"
+    "component": "RuntimeDetail",
+    "handler": "onClick={() => void deployHere()}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "<Button size=\"sm\" onClick={onConfirm}>"
+    "component": "CapabilityLedger",
+    "handler": "onClick={onConfirm}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "<Button size=\"sm\" variant=\"ghost\" onClick={onCancel}>"
+    "component": "CapabilityLedger",
+    "handler": "onClick={onCancel}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "<Button size=\"sm\" variant=\"outline\" onClick={onStart}>"
+    "component": "CapabilityLedger",
+    "handler": "onClick={onStart}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setOpen(true)}>"
+    "component": "RuntimeDiagnostics",
+    "handler": "onClick={() => setOpen(true)}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setOpen(false)}>"
+    "component": "RuntimeDiagnostics",
+    "handler": "onClick={() => setOpen(false)}"
   },
   {
     "file": "packages/app/src/pages/machine/credentials-panel.tsx",
-    "source": "<Button size=\"sm\" variant=\"outline\" onClick={() => setFormOpen(true)}>"
+    "component": "CredentialsPanel",
+    "handler": "onClick={() => setFormOpen(true)}"
   },
   {
     "file": "packages/app/src/pages/machine/credentials-panel.tsx",
-    "source": "<Button size=\"sm\" variant=\"outline\" onClick={undoRemoval}>"
+    "component": "CredentialsPanel",
+    "handler": "onClick={undoRemoval}"
   },
   {
     "file": "packages/app/src/pages/machine/credentials-panel.tsx",
-    "source": "onSubmit={(event) => {\nevent.preventDefault();"
+    "component": "CredentialsPanel",
+    "handler": "onSubmit={(event) => { event.preventDefault(); void addRule(); }}"
   },
   {
     "file": "packages/app/src/pages/machine/credentials-panel.tsx",
-    "source": "<Button type=\"button\" variant=\"ghost\" size=\"sm\" onClick={closeForm}>"
+    "component": "CredentialsPanel",
+    "handler": "onClick={closeForm}"
   },
   {
     "file": "packages/app/src/pages/machine/credentials-panel.tsx",
-    "source": "onRefetch={() => credsQuery.refetch()}"
+    "component": "CredentialsPanel",
+    "handler": "onRefetch={() => credsQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/machine/credentials-panel.tsx",
-    "source": "onClick={() => scheduleRemoval(r.host)}"
+    "component": "CredentialsPanel",
+    "handler": "onClick={() => scheduleRemoval(r.host)}"
   },
   {
     "file": "packages/app/src/pages/machine/credentials-panel.tsx",
-    "source": "<Button size=\"sm\" variant=\"outline\" onClick={() => convertLegacyRule(r)}>"
+    "component": "CredentialsPanel",
+    "handler": "onClick={() => convertLegacyRule(r)}"
   },
   {
     "file": "packages/app/src/pages/machine/credentials-panel.tsx",
-    "source": "onClick={() => {\nsetForgetConfirm(false);"
+    "component": "CredentialsPanel",
+    "handler": "onClick={() => { setForgetConfirm(false); void act(() => creds.forget()); }}"
   },
   {
     "file": "packages/app/src/pages/machine/credentials-panel.tsx",
-    "source": "<Button size=\"sm\" variant=\"ghost\" onClick={() => setForgetConfirm(false)}>"
+    "component": "CredentialsPanel",
+    "handler": "onClick={() => setForgetConfirm(false)}"
   },
   {
     "file": "packages/app/src/pages/machine/credentials-panel.tsx",
-    "source": "onClick={() => setForgetConfirm(true)}"
+    "component": "CredentialsPanel",
+    "handler": "onClick={() => setForgetConfirm(true)}"
   },
   {
     "file": "packages/app/src/pages/machine/index.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => setOpen(true)}>"
+    "component": "NewVmButton",
+    "handler": "onClick={() => setOpen(true)}"
   },
   {
     "file": "packages/app/src/pages/machine/index.tsx",
-    "source": "<Button size=\"sm\" disabled={!name.trim()} onClick={submit}>"
+    "component": "NewVmButton",
+    "handler": "onClick={submit}"
   },
   {
     "file": "packages/app/src/pages/machine/index.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setOpen(false)}>"
+    "component": "NewVmButton",
+    "handler": "onClick={() => setOpen(false)}"
   },
   {
     "file": "packages/app/src/pages/agents/launch-agent-button.tsx",
-    "source": "onClick={() => setOpen(true)}"
+    "component": "LaunchAgentButton",
+    "handler": "onClick={() => setOpen(true)}"
   },
   {
     "file": "packages/app/src/pages/agents/launch-agent-button.tsx",
-    "source": "onClick={() => onAgentTypeChange(a.type)}"
+    "component": "LaunchAgentButton",
+    "handler": "onClick={() => onAgentTypeChange(a.type)}"
   },
   {
     "file": "packages/app/src/pages/agents/launch-agent-button.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setOpen(false)}>"
+    "component": "LaunchAgentButton",
+    "handler": "onClick={() => setOpen(false)}"
   },
   {
     "file": "packages/app/src/pages/agents/launch-agent-button.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setOpen(false)}>"
+    "component": "LaunchAgentButton",
+    "handler": "onClick={() => setOpen(false)}"
   },
   {
     "file": "packages/app/src/pages/agents/launch-agent-button.tsx",
-    "source": "<Button size=\"sm\" onClick={() => void launch()} disabled={busy} aria-describedby=\"agent-launch-status\">"
+    "component": "LaunchAgentButton",
+    "handler": "onClick={() => void launch()}"
   },
   {
     "file": "packages/app/src/pages/agents/launch-agent-button.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setOpen(false)}>"
+    "component": "LaunchAgentButton",
+    "handler": "onClick={() => setOpen(false)}"
   },
   {
     "file": "packages/app/src/pages/agents/index.tsx",
-    "source": "onClick={() => onAgentTypeChange(a.type)}"
+    "component": "AgentSignIn",
+    "handler": "onClick={() => onAgentTypeChange(a.type)}"
   },
   {
     "file": "packages/app/src/pages/agents/index.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => setManageSignIn(true)}>"
+    "component": "AgentSignIn",
+    "handler": "onClick={() => setManageSignIn(true)}"
   },
   {
     "file": "packages/app/src/pages/agents/index.tsx",
-    "source": "<RefetchButton variant=\"outline\" onRefetch={() => vmListQuery.refetch()}>"
+    "component": "LauncherSection",
+    "handler": "onRefetch={() => vmListQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/agents/index.tsx",
-    "source": "onClick={() => onSelect(v.name)}"
+    "component": "RuntimePicker",
+    "handler": "onClick={() => onSelect(v.name)}"
   },
   {
     "file": "packages/app/src/pages/agents/index.tsx",
-    "source": "<RefetchButton variant=\"outline\" size=\"sm\" onRefetch={() => statusQuery.refetch()}>"
+    "component": "RuntimeLauncher",
+    "handler": "onRefetch={() => statusQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/agents/index.tsx",
-    "source": "onRefetch={() => Promise.all([vmListQuery.refetch(), runsQuery.refetch()])}"
+    "component": "RunsList",
+    "handler": "onRefetch={() => Promise.all([vmListQuery.refetch(), runsQuery.refetch()])}"
   },
   {
     "file": "packages/app/src/pages/agents/index.tsx",
-    "source": "onClick={onObserve}"
+    "component": "RunRow",
+    "handler": "onClick={onObserve}"
   },
   {
     "file": "packages/app/src/pages/agents/index.tsx",
-    "source": "onClick={() => stopMutation.mutate()}"
+    "component": "RunRow",
+    "handler": "onClick={() => stopMutation.mutate()}"
   },
   {
     "file": "packages/app/src/pages/setup/doctor.tsx",
-    "source": "onRefetch={onRefresh}"
+    "component": "PreflightPanel",
+    "handler": "onRefetch={onRefresh}"
   },
   {
     "file": "packages/app/src/pages/setup/doctor.tsx",
-    "source": "<RefetchButton pendingLabel=\"Refreshing…\" variant=\"ghost\" size=\"sm\" onRefetch={onRefresh} disabled={loading}>"
+    "component": "PreflightPanel",
+    "handler": "onRefetch={onRefresh}"
   },
   {
     "file": "packages/app/src/pages/setup/doctor.tsx",
-    "source": "<Button onClick={onClickStart} disabled={starting} size=\"sm\">"
+    "component": "PreflightRow",
+    "handler": "onClick={onClickStart}"
   },
   {
     "file": "packages/app/src/pages/setup/doctor.tsx",
-    "source": "<Button onClick={onClickInstall} disabled={installing} size=\"sm\">"
+    "component": "PreflightRow",
+    "handler": "onClick={onClickInstall}"
   },
   {
     "file": "packages/app/src/pages/setup/doctor.tsx",
-    "source": "onClick={onCopy}"
+    "component": "PreflightRow",
+    "handler": "onClick={onCopy}"
   },
   {
     "file": "packages/app/src/pages/setup/index.tsx",
-    "source": "onClick={() => getStarted('agent')}"
+    "component": "FirstRunWelcome",
+    "handler": "onClick={() => getStarted('agent')}"
   },
   {
     "file": "packages/app/src/pages/setup/index.tsx",
-    "source": "onClick={() => getStarted('host')}"
+    "component": "FirstRunWelcome",
+    "handler": "onClick={() => getStarted('host')}"
   },
   {
     "file": "packages/app/src/pages/setup/index.tsx",
-    "source": "<Button variant=\"ghost\" onClick={onLater}>"
+    "component": "FirstRunWelcome",
+    "handler": "onClick={onLater}"
   },
   {
     "file": "packages/app/src/pages/setup/index.tsx",
-    "source": "<Button variant=\"ghost\" onClick={onMore}>"
+    "component": "FirstRunWelcome",
+    "handler": "onClick={onMore}"
   },
   {
     "file": "packages/app/src/pages/setup/index.tsx",
-    "source": "<Button className=\"mt-4 w-full\" onClick={onClick}>"
+    "component": "IntentCard",
+    "handler": "onClick={onClick}"
   },
   {
     "file": "packages/app/src/pages/setup/index.tsx",
-    "source": "onClick={() =>\nstate?.mode === 'microvm' && state.intent && localStorage.setItem('appliance.firstRunIntent', state.intent)"
+    "component": "ActionCard",
+    "handler": "onClick={() => state?.mode === 'microvm' && state.intent && localStorage.setItem('appliance.firstRunIntent', state.intent) }"
   },
   {
     "file": "packages/app/src/pages/local-runtime/terminal-drawer.tsx",
-    "source": "onClick={dismiss}"
+    "component": "TerminalDrawerView",
+    "handler": "onClick={dismiss}"
   },
   {
     "file": "packages/app/src/pages/local-runtime/terminal-drawer.tsx",
-    "source": "onClick={(e) => e.stopPropagation()}"
+    "component": "TerminalDrawerView",
+    "handler": "onClick={(e) => e.stopPropagation()}"
   },
   {
     "file": "packages/app/src/pages/local-runtime/terminal-drawer.tsx",
-    "source": "<Button size=\"sm\" onClick={dismiss}>"
+    "component": "TerminalDrawerView",
+    "handler": "onClick={dismiss}"
   },
   {
     "file": "packages/app/src/pages/local-runtime/terminal-drawer.tsx",
-    "source": "<Button variant=\"destructive\" size=\"sm\" onClick={() => void end()}>"
+    "component": "TerminalDrawerView",
+    "handler": "onClick={() => void end()}"
   },
   {
     "file": "packages/app/src/pages/invite.tsx",
-    "source": "onClick={() => {\nwindow.history.replaceState(null, '', window.location.pathname);"
+    "component": "InvitePage",
+    "handler": "onClick={() => { window.history.replaceState(null, '', window.location.pathname); navigate('/'); }}"
   },
   {
     "file": "packages/app/src/pages/connect.tsx",
-    "source": "<form onSubmit={onSubmit} className=\"mt-3 space-y-4\">"
+    "component": "ConnectPage",
+    "handler": "onSubmit={onSubmit}"
   },
   {
     "file": "packages/app/src/components/cluster-compat-banner.tsx",
-    "source": "onClick={async () => {\nawait paintPending(() => {"
+    "component": "ClusterCompatBanner",
+    "handler": "onClick={async () => { await paintPending(() => { setUpdating(true); setUpdatePhase('Checking VM capability…'); setUpdateError(null); }); void host .vm!.instance(compat.vmName) .update(compat.clientVersion, ({ message }) => { const phase = message.trim(); if (phase.startsWith('»')) setUpdatePhase(phase.replace(/^»\\s*/u, '')); }) .then(async () => { await Promise.all([ queryClient.invalidateQueries({ queryKey: ['cluster-info'] }), queryClient.invalidateQueries({ queryKey: ['microvm', compat.vmName, 'status'] }), ]); setUpdateSuccess( `Control plane updated: v${compat.serverVersion ?? 'unknown'} → v${compat.clientVersion}` ); }) .catch((error: unknown) => setUpdateError(error instanceof Error ? error.message : String(error))) .finally(() => { setUpdating(false); setUpdatePhase(null); }); }}"
   },
   {
     "file": "packages/app/src/components/agent-login.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => setShowForm((value) => !value)} disabled={busy}>"
+    "component": "AgentLoginPanel",
+    "handler": "onClick={() => setShowForm((value) => !value)}"
   },
   {
     "file": "packages/app/src/components/agent-login.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setConfirmSignOut(true)} disabled={busy}>"
+    "component": "AgentLoginPanel",
+    "handler": "onClick={() => setConfirmSignOut(true)}"
   },
   {
     "file": "packages/app/src/components/agent-login.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => setConfirmSignOut(false)}>"
+    "component": "AgentLoginPanel",
+    "handler": "onClick={() => setConfirmSignOut(false)}"
   },
   {
     "file": "packages/app/src/components/agent-login.tsx",
-    "source": "<Button variant=\"destructive\" size=\"sm\" onClick={() => void signOut()} disabled={busy}>"
+    "component": "AgentLoginPanel",
+    "handler": "onClick={() => void signOut()}"
   },
   {
     "file": "packages/app/src/components/agent-login.tsx",
-    "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => setMode('api-key')}>"
+    "component": "ClaudeLogin",
+    "handler": "onClick={() => setMode('api-key')}"
   },
   {
     "file": "packages/app/src/components/agent-login.tsx",
-    "source": "onClick={() => void openTerminal()}"
+    "component": "ClaudeLogin",
+    "handler": "onClick={() => void openTerminal()}"
   },
   {
     "file": "packages/app/src/components/agent-login.tsx",
-    "source": "<Button size=\"sm\" onClick={saveOauth} disabled={busy || !paste.trim()}>"
+    "component": "ClaudeLogin",
+    "handler": "onClick={saveOauth}"
   },
   {
     "file": "packages/app/src/components/agent-login.tsx",
-    "source": "<Button size=\"sm\" onClick={saveApiKey} disabled={busy || !apiKey.trim()}>"
+    "component": "ClaudeLogin",
+    "handler": "onClick={saveApiKey}"
   },
   {
     "file": "packages/app/src/components/agent-login.tsx",
-    "source": "<Button size=\"sm\" onClick={save} disabled={busy || !trimmed || isClassic}>"
+    "component": "CopilotPatLogin",
+    "handler": "onClick={save}"
   },
   {
     "file": "packages/app/src/components/agent-login.tsx",
-    "source": "<Button size=\"sm\" onClick={save} disabled={busy || !trimmed}>"
+    "component": "OpenAiKeyLogin",
+    "handler": "onClick={save}"
   },
   {
     "file": "packages/app/src/components/layout/app-shell.tsx",
-    "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setHidden(true)}>"
+    "component": "AuthExpiredBanner",
+    "handler": "onClick={() => setHidden(true)}"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "source": "onClick={() => (isSelected ? setOpen(false) : selectMutation.mutate(c.id))}"
+    "component": "ClusterSwitcher",
+    "handler": "onClick={() => (isSelected ? setOpen(false) : selectMutation.mutate(c.id))}"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "source": "onClick={onSetupWorkspace}"
+    "component": "ClusterSwitcher",
+    "handler": "onClick={onSetupWorkspace}"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "source": "onClick={() => (isSelected ? setOpen(false) : selectMutation.mutate(c.id))}"
+    "component": "ClusterSwitcher",
+    "handler": "onClick={() => (isSelected ? setOpen(false) : selectMutation.mutate(c.id))}"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "source": "onClick={() => {\nnavigate('/setup');"
+    "component": "ClusterSwitcher",
+    "handler": "onClick={() => { navigate('/setup'); setOpen(false); }}"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "source": "onClick={() => {\nconst suffix = vm.name === 'appliance' ? '' : `?vm=${encodeURIComponent(vm.name)}`;"
+    "component": "ClusterSwitcher",
+    "handler": "onClick={() => { const suffix = vm.name === 'appliance' ? '' : `?vm=${encodeURIComponent(vm.name)}`; navigate(`/machine${suffix}`); setOpen(false); }}"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "source": "onClick={() => {\nif (!isSelected) selectMutation.mutate(c.id);"
+    "component": "ClusterSwitcher",
+    "handler": "onClick={() => { if (!isSelected) selectMutation.mutate(c.id); else setOpen(false); }}"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "source": "onClick={() => {\nif (!isSelected) selectMutation.mutate(c.id);"
+    "component": "ClusterSwitcher",
+    "handler": "onClick={() => { if (!isSelected) selectMutation.mutate(c.id); else setOpen(false); }}"
   },
   {
     "file": "packages/app/src/components/layout/cluster-switcher.tsx",
-    "source": "onClick={() => setOpen(false)}"
+    "component": "ClusterSwitcher",
+    "handler": "onClick={() => setOpen(false)}"
   },
   {
     "file": "packages/app/src/components/layout/terminal-tab-bar.tsx",
-    "source": "onClick={onSelect}"
+    "component": "TerminalTab",
+    "handler": "onClick={onSelect}"
   },
   {
     "file": "packages/app/src/components/layout/terminal-tab-bar.tsx",
-    "source": "onClick={(e) => {\ne.stopPropagation();"
+    "component": "TerminalTab",
+    "handler": "onClick={(e) => { e.stopPropagation(); onClose(); }}"
   },
   {
     "file": "packages/app/src/components/layout/terminal-tab-bar.tsx",
-    "source": "onClick={handleNew}"
+    "component": "TerminalTabBar",
+    "handler": "onClick={handleNew}"
   },
   {
     "file": "packages/app/src/components/start-machine-recovery.tsx",
-    "source": "<Button onClick={installEngine} disabled={busy !== null}>"
+    "component": "StartMachineRecovery",
+    "handler": "onClick={installEngine}"
   },
   {
     "file": "packages/app/src/components/start-machine-recovery.tsx",
-    "source": "<Button onClick={startMachine} disabled={busy !== null || running || cannotStart}>"
+    "component": "StartMachineRecovery",
+    "handler": "onClick={startMachine}"
   },
   {
     "file": "packages/app/src/lib/app-window.ts",
-    "source": "reopen.addEventListener('click', async () => {\nif (!options.reopen) return;"
+    "component": "renderAppWindow",
+    "handler": "reopen.addEventListener('click', async () => { if (!options.reopen) return; const startedAtMs = Date.now(); reopen.disabled = true; reopen.setAttribute('aria-busy', 'true'); reopen.textContent = 'Reopening…'; reopenError.textContent = ''; await afterPendingPaint(); if (stopped) return; void options .reopen() .then((next) => { if (stopped) return; reopened += 1; descriptor = { ...next, openMetric: { kind: 'reopen', startedAtMs } }; draw(); window.requestAnimationFrame(() => { (root.querySelector<HTMLElement>('iframe') ?? root.querySelector<HTMLElement>('main'))?.focus(); }); }) .catch((cause: unknown) => { console.error('[app-window] reopen failed', cause); reopenError.textContent = errorMessage(cause, `Could not reopen ${descriptor.name}.`); reopen.disabled = false; reopen.removeAttribute('aria-busy'); reopen.textContent = 'Reopen'; }); })"
   },
   {
     "file": "packages/app/src/components/refetch-button.tsx",
-    "source": "onClick={(event) => {\nonClick?.(event);"
+    "component": "RefetchButton",
+    "handler": "onClick={(event) => { onClick?.(event); if (!event.defaultPrevented) void refetch(); }}"
   },
   {
     "file": "packages/app/src/components/host-config-banner.tsx",
-    "source": "onRefetch={() => queryClient.invalidateQueries({ queryKey: ['host'] })}"
+    "component": "ReadErrorBanner",
+    "handler": "onRefetch={() => queryClient.invalidateQueries({ queryKey: ['host'] })}"
   },
   {
     "file": "packages/app/src/pages/workbench/detail.tsx",
-    "source": "<RefetchButton onRefetch={() => query.refetch()}>Retry</RefetchButton>"
+    "component": "WorkbenchDetailPage",
+    "handler": "onRefetch={() => query.refetch()}"
   },
   {
     "file": "packages/app/src/pages/workbench/index.tsx",
-    "source": "<Button variant=\"outline\" onClick={() => setBlank(true)}>"
+    "component": "WorkbenchPage",
+    "handler": "onClick={() => setBlank(true)}"
   },
   {
     "file": "packages/app/src/pages/workbench/index.tsx",
-    "source": "onClick={async () => {\nawait paintPending(() => {"
+    "component": "WorkbenchPage",
+    "handler": "onClick={async () => { await paintPending(() => { setBusy(true); setPickingParent(true); setError(''); }); try { const value = await host.local?.pickDirectory(); if (value) setParent(value); } catch (e) { setError(workbenchErrorMessage(e)); } finally { setBusy(false); setPickingParent(false); } }}"
   },
   {
     "file": "packages/app/src/pages/workbench/index.tsx",
-    "source": "<Button type=\"button\" variant=\"outline\" disabled={busy} onClick={() => setOpen(false)}>"
+    "component": "WorkbenchPage",
+    "handler": "onClick={() => setOpen(false)}"
   },
   {
     "file": "packages/app/src/pages/workbench/index.tsx",
-    "source": "<RefetchButton variant=\"outline\" onRefetch={() => query.refetch()}>"
+    "component": "WorkbenchPage",
+    "handler": "onRefetch={() => query.refetch()}"
   },
   {
     "file": "packages/app/src/pages/workbench/index.tsx",
-    "source": "onClick={() => {\nsetBlank(true);"
+    "component": "WorkbenchPage",
+    "handler": "onClick={() => { setBlank(true); setOpen(true); }}"
   },
   {
     "file": "packages/app/src/pages/workbench/agent-input-mode.tsx",
-    "source": "onClick={() => {\nif (unavailable || !session) return;"
+    "component": "AgentInputMode",
+    "handler": "onClick={() => { if (unavailable || !session) return; setInputMode(session.id, observing ? 'interactive' : 'observe'); }}"
   },
   {
     "file": "packages/app/src/pages/workbench/package-section.tsx",
-    "source": "onClick={() => {\nif (!staleReason) setDismissed((previous) => new Set(previous).add(proposalKey));"
+    "component": "PackageSection",
+    "handler": "onClick={() => { if (!staleReason) setDismissed((previous) => new Set(previous).add(proposalKey)); }}"
   },
   {
     "file": "packages/app/src/pages/workbench/package-section.tsx",
-    "source": "onClick={packageFromClick}"
+    "component": "PackageSection",
+    "handler": "onClick={packageFromClick}"
   },
   {
     "file": "packages/app/src/pages/workbench/package-section.tsx",
-    "source": "onClick={async () => {\ntry {"
+    "component": "PackageSection",
+    "handler": "onClick={async () => { try { await navigator.clipboard.writeText(result.outputPath); setCopyLabel('Path copied'); } catch { setCopyLabel('Select the path above to copy it'); } }}"
   },
   {
     "file": "packages/app/src/pages/workbench/sessions-observation.tsx",
-    "source": "onClick={() => {\nif (!observable || busy || !record || openingRef.current) return;"
+    "component": "SessionRow",
+    "handler": "onClick={() => { if (!observable || busy || !record || openingRef.current) return; openingRef.current = true; void paintPending(() => setOpening(true)) .then(() => { terminals.openSession({ target: vm!, clusterName: vm, engine: 'microvm', mode: 'host', sessionId: run.sessionId, sessionKey: agentSessionKey(run.sessionId), inputMode: 'observe', agent: { type: record.type, status: agentBadgeStatus(record.status), mode: record.mode }, }); }) .finally(() => { openingRef.current = false; setOpening(false); }); }}"
   },
   {
     "file": "packages/app/src/pages/workbench/sessions-observation.tsx",
-    "source": "onClick={() => {\nif (session && terminals.activeId === session.id) terminals.hide();"
+    "component": "SessionRow",
+    "handler": "onClick={() => { if (session && terminals.activeId === session.id) terminals.hide(); }}"
   },
   {
     "file": "packages/app/src/pages/workbench/sessions-observation.tsx",
-    "source": "onClick={() => void stop()}"
+    "component": "SessionRow",
+    "handler": "onClick={() => void stop()}"
   },
   {
     "file": "packages/app/src/pages/workbench/workspace-inspector.tsx",
-    "source": "onClick={() => void select(entry.path)}"
+    "component": "Inspector",
+    "handler": "onClick={() => void select(entry.path)}"
   },
   {
     "file": "packages/app/src/pages/workbench/workspace-inspector.tsx",
-    "source": "<Button size=\"sm\" variant=\"outline\" disabled={!!busy} onClick={() => void select(selected, true)}>"
+    "component": "Inspector",
+    "handler": "onClick={() => void select(selected, true)}"
   },
   {
     "file": "packages/app/src/pages/workbench/workspace-inspector.tsx",
-    "source": "<Button variant=\"outline\" disabled={!!busy} onClick={() => void refresh()}>"
+    "component": "Inspector",
+    "handler": "onClick={() => void refresh()}"
   }
 ]
