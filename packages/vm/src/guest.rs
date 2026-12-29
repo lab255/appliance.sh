@@ -2539,8 +2539,10 @@ if [ "$(cat "$STATE/images-of" 2>/dev/null || true)" != "$VERSION" ]; then
 fi
 IMAGE=
 if [ "$KIND" = container ]; then
+  # Without --local the output has a space for each hyphen of the name, and an
+  # image that was built in a VM, under a name of its own, is refused.
   set +e
-  IMPORT_OUTPUT=$(ctr -n "$CTR_NS" images import --base-name "appliance.local/$APP" "$SHARE/$IMAGE_PATH" 2>&1)
+  IMPORT_OUTPUT=$(ctr -n "$CTR_NS" images import --local --base-name "appliance.local/$APP" "$SHARE/$IMAGE_PATH" 2>&1)
   IMPORT_CODE=$?
   set -e
   printf '%s\n' "$IMPORT_OUTPUT" >> "$STATE/current.log"
@@ -5976,6 +5978,34 @@ mod tests {
             "HTTP_PROXY|HTTPS_PROXY|NO_PROXY|http_proxy|https_proxy|no_proxy"
         ));
         assert!(supervisor.contains("proxy environment values must not contain newlines"));
+    }
+
+    /// Runs the import of an app with one container, with `ctr`'s own output:
+    /// without `--local` that has a space for each hyphen of the image's name.
+    #[cfg(unix)]
+    #[test]
+    fn an_app_with_a_hyphen_in_its_name_finds_its_image() {
+        const CTR: &str = r#"ctr() {
+  case " $* " in
+    *" --local "*) echo 'unpacking appliance.local/my-test-app:1 (sha256:6ac3)...done' ;;
+    *) printf 'appliance.local/my test app:1 \tsaved\t\n' ;;
+  esac
+}
+"#;
+        let start = RUNTIME_SUPERVISOR.find("  IMPORT_OUTPUT=$(ctr ").unwrap();
+        let end = start + RUNTIME_SUPERVISOR[start..].find("  [ -n \"$IMAGE\" ] || {").unwrap();
+        let import = &RUNTIME_SUPERVISOR[start..end];
+        assert!(import.contains("awk"));
+        let state = std::env::temp_dir().join(format!("appliance-app-image-{}", std::process::id()));
+        fs::create_dir_all(&state).unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("{CTR}{import}printf %s \"$IMAGE\"")])
+            .envs([("CTR_NS", "n"), ("APP", "my-test-app"), ("SHARE", "/share"), ("IMAGE_PATH", "i.tar"), ("VERSION", "1")])
+            .env("STATE", &state)
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&state);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "appliance.local/my-test-app:1");
     }
 
     // These launcher probes execute /bin/sh and therefore only run on Unix hosts.
