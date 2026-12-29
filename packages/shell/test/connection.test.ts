@@ -67,7 +67,7 @@ async function start(t: TestContext) {
   const ticket = sessions.ticket();
   delivered(ticket);
   const page = (its?: Around['its'], change: Partial<Around> = {}) =>
-    new Connection(() => new WebSocket(`ws://${way.host}${SOCKET}`, { origin: way.origin }) as unknown as Socket, key, {
+    new Connection(() => new WebSocket(`ws://${way.host}${SOCKET}`, { origin: way.origin }) as unknown as Socket, {
       ...{ origin: way.origin, build: BUILD, ticket, its },
       ...{
         leave: (url, state) => void left.push(url, state),
@@ -80,13 +80,13 @@ async function start(t: TestContext) {
     });
   const enter = async () => {
     const first = page();
-    first.start();
+    first.start(key);
     await soon('the way to the account site', () => first.stand.peek().is === 'leaving');
     const connection = page({ code: 'good', state: token('state') });
     const stood: Stand['is'][] = [];
     const { set } = connection.stand;
     connection.stand.set = (now) => (stood.push(now.is), set.call(connection.stand, now));
-    connection.start();
+    connection.start(key);
     await soon('that it is in', () => connection.stand.peek().is === 'in');
     return { connection, stood };
   };
@@ -173,7 +173,7 @@ for (const [when, isDone] of [
   });
 
 /** Appliance as this test says it is, one connection after the other. */
-function pretend(change: Partial<Around> = {}, its = key as typeof key | null) {
+function pretend(change: Partial<Around> = {}) {
   const sockets: (Socket & { sent: Record<string, unknown>[]; closed: boolean })[] = [];
   const renewed: string[] = [];
   const connection: Any = new Connection(
@@ -186,7 +186,6 @@ function pretend(change: Partial<Around> = {}, its = key as typeof key | null) {
       sockets.push(socket);
       return socket;
     },
-    its,
     {
       ...{ origin: 'http://localhost:1', build: BUILD, leave() {}, openTab() {}, dropKey() {}, isSeen: () => true },
       ...{ renew: (build) => !!renewed.push(build) },
@@ -204,7 +203,7 @@ function pretend(change: Partial<Around> = {}, its = key as typeof key | null) {
     if (build === BUILD) await soon('its hello', () => sent().length > 0);
   };
   const enter = async (endsAt = new Date(Date.now() + 12 * 60 * 60_000)) => {
-    connection.start();
+    connection.start(key);
     await challenge();
     await say({ is: 'ready', session: token('session'), endsAt: endsAt.toISOString() });
   };
@@ -266,7 +265,7 @@ test('a page that came from the account site does not go there again by itself',
     ...{ isBack: true, its: { code: 'good', state: token('state') } },
     leave: (url) => void left.push(url),
   });
-  connection.start();
+  connection.start(key);
   await challenge();
   // Its code was good for once, and nobody knows whether it was used.
   sockets[0].onclose!({} as CloseEvent);
@@ -293,7 +292,7 @@ test('a page that came from the account site does not go there again by itself',
 test('nothing is asked before it is in, and a code from the account site is used once', async () => {
   const its = { code: 'good', state: token('state') };
   const { connection, sockets, sent, say, challenge } = pretend({ its });
-  connection.start();
+  connection.start(key);
   const call = connection.call('catalogue.installed', {});
   await challenge();
   await say({ is: 'wait', fingerprint: 'ABCD-EFGH' });
@@ -316,7 +315,7 @@ test('nothing is asked before it is in, and a code from the account site is used
 
 test('a connection that is over says and hears nothing more', async () => {
   const { connection, sockets, sent, say, challenge, enter, stand } = pretend();
-  connection.start();
+  connection.start(key);
   // It breaks while its hello is being signed.
   sockets[0].onmessage!({
     data: JSON.stringify({ is: 'challenge', nonce: token('nonce'), api: 1, build: BUILD }),
@@ -377,6 +376,7 @@ test('what became of something is asked when it is done, and only of that', asyn
 
 test('once it was in, it tries again from the beginning, with its session and not as somebody else', async () => {
   const { connection, sockets, sent, say, challenge, stand } = pretend();
+  connection.start(key);
   connection.again(true);
   for (let n = 0; n < 3; n++) {
     sockets.at(-1)!.onclose!({} as CloseEvent);
@@ -417,7 +417,7 @@ test('a page of another build is loaded again, unless something is being done', 
 
   // The same files, and another way to talk.
   const other = pretend();
-  other.connection.start();
+  other.connection.start(key);
   await other.say({ is: 'challenge', nonce: token('nonce'), api: 2, build: BUILD });
   assert.deepEqual([other.stand(), other.sent()], [{ is: 'over', why: 'stale' }, []]);
 
@@ -433,7 +433,7 @@ test('a page of another build is loaded again, unless something is being done', 
 test('it tries again, less and less often, and at once when there is reason to', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { connection, sockets, stand } = pretend();
-  connection.start();
+  connection.start(key);
   let wait = FIRST;
   for (let n = 1; n < 9; n++) {
     sockets.at(-1)!.onclose!({} as CloseEvent);
@@ -472,12 +472,12 @@ test('it says when the end is near, and whether something can be done about it',
 
 test('a person who did not sign in is not sent there again, nor one whose browser keeps no key', async () => {
   const refused = pretend({ refused: true });
-  refused.connection.start();
+  refused.connection.start(key);
   assert.deepEqual([refused.stand(), refused.sockets.length], [{ is: 'over', why: 'not-signed-in' }, 0]);
   refused.connection.again();
   assert.equal(refused.sockets.length, 1);
-  const none = pretend({}, null);
-  none.connection.start();
+  const none = pretend();
+  none.connection.start(null);
   assert.deepEqual([none.stand(), none.sockets.length], [{ is: 'over', why: 'no-key' }, 0]);
 });
 
