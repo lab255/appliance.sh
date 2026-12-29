@@ -102,6 +102,13 @@ function start(t: TestContext, way = open) {
     new Tab(sessions, key).leave();
     return new Tab(sessions, key, { code, state });
   };
+  /** Its page goes away while the question is there. */
+  const leaves = async (key: Key) => {
+    const tab = signIn(key);
+    await settle();
+    tab.leave();
+    await settle();
+  };
   const enter = async (key = new Key()) => {
     const tab = signIn(key);
     await settle();
@@ -112,7 +119,7 @@ function start(t: TestContext, way = open) {
     t.mock.timers.tick(time);
     await settle();
   };
-  return { sessions, store, log, asked, broken, options, account, state, signIn, enter, pass };
+  return { sessions, store, log, asked, broken, options, account, state, signIn, leaves, enter, pass };
 }
 
 test('a key is called the same as elsewhere, and in short', () => {
@@ -460,24 +467,18 @@ test('after three without a yes nobody is asked for a while', async (t) => {
 });
 
 test('a page that is loaded again while its question is there counts once', async (t) => {
-  const { asked, signIn, pass } = start(t);
+  const { asked, leaves, signIn, pass } = start(t);
   const key = new Key();
-  const leaves = async (its: Key) => {
-    const tab = signIn(its);
-    await settle();
-    tab.leave();
-    await settle();
-  };
-  for (let n = 0; n < 5; n++) await leaves(key);
-  assert.equal(asked.length, 5);
-  assert.ok(asked.every(({ over }) => over.aborted));
+  for (let n = 0; n < 2; n++) await leaves(key);
   // Each other one counts, and so does the person's own no to this one.
   await leaves(new Key());
   const tab = signIn(key);
   await settle();
   asked.at(-1)!.say(false);
   assert.deepEqual((await tab.hears()).slice(1), ['end refused', 'closed']);
-  assert.deepEqual(await signIn(key).hears(), ['end try-later', 'closed']);
+  assert.equal(asked.length, 4);
+  assert.deepEqual(await signIn(new Key()).hears(), ['end try-later', 'closed']);
+  assert.equal(asked.length, 4);
   // The last time counts, not the first.
   await pass(15 * MINUTE);
   await leaves(key);
@@ -486,6 +487,26 @@ test('a page that is loaded again while its question is there counts once', asyn
   await pass(6 * MINUTE);
   for (let n = 0; n < 2; n++) await leaves(new Key());
   assert.deepEqual(await signIn(new Key()).hears(), ['end try-later', 'closed']);
+});
+
+test('the question about one browser cannot come and go for ever', async (t) => {
+  const { asked, leaves, signIn, enter, pass } = start(t);
+  const key = new Key();
+  for (let n = 0; n < 3; n++) {
+    await leaves(key);
+    await pass(MINUTE);
+  }
+  assert.equal(asked.length, 3);
+  assert.ok(asked.every(({ over }) => over.aborted));
+  assert.deepEqual(await signIn(key).hears(), ['end try-later', 'closed']);
+  // The others are asked about.
+  await enter();
+  assert.equal(asked.length, 4);
+  await pass(7 * MINUTE - 1);
+  assert.deepEqual(await signIn(key).hears(), ['end try-later', 'closed']);
+  await pass(1);
+  await enter(key);
+  assert.equal(asked.length, 5);
 });
 
 test('a browser that goes away before it is its turn is not asked about', async (t) => {
@@ -809,11 +830,11 @@ test('a key that another account signs in with loses all that it was given', asy
 
   // The person did not say no, however often that is.
   for (let n = 0; n < 3; n++) {
-    const again = signIn(key);
-    assert.deepEqual(await again.hears(), [`wait ${key.code}`]);
-    await signIn(key, 'other').hears();
+    const next = new Key();
+    assert.deepEqual(await signIn(next).hears(), [`wait ${next.code}`]);
+    await signIn(next, 'other').hears();
   }
-  await enter(key);
+  await enter();
 });
 
 test('a session goes to the page that brings the code, and to no other with the same key', async (t) => {

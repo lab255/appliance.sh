@@ -15,6 +15,8 @@ export const ANSWER_WITHIN = 60_000;
 export const TIMES = 3;
 export const IN = 10 * 60_000;
 export const QUIET = 15 * 60_000;
+/** How often one browser is asked about in that time, whatever came of it. A sign-in before each can take no time. */
+export const SHOWN = 3;
 
 export interface Question {
   browser: Browser;
@@ -45,6 +47,8 @@ export class Yes {
   /** When there was no yes. */
   private missed: { at: number; left?: string }[] = [];
   private quietUntil = 0;
+  /** When each browser was asked about. */
+  private readonly shown = new Map<string, number[]>();
 
   constructor(ask: Ask, broke: Broke) {
     this.put = ask;
@@ -61,8 +65,13 @@ export class Yes {
   takeBack(key: string): void {
     this.given.delete(key);
   }
-  isQuiet(): boolean {
-    return Date.now() < this.quietUntil;
+  /** Whether nobody is asked about this one now. */
+  isQuiet(key: string): boolean {
+    return Date.now() < this.quietUntil || this.lately(key).length >= SHOWN;
+  }
+  private lately(key: string): number[] {
+    for (const [one, all] of this.shown) if (Date.now() - all.at(-1)! >= IN) this.shown.delete(one);
+    return (this.shown.get(key) ?? []).filter((at) => Date.now() - at < IN);
   }
 
   /** Ask for a yes for this key, after those that wait already. `gone`: its browser went away. */
@@ -83,8 +92,9 @@ export class Yes {
     if (gone.aborted) answer('no answer');
     // The same browser asked before, and got it while this one waited.
     else if (this.given.has(key)) answer('yes');
-    else if (this.isQuiet()) answer('later');
+    else if (this.isQuiet(key)) answer('later');
     else {
+      this.shown.set(key, [...this.lately(key), Date.now()]);
       let got = await this.show({ browser, code: fingerprintOf(key) }, gone);
       // It was sent away as the answer came.
       if (gone.aborted) got = 'no answer';

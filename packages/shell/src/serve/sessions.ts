@@ -303,7 +303,7 @@ export class Sessions {
   /** Have the person asked, and return whether it was a yes. */
   private async asked(visitor: Visitor): Promise<boolean> {
     const { key, browser, line, gone } = visitor;
-    if (!this.yes.isQuiet()) {
+    if (!this.yes.isQuiet(key)) {
       line.send({ is: 'wait', fingerprint: fingerprintOf(key) });
       this.note('asked for a yes', visitor);
     }
