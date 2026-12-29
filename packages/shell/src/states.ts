@@ -38,9 +38,16 @@ export const ways = (all: Way[], stands = true, more: Parameters<typeof buttons>
     ...more,
   ]);
 
+const warning = {
+  icon: 'warning',
+  says: words.states.warning,
+  color: colors.warning,
+  background: colors.warningBackground,
+};
 const KINDS = {
   failed: { icon: 'error', says: words.states.problem, color: colors.danger, background: colors.dangerBackground },
-  offline: { icon: 'warning', says: words.states.warning, color: colors.warning, background: colors.warningBackground },
+  offline: warning,
+  warning,
   unavailable: { icon: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
   note: { icon: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
 };
@@ -236,19 +243,23 @@ export const offline = ({
 export const unavailable = (what: { id: string; title?: string; message: string; actions?: Way[] }) =>
   banner('unavailable', what);
 
-/** Whatever it is that keeps something from being shown, and trying again. `packaged`: see `Host`. */
+/**
+ * Whatever it is that keeps something from being shown, and trying again.
+ * `packaged`: see `Host`. `stands`: see `failed`.
+ */
 export function trouble(
   id: string,
   { is, why }: Trouble,
   says: Record<'failed' | 'failedHelp' | 'unavailable' | 'unavailableHelp', string> &
     Partial<Record<'unreachable' | 'unreachableHelp' | 'unverified' | 'unverifiedHelp', string>>,
   again: () => void,
-  packaged = false
+  packaged = false,
+  stands = true
 ): Child {
   const actions = [{ title: words.tryAgain, id: `${id}.again`, run: again }];
   if (is === 'unavailable')
     return packaged
-      ? failed({ id, title: words.states.broken, message: words.states.brokenHelp, said: why, actions })
+      ? failed({ id, title: words.states.broken, message: words.states.brokenHelp, said: why, actions, stands })
       : unavailable({ id, title: says.unavailable, message: says.unavailableHelp, actions });
   const [title = says.failed, message = says.failedHelp] =
     is === 'unverified'
@@ -258,5 +269,5 @@ export function trouble(
         : is === 'cancelled'
           ? [says.failed, words.states.cancelled]
           : [];
-  return failed({ id, title, message, said: why, actions });
+  return failed({ id, title, message, said: why, actions, stands });
 }

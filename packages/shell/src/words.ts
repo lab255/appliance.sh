@@ -154,9 +154,10 @@ export function wordsFor(system: System) {
       noneHelp: 'Try another word, or look in all categories.',
       showAll: t('Show all apps'),
       get: 'Get',
+      /** It is being fetched. What it asks for comes after that. */
+      getting: t('Getting…'),
       update: 'Update',
       installed: 'Installed',
-      installing,
       checked: (when: string) => `Checked ${when}`,
       checkedAt: (time: string) => `Checked at ${time}`,
       by: (publisher: string, vouched: string) => `${publisher} · ${vouched}`,
@@ -209,6 +210,9 @@ export function wordsFor(system: System) {
       about: 'About',
       can: (name: string) => `${name} can`,
       asksFirst: 'If it needs anything from this computer or the network, you’re asked before it is installed.',
+      /** Beside the button that gets it. */
+      unknown: (publisher: string) =>
+        `Nobody vouches for ${publisher}. Get this app only if you know where it came from.`,
       canNothing: 'It can do nothing outside its own machine.',
       canLoading: 'Looking for what it can do…',
       failed: 'What it can do isn’t known now',
@@ -240,12 +244,15 @@ export function wordsFor(system: System) {
         }. It runs apart from this computer’s own files. Install it only if you know where it came from.`,
       anyway: t('Install anyway'),
       needs: (name: string) => `${name} asks to`,
-      need: (text: string) => `• ${text}`,
+      /** One that is there already, and could do some things before. */
+      more: (name: string) => `${name} also asks to`,
       without: 'It also works without these:',
       /** Under something that an app asks for, or was allowed. */
       notYet: 'Doesn’t work yet',
       nothingElse: 'It can do nothing else outside its own machine.',
       allow: t('Allow and install'),
+      /** It is there already, in another version. */
+      update: t('Allow and update'),
       installing,
       open: (name: string) => `Open ${name} from an unknown publisher?`,
       changed: 'It changed after you were asked, so this is a new question.',
@@ -260,7 +267,8 @@ export function wordsFor(system: System) {
       reached: (name: string) => `Be reached from this computer (${name})`,
       upTo: (parts: string[]) => `Use up to ${parts.join(', ')}`,
       processors: (n: number) => counted(n, 'processor'),
-      memory: (mb: number) => `${mb} MB of memory`,
+      /** Whole and half gigabytes are easier to read as such. */
+      memory: (mb: number) => `${mb >= 1024 && mb % 512 === 0 ? `${mb / 1024} GB` : `${mb} MB`} of memory`,
       disk: (gb: number) => `${gb} GB of disk`,
       unclear: (id: string) => `Something this version can’t explain: ${id}`,
     },

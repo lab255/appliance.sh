@@ -21,6 +21,13 @@ const say = <T extends object>(on: T, ...names: (keyof T & string)[]) => {
 say(host as DemoHost, 'start', 'shutDown', 'shell', 'disconnect');
 say(host.plugins, 'remove');
 say(host.store, 'uninstall', 'takeBack');
+const { install } = host.store;
+Object.assign(host.store, {
+  install: async (...[source, consent]: Parameters<typeof install>) => {
+    if (consent.unknown) did.postMessage('install');
+    return install.call(host.store, source, consent);
+  },
+});
 say(host.self!, 'restore', 'use');
 Object.assign(host.self!, { edited: true });
 Object.assign(host, { converts: async (name: string) => (name === 'made-running' ? 'running' : 'stopped') });

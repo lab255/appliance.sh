@@ -11,8 +11,6 @@ export const API = 1;
 export const SOCKET = `/api/v${API}/socket`;
 /** Of one message from a browser, in bytes. */
 export const MAX_MESSAGE = 64 * 1024;
-/** Of what the command said, in characters. */
-export const MAX_WHY = 2000;
 
 export type Shape =
   /** Anything that a message can hold. Whoever reads it checks it. */
@@ -117,10 +115,12 @@ const build = like('[A-Za-z0-9._-]{1,64}');
 const id = like('[a-z0-9]+(?:[.-][a-z0-9]+)*', 200);
 /** The command gets it as an argument, so it is not to look like an option. */
 const version = like('[0-9A-Za-z][0-9A-Za-z.+_-]{0,99}');
+/** Which file it is, byte for byte. */
+const digest = like('sha256:[0-9a-f]{64}');
 /** A random number that the page makes, to ask later what became of a call. */
 const op = bytes(16);
 
-/** What went wrong, beside the two below. The page has the words for each. */
+/** What went wrong, beside the one below. The page has the words for each. */
 const plainCodes = one(
   /** There is no such call, or not from here. */
   'not-allowed',
@@ -130,7 +130,7 @@ const plainCodes = one(
   'stale-catalogue',
   /** That app, in that version, is not in the list. */
   'not-listed',
-  /** What is there now is not what was in the list, so it was not installed. */
+  /** There is another file by now than the page showed, so it was not installed. It has to look at the list again. */
   'changed',
   'not-installed',
   /** Another app has its id as a name, so it is not sure which one is meant. */
@@ -139,18 +139,23 @@ const plainCodes = one(
   'no-page',
   /** Something is being changed already. */
   'busy',
-  /** The `appliance` command is not there. */
+  /** The `appliance` command is not there, or too old to check what it installs. */
   'unavailable',
+  /** This computer could not reach the Catalogue, or what was to be downloaded. */
+  'unreachable',
   'too-many',
   /** Nothing is kept of that `op`. */
-  'unknown'
+  'unknown',
+  /**
+   * Something else. What it was is only for the person at the computer: the
+   * command can name a folder, or an address that is good for a while.
+   */
+  'failed'
 );
 const error = either(
   fields({ code: plainCodes }),
   /** There is a question, and only the person at the computer can answer it. */
-  fields({ code: one('needs-computer'), about: one('publisher', 'needs', 'unvouched') }),
-  /** With what the command said. */
-  fields({ code: one('failed'), why: { is: 'text', max: MAX_WHY } })
+  fields({ code: one('needs-computer'), about: one('publisher', 'needs', 'unvouched') })
 );
 
 const tier = one('first-party', 'known', 'unknown');
@@ -159,6 +164,7 @@ const listing = fields({
   id: text,
   name: text,
   version: text,
+  digest,
   about: text,
   license: text,
   publisher: text,
@@ -182,7 +188,8 @@ export const calls = {
     returns: fields({ listings: list(listing), stale: flag }, { checked: time }),
   },
   'catalogue.installed': { changes: false, args: none, returns: list(owned) },
-  'catalogue.install': { changes: true, args: fields({ id, version }), returns: nothing },
+  /** Of what the page showed, as it was listed. */
+  'catalogue.install': { changes: true, args: fields({ id, version, digest }), returns: nothing },
   'catalogue.open': { changes: true, args: fields({ id }), returns: opened },
   'catalogue.stop': { changes: true, args: fields({ id }), returns: nothing },
   'ops.result': {
@@ -218,6 +225,8 @@ export const fromBrowser = {
       proof: bytes(64),
     },
     {
+      /** What Appliance put in the address when it opened the browser. */
+      open: bytes(16),
       with: either(fields({ code: like('[!-~]+', 2048), state: bytes(32) }), fields({ session: bytes(32) })),
     }
   ),
@@ -233,6 +242,8 @@ export const ends = one(
   'no-answer',
   'other-account',
   'elsewhere',
+  /** The page was opened by something else, and Appliance has to open it. */
+  'open-from-app',
   'stale',
   'off',
   'try-later'

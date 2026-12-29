@@ -77,6 +77,25 @@ export const mono = (says: Says) => Text(says).fontFamily('mono').fontSize(text.
 export const icon = (name: string) =>
   Composite('Icon', { icon: name, size: 14, color: { token: 'SecondaryLabel' } }).shrink(0);
 
+/**
+ * A small sign beside words that say the same. It is full of its colour: of an
+ * icon's outline a Mac draws less than half, which is under 3:1.
+ */
+export function mark(good: boolean) {
+  const part = (height: number) => Surface().width(2).height(height).background(colors.controlBackground);
+  const sign = good
+    ? Composite('Icon', { icon: 'check', size: 10, color: colors.controlBackground })
+    : Column(part(5), part(2)).gap(1);
+  return Surface(sign)
+    .width(14)
+    .height(14)
+    .shrink(0)
+    .align('center')
+    .justify('center')
+    .cornerRadius(7)
+    .background(good ? colors.success : colors.warning);
+}
+
 /** Something with an edge of its own, on a page or in a grid. */
 export const card = (id: string, ...children: Child[]) =>
   Surface(...children)

@@ -1,31 +1,30 @@
 /** The page about an app: what it is, who made it, what it may do, and getting it. */
 
-import { Button, Column, Composite, computed, Divider, Dyn, Row, Text, type Child, type Color } from 'aluminium';
+import { Button, Checkbox, Column, Composite, computed, Divider, Dyn, Row, Surface, Text, type Child } from 'aluminium';
 import { BROWSE, PLAYER } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { buttons, caption, card, heading, scroll, tile, title } from './parts.ts';
-import type { Listing, Owned, Permission, Tier } from './shelf.ts';
+import { buttons, caption, card, heading, mark, scroll, tile, title } from './parts.ts';
+import type { Asking, Listing, Owned, Permission, Tier } from './shelf.ts';
 import { banner, empty, failed, loading, trouble, unavailable } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
 export const day = (when: Date) => when.toLocaleDateString(undefined, { dateStyle: 'long' });
 
-/** What a publisher's name is worth, as an icon and in words. */
-const VOUCHED: Record<Tier, { icon: string; color: Color; says?: string }> = {
-  'first-party': { icon: 'success', color: colors.success },
-  known: { icon: 'success', color: colors.success, says: words.browse.known },
-  unknown: { icon: 'warning', color: colors.warning, says: words.browse.unknown },
+/** What a publisher's name is worth, in words. */
+const VOUCHED: Record<Tier, string | null> = {
+  'first-party': null,
+  known: words.browse.known,
+  unknown: words.browse.unknown,
 };
 type Made = Pick<Listing, 'publisher' | 'tier'>;
 export const byline = ({ publisher, tier }: Made) => {
-  const { says } = VOUCHED[tier];
+  const says = VOUCHED[tier];
   return says ? words.browse.by(publisher, says) : words.browse.firstParty;
 };
 export const vouched = (made: Made) => {
-  const { icon, color } = VOUCHED[made.tier];
   return Row(
-    Composite('Icon', { icon, size: 12, color }).shrink(0),
+    mark(made.tier !== 'unknown').margin({ top: 1 }),
     // All of it, on more lines if need be: its end is what counts.
     caption(byline(made)).wrap().grow().width(0).minWidth(0)
   )
@@ -45,7 +44,7 @@ export function wayTo({ shelf }: Desk, item: Listing) {
   };
   const label = () =>
     ({
-      busy: words.browse.installing,
+      busy: words.browse.getting,
       open: words.open,
       have: words.browse.installed,
       update: words.browse.update,
@@ -62,6 +61,11 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
   const { shelf } = desk;
   const listed = computed(() => shelf.listings.get()?.find((l) => l.id === id));
   const owned = computed(() => shelf.owned.get()?.find((o) => o.id === id));
+  const asking = computed(() => {
+    const now = shelf.asking.get();
+    const item = listed.get();
+    return now && now.source === item?.source && now.consent.digest === item.digest ? now : null;
+  });
   const wide = computed(() => width() >= BESIDE);
   // What is missing may still be on its way.
   const waits = computed(
@@ -85,44 +89,66 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
           actions: [{ title: words.installed.browse, id: 'app.browse', run: () => desk.go(BROWSE) }],
         });
       }
-      const what = Column(
-        Dyn(() => {
-          const stopped = shelf.stopped.get();
-          if (stopped?.id !== id) return Column();
-          if (!stopped.why) return banner('offline', { id: 'app.changed', message: words.page.changed });
-          const { broken: title, brokenHelp: message } = words.states;
-          const { unavailable: none, unavailableHelp: help } = words.browse;
-          return desk.host.packaged
-            ? failed({ id: 'app.stopped', title, message, said: stopped.why.why, actions: [] })
-            : unavailable({ id: 'app.stopped', title: none, message: help });
-        }),
-        head(desk, item, have),
-        facts(item, have),
-        ...(item ? [about(item)] : [])
+      const now = asking.get();
+      const top = Column(...stopped(desk, id), head(desk, item, have, !!now))
+        .gap(20)
+        .align('stretch');
+      const more = [facts(item, have), ...(item ? [about(item)] : [])];
+      const updates = !!have && !!item && have.version !== item.version;
+      const beside = Column(
+        ...(now ? [asks(desk, now, (have ?? item!).name, !!have, updates)] : []),
+        ...(have || !now ? [can(desk, item, have, !!now)] : [])
       )
         .gap(20)
         .align('stretch');
-      const may = can(desk, item, have);
-      return wide.get()
-        ? Row(what.grow().width(0).minWidth(0), may.width(330).shrink(0)).gap(24).align('start')
-        : Column(what, may).gap(20).align('stretch');
+      if (wide.get())
+        return Row(
+          Column(top, ...more)
+            .gap(20)
+            .align('stretch')
+            .grow()
+            .width(0)
+            .minWidth(0),
+          beside.width(330).shrink(0)
+        )
+          .gap(24)
+          .align('start');
+      // What is asked comes right after the button that led to it.
+      return Column(top, ...(now ? [beside, ...more] : [...more, beside]))
+        .gap(20)
+        .align('stretch');
     })
   );
+}
+
+/** Why nothing was installed just now, if so. */
+function stopped({ shelf, host }: Desk, id: string): Child[] {
+  const now = shelf.stopped.get();
+  if (now?.id !== id) return [];
+  if (!now.why) return [banner('warning', { id: 'app.changed', message: words.page.changed })];
+  const { broken: title, brokenHelp: message } = words.states;
+  const { unavailable: none, unavailableHelp: help } = words.browse;
+  return [
+    host.packaged
+      ? failed({ id: 'app.stopped', title, message, said: now.why.why, actions: [] })
+      : unavailable({ id: 'app.stopped', title: none, message: help }),
+  ];
 }
 
 /** Who made what is there now, or what it would be updated to. One from a file can have the same name as another's. */
 const made = (item: Listing | undefined, have: Owned | undefined): Made =>
   have && (!item || have.version === item.version) ? have : item!;
 
-function head(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
+/** `asked`: what it asks for is shown, with the buttons that go on from here. */
+function head(desk: Desk, item: Listing | undefined, have: Owned | undefined, asked: boolean) {
   const { shelf } = desk;
   const { name } = have ?? item!;
   const open = { title: words.open, id: 'app.open', run: () => desk.go(PLAYER + have!.id) };
   const all: { title: string; draw: () => Child }[] = [];
-  if (item) {
+  if (item && !asked) {
     const { is, label, may } = wayTo(desk, item);
     all.push({
-      title: words.browse.installing,
+      title: words.browse.getting,
       draw: () =>
         Button(label)
           // A key that is still down from opening this page may not install anything.
@@ -143,7 +169,7 @@ function head(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
     });
   // Why it can't be installed or updated, where the button is.
   const off = () => shelf.stale.get() && item && item.version !== have?.version;
-  return Row(
+  const top = Row(
     tile(name, 72),
     Column(
       Column(title(name).wrap(), vouched(made(item, have)))
@@ -167,6 +193,67 @@ function head(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
   )
     .gap(16)
     .align('start');
+  if (!item || have || item.tier !== 'unknown') return top;
+  return Column(top, banner('warning', { id: 'app.unknown', message: words.page.unknown(item.publisher) }))
+    .gap(16)
+    .align('stretch');
+}
+
+/**
+ * What it asks for, before it is installed. What it can't do without is ticked
+ * and stays so. What does nothing yet can't be allowed. `more`: it is there
+ * already, and this is what is new. `updates`: to another version.
+ */
+export function asks({ shelf }: Desk, { needs }: Asking, name: string, more: boolean, updates = false): Child {
+  const row = ({ id, text, required, notYet, chosen }: Asking['needs'][number]) => {
+    const open = !required && !notYet;
+    // Beside the box and not in it, as there they would not go on in a second line.
+    const says = Surface(Text(text).wrap(), ...(notYet ? [caption(words.asks.notYet).wrap()] : []))
+      .gap(4)
+      .align('stretch')
+      .grow()
+      .width(0)
+      .minWidth(0)
+      // The box is called this.
+      .accessibilityHidden();
+    return Row(
+      Checkbox('')
+        .bind(chosen)
+        .enabled(() => open)
+        .accessibilityLabel(notYet ? `${text}. ${words.asks.notYet}.` : text)
+        .testId(`consent.${id}`)
+        .shrink(0),
+      open ? says.onClick(() => chosen.update((is) => !is)).focusable(false) : says
+    )
+      .gap(8)
+      .align('start');
+  };
+  const must = needs.filter(({ required }) => required);
+  const may = needs.filter(({ required }) => !required);
+  return Column(
+    card(
+      'app.asks',
+      heading(more ? words.asks.more(name) : words.asks.needs(name)).wrap(),
+      ...must.flatMap((need) => [Divider(), row(need)]),
+      ...(may.length ? [Divider(), caption(words.asks.without).wrap(), ...may.map(row)] : []),
+      ...(more ? [] : [Divider(), caption(words.asks.nothingElse).wrap()])
+    ),
+    // Not the default: a key that is still down from before may not agree to anything.
+    Row(
+      Button(words.cancel)
+        .role('cancel')
+        .testId('consent.cancel')
+        // The button that led here is gone.
+        .autofocus()
+        .onClick(() => shelf.asking.set(null)),
+      Button(() => (shelf.busy.get() ? words.asks.installing : updates ? words.asks.update : words.asks.allow))
+        .testId('consent.agree')
+        .enabled(() => !shelf.busy.get())
+        .onClick(() => shelf.agree())
+    ).gap(8)
+  )
+    .gap(12)
+    .align('stretch');
 }
 
 function facts(item: Listing | undefined, have: Owned | undefined) {
@@ -196,8 +283,8 @@ const about = (item: Listing) =>
 export const sameAs = (item: Listing | undefined, have: Owned | undefined): Listing | null =>
   item?.digest && item.digest === have?.digest ? item : null;
 
-/** What it may do, each to be taken back. */
-function can(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
+/** What it may do, each to be taken back. `asked`: see `head`. */
+function can(desk: Desk, item: Listing | undefined, have: Owned | undefined, asked: boolean) {
   const { shelf } = desk;
   if (!have) return Column(caption(words.page.asksFirst).wrap()).align('stretch');
   const row = (permission: Permission) => {
@@ -242,7 +329,8 @@ function can(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
           why,
           { ...words.page, unavailable: words.browse.unavailable, unavailableHelp: words.browse.unavailableHelp },
           () => void shelf.readPermissions(),
-          desk.host.packaged
+          desk.host.packaged,
+          !asked
         );
       const all = shelf.permissions.get();
       if (!all) return loading(words.page.canLoading);
