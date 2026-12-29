@@ -21,14 +21,14 @@
 //! privileges, no docker, no external tools.
 
 use crate::backend::runtime_guest::RuntimeGuestBackend;
+use crate::alpine::VERSION as ALPINE_VERSION;
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const K3S_VERSION: &str = "v1.31.4+k3s1";
-const ALPINE_BRANCH: &str = "v3.21";
-const ALPINE_NETBOOT: &str = "netboot-3.21.3";
+const ALPINE_BRANCH: &str = crate::alpine::CURRENT.branch;
 
 // Sasha condition #3: committed sha256 for the UNAUTHENTICATED root-code
 // downloads — `modloop-virt` is the guest's kernel-module squashfs and
@@ -37,9 +37,9 @@ const ALPINE_NETBOOT: &str = "netboot-3.21.3";
 // (cache-hit included). Bumping K3S_VERSION / the Alpine pin is a
 // deliberate change: new artifact + new digest, together.
 const MODLOOP_SHA256_AARCH64: &str =
-    "9ef26b38fa53be1310368150f947beead9011ce8b9890224a36f6be73dc14d49";
+    "d41a3c90afb392b538ddb76eadbb26b168bd0c7400d5ff05b7c5e042d0ecd954";
 const MODLOOP_SHA256_X86_64: &str =
-    "be613fc9d6f70c6b45dcee62787551c76e88ee3006867416bde6bc0cc2aa30f8";
+    "37cd6d77a271f8b99e0e019a5998ccc6c498687be017603de4db59304a4e520b";
 const K3S_SHA256_ARM64: &str =
     "eff4cc82c8c057bd2dc432025b933616637dcf3df91e9e06720d9208743640d3";
 const K3S_SHA256_AMD64: &str =
@@ -145,10 +145,11 @@ fn ensure_modloop() -> Result<PathBuf> {
     let dir = assets_dir();
     fs::create_dir_all(&dir)?;
 
-    let modloop = dir.join("modloop-virt");
+    // With its version, so that the file of an older Appliance can stay.
+    let modloop = dir.join(format!("modloop-virt-{ALPINE_VERSION}"));
     crate::images::download_and_verify(
         &format!(
-            "https://dl-cdn.alpinelinux.org/alpine/{ALPINE_BRANCH}/releases/{alpine_arch}/{ALPINE_NETBOOT}/modloop-virt"
+            "https://dl-cdn.alpinelinux.org/alpine/{ALPINE_BRANCH}/releases/{alpine_arch}/netboot-{ALPINE_VERSION}/modloop-virt"
         ),
         &modloop,
         modloop_sha,
@@ -3602,7 +3603,7 @@ fn build_apkovl_for_readiness(
     // socat ignores SIGPIPE, its PTY child inherits that, and busybox can't
     // undo an inherited ignore (`yes | head` would never end).
     let world = if runtime {
-        format!("{}\n", crate::images::RUNTIME_WORLD.join("\n"))
+        format!("{}\n", crate::alpine::CURRENT.runtime_world.join("\n"))
     } else {
         "alpine-base\ne2fsprogs\ne2fsprogs-extra\nca-certificates\nbusybox-extras\nsocat\nsudo\ntmux\nlibstdc++\nlibgcc\nunzip\ncoreutils-env\n".to_string()
     };
@@ -3914,7 +3915,7 @@ pub fn build_boot_media(
     let modloop = ensure_modloop()?;
     let runtime_repositories = if readiness == HostReadiness::Runtime {
         crate::bringup::hostlog("mirroring signed Alpine packages into Runtime boot media");
-        crate::images::ensure_runtime_apk_repositories()?
+        crate::images::ensure_runtime_packages(&crate::alpine::CURRENT)?.repositories
     } else {
         Vec::new()
     };
@@ -5886,13 +5887,7 @@ mod tests {
         assert_eq!(repositories, "/media/vdc/apks/main\n/media/vdc/apks/community\n");
         assert!(!repositories.contains("https://"));
         let world = apkovl_file(&overlay, "etc/apk/world").unwrap();
-        assert!(world.lines().any(|package| package == "containerd=2.0.0-r5"));
-        assert!(world.lines().any(|package| package == "containerd-ctr=2.0.0-r5"));
-        assert!(world.lines().any(|package| package == "nftables=1.1.1-r0"));
-        assert!(world.lines().any(|package| package == "socat=1.8.1.3-r0"));
-        assert!(world.lines().any(|package| package == "openssl=3.3.7-r2"));
-        assert!(world.lines().any(|package| package == "libssl3=3.3.7-r2"));
-        assert!(world.lines().any(|package| package == "libcrypto3=3.3.7-r2"));
+        assert_eq!(world.lines().collect::<Vec<_>>(), crate::alpine::CURRENT.runtime_world);
         let start = apkovl_file(&overlay, "etc/local.d/appliance.start").unwrap();
         assert!(start.contains("cgroup.subtree_control"));
         let self_check = start.find("socat -V").unwrap();

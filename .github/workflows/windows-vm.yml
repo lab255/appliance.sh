@@ -79,8 +79,8 @@ jobs:
         run: wsl.exe --version
         env:
           WSL_UTF8: '1'
-      - name: Start, use, restart and delete five VMs, open a project in a sixth, and deploy to a seventh
-        timeout-minutes: 7
+      - name: Start, use, restart and delete five VMs and two made on Alpine 3.21, open a project, and deploy an app
+        timeout-minutes: 10
         run: >-
           node packages/vm/scripts/windows-lifecycle.mjs
           packages/vm/target/debug/appliance-vm.exe
