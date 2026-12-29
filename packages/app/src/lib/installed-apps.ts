@@ -11,6 +11,16 @@ export interface UnknownPublisherPrompt {
   signature: 'valid' | 'unsigned' | 'invalid';
   publisher: string;
   controlsSummary: InstalledApp['controlsSummary'];
+  /** An installed app of the same name, whose data it gets. `workspace`: the other one that has it, so that both stay. */
+  replaces?: { name: string; version: string; digest: string; workspace?: string } | null;
+}
+
+/** A yes to this question, for the next try. An older `appliance` does not say what is replaced, and takes no such option. */
+export function yesTo({ replaces }: UnknownPublisherPrompt): { acceptUnknownPublisher: true; expectReplaced?: string } {
+  return {
+    acceptUnknownPublisher: true,
+    ...(replaces !== undefined && { expectReplaced: replaces?.digest ?? 'none' }),
+  };
 }
 
 const UNKNOWN_PREFIX = 'UNKNOWN_PUBLISHER:';

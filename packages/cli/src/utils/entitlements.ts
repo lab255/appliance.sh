@@ -36,6 +36,11 @@ export interface EntitlementOptions {
   lockTimeoutMs?: number;
 }
 
+export interface GrantOptions extends EntitlementOptions {
+  /** What was allowed under this name was allowed to this app. Without this, it is asked for all that it needs. */
+  keepsPermissions?: boolean;
+}
+
 type EntitlementRecordInput = Omit<EntitlementRecordPayload, 'sequence' | 'previousRecordHash'>;
 
 export interface GrantDelta {
@@ -180,12 +185,12 @@ export function grantManifestEntitlements(
   manifest: ApplianceV2,
   installer: 'cli' | 'desktop',
   approvedDeltaIds: readonly string[],
-  options: EntitlementOptions = {}
+  options: GrantOptions = {}
 ): EntitlementRecord {
   const now = options.now ?? new Date();
   const approvedAt = now.toISOString();
   return mutateStore(options, (store) => {
-    const current = latestEntitlement(store.records, manifest.name);
+    const current = options.keepsPermissions ? latestEntitlement(store.records, manifest.name) : null;
     const requested = requestedGrantsForManifest(manifest, approvedAt);
     const delta = computeGrantDelta(requested, current);
     const approved = new Set(approvedDeltaIds);

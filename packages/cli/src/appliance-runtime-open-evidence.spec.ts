@@ -66,7 +66,7 @@ vi.mock('./utils/runtime-wsl-egress.js', async (importOriginal) => ({
 }));
 
 import { runRuntimeCommand } from './appliance-runtime';
-import { installBundle } from './appliance-runtime-install';
+import { installBundle, uninstallInstalledApp } from './appliance-runtime-install';
 import { tinyOciTar } from './utils/bundle-oci-fixture';
 import { writeBundle } from './utils/bundle-write';
 import { readDevSigningKey } from './utils/bundle-sign';
@@ -139,6 +139,7 @@ async function run(app: string, at: string, ...args: string[]): Promise<string> 
 interface Asked {
   question: string;
   subject: Record<string, unknown>;
+  shown: Record<string, unknown>;
 }
 /** The same for another program: the question, or null, and how it ended. `answer`: what it writes, or in which pieces. */
 async function ask(at: string, answer?: object, app = 'journal'): Promise<{ asked: Asked | null; said: string }> {
@@ -154,13 +155,15 @@ async function ask(at: string, answer?: object, app = 'journal'): Promise<{ aske
   return { asked: out.length ? JSON.parse(out.join('')) : null, said };
 }
 
-/** A Journal by `publisher`, signed with a key of its own. */
-async function bundleBy(publisher: string, version = '1.2.0') {
+/** A Journal by `publisher`, signed with a key of its own unless there is one for `signer`. */
+async function bundleBy(publisher: string, version = '1.2.0', signer: string = randomUUID(), more: object = {}) {
   const { privateKey } = generateKeyPairSync('ed25519');
   // Not every name of a publisher can be one of a file.
   const file = path.join(pin.home, randomUUID());
-  const signingKeyPath = `${file}.pem`;
-  fs.writeFileSync(signingKeyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
+  const signingKeyPath = path.join(pin.home, `${signer}.pem`);
+  if (!fs.existsSync(signingKeyPath)) {
+    fs.writeFileSync(signingKeyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
+  }
   const { keyId, publicKeyWire: publicKey } = readDevSigningKey(signingKeyPath);
   const bundle = await writeBundle({
     outputPath: `${file}.appliance.zip`,
@@ -175,6 +178,7 @@ async function bundleBy(publisher: string, version = '1.2.0') {
       publisher: { name: publisher },
       payload: { images: { [platform]: { path: 'payload/image.tar' } } },
       env: {},
+      ...more,
     },
     files: [{ path: 'payload/image.tar', data: tinyOciTar(platform) }],
     signingKeyPath,
@@ -182,9 +186,11 @@ async function bundleBy(publisher: string, version = '1.2.0') {
   return { ...bundle, keyId, publicKey };
 }
 
-/** Another publisher's Journal takes the place of the installed one. */
+const uninstall = () => uninstallInstalledApp('journal', { target: TARGET, root: runtime() });
+/** Another publisher's Journal takes the place of the installed one, which has to go first. */
 async function replace(publisher = 'Someone Else'): Promise<void> {
   const { outputPath } = await bundleBy(publisher);
+  await uninstall();
   await installBundle(outputPath, {
     target: TARGET,
     root: runtime(),
@@ -196,8 +202,11 @@ async function replace(publisher = 'Someone Else'): Promise<void> {
 }
 
 /** A signed Journal, listed at generation 8 and installed from that listing. */
-async function installListed(tier: CatalogueEntry['publisher']['tier'] = 'first-party'): Promise<CatalogueEntry> {
-  const { outputPath, digest, manifest, keyId, publicKey } = await bundleBy('Appliance');
+async function installListed(
+  tier: CatalogueEntry['publisher']['tier'] = 'first-party',
+  more: object = {}
+): Promise<CatalogueEntry> {
+  const { outputPath, digest, manifest, keyId, publicKey } = await bundleBy('Appliance', undefined, 'appliance', more);
   const entry: CatalogueEntry = {
     appId: 'journal',
     name: 'Journal',
@@ -218,6 +227,7 @@ async function installListed(tier: CatalogueEntry['publisher']['tier'] = 'first-
     now: INSTALLED_AT,
     verifiedBlacklist: null,
     acceptUnknownPublisher: tier === 'unknown',
+    grantAll: true,
   });
   expect(installed).toMatchObject({
     publisher: { tier },
@@ -302,6 +312,53 @@ describe('opening an app that was installed from the catalogue', () => {
       publisher: { tier: 'first-party' },
       verification: { indexBound: { generation: 8 } },
     });
+  });
+
+  it('names the installed app whose data a file uses', async () => {
+    const more = { mounts: [{ name: 'data', source: 'volume', guest: '/data', readOnly: false }] };
+    const entry = await installListed('unknown', more);
+    const at = '2026-10-04T00:00:00Z';
+    const sharedBy = async (extra: object) => {
+      const { outputPath } = await bundleBy('Appliance', '1.3.0', 'appliance', extra);
+      return (await ask(at, undefined, outputPath)).asked!.shown.sharesDataOf;
+    };
+    expect(await sharedBy(more)).toEqual({ name: 'Journal', version: '1.2.0', digest: entry.bundle.digest });
+    // It asks for no data, or is itself what is installed.
+    expect(await sharedBy({})).toBeUndefined();
+    saveIndex(9, []);
+    expect((await ask(at)).asked!.shown.sharesDataOf).toBeUndefined();
+  });
+
+  it('asks again if the app whose data a file shares is another one, or gone, since the question', async () => {
+    const more = { mounts: [{ name: 'data', source: 'volume', guest: '/data', readOnly: false }] };
+    await installListed('unknown', more);
+    const at = '2026-10-04T00:00:00Z';
+    const { outputPath } = await bundleBy('Appliance', '1.3.0', 'appliance', more);
+    const remove = () => uninstallInstalledApp('journal', { root: runtime(), target: TARGET });
+    const answerTo = (asked: Asked | null) => ({ subject: asked!.subject, remember: false });
+
+    const shared = (await ask(at, undefined, outputPath)).asked;
+    expect((await ask(at, answerTo(shared), outputPath)).said).toContain(REACHED_START);
+    await remove();
+    const alone = await ask(at, answerTo(shared), outputPath);
+    expect(alone.said).toContain(WARNING);
+    expect(alone.asked!.shown.sharesDataOf).toBeUndefined();
+    expect(alone.asked!.subject).not.toHaveProperty('sharesDataDigest');
+
+    await installListed('unknown', more);
+    const again = await ask(at, answerTo(alone.asked), outputPath);
+    expect(again.said).toContain(WARNING);
+    expect(again.asked).toEqual(shared);
+  });
+
+  it('starts a newer file of the same publisher also when the saved index has expired', async () => {
+    await installListed();
+    const at = '2026-10-16T00:00:00Z';
+    const { outputPath } = await bundleBy('Appliance', '1.3.0', 'appliance');
+    expect(await run(outputPath, at)).toContain(WARNING);
+    expect(await run(outputPath, at, '--accept-unknown-publisher')).toBe(REACHED_START);
+    const other = await bundleBy('Appliance', '1.3.0');
+    expect(await run(other.outputPath, at, '--accept-unknown-publisher')).toContain('from another publisher');
   });
 
   it('warns when the index no longer vouches for the publisher', async () => {
@@ -498,6 +555,7 @@ describe('opening an app that was installed from the catalogue', () => {
     it('reads an answer about the largest manifest, and nothing much longer', async () => {
       // The rest of this manifest is less than 2 KiB.
       const { outputPath, manifest } = await bundleBy('\u0001'.repeat(100), `1.0.0-${'a'.repeat(254 * 1024)}`);
+      await uninstall();
       const { asked } = await ask(at, undefined, outputPath);
       expect(asked!.subject.version).toBe(manifest.version);
       const answer = { subject: asked!.subject, remember: false };

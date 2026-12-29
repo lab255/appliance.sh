@@ -272,6 +272,7 @@ export function wordsFor(system: System) {
         `It says it is by “${publisher}”, but ${
           signed ? 'nobody vouches for them' : 'it isn’t signed, so that can’t be checked'
         }. It runs apart from this computer’s own files. Install it only if you know where it came from.`,
+      replaces: (what: string) => `It gets the data of ${what}, which you have.`,
       anyway: t('Install anyway'),
       needs: (name: string) => `${name} asks to`,
       /** One that is there already, and could do some things before. */

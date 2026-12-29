@@ -42,6 +42,10 @@ mod traffic;
 mod wsl_config;
 #[cfg(any(windows, test))]
 mod wsl_script;
+#[cfg(any(windows, test))]
+mod wsl_system;
+#[cfg(any(windows, test))]
+mod wsl_upgrade;
 
 use anyhow::{bail, Context, Result};
 use capabilities::{Capability, Platform, Support};
@@ -277,6 +281,34 @@ enum Cmd {
     Delete {
         #[arg(default_value = DEFAULT_VM)]
         name: String,
+        /// Delete nothing. Print what goes with the VM besides the system that
+        /// it uses, for the question before that, or nothing.
+        #[arg(long, default_value_t = false)]
+        what: bool,
+        /// What `--what` printed when the person agreed. If it is something else
+        /// by now, nothing is deleted.
+        #[arg(long, conflicts_with = "what", allow_hyphen_values = true)]
+        told: Option<String>,
+    },
+    /// Move a stopped VM on Windows to the current Alpine: a new system beside
+    /// the one it has, with a copy of its data. The old one stays until it is
+    /// deleted.
+    Upgrade {
+        #[arg(default_value = DEFAULT_VM)]
+        name: String,
+        /// Go on without the question. It is not an agreement to do without a
+        /// package: see --without.
+        #[arg(long, default_value_t = false)]
+        yes: bool,
+        /// Go on without this package that was added to the VM. Once for each.
+        #[arg(long, value_name = "PACKAGE", conflicts_with_all = ["back", "delete_old"])]
+        without: Vec<String>,
+        /// Use the system that the VM had before, with its data of then.
+        #[arg(long, default_value_t = false, conflicts_with = "delete_old")]
+        back: bool,
+        /// Delete the system that the VM does not use.
+        #[arg(long, default_value_t = false)]
+        delete_old: bool,
     },
     /// Push the host's wall-clock time into a running guest, once. The
     /// resident clock-sync keeps drift down while the VM runs; this is
@@ -772,8 +804,89 @@ fn run_control_plane_update(
     Ok(())
 }
 
+/// What a command does to a VM's settings and files on this computer.
+#[derive(Debug, PartialEq, Eq)]
+enum Change<'a> {
+    /// Nothing, or it only asks for something in a VM that runs.
+    No,
+    /// It writes some of this VM. While the VM is upgraded it refuses.
+    Of(&'a str),
+    /// It holds the VM itself, at the right moment.
+    Own,
+}
+
+/// Every command is named here, so that a new one cannot be forgotten.
+fn change(command: &Cmd) -> Change<'_> {
+    match command {
+        Cmd::Create { name, .. } | Cmd::Start { name } | Cmd::Up { name, .. } | Cmd::ControlPlaneUpdate { name, .. } => {
+            Change::Of(name)
+        }
+        Cmd::Run { .. } | Cmd::Delete { .. } | Cmd::Upgrade { .. } => Change::Own,
+        // To stop is right also while the upgrade tries its new system: that fails then.
+        Cmd::Stop { .. } => Change::No,
+        // These reach into the VM through `shell` or `system_of`, which refuse.
+        Cmd::Shell { .. } | Cmd::SyncClock { .. } | Cmd::ControlPlaneCapability { .. } => Change::No,
+        Cmd::Sessions { action: SessionsCmd::List { .. } | SessionsCmd::Kill { .. } } => Change::No,
+        Cmd::Doctor { .. }
+        | Cmd::Capabilities { .. }
+        | Cmd::List
+        | Cmd::Status { .. }
+        | Cmd::Timings { .. }
+        | Cmd::Console { .. } => Change::No,
+        #[cfg(target_os = "macos")]
+        Cmd::Gateway => Change::No,
+        Cmd::Ports { name, on, off, web } if *on || *off || web.is_some() => Change::Of(name),
+        Cmd::Ports { .. } => Change::No,
+        Cmd::Egress { action } => match action {
+            EgressCmd::WslMode { mode: Some(_), name }
+            | EgressCmd::Default { name, .. }
+            | EgressCmd::Allow { name, .. }
+            | EgressCmd::Deny { name, .. }
+            | EgressCmd::Remove { name, .. }
+            | EgressCmd::Reset { name }
+            | EgressCmd::Ca { name }
+            | EgressCmd::Mitm { name, .. }
+            | EgressCmd::Sync { name }
+            | EgressCmd::Log { name, clear: true, .. } => Change::Of(name),
+            // Until it is killed, so it looks only once. It writes a log.
+            EgressCmd::Proxy { .. } => Change::Own,
+            EgressCmd::Policy { .. }
+            | EgressCmd::List { .. }
+            | EgressCmd::WslMode { mode: None, .. }
+            | EgressCmd::Denied { .. }
+            | EgressCmd::Gateway { .. }
+            | EgressCmd::Log { .. } => Change::No,
+        },
+        Cmd::RuntimePolicy { action } => match action {
+            RuntimePolicyCmd::Set { vm, .. } | RuntimePolicyCmd::Remove { vm, .. } => Change::Of(vm),
+            RuntimePolicyCmd::Get { .. } => Change::No,
+        },
+        Cmd::Creds { action } => match action {
+            CredsCmd::Add { name, .. } | CredsCmd::Rm { name, .. } | CredsCmd::Set { name, .. } | CredsCmd::Forget { name } => {
+                Change::Of(name)
+            }
+            CredsCmd::List { .. } => Change::No,
+        },
+        Cmd::Runtime { action } => match action {
+            RuntimeCmd::Prepare { name, .. }
+            | RuntimeCmd::Start { name, .. }
+            | RuntimeCmd::Stop { name, .. }
+            | RuntimeCmd::DeleteData { name, .. } => Change::Of(name),
+            RuntimeCmd::Status { .. } | RuntimeCmd::Logs { .. } => Change::No,
+        },
+    }
+}
+
 fn run() -> Result<()> {
-    let cli = Cli::parse();
+    execute(Cli::parse())
+}
+
+fn execute(cli: Cli) -> Result<()> {
+    // Before anything is written, and until this command ends or lets it go.
+    let held = match change(&cli.command) {
+        Change::Of(name) => store::keep(name)?,
+        Change::No | Change::Own => None,
+    };
     let backend = backend::platform_backend();
 
     match cli.command {
@@ -894,8 +1007,26 @@ fn run() -> Result<()> {
             Ok(())
         }
 
+        #[cfg(windows)]
+        Cmd::Upgrade { name, yes, without, back, delete_old } => {
+            use backend::wsl::upgrade::{run, Action};
+            let action = match (back, delete_old) {
+                (true, _) => Action::Back,
+                (_, true) => Action::DeleteOld,
+                _ => Action::Upgrade { without },
+            };
+            run(&name, action, yes)
+        }
+        #[cfg(not(windows))]
+        Cmd::Upgrade { .. } => {
+            println!("Nothing to do: on this computer a VM gets the current Alpine at each start.");
+            Ok(())
+        }
+
         Cmd::Start { name } => {
             backend.availability()?;
+            #[cfg(windows)]
+            backend::wsl::say_of_the_other(&name, &backend::wsl::system_of(&name)?);
             if let Some(pid) = store::read_live_pid(&name) {
                 println!("VM '{name}' is already running (pid {pid})");
                 return Ok(());
@@ -920,12 +1051,13 @@ fn run() -> Result<()> {
             // resident. Spawning the same binary keeps it to one
             // executable, and gives every backend identical daemon
             // semantics.
-            let child = spawn_host_process(
+            let mut child = spawn_host_process(
                 &name,
                 bringup::DEFAULT_BUDGET_SECS,
                 &release_key_id,
             )?;
             println!("starting VM '{name}' (host pid {})", child.id());
+            store::hand_over(held, &name, &mut child);
             println!("console: appliance-vm console {name} -f");
             Ok(())
         }
@@ -953,6 +1085,8 @@ fn run() -> Result<()> {
             let up_started = std::time::Instant::now();
             reject_unsupported_sizing(Platform::HERE, cpus, memory, None)?;
             backend.availability()?;
+            #[cfg(windows)]
+            backend::wsl::say_of_the_other(&name, &backend::wsl::system_of(&name)?);
             let mut spec = ensure_spec_for_up(&name, runtime)?;
             // Persist resource overrides into the spec *before* spawning
             // the host process — `run` reads sizing from disk, and a
@@ -1084,8 +1218,11 @@ fn run() -> Result<()> {
                 let _ = std::fs::remove_file(paths.core_ready());
                 let _ = std::fs::remove_file(paths.guest_ip());
                 bringup::clear(&paths.dir);
-                let child = spawn_host_process(&name, timeout, &release_key_id)?;
+                let mut child = spawn_host_process(&name, timeout, &release_key_id)?;
                 println!("starting VM '{name}' (host pid {})", child.id());
+                store::hand_over(held, &name, &mut child);
+            } else {
+                drop(held);
             }
 
             // The resident host process publishes its bring-up phase as it
@@ -1279,12 +1416,22 @@ fn run() -> Result<()> {
             // Pin the bring-up clock before anything slow so hostlog
             // prefixes measure from the very top of the host process.
             bringup::init_host_clock();
+            // Until others can see that the VM runs.
+            let held = store::keep(&name)?;
             backend.availability()?;
+            #[cfg(windows)]
+            if std::env::var_os(wsl_system::TRIED).is_some() {
+                backend::wsl::stop_with_the_upgrade(&name);
+            }
             let spec = ensure_spec(&name)?;
             store::ensure_disk(&spec)?;
             store::ensure_control_plane_disk(&spec)?;
             prefetch_boot_artifacts(&spec)?;
+            // An old one, for a process that was killed. From here on `stop` finds
+            // this process, and what it writes is for this one.
+            let _ = std::fs::remove_file(VmPaths::for_name(&name).stop_request());
             store::write_pidfile(&name)?;
+            drop(held);
             // Start the egress proxy alongside the VM so the desktop's
             // outbound-traffic policy takes effect without a separate
             // command. Bound where the guest can reach it (the peer
@@ -1343,6 +1490,14 @@ fn run() -> Result<()> {
             let cluster_ready = pid.is_some() && ready_marker.exists();
             let core_ready = pid.is_some() && paths.core_ready().exists();
             let bringup = if pid.is_some() { bringup::read(&paths.dir) } else { None };
+            #[cfg(windows)]
+            let (systems, missing) = backend::wsl::systems(&name).map_or((None, None), |(all, missing)| (Some(all), missing));
+            #[cfg(not(windows))]
+            let (systems, missing) = (None, None);
+            #[cfg(windows)]
+            let also_deleted = backend::wsl::also_deleted(&name);
+            #[cfg(not(windows))]
+            let also_deleted = None;
             let status = VmStatus {
                 name: name.clone(),
                 exists: spec.is_some(),
@@ -1354,13 +1509,15 @@ fn run() -> Result<()> {
                 cluster: spec.as_ref().map(|s| s.cluster).unwrap_or(false),
                 phase: bringup.as_ref().map(|b| b.phase),
                 phase_detail: bringup.and_then(|b| b.detail),
-                message: backend.availability().err().map(|e| format!("{e:#}")),
+                message: backend.availability().err().map(|e| format!("{e:#}")).or(missing),
                 host_port: spec.as_ref().map(|s| s.host_port),
                 api_port: spec.as_ref().map(|s| s.api_port),
                 registry_port: spec.as_ref().map(|s| s.registry_port),
                 egress_port: spec.as_ref().map(|s| s.egress_port),
                 buildkit_port: spec.as_ref().map(|s| s.buildkit_port),
                 dev: spec.as_ref().map(|s| s.dev).unwrap_or(false),
+                systems,
+                also_deleted,
             };
             println!("{}", serde_json::to_string_pretty(&status)?);
             Ok(())
@@ -1460,10 +1617,26 @@ fn run() -> Result<()> {
             console_follow::run(&path, follow)
         }
 
-        Cmd::Delete { name } => {
+        Cmd::Delete { name, what, told } => {
+            if what {
+                #[cfg(windows)]
+                if let Some(text) = backend::wsl::also_deleted(&name) {
+                    println!("{text}");
+                }
+                return Ok(());
+            }
+            let _held = if cfg!(windows) { Some(store::hold(&name, store::Hold::Alone)?) } else { None };
             if let Some(pid) = store::read_live_pid(&name) {
                 bail!("VM '{name}' is running (pid {pid}) — stop it first");
             }
+            // It is held, so nobody else changes its systems from here on.
+            #[cfg(windows)]
+            if let Some(text) = wsl_system::not_told(&name, told.as_deref(), backend::wsl::also_deleted(&name))? {
+                eprintln!("{text}");
+            }
+            // A VM has only one system here.
+            #[cfg(not(windows))]
+            let _ = told;
             // While this VM still has its port.
             let logins = profiles::vm_logins(&name);
             // Backend-owned state first (e.g. the WSL2 backend's registered
@@ -2534,6 +2707,7 @@ fn run_egress(action: EgressCmd) -> Result<()> {
                 Some(a) => a.parse().with_context(|| format!("invalid --addr '{a}'"))?,
                 None => SocketAddr::from(([127, 0, 0, 1], egress::vm_egress_port(&name))),
             };
+            drop(store::keep(&name)?);
             egress::run_proxy(&name, addr, log)
         }
         EgressCmd::Policy { name } => {
@@ -2798,10 +2972,12 @@ fn request_stop(_name: &str, pid: i32) -> Result<()> {
 
 #[cfg(windows)]
 fn request_stop(name: &str, _pid: i32) -> Result<()> {
-    let paths = VmPaths::for_name(name);
-    std::fs::write(paths.stop_request(), b"stop\n")
-        .with_context(|| format!("write {}", paths.stop_request().display()))?;
-    Ok(())
+    let path = VmPaths::for_name(name).stop_request();
+    // One that is there already does the same, and may be of an upgrade.
+    match std::fs::File::create_new(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error).with_context(|| format!("write {}", path.display())),
+        _ => Ok(()),
+    }
 }
 
 /// Pre-fetch the boot artifacts a backend needs before the VM can run.
@@ -2937,6 +3113,83 @@ fn tail_of(path: &std::path::Path, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command that writes takes the VM before its first write: during an
+    /// upgrade it refuses, and no file of the VM is another one afterwards.
+    #[test]
+    fn no_command_changes_a_vm_while_it_is_upgraded() {
+        fn files(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+            let mut all: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+                .collect();
+            all.sort();
+            all
+        }
+        let vm = "upgraded-meanwhile";
+        store::save_spec(&VmSpec::defaults(vm)).unwrap();
+        let dir = VmPaths::for_name(vm).dir;
+        release_pin::store(&dir, &format!("ed25519:sha256:{}", "a".repeat(64))).unwrap();
+        let before = files(&dir);
+        let other_key = format!("--release-key-id=ed25519:sha256:{}", "b".repeat(64));
+        let refused: &[&[&str]] = &[
+            &["create", vm, "--dev"],
+            &["start", vm],
+            &["up", vm, "--docker"],
+            &["up", vm, &other_key],
+            &["run", vm],
+            &["ports", vm, "--on"],
+            &["ports", vm, "--web", "3000"],
+            // An address of nobody: without the lock this fails, too, instead of running on.
+            &["egress", "proxy", vm, "--addr", "192.0.2.1:9"],
+            &["egress", "wsl-mode", "cooperative", "--name", vm],
+            &["egress", "default", "deny", "--name", vm],
+            &["egress", "allow", "a.example", "--name", vm],
+            &["egress", "deny", "a.example", "--name", vm],
+            &["egress", "remove", "a.example", "--name", vm],
+            &["egress", "reset", vm],
+            &["egress", "ca", vm],
+            &["egress", "mitm", "on", "--name", vm],
+            &["egress", "sync", vm],
+            &["egress", "log", vm, "--clear"],
+            &["runtime-policy", "set", vm, "app"],
+            &["runtime-policy", "remove", vm, "app"],
+            &["creds", "add", "a.example", "--name", vm, "--capture"],
+            &["creds", "rm", "a.example", "--name", vm],
+            &["creds", "set", "a.example", "value", "--name", vm],
+            &["creds", "forget", vm],
+            &["runtime", "prepare", vm, "{}"],
+            &["runtime", "start", vm, "{}"],
+            &["runtime", "stop", vm, "app"],
+            &["runtime", "delete-data", vm, "app"],
+            &[
+                "control-plane-update", vm, "--stage", "x", "--binary-sha256", "x", "--binary-size", "1",
+                "--console-sha256", "x", "--console-size", "1",
+            ],
+        ];
+        let upgrade = store::hold(vm, store::Hold::Alone).unwrap();
+        // All at once: each waits a moment before it refuses.
+        std::thread::scope(|scope| {
+            for args in refused {
+                scope.spawn(move || {
+                    let cli = Cli::try_parse_from([&["appliance-vm"], *args].concat()).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+                    // These two take the VM at the right moment by themselves.
+                    if !["run", "proxy"].iter().any(|own| args[..2].contains(own)) {
+                        assert_eq!(change(&cli.command), Change::Of(vm), "{args:?}");
+                    }
+                    if args[..2] == ["runtime-policy", "set"] {
+                        return; // It would wait for its input if it did not refuse.
+                    }
+                    let error = execute(cli).expect_err(args[0]).to_string();
+                    assert!(error.contains("is being upgraded or deleted, so nothing was done"), "{args:?}: {error}");
+                });
+            }
+        });
+        assert_eq!(files(&dir), before);
+        drop(upgrade);
+        store::delete_vm_dir(vm).unwrap();
+    }
 
     #[test]
     fn create_says_only_a_size_the_vm_gets() {

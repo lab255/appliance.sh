@@ -1,0 +1,83 @@
+name: Windows VM upgrade
+# Upgrades VMs that the released 1.70.0 made, on hosted Windows machines. See
+# windows-vm.yml for what such a machine can and cannot do.
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/vm-upgrade]
+  pull_request:
+    paths:
+      - 'packages/vm/src/backend/wsl.rs'
+      - 'packages/vm/src/backend/wsl/**'
+      - 'packages/vm/src/wsl_*.rs'
+      - 'packages/vm/src/alpine.rs'
+      - 'packages/vm/scripts/windows-upgrade.mjs'
+      - '.github/workflows/windows-vm-upgrade.yml'
+permissions:
+  contents: read
+concurrency:
+  group: windows-vm-upgrade-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  upgrade:
+    name: ${{ matrix.scenario }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [cluster, apps, cuts, lost, disk]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            packages/vm
+            packages/credhelper
+      - run: cargo build --locked --manifest-path packages/vm/Cargo.toml --bins
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - uses: ./.github/actions/bun
+        with:
+          runtimes: linux-x64-musl
+      - name: Build the CLI and the server
+        run: |
+          pnpm install --frozen-lockfile --filter '@appliance.sh/cli...' --filter '@appliance.sh/api-server...'
+          pnpm --filter '@appliance.sh/cli^...' --filter '@appliance.sh/api-server^...' run build
+          pnpm --filter '@appliance.sh/cli' run build
+          pnpm --filter '@appliance.sh/api-server' run compile:guest-x64
+      - run: |
+          cargo build --locked --manifest-path packages/credhelper/Cargo.toml
+          copy packages/credhelper/target/debug/appliance-credhelper.exe packages/cli/dist/
+      - name: Build the CLI with names of its own
+        run: bun packages/vm/scripts/windows-open-app/build.mjs ${{ runner.temp }}/open-app
+      - name: Get the engine of 1.70.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.70.0 -p Appliance_x86_64-setup.exe -D ${{ runner.temp }}
+          7z x -y "-o${{ runner.temp }}/released" ${{ runner.temp }}/Appliance_x86_64-setup.exe | Select-Object -Last 3
+          Get-ChildItem -Recurse -File ${{ runner.temp }}/released | Select-Object -First 40 -ExpandProperty FullName
+      - run: wsl.exe --version
+        env:
+          WSL_UTF8: '1'
+      # Docker in a VM fetches through the engine, and nobody can answer
+      # Windows' question about that here.
+      - run: Set-NetFirewallProfile -All -Enabled False
+      - name: Upgrade VMs
+        timeout-minutes: 40
+        run: >-
+          node packages/vm/scripts/windows-upgrade.mjs ${{ matrix.scenario }}
+          ${{ runner.temp }}/released
+          packages/vm/target/debug/appliance-vm.exe
+          packages/cli/dist/appliance.exe
+          packages/api-server/dist/guest/appliance-api-server-linux-x64
+          ${{ runner.temp }}/open-app

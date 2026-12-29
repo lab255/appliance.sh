@@ -125,6 +125,78 @@ What works on each system is listed in [capabilities.md](capabilities.md), writt
   affected too. WSL 2.6.3 has similar code, but we have not tried it, any other
   WSL version, or Windows 11 on x64. `wsl --version` shows yours.
 
+  **Move an existing VM to a newer Alpine.** A new VM gets the Alpine release
+  that this version of Appliance names. An existing VM keeps the one it was made
+  with until you move it. Stop the VM, then run:
+
+  ```
+  appliance vm upgrade --name <vm>
+  ```
+
+  It first says how long it takes, how much free space it needs and what is not
+  taken along, and does nothing until you say yes. It makes a new system beside
+  the old one, copies `/persist` (your data), compares every file, and starts the
+  new system once to try it. Only then does the VM change over. If any step fails,
+  or a file cannot be read, the VM stays on the old system. If the computer goes
+  off in the last moment, both systems are finished, and Appliance asks you which
+  one to use.
+
+  Packages that you added are installed again. Name one with `--without <entry>`,
+  just as the message writes it, to go on without it. That is needed for each one
+  that the new Alpine does not have, that names a version of a package that
+  Appliance installs itself, or that was added to the VM for apps, which gets only
+  its own packages at each start. Package sources, their keys, users and settings
+  outside `/persist` are not taken along.
+
+  The old system is only read. To read it, WSL has to start it, and does then what
+  `/etc/wsl.conf` in that system says, for example a `command` under `[boot]`.
+  A file in `/persist` with a hard link to a file outside of it cannot be compared,
+  so the upgrade stops. Copy that file in place first.
+
+  Until the upgrade has ended, commands that would change the VM say so and do
+  nothing. None of them waits until the end: each tries for 3 seconds, and then
+  ends with exit code 1.
+
+  | Commands of `appliance vm`                                               | While the VM is upgraded                                            |
+  | ------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+  | `up`, `dev up`, `update`, `delete`, `prune`, `upgrade`                   | refuse                                                              |
+  | `ports` and `egress`, when they change something; `egress proxy`         | refuse                                                              |
+  | `creds`, when it changes something                                       | refuses                                                             |
+  | Starting, stopping and removing apps, and changing what an app may reach | refuse                                                              |
+  | `shell`, `sessions`, and the state and log of an app                     | refuse, because they reach into the VM                              |
+  | `stop`                                                                   | works, see below                                                    |
+  | `reset`                                                                  | stops the trial start too, and refuses if the VM is still held then |
+  | `status`, `list`, `console`, and showing ports, rules and credentials    | work, because they write nothing                                    |
+
+  `stop` ends the start that tries the new system. While the system is still being
+  checked, the VM then stays on the old one. After the checks, the upgrade stops the
+  new system itself to change over. A `stop` in those seconds can come too late to
+  prevent that: the VM is stopped, and has changed over.
+
+  The other way round, `upgrade` and `delete` refuse while one of the others is
+  at work. `up` keeps the VM until its own process is running.
+
+  The old system stays on the computer until you delete it, with a copy of your
+  data and the secrets in it. It gets no security fixes. `appliance vm status`
+  shows it. There are never more than two systems.
+
+  - `appliance vm upgrade --name <vm> --back` returns to the old system. What
+    changed since the upgrade stays in the new one.
+  - `appliance vm upgrade --name <vm> --delete-old` deletes the one that is not in
+    use. It first checks that the one in use is there and starts.
+  - `appliance vm delete --name <vm>` deletes both systems with all data in them.
+    It says so, with the size, before it deletes. `vm reset`, `vm prune` and
+    `cluster rm --delete-vm` say it in their question.
+
+  An older version of Appliance, for example 1.70, knows only the old system and
+  uses that one. If you did something in it after the upgrade, `appliance vm status`
+  and each start tell you, because it is only there. `--delete-old` asks then also
+  with `--yes`.
+
+  `~/.appliance/vm/<vm>/wsl-system` names the system in use. If that file is lost,
+  the VM does not start, because nobody can tell which system has your newest data.
+  `appliance vm upgrade --name <vm>` chooses the newer Alpine, with `--back` the old one.
+
 ### Guest
 
 A deliberately tiny, versioned guest — not a general-purpose distro:

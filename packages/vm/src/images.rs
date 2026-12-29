@@ -388,6 +388,46 @@ fn parse_apkindex_text(body: &str, repository: usize) -> Result<Vec<ApkRecord>> 
     Ok(records)
 }
 
+/// The packages of a release, by Alpine's own list. Only to tell a person what
+/// is missing: `apk` checks the signature when it installs one.
+#[cfg(any(windows, test))]
+pub struct Packages(Vec<ApkRecord>);
+
+#[cfg(any(windows, test))]
+impl Packages {
+    pub fn of(release: &Release) -> Result<Self> {
+        let folder = crate::store::vm_root().join("images").join("package-lists").join(release.branch);
+        let mut all = Vec::new();
+        for (repository, name) in REPOSITORIES.iter().enumerate() {
+            let list = folder.join(format!("{name}.tar.gz"));
+            // Always today's.
+            let _ = fs::remove_file(&list);
+            let url = format!("https://dl-cdn.alpinelinux.org/alpine/{}/{name}/{}/{APK_INDEX}", release.branch, runtime_arch()?);
+            download_signed_apk_material(&url, &list, 16 * 1024 * 1024)?;
+            all.extend(parse_apkindex(&list, repository)?);
+            let _ = fs::remove_file(&list);
+        }
+        Ok(Self(all))
+    }
+
+    #[cfg(test)]
+    pub fn from_text(text: &str) -> Result<Self> {
+        Ok(Self(parse_apkindex_text(text, 0)?))
+    }
+
+    /// Whether an entry of `/etc/apk/world` can be installed: a name, also one
+    /// that another package provides, or a name with exactly this version.
+    /// Other conditions are for a person to look at.
+    pub fn has(&self, entry: &str) -> bool {
+        match entry.split_once('=') {
+            Some((name, version)) => self.0.iter().any(|package| package.name == name && package.version == version),
+            None => self.0.iter().any(|package| {
+                package.name == entry || package.provides.iter().any(|provided| dependency_name(provided) == Some(entry))
+            }),
+        }
+    }
+}
+
 fn dependency_name(value: &str) -> Option<&str> {
     let value = value.trim();
     if value.is_empty() || value.starts_with('!') {

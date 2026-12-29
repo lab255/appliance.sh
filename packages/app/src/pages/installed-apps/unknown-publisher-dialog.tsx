@@ -60,6 +60,7 @@ function UnknownPublisherDialogContent({
   onAccept: () => void;
   onRemember?: () => void;
 }) {
+  const { replaces } = prompt;
   const cancelRef = React.useRef<HTMLButtonElement>(null);
   const invokingElementRef = React.useRef<HTMLElement | null>(null);
 
@@ -104,6 +105,11 @@ function UnknownPublisherDialogContent({
             >
               {changed ? 'It changed after you were asked, so this is a new question. ' : ''}
               Publisher identity and code origin could not be verified. This does not mean the app is malicious.
+              {replaces
+                ? replaces.workspace
+                  ? ` ${replaces.name} ${replaces.version} is installed in workspace ${replaces.workspace}. This app gets the same data.`
+                  : ` This app replaces ${replaces.name} ${replaces.version} and gets its data.`
+                : ''}
             </DialogDescription>
           </div>
         </div>

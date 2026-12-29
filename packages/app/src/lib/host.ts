@@ -158,7 +158,8 @@ export interface InstalledAppsHost {
   installBundle(
     source: string,
     target: string,
-    options?: { acceptUnknownPublisher?: boolean; grantIds?: string[] }
+    /** `expectReplaced`: the yes is only about this installed app, as `yesTo` says it. */
+    options?: { acceptUnknownPublisher?: boolean; expectReplaced?: string; grantIds?: string[] }
   ): Promise<InstalledApp>;
   uninstall(app: string, target: string, options?: { keepData?: boolean }): Promise<void>;
   /** Start it, if it does not run. An app that runs is checked, and asked about, all the same. */
@@ -714,6 +715,9 @@ export interface MicroVmStatus {
   devMount?: string;
   apiServerUrl: string;
   message?: string;
+  /** What deleting the VM takes along besides the system that it uses, in
+   *  words for the question before that. */
+  alsoDeleted?: string;
 }
 
 /** Outbound-traffic policy for the microVM's egress proxy. Mirrors
@@ -966,8 +970,10 @@ export interface MicroVmInstanceHost {
    *  VM state (the desktop) can heal. */
   healCredentials?(failedKeyId?: string, cause?: string): Promise<boolean>;
   stop(): Promise<void>;
-  /** Delete the VM and its state (stops first if needed). */
-  remove(): Promise<void>;
+  /** Delete the VM and its state (stops first if needed). `told` is the
+   *  `alsoDeleted` that the person agreed to: if it is something else by now,
+   *  nothing is deleted. */
+  remove(told?: string): Promise<void>;
   /** Control the VM's outbound traffic (allow/deny + TLS MITM). */
   egress: MicroVmEgressHost;
   /** Per-host credential capture/injection (apiKeyHelper). */

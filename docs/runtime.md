@@ -89,6 +89,13 @@ appliance runtime list
 appliance runtime uninstall my-app
 ```
 
+An app takes the place of an installed one with the same name only if it is from the same publisher: both are signed with the
+same key, or neither is signed. This holds for all workspaces of the computer, for `runtime run` with a file too, and no option
+changes it. To use the other app, uninstall the installed one first. That also deletes its data.
+
+What you allowed the installed app holds for the new one only if both are signed with the same key, and the CLI could check that. For
+any other app you are asked for all permissions again, and the question about an unknown publisher names the app whose data it gets.
+
 Installation records the app in the current workspace target. Use `--target` for another one. The CLI shows publisher and requested
 control prompts before accepting grants when confirmation is required.
 

@@ -137,8 +137,14 @@ function runtime([command, id, ...rest]) {
       console.log(JSON.stringify({ error: { code: 'changed' } }));
       refuse('Install refused: expected another one.');
     }
-    if (stranger && !rest.includes('--accept-unknown-publisher')) {
-      refuse(`UNKNOWN_PUBLISHER:${JSON.stringify({ name: 'Own', publisher: 'Someone', signature: 'missing' })}`);
+    // A yes that was said about another app than the one it replaces now is asked for again.
+    const there = all[app.appId];
+    const named = rest[rest.indexOf('--expect-replaced') + 1];
+    const isAgreed = rest.includes('--accept-unknown-publisher') && named === (there ? there.digest : 'none');
+    if (stranger && !isAgreed) {
+      const replaces = there ? { name: there.name, version: there.version, digest: there.digest } : null;
+      const asked = { name: 'Own', publisher: 'Someone', signature: 'missing', replaces };
+      refuse(`UNKNOWN_PUBLISHER:${JSON.stringify(asked)}`);
     }
     if (!rest.includes('--grant-selection')) {
       const grants = GRANTS.slice(0, 2);

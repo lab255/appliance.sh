@@ -22,6 +22,7 @@ import {
   runRuntimeInstallCommand,
   unknownPublisherWarningDue,
   uninstallInstalledApp,
+  type UnknownPublisherDetails,
 } from './appliance-runtime-install';
 import { EntitlementGrantRequiredError, wslCooperativeGrantWarning } from './appliance-runtime-entitlements';
 import { describeRuntimeApp } from './appliance-runtime-open';
@@ -35,10 +36,18 @@ import {
 } from './utils/installed-apps';
 import { tinyOciTar } from './utils/bundle-oci-fixture';
 import { writeBundle } from './utils/bundle-write';
+import { verifyBundle } from './utils/bundle-read';
+import { keepsPermissions } from './utils/app-publisher';
 
 vi.mock('./utils/fs-acl.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('./utils/fs-acl.js')>();
-  return { ...original, restrictWindowsAcl: vi.fn() };
+  // Elsewhere there are no tools of Windows to make a file private.
+  const isWindows = process.platform === 'win32';
+  const writeSecretFile: typeof original.writeSecretFile = (file, value) =>
+    !isWindows && process.platform === 'win32'
+      ? fs.writeFileSync(file, value, { mode: 0o600 })
+      : original.writeSecretFile(file, value);
+  return { ...original, restrictWindowsAcl: vi.fn(), writeSecretFile };
 });
 
 const roots: string[] = [];
@@ -376,39 +385,6 @@ describe('runtime install', () => {
       Object.defineProperty(process, 'platform', { value: platform });
     }
   });
-
-  it('prompts only for an upgrade delta and preserves unchanged approval times', async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-install-'));
-    roots.push(directory);
-    const root = path.join(directory, 'runtime');
-    const initial = await controlledBundle(directory, '1.0.0', ['api.example.test']);
-    await installBundle(initial.outputPath, {
-      root,
-      acceptUnknownPublisher: true,
-      verifiedBlacklist: null,
-      grantAll: true,
-      now: new Date('2026-06-01T00:00:00.000Z'),
-    });
-    const before = latestEntitlement(readEntitlementStore({ home: root }).records, 'journal')!;
-    const upgraded = await controlledBundle(directory, '1.1.0', ['api.example.test', 'sync.example.test']);
-    let prompted: string[] = [];
-    await installBundle(upgraded.outputPath, {
-      root,
-      acceptUnknownPublisher: true,
-      verifiedBlacklist: null,
-      now: new Date('2026-07-01T00:00:00.000Z'),
-      confirmEntitlementGrants: async (details) => {
-        prompted = details.grants.map((grant) => grant.id);
-        return prompted;
-      },
-    });
-    expect(prompted).toEqual(['egress:sync.example.test']);
-    const after = latestEntitlement(readEntitlementStore({ home: root }).records, 'journal')!;
-    expect(after.version).toBe('1.1.0');
-    expect(after.grants.find((grant) => grant.id === 'egress:api.example.test')?.approvedAt).toBe(
-      before.grants.find((grant) => grant.id === 'egress:api.example.test')?.approvedAt
-    );
-  });
 });
 
 describe('runtime install --expect-digest', () => {
@@ -427,9 +403,11 @@ describe('runtime install --expect-digest', () => {
 
   /** Signed, with one permission that is required and one that is not. */
   async function release(version: string) {
-    const { privateKey } = generateKeyPairSync('ed25519');
-    const signingKeyPath = path.join(directory, `${version}.pem`);
-    fs.writeFileSync(signingKeyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const signingKeyPath = path.join(directory, 'publisher.pem');
+    if (!fs.existsSync(signingKeyPath)) {
+      const { privateKey } = generateKeyPairSync('ed25519');
+      fs.writeFileSync(signingKeyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    }
     const key = readDevSigningKey(signingKeyPath);
     const { manifest } = await controlledBundle(directory, version, ['api.example.test']);
     const platform = process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64';
@@ -874,3 +852,403 @@ it.each(['known', 'unknown'] as const)(
     expect(installed.verification.signature).toBe('valid');
   }
 );
+
+describe.each([...new Set([process.platform, 'win32'])])('an app with the name of an installed one (%s)', (os_) => {
+  const platform = process.platform;
+  let directory: string;
+  let root: string;
+  beforeEach(() => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-publisher-'));
+    roots.push(directory);
+    root = path.join(directory, 'runtime');
+    readEntitlementStore({ home: root });
+    Object.defineProperty(process, 'platform', { value: os_ });
+  });
+  afterEach(() => void Object.defineProperty(process, 'platform', { value: platform }));
+
+  function publisher(name: string) {
+    const signingKeyPath = path.join(directory, `${name}.pem`);
+    const { privateKey } = generateKeyPairSync('ed25519');
+    fs.writeFileSync(signingKeyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    return { signingKeyPath, ...readDevSigningKey(signingKeyPath) };
+  }
+  type Publisher = ReturnType<typeof publisher>;
+  let count = 0;
+  async function app(version: string, by: Publisher | null, hosts = ['api.example.test']) {
+    const { manifest } = await controlledBundle(directory, version, hosts);
+    const image = process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64';
+    return writeBundle({
+      outputPath: path.join(directory, `app-${++count}.appliance.zip`),
+      manifest,
+      files: [{ path: 'payload/image.tar', data: tinyOciTar(image) }],
+      ...(by && { signingKeyPath: by.signingKeyPath }),
+    });
+  }
+  /** The same content without its signature. The digest is the same. */
+  const unsigned = ({ manifest }: Awaited<ReturnType<typeof app>>) =>
+    writeBundle({
+      outputPath: path.join(directory, `app-${++count}.appliance.zip`),
+      manifest,
+      files: [
+        { path: 'payload/image.tar', data: tinyOciTar(process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64') },
+      ],
+    });
+  const catalogue = (...publishers: Publisher[]): VerifiedCatalogue<CatalogueIndex> => ({
+    payload: {
+      schema: 'appliance.catalogue-index/v1',
+      generation: 8,
+      issuedAt: '2026-08-27T00:00:00.000Z',
+      expiresAt: '2026-09-03T00:00:00.000Z',
+      // Of other apps: it names only the keys.
+      entries: publishers.map(({ keyId, publicKeyWire }, index) => ({
+        appId: `other-${index}`,
+        name: 'Other',
+        version: '1.0.0',
+        description: 'Another app.',
+        license: 'MIT',
+        publisher: { name: 'Local developer', tier: 'known' as const, keyId, publicKey: publicKeyWire },
+        paid: false,
+        categories: [],
+        bundle: { url: `https://example.test/${index}`, digest: `sha256:${'9'.repeat(64)}` },
+      })),
+    },
+    envelope: { alg: 'ed25519', keyId: `ed25519:sha256:${'1'.repeat(64)}`, role: 'index', sig: 'x' },
+    stale: false,
+    verifiedAt: '2026-08-28T00:00:00.000Z',
+  });
+  const install = (
+    { outputPath }: { outputPath: string },
+    index: ReturnType<typeof catalogue>,
+    more: Parameters<typeof installBundle>[1] = {}
+  ) =>
+    installBundle(outputPath, {
+      root,
+      target: 'local',
+      verifiedIndex: index,
+      verifiedBlacklist: null,
+      acceptUnknownPublisher: true,
+      grantAll: true,
+      ...more,
+    });
+  const installed = (target = 'local') => readInstalledApps(target, root).map(({ version }) => version);
+  const entitlement = () => latestEntitlement(readEntitlementStore({ home: root }).records, 'journal')!;
+  const grantedTo = () => entitlement().version;
+  const granted = () => entitlement().grants;
+
+  it('takes its place if both are from the same publisher', async () => {
+    const one = publisher('one');
+    await install(await app('1.0.0', one), catalogue(one));
+    await install(await app('1.1.0', one), catalogue(one));
+    expect(installed()).toEqual(['1.1.0']);
+  });
+
+  it('takes its place if neither is signed', async () => {
+    await install(await app('1.0.0', null), catalogue());
+    await install(await app('1.1.0', null), catalogue());
+    expect(installed()).toEqual(['1.1.0']);
+  });
+
+  it('takes its place if neither is signed, whatever keys they name, and is asked for all permissions', async () => {
+    const [one, two] = [publisher('one'), publisher('two')];
+    await install(await unsigned(await app('1.0.0', one)), catalogue(one, two));
+    const next = await unsigned(await app('1.1.0', two));
+    await expect(install(next, catalogue(one, two), { grantAll: false })).rejects.toThrow(
+      EntitlementGrantRequiredError
+    );
+    await install(next, catalogue(one, two));
+    expect(installed()).toEqual(['1.1.0']);
+  });
+
+  it.each([true, false])(
+    'is refused if only one is signed, also with the same content (signed first: %s)',
+    async (first) => {
+      const one = publisher('one');
+      const signed = await app('1.0.0', one);
+      const both = [signed, await unsigned(signed)];
+      expect(both[0]!.digest).toBe(both[1]!.digest);
+      const [before, after] = first ? both : both.reverse();
+      // The key is only known from another app.
+      await install(before!, catalogue(one));
+      await expect(install(after!, catalogue(one))).rejects.toThrow('signed, and this one is');
+      await expect(install(after!, catalogue(one), { target: 'work' })).rejects.toThrow('from another publisher');
+      const [kept] = readInstalledApps('local', root);
+      expect(kept!.verification.signature).toBe(first ? 'valid' : 'unsigned');
+      expect(Boolean(verifyBundle(kept!.bundlePath).signature)).toBe(first);
+    }
+  );
+
+  it('is kept as the file it is, not as an earlier one with the same content', async () => {
+    const one = publisher('one');
+    const signed = await app('1.0.0', one);
+    await install(await unsigned(signed), catalogue(one));
+    // The file of 1.0.0 stays behind.
+    await install(await app('1.1.0', null), catalogue(one));
+    await uninstallInstalledApp('journal', { root, target: 'local' });
+    await install(signed, catalogue(one));
+    const [app_] = readInstalledApps('local', root);
+    expect(app_!.verification.signature).toBe('valid');
+    const resolvePublicKey = () => one.publicKeyWire;
+    expect(verifyBundle(app_!.bundlePath, { resolvePublicKey }).signature?.valid).toBe(true);
+  });
+
+  it('keeps no permissions for a signature that was not checked, or is not there', async () => {
+    const one = publisher('one');
+    const signed = await app('1.0.0', one);
+    await install(signed, catalogue(one));
+    const keeps = (file: string, isKnown = true) => {
+      const resolvePublicKey = () => (isKnown ? one.publicKeyWire : undefined);
+      return keepsPermissions(verifyBundle(file, { resolvePublicKey }), { root, resolvePublicKey });
+    };
+    const next = (await app('2.0.0', one)).outputPath;
+    expect(keeps(next)).toBe(true);
+    expect(keeps(next, false)).toBe(false);
+    expect(keeps(signed.outputPath, false)).toBe(true);
+    expect(keeps((await unsigned(signed)).outputPath)).toBe(false);
+  });
+
+  it('takes its place if neither key is known, and also once the key is known', async () => {
+    const one = publisher('one');
+    await install(await app('1.0.0', one), catalogue());
+    await install(await app('1.1.0', one), catalogue());
+    await install(await app('1.2.0', one), catalogue(one));
+    expect(installed()).toEqual(['1.2.0']);
+  });
+
+  it.each([
+    ['signed by another', 'one', 'two', true, 'The two name different keys.'],
+    ['signed by another, with both keys unknown', 'one', 'two', false, 'The two name different keys.'],
+    ['not signed, in place of a signed one', 'one', null, true, 'That one is signed, and this one is not.'],
+    ['not signed, with the key unknown', 'one', null, false, 'That one is signed, and this one is not.'],
+    ['signed, in place of one that is not', null, 'one', true, 'That one is not signed, and this one is.'],
+  ])('is refused when it is %s', async (_, first, second, isKnown, why) => {
+    const all = { one: publisher('one'), two: publisher('two') };
+    const by = (name: string | null) => (name ? all[name as 'one'] : null);
+    const index = isKnown ? catalogue(all.one, all.two) : catalogue();
+    await install(await app('1.0.0', by(first)), index);
+    const asked = vi.fn(async () => true);
+    const error: Error = await install(await app('2.0.0', by(second)), index, {
+      acceptUnknownPublisher: false,
+      confirmUnknownPublisher: asked,
+    }).catch((cause) => cause);
+    expect(error.message).toBe(
+      "Nothing was installed. An app with the name 'journal' from another publisher is installed: journal 1.0.0 " +
+        `in workspace 'local'. ${why}\nIf you want this one in its place, uninstall that one first, which also ` +
+        'deletes its data: appliance runtime uninstall journal --target local'
+    );
+    // Nothing is asked, and no option helps.
+    expect(asked).not.toHaveBeenCalled();
+    await expect(install(await app('2.0.0', by(second)), index)).rejects.toThrow('from another publisher');
+    expect([installed(), grantedTo()]).toEqual([['1.0.0'], '1.0.0']);
+    // Another workspace has the same data and permissions.
+    await expect(install(await app('2.0.0', by(second)), index, { target: 'work' })).rejects.toThrow(
+      "in workspace 'local'"
+    );
+    expect(installed('work')).toEqual([]);
+
+    await uninstallInstalledApp('journal', { root, target: 'local' });
+    await install(await app('2.0.0', by(second)), index);
+    expect(installed()).toEqual(['2.0.0']);
+  });
+
+  it('is asked only for what is new if both are signed with the same key', async () => {
+    const one = publisher('one');
+    await install(await app('1.0.0', one), catalogue(one), { now: new Date('2026-06-01T00:00:00.000Z') });
+    const before = granted();
+    const asked = vi.fn(async ({ grants }: { grants: Array<{ id: string }> }) => grants.map(({ id }) => id));
+    await install(await app('1.1.0', one, ['api.example.test', 'sync.example.test']), catalogue(one), {
+      now: new Date('2026-07-01T00:00:00.000Z'),
+      grantAll: false,
+      confirmEntitlementGrants: asked,
+    });
+    expect(asked.mock.calls).toEqual([[expect.objectContaining({ upgrade: true })]]);
+    expect(asked.mock.calls[0]![0].grants.map(({ id }) => id)).toEqual(['egress:sync.example.test']);
+    // Also when it was approved.
+    expect(granted()).toEqual([
+      before[0],
+      {
+        ...before[0],
+        id: 'egress:sync.example.test',
+        approvedAt: '2026-07-01T00:00:00.000Z',
+        value: expect.anything(),
+      },
+      before[1],
+    ]);
+  });
+
+  it.each([
+    ['neither is signed', false, 'local'],
+    ['neither is signed, and the other is in another workspace', false, 'work'],
+    ['the key of both is unknown', true, 'local'],
+  ])('is asked for all permissions if %s', async (_, isSigned, target) => {
+    const by = isSigned ? publisher('one') : null;
+    await install(await app('1.0.0', by), catalogue());
+    expect(granted().map(({ id }) => id)).toEqual(['egress:api.example.test', 'mount:data']);
+
+    const next = await app('1.1.0', by);
+    const failed = await install(next, catalogue(), { target, grantAll: false }).catch((cause) => cause);
+    expect(failed).toBeInstanceOf(EntitlementGrantRequiredError);
+    expect(failed.details.upgrade).toBe(false);
+    expect(failed.details.grants.map(({ id }: { id: string }) => id)).toEqual([
+      'egress:api.example.test',
+      'mount:data',
+    ]);
+    expect(grantedTo()).toBe('1.0.0');
+
+    // What the other one was allowed is not added to the answer.
+    await install(next, catalogue(), { target, grantAll: false, approvedGrantIds: ['egress:api.example.test'] });
+    expect(granted().map(({ id }) => id)).toEqual(['egress:api.example.test']);
+  });
+
+  it('is asked for nothing again if it is the same file', async () => {
+    const same = await app('1.0.0', null);
+    await install(same, catalogue());
+    const before = granted();
+    await install(same, catalogue(), { target: 'work', grantAll: false });
+    expect(granted()).toEqual(before);
+
+    // The permissions are now those of another file, though this one is still installed.
+    await install(await app('1.1.0', null), catalogue(), { target: 'other' });
+    await expect(install(same, catalogue(), { grantAll: false })).rejects.toThrow(EntitlementGrantRequiredError);
+  });
+
+  it('names the app whose data it gets when the publisher is unknown', async () => {
+    const asked = vi.fn(async (_: UnknownPublisherDetails) => true);
+    const more = { acceptUnknownPublisher: false, confirmUnknownPublisher: asked };
+    const [one, two] = [await app('1.0.0', null), await app('1.1.0', null)];
+    await install(one, catalogue(), more);
+    await install(two, catalogue(), { ...more, target: 'work' });
+    await install(await app('1.2.0', null), catalogue(), { ...more, target: 'work' });
+    expect(asked.mock.calls.map(([{ replaces }]) => replaces)).toEqual([
+      null,
+      { name: 'journal', version: '1.0.0', digest: one.digest, workspace: 'local' },
+      { name: 'journal', version: '1.1.0', digest: two.digest },
+    ]);
+  });
+
+  it.each([
+    ['another one', true],
+    ['one where there was none', false],
+  ])('is asked about again if %s was installed during a question', async (_, hasOne) => {
+    if (hasOne) await install(await app('1.0.0', null), catalogue());
+    const other = await app('1.1.0', null);
+    for (const during of ['publisher', 'permissions'] as const) {
+      const named: Array<string | undefined> = [];
+      const change = async (now: typeof during) => {
+        if (now === during && named.length === 1) await install(other, catalogue());
+      };
+      await install(await app('2.0.0', null), catalogue(), {
+        acceptUnknownPublisher: false,
+        grantAll: false,
+        confirmUnknownPublisher: async ({ replaces }) => {
+          named.push(replaces?.version);
+          await change('publisher');
+          return true;
+        },
+        confirmEntitlementGrants: async ({ grants }) => {
+          await change('permissions');
+          return grants.map(({ id }) => id);
+        },
+      });
+      expect(named).toEqual([hasOne ? '1.0.0' : undefined, '1.1.0']);
+      expect(installed()).toEqual(['2.0.0']);
+      await uninstallInstalledApp('journal', { root, target: 'local' });
+      if (hasOne) await install(await app('1.0.0', null), catalogue());
+    }
+  });
+
+  it('is asked about again if it now replaces the app that it would only have shared data with', async () => {
+    const one = await app('1.0.0', null);
+    await install(one, catalogue(), { target: 'work' });
+    const named: unknown[] = [];
+    await install(await app('2.0.0', null), catalogue(), {
+      acceptUnknownPublisher: false,
+      confirmUnknownPublisher: async ({ replaces }) => {
+        if (named.push(replaces?.workspace) === 1) await install(one, catalogue());
+        return true;
+      },
+    });
+    expect(named).toEqual(['work', undefined]);
+  });
+
+  it('is asked for all permissions if the installed one was removed during the question about new ones', async () => {
+    const one = publisher('one');
+    await install(await app('1.0.0', one), catalogue(one));
+    const asked: string[][] = [];
+    await install(await app('2.0.0', one, ['api.example.test', 'new.example.test']), catalogue(one), {
+      grantAll: false,
+      confirmEntitlementGrants: async ({ grants }) => {
+        asked.push(grants.map(({ id }) => id));
+        if (asked.length === 1) await uninstallInstalledApp('journal', { root, target: 'local' });
+        return asked.at(-1)!;
+      },
+    });
+    expect(asked[0]).toEqual(['egress:new.example.test']);
+    expect(asked[1]).toEqual(expect.arrayContaining(['egress:api.example.test', 'egress:new.example.test']));
+    expect(asked).toHaveLength(2);
+  });
+
+  it.each([[], ['sha256:1'], ['None'], ['none', '--expect-replaced', `sha256:${'1'.repeat(64)}`]])(
+    'does not take --expect-replaced with %j',
+    async (...value) => {
+      const args = ['/none.zip', '--accept-unknown-publisher', '--expect-replaced', ...value];
+      await expect(runRuntimeInstallCommand(args)).rejects.toThrow('--expect-replaced');
+    }
+  );
+
+  it('takes a yes of another program only for the app that its question named', async () => {
+    const one = await app('1.0.0', null);
+    const next = await app('2.0.0', null);
+    const yes = (expectReplaced: string) => install(next, catalogue(), { expectReplaced }).catch((cause) => cause);
+    await install(one, catalogue());
+    const again = await yes('none');
+    expect(again).toBeInstanceOf(UnknownPublisherError);
+    expect(again.details.replaces.version).toBe('1.0.0');
+    expect(installed()).toEqual(['1.0.0']);
+    expect(await yes(one.digest)).toMatchObject({ version: '2.0.0' });
+    expect(await yes(one.digest)).toBeInstanceOf(UnknownPublisherError);
+    expect(await yes('none')).toMatchObject({ version: '2.0.0' });
+  });
+
+  it('is compared with the installed one of every workspace', async () => {
+    const [one, two] = [publisher('one'), publisher('two')];
+    const index = catalogue(one, two);
+    await install(await app('1.0.0', one), index, { target: 'a' });
+    await install(await app('1.0.1', one), index, { target: 'b' });
+    await expect(install(await app('2.0.0', two), index, { target: 'c' })).rejects.toThrow(
+      'uninstall that one first in every workspace. The last time also deletes its data:\n' +
+        '  appliance runtime uninstall journal --target a\n  appliance runtime uninstall journal --target b'
+    );
+    await uninstallInstalledApp('journal', { root, target: 'a' });
+    await expect(install(await app('2.0.0', two), index, { target: 'a' })).rejects.toThrow("in workspace 'b'");
+    expect([installed('a'), installed('b')]).toEqual([[], ['1.0.1']]);
+  });
+
+  it('is refused when it only names the key of the installed one', async () => {
+    const one = publisher('one');
+    await install(await app('1.0.0', one), catalogue(one));
+    // The same key, but nothing here can check the signature.
+    await expect(install(await app('2.0.0', one), catalogue())).rejects.toThrow('could not be checked');
+    expect(installed()).toEqual(['1.0.0']);
+  });
+
+  it('is refused when the installed one only named its key', async () => {
+    const one = publisher('one');
+    await install(await app('1.0.0', one), catalogue());
+    const [{ bundlePath }] = readInstalledApps('local', root) as [{ bundlePath: string }];
+    fs.chmodSync(bundlePath, 0o600);
+    fs.writeFileSync(bundlePath, 'something else');
+    await expect(install(await app('2.0.0', one), catalogue(one))).rejects.toThrow('does not belong to the key');
+  });
+
+  it('is refused when the other one was installed during the question', async () => {
+    const one = publisher('one');
+    const index = catalogue(one);
+    const theirs = await app('1.0.0', one);
+    const mine = install(await app('2.0.0', null), index, {
+      acceptUnknownPublisher: false,
+      confirmUnknownPublisher: async () => Boolean(await install(theirs, index)),
+    });
+    await expect(mine).rejects.toThrow('That one is signed, and this one is not.');
+    expect([installed(), grantedTo()]).toEqual([['1.0.0'], '1.0.0']);
+  });
+});

@@ -34,7 +34,7 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useHost } from '@/providers/host-provider';
 import { useTerminalSessions } from '@/providers/terminal-sessions-provider';
 import { devMachineLabel } from '@/lib/host';
-import type { MicroVmStatus, MicroVmSummary } from '@/lib/host';
+import type { MicroVmInstanceHost, MicroVmStatus, MicroVmSummary } from '@/lib/host';
 import { DoctorPanel } from '@/pages/setup/doctor';
 // PARKER CONTINUITY: workloads moved to ③ env-detail in I3, but the
 // machine-scoped "what's running on THIS VM, across all apps" view stays
@@ -69,6 +69,33 @@ function useBatchedLifecycleAnnouncement(lineCount: number): string {
     []
   );
   return announcement;
+}
+
+/** For the question before a Sandbox is deleted. */
+export function whatIsDeleted(status?: Pick<MicroVmStatus, 'alsoDeleted'>): string {
+  return [
+    'Deletes apps, images, and settings inside this Sandbox. Files in the shared host folder stay on this computer. Its saved login is removed; logins to other servers are kept.',
+    status?.alsoDeleted,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** Asks with what the Sandbox has at this moment, not at the last look, and
+ *  gives what then deletes exactly that. */
+export async function askToDelete(
+  name: string,
+  vm: Pick<MicroVmInstanceHost, 'status' | 'remove'>,
+  confirm: ReturnType<typeof useConfirm>
+): Promise<(() => Promise<void>) | null> {
+  const status = await vm.status();
+  if (!status.exists) throw new Error(status.message || 'This Sandbox could not be read, so nothing was deleted.');
+  const ok = await confirm({
+    title: `Delete the "${name}" Sandbox?`,
+    description: whatIsDeleted(status),
+    confirmLabel: 'Delete Sandbox',
+  });
+  return ok ? () => vm.remove(status.alsoDeleted ?? '') : null;
 }
 
 // The Dev Machine detail — per-VM management rendered as TABS (Parker) —
@@ -210,14 +237,13 @@ export function RuntimeDetail({ name, clusterId }: { name: string; clusterId: st
   };
 
   const onDelete = async () => {
-    const ok = await confirm({
-      title: `Delete the "${name}" Sandbox?`,
-      description:
-        'Deletes apps, images, and settings inside this Sandbox. Files in the shared host folder stay on this computer. Its saved login is removed; logins to other servers are kept.',
-      confirmLabel: 'Delete Sandbox',
-    });
-    if (!ok) return;
-    void run('delete', () => vm.remove());
+    try {
+      const remove = await askToDelete(name, vm, confirm);
+      if (remove) void run('delete', remove);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setErrorAction('delete');
+    }
   };
 
   // The Rust side registers the microVM as a regular cluster once it's

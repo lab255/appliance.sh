@@ -324,10 +324,27 @@ test('install, open, stop and uninstall, agreeing to each thing first', async ()
     name: 'Own',
     publisher: 'Someone',
     signed: false,
+    replaced: 'none',
   });
-  assert.equal((await store.install(own, { unknown: true }))?.about, 'needs');
+  // A yes is only about what its question named.
+  assert.equal((await store.install(own, { unknown: true, replaced: 'sha256:9' }))?.about, 'publisher');
+  assert.equal((await store.install(own, { unknown: true, replaced: 'none' }))?.about, 'needs');
   await assert.rejects(store.install('--help', {}), /not a file/);
   await assert.rejects(store.install(join(home, 'none.zip'), {}), /no such file/);
+});
+
+test('the question about a publisher names the app whose data it gets', () => {
+  const said = { name: 'Own', publisher: 'Someone', signature: 'unsigned' };
+  const asked = { about: 'publisher', name: 'Own', publisher: 'Someone', signed: false };
+  assert.deepEqual(questionIn(`UNKNOWN_PUBLISHER:${JSON.stringify(said)}`), asked);
+  const none = questionIn(`UNKNOWN_PUBLISHER:${JSON.stringify({ ...said, replaces: null })}`);
+  assert.deepEqual(none, { ...asked, replaced: 'none' });
+  const replaces = { name: 'Own', version: '1.0.0', digest: 'sha256:1', workspace: 'work' };
+  assert.deepEqual(questionIn(`UNKNOWN_PUBLISHER:${JSON.stringify({ ...said, replaces })}`), {
+    ...asked,
+    replaces: 'Own 1.0.0',
+    replaced: 'sha256:1',
+  });
 });
 
 test('a board changed by the other window is found, once', async () => {

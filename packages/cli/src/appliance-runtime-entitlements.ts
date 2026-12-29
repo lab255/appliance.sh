@@ -11,7 +11,7 @@ import {
   requestedGrantsForManifest,
   revokeEntitlementGrant,
   suggestedRevocations,
-  type EntitlementOptions,
+  type GrantOptions,
 } from './utils/entitlements.js';
 import { withInstallLock } from './utils/install-lock.js';
 import { configuredWslMode, WSL_COOPERATIVE_WARNING } from './utils/settings.js';
@@ -40,10 +40,10 @@ export class EntitlementGrantRequiredError extends Error {
 
 export function entitlementGrantPrompt(
   manifest: ApplianceV2,
-  options: EntitlementOptions = {}
+  options: GrantOptions = {}
 ): EntitlementGrantPromptDetails | null {
   const store = readEntitlementStore(options);
-  const current = latestEntitlement(store.records, manifest.name);
+  const current = options.keepsPermissions ? latestEntitlement(store.records, manifest.name) : null;
   const delta = computeGrantDelta(
     requestedGrantsForManifest(manifest, (options.now ?? new Date()).toISOString()),
     current

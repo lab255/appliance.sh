@@ -108,8 +108,14 @@ export function questionIn(said: string): Question | null {
   const [, code, json] = /(UNKNOWN_PUBLISHER|ENTITLEMENT_GRANT_REQUIRED):(\{.*\})/.exec(said) ?? [];
   if (!code) return null;
   if (code === 'UNKNOWN_PUBLISHER') {
-    const { name, publisher, signature } = JSON.parse(json) as Record<string, string>;
-    return { about: 'publisher', name, publisher, signed: signature === 'valid' };
+    const { name, publisher, signature, replaces } = JSON.parse(json) as Record<string, string> & {
+      replaces?: { name: string; version: string; digest: string } | null;
+    };
+    const asked: Question = { about: 'publisher', name, publisher, signed: signature === 'valid' };
+    // An older command does not say, and takes no answer about it.
+    if (replaces === undefined) return asked;
+    if (!replaces) return { ...asked, replaced: 'none' };
+    return { ...asked, replaces: `${replaces.name} ${replaces.version}`, replaced: replaces.digest };
   }
   const { appId, grants, requiredGrantIds } = JSON.parse(json) as {
     appId: string;
@@ -343,7 +349,7 @@ export class DesktopStore implements Store {
     if (!this.checks) throw new Unavailable(words.states.oldCommand);
   }
 
-  async install(source: string, { unknown, needs, digest }: Consent): Promise<Question | null> {
+  async install(source: string, { unknown, replaced, needs, digest }: Consent): Promise<Question | null> {
     if (source.startsWith('-')) throw new Error(words.app.notAFile);
     // Here, as everything that gets an app comes by: each window, and each answer to a question.
     const allowed = () => {
@@ -358,6 +364,7 @@ export class DesktopStore implements Store {
     const cwd = digest ? await mkdtemp(join(tmpdir(), 'appliance-install-')) : undefined;
     const agreed = [
       ...(unknown ? ['--accept-unknown-publisher'] : []),
+      ...(unknown && replaced ? ['--expect-replaced', replaced] : []),
       ...(needs ? ['--grant-selection', ...needs.flatMap((id) => ['--grant-id', id])] : []),
     ];
     try {

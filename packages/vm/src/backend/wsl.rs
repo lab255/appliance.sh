@@ -26,11 +26,13 @@
 //! as the guest wrote it (UTF-8). `decode_wsl` sniffs per call.
 
 mod runtime;
+pub mod upgrade;
 
 use super::runtime_guest::{shell_squote, strip_verbatim};
 use super::VmBackend;
 use crate::login_gate;
 use crate::spec::{VmPaths, VmSpec};
+use crate::wsl_system::{self, System};
 use crate::wsl_script::{guest_script, save_script, Shell, SAVE_BOOTSTRAP_TOKEN};
 use anyhow::{bail, Context, Result};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -76,10 +78,76 @@ enabled=false
 appendWindowsPath=false
 "#;
 
-/// The WSL distro registered for a VM. Prefixed so `wsl --list` keeps
-/// user distros and appliance VMs visually (and namespace-) separate.
-pub fn distro_name(vm: &str) -> String {
-    format!("appliance-vm-{vm}")
+/// The WSL system that a VM uses. Fails while the VM is upgraded or deleted.
+pub fn system_of(vm: &str) -> Result<System> {
+    let dir = VmPaths::for_name(vm).dir;
+    if let Some(tried) = wsl_system::tried(&dir, vm)? {
+        return Ok(tried);
+    }
+    let _held = crate::store::hold(vm, crate::store::Hold::Shared)?;
+    wsl_system::in_use(&dir, vm)
+}
+
+/// Tells a person who starts a VM that its other system has something this one
+/// has not. Not while an upgrade tries the new one.
+pub fn say_of_the_other(vm: &str, in_use: &System) {
+    let dir = VmPaths::for_name(vm).dir;
+    if std::env::var_os(wsl_system::TRIED).is_some() {
+        return;
+    }
+    for other in wsl_system::known(&dir, vm).iter().filter(|other| *other != in_use) {
+        if let Some(text) = wsl_system::used_since(&dir, vm, other) {
+            eprintln!("Note: {text}");
+        }
+    }
+}
+
+/// Stops the VM when the upgrade that started it only to try its new system has
+/// ended without doing so.
+pub fn stop_with_the_upgrade(vm: &str) {
+    let vm = vm.to_string();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(1));
+        // Before it has its pidfile it sees by itself that the upgrade has ended,
+        // or is seen here a second later. Never another process of this VM.
+        let ours = crate::store::read_live_pid(&vm) == i32::try_from(std::process::id()).ok();
+        if ours
+            && crate::store::is_held_alone(&vm).is_ok_and(|held| !held)
+            && std::fs::write(VmPaths::for_name(&vm).stop_request(), b"stop\n").is_ok()
+        {
+            return;
+        }
+    });
+}
+
+/// See `wsl_system::also_deleted`.
+pub fn also_deleted(vm: &str) -> Option<String> {
+    wsl_system::also_deleted(&VmPaths::for_name(vm).dir, vm)
+}
+
+/// What `status` says of a VM that was upgraded, or `None`.
+pub fn systems(vm: &str) -> Option<(Vec<crate::spec::SystemStatus>, Option<String>)> {
+    let dir = VmPaths::for_name(vm).dir;
+    let known = wsl_system::known(&dir, vm);
+    let in_use = match (wsl_system::chosen(&dir, vm), wsl_system::in_use(&dir, vm)) {
+        (Ok(None), Ok(_)) => return None,
+        (_, Ok(system)) => system,
+        (_, Err(error)) => return Some((Vec::new(), Some(format!("{error:#}")))),
+    };
+    let since = wsl_system::changed_at(&dir).map(crate::wsl_upgrade::day);
+    let systems = known
+        .into_iter()
+        .filter(|system| *system == in_use || (system.disk().exists() && !system.unfinished().exists()))
+        .map(|system| crate::spec::SystemStatus {
+            in_use: system == in_use,
+            size_bytes: std::fs::metadata(system.disk()).ok().map(|file| file.len()),
+            data_from: since.clone().filter(|_| system != in_use),
+            used_since: wsl_system::used_since(&dir, vm, &system).filter(|_| system != in_use),
+            name: system.distro,
+        })
+        .collect();
+    let there = in_use.has_disk() && distro_registered(&in_use.distro).unwrap_or(true);
+    Some((systems, (!there).then(|| wsl_system::missing(&dir, vm, &in_use))))
 }
 
 /// A non-interactive `wsl.exe` invocation that never pops a console
@@ -199,7 +267,8 @@ impl VmBackend for WslBackend {
     fn run_foreground(&self, spec: &VmSpec) -> Result<()> {
         self.availability()?;
         let paths = VmPaths::for_name(&spec.name);
-        let distro = distro_name(&spec.name);
+        let system = system_of(&spec.name)?;
+        let distro = system.distro.clone();
 
         // First observable stage: any tarball/k3s download happens here.
         crate::bringup::clear(&paths.dir);
@@ -215,7 +284,7 @@ impl VmBackend for WslBackend {
         } else {
             Some(crate::guest::ensure_k3s()?)
         };
-        ensure_distro(&distro, &paths)?;
+        ensure_distro(&system, &spec.name, &paths)?;
 
         // Stop any stale resident bootstrap before changing the distro. The
         // one-shot config write is the imported distro's only launch with the
@@ -303,9 +372,17 @@ impl VmBackend for WslBackend {
         );
         push_bootstrap(&distro, &script)?;
 
+        // `stop` while all that was fetched and written.
+        if paths.stop_request().exists() {
+            let _ = std::fs::remove_file(paths.stop_request());
+            terminate_distro(&distro)?;
+            eprintln!("VM '{}' stopped before its start", spec.name);
+            return Ok(());
+        }
+
         // Fresh boot state: truncate the console log (the primary
-        // observable surface) and clear every stale readiness marker,
-        // including a stop request left by a previous hard kill.
+        // observable surface) and clear every stale readiness marker. Not a
+        // stop request: `run` has removed an old one, so that is a new one.
         std::fs::write(paths.console_log(), b"")?;
         let _ = std::fs::remove_file(paths.kubeconfig());
         let _ = std::fs::remove_file(paths.agent_ready());
@@ -314,7 +391,6 @@ impl VmBackend for WslBackend {
         // Keep the last gateway + prefix across boots. Before the new exact
         // guest lease lands, egress admission uses that recorded WSL /20;
         // both files are refreshed as soon as address discovery completes.
-        let _ = std::fs::remove_file(paths.stop_request());
 
         let log = std::fs::OpenOptions::new()
             .create(true)
@@ -405,18 +481,21 @@ impl VmBackend for WslBackend {
     }
 
     fn destroy(&self, name: &str) -> Result<()> {
-        let distro = distro_name(name);
-        if !distro_registered(&distro)? {
-            return Ok(());
+        // An upgraded VM can have two. All of them, whichever is in use.
+        for System { distro, .. } in wsl_system::known(&VmPaths::for_name(name).dir, name) {
+            if !distro_registered(&distro)? {
+                continue;
+            }
+            destroy_registered_distro(
+                &distro,
+                || stop_foreground_before_destroy(name),
+                |args| {
+                    let out = wsl_cmd().args(args).output()?;
+                    Ok((out.status.success(), combined_output(&out)))
+                },
+            )?;
         }
-        destroy_registered_distro(
-            &distro,
-            || stop_foreground_before_destroy(name),
-            |args| {
-                let out = wsl_cmd().args(args).output()?;
-                Ok((out.status.success(), combined_output(&out)))
-            },
-        )
+        Ok(())
     }
 }
 
@@ -598,21 +677,31 @@ fn ensure_rootfs() -> Result<PathBuf> {
     Ok(dest)
 }
 
-/// Import the VM's distro if it isn't registered yet. The VHDX lands
-/// under the VM dir (`<vm>/wsl/`), so it travels and dies with the VM.
-fn ensure_distro(distro: &str, paths: &VmPaths) -> Result<()> {
-    if distro_registered(distro)? {
+/// Import the VM's distro if it isn't registered yet, but only for a new VM.
+fn ensure_distro(system: &System, vm: &str, paths: &VmPaths) -> Result<()> {
+    if distro_registered(&system.distro)? {
+        // WSL still lists a system without its disk. A person can also have moved
+        // the disk: then it starts.
+        if !system.has_disk() && !root_script(&system.distro, "true").output()?.status.success() {
+            bail!("{}", wsl_system::missing(&paths.dir, vm, system));
+        }
         return Ok(());
     }
-    let rootfs = ensure_rootfs()?;
-    let storage = paths.dir.join("wsl");
-    std::fs::create_dir_all(&storage)?;
+    if !wsl_system::may_make(&paths.dir, vm, system)? {
+        bail!("{}", wsl_system::missing(&paths.dir, vm, system));
+    }
+    import(system, &ensure_rootfs()?)
+}
+
+/// The VHDX lands under the VM dir, so it travels and dies with the VM.
+fn import(System { distro, folder: storage }: &System, rootfs: &Path) -> Result<()> {
+    std::fs::create_dir_all(storage)?;
     eprintln!("importing WSL distro '{distro}'");
     let out = wsl_cmd()
         .arg("--import")
         .arg(distro)
-        .arg(&storage)
-        .arg(&rootfs)
+        .arg(storage)
+        .arg(rootfs)
         .args(["--version", "2"])
         .output()
         .context("wsl --import")?;
@@ -762,7 +851,7 @@ pub(crate) fn stream_control_plane_update(
     vm: &str,
     files: &[(&str, std::path::PathBuf, String, u64)],
 ) -> Result<()> {
-    let distro = distro_name(vm);
+    let distro = system_of(vm)?.distro;
     for (slot, path, expected_sha256, expected_size) in files {
         let destination = match *slot {
             "binary" => "/var/lib/appliance-control-plane/incoming/binary",
@@ -1728,12 +1817,6 @@ mod tests {
         let disabled = lines.windows(2).filter(|pair| pair[1].trim_end().ends_with("0x4"));
         let mut names = disabled.filter_map(|pair| pair[0].trim().strip_prefix(SERVICES));
         assert!(names.any(|name| service(name) == Some(Service::Disabled)));
-    }
-
-    #[test]
-    fn distro_names_are_namespaced() {
-        assert_eq!(distro_name("appliance"), "appliance-vm-appliance");
-        assert_eq!(distro_name("traffic"), "appliance-vm-traffic");
     }
 
     #[test]

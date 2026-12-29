@@ -73,7 +73,8 @@ export interface Permissions {
 
 /** What has to be agreed to before it is installed. */
 export type Question =
-  | { about: 'publisher'; name: string; publisher: string; signed: boolean }
+  /** `replaces`: the installed app of that name, whose data it gets. `replaced`: the same, for the answer. */
+  | { about: 'publisher'; name: string; publisher: string; signed: boolean; replaces?: string; replaced?: string }
   | { about: 'needs'; name: string; needs: Need[] };
 
 /** `chosen`: what is allowed so far. What it can't do without is, from the start. */
@@ -89,6 +90,8 @@ export interface Asking {
 export interface Consent {
   /** Install it although nobody vouches for who made it. */
   unknown?: boolean;
+  /** That was said about this installed app, by its digest, or about none. */
+  replaced?: string;
   /** The ids of the needs that were agreed to. */
   needs?: string[];
   /** Only the file with this digest, as in `Listing`. What is from the Catalogue always has one. */
@@ -485,13 +488,14 @@ export class Shelf {
   }
 
   /** As if it could do harm: Return is no. */
-  private askAnyway(what: Wanted, { name, publisher, signed }: Question & { about: 'publisher' }, place: string) {
+  private askAnyway(what: Wanted, question: Question & { about: 'publisher' }, place: string) {
+    const { name, publisher, signed, replaces, replaced } = question;
     ask(
       words.asks.unknown(name),
-      words.asks.unknownHelp(publisher, signed),
+      [words.asks.unknownHelp(publisher, signed), replaces && words.asks.replaces(replaces)].filter(Boolean).join(' '),
       { title: words.asks.anyway, destructive: true },
       // What was allowed before this question was about an app that may be gone.
-      () => void this.start(what, { unknown: true }, place)
+      () => void this.start(what, { unknown: true, ...(replaced && { replaced }) }, place)
     );
   }
 

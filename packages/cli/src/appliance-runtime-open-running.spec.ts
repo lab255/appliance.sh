@@ -1066,3 +1066,57 @@ describe('opening an app that runs', () => {
     }
   );
 });
+
+describe('running a file with the name of an installed app', () => {
+  const file = async (version: string, signed: boolean, more: object = {}) => {
+    const signingKeyPath = path.join(pin.home, 'publisher.pem');
+    const { privateKey } = generateKeyPairSync('ed25519');
+    fs.writeFileSync(signingKeyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const { outputPath } = await writeBundle({
+      outputPath: path.join(pin.home, `file-${version}.appliance.zip`),
+      manifest: {
+        manifest: 'v2',
+        kind: 'runnable',
+        type: 'container',
+        name: 'journal',
+        version,
+        license: 'MIT',
+        publisher: { name: 'Someone' },
+        payload: { images: { [platform]: { path: 'payload/image.tar' } } },
+        env: {},
+        ...more,
+      },
+      files: [{ path: 'payload/image.tar', data: tinyOciTar(platform) }],
+      ...(signed && { signingKeyPath }),
+    });
+    return outputPath;
+  };
+
+  it('is refused if it is from another publisher, also with the option for unknown ones', async () => {
+    await install('1.0.0', { target: 'other' });
+    const { said, told, url } = await runFile(await file('2.0.0', true));
+    expect({ told, url }).toEqual({ told: [], url: undefined });
+    expect(said).toContain("It was not started. An app with the name 'journal' from another publisher is installed");
+    expect(said).toContain("in workspace 'other'. That one is not signed, and this one is.");
+    expect(readRuntimeRegistry()).toEqual([]);
+  });
+
+  it('starts if neither is signed, or if it is the installed one', async () => {
+    const same = await install('1.0.0');
+    expect((await runFile(same)).told).toEqual(['prepare 1.0.0', 'start 1.0.0']);
+    running.clear();
+    expect((await runFile(await file('2.0.0', false))).told).toContain('start 2.0.0');
+  });
+
+  it('has none of the permissions of the installed one if neither is signed', async () => {
+    await install('1.0.0');
+    const asks = {
+      ports: [{ name: 'http', guest: 8080, protocol: 'tcp', expose: 'host' }],
+      ui: { type: 'web', port: 'http', path: '/' },
+    };
+    const { said, told } = await runFile(await file('2.0.0', false, asks));
+    expect(told).toEqual([]);
+    expect(said).toContain('required control is not granted: published port http');
+    expect(said).toContain('Install it first, which asks for what it needs: appliance runtime install <file>');
+  });
+});
