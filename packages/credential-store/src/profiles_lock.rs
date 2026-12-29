@@ -37,8 +37,9 @@ impl ProfilesLock {
             if Instant::now() >= deadline {
                 let process =
                     owner_of(path).map_or(String::new(), |o| format!(" (process {})", o.pid));
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let message = format!(
-                    "Profile credentials are busy{process}; retry. If no Appliance process is running, remove {}.",
+                    "{name} is busy{process}; retry. If no Appliance process is running, remove {}.",
                     path.display()
                 );
                 return Err(io::Error::new(ErrorKind::WouldBlock, message));
@@ -50,16 +51,19 @@ impl ProfilesLock {
     fn try_acquire(path: &Path) -> io::Result<Option<Self>> {
         let text = this_process();
         loop {
-            match create(path, &text) {
+            // Whoever waits asks many times, and has nothing to write until it is gone.
+            if fs::symlink_metadata(path).is_ok() {
+                if !remove_leftover(path) {
+                    return Ok(None);
+                }
+                continue;
+            }
+            match create(path, &text, |made, path| fs::hard_link(made, path)) {
                 Ok(()) => {
                     let path = path.to_owned();
                     return Ok(Some(Self { path, text }));
                 }
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    if !remove_leftover(path) {
-                        return Ok(None);
-                    }
-                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                 // Windows refuses while the last lock is being deleted.
                 Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => {
                     return Ok(None)
@@ -80,7 +84,30 @@ impl Drop for ProfilesLock {
     }
 }
 
-fn create(path: &Path, text: &str) -> io::Result<()> {
+/// The lock is written under a name of its own first, and is there with all it
+/// says from the start. A program that ended halfway would leave one that does not
+/// say whose it was, which nobody may remove.
+fn create(
+    path: &Path,
+    text: &str,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let token = text.lines().last().unwrap_or_default();
+    let mut made = OsString::from(path);
+    made.push(format!(".{token}"));
+    let made = PathBuf::from(made);
+    write(&made, text)?;
+    let linked = match link(&made, path) {
+        // Not every drive has links. This too fails if there is a lock by now.
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => write(path, text),
+        linked => linked,
+    };
+    // If that fails: it is no lock, and in nobody's way.
+    let _ = fs::remove_file(&made);
+    linked
+}
+
+fn write(path: &Path, text: &str) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -146,7 +173,10 @@ fn owner_of(path: &Path) -> Option<Owner> {
     let [pid, computer, birth, token] = lines[..] else {
         return None;
     };
-    let pid = pid.parse().ok().filter(|pid| *pid != 0)?;
+    // As the CLI reads it: no sign, and no zero in front.
+    let pid = pid
+        .starts_with(|c| matches!(c, '1'..='9'))
+        .then(|| pid.parse().ok())??;
     (!token.is_empty()).then(|| Owner {
         pid,
         computer: computer.into(),
@@ -397,6 +427,11 @@ mod tests {
             ("part", whole[..whole.len() - 1].into()),
             ("lines", format!("{ended}\n{}\n", computer_id())),
             ("zero", owner(0, computer_id(), "")),
+            ("plus", format!("+{}", owner(ended, computer_id(), ""))),
+            (
+                "zero-in-front",
+                format!("0{}", owner(ended, computer_id(), "")),
+            ),
             ("other-computer", owner(ended, "another computer", "")),
             ("no-computer", owner(ended, "", "")),
         ] {
@@ -409,8 +444,53 @@ mod tests {
         let folder = Folder::new("message");
         let _lock = ProfilesLock::acquire(&folder.lock(), Duration::ZERO).unwrap();
         let error = ProfilesLock::acquire(&folder.lock(), Duration::ZERO).unwrap_err();
-        let process = format!("busy (process {});", std::process::id());
-        assert!(error.to_string().contains(&process), "{error}");
+        let start = format!(
+            "profiles.json.lock is busy (process {});",
+            std::process::id()
+        );
+        assert!(error.to_string().starts_with(&start), "{error}");
+    }
+
+    #[test]
+    fn a_lock_is_there_with_all_it_says_from_the_start() {
+        let folder = Folder::new("whole");
+        let path = folder.lock();
+        let text = this_process();
+        create(&path, &text, |made, path| {
+            assert!(!path.exists());
+            assert!(owner_of(made).is_some());
+            let modified = fs::metadata(made)?.modified()?;
+            assert!(
+                modified.elapsed().is_err(),
+                "it looks new to versions before"
+            );
+            fs::hard_link(made, path)
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+        // Another one was faster.
+        let error = create(&path, &this_process(), |made, path| {
+            fs::hard_link(made, path)
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_drive_without_links_has_locks_too() {
+        let folder = Folder::new("no-links");
+        let path = folder.lock();
+        let text = this_process();
+        let refuse = |_: &Path, _: &Path| Err(ErrorKind::Unsupported.into());
+        create(&path, &text, refuse).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        let error = create(&path, &this_process(), refuse).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
     }
 
     #[test]
