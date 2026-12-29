@@ -58,8 +58,9 @@ jobs:
       - name: Make the app
         run: |
           set -o pipefail
-          node scripts/package.mjs | tee "$RUNNER_TEMP/made"
-          { echo '```'; grep ' MB' "$RUNNER_TEMP/made"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # The Mac app of a release is there about an hour after its version.
+          node scripts/package.mjs --or-older | tee "$RUNNER_TEMP/made"
+          { echo '```'; grep -E ' MB|^FOR TESTS ONLY' "$RUNNER_TEMP/made"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Make the screen large enough
         run: swift screens/enlarge.swift
       - name: Check it, and open it as a person does

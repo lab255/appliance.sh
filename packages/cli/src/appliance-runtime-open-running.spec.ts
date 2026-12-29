@@ -105,10 +105,17 @@ let silent: boolean;
 /** The VM runs, but does not say yet what runs in it. With `never`, also not once it is up. */
 let booting: 'no' | 'until up' | 'never';
 /** It says why, or nothing that can be read, or its pool cannot be restarted. */
-let starting: 'works' | 'fails' | 'breaks' | 'waits';
+let starting: 'works' | 'fails' | 'breaks' | 'waits' | 'is late';
 let poolRuns: boolean;
+/** Another one after each start of the pool. */
+let poolProcess: number;
+let takesPolicy: boolean;
 /** The next `prepare` says that the pool has to be restarted, once. */
 let hasNewShare: boolean;
+/** What someone else does while the engine prepares an app. */
+let duringPrepare: () => unknown;
+/** With `virtiofs`, the VM keeps the folders that it was started with. */
+let transport: 'drvfs' | 'virtiofs';
 /** What someone else does while the block list is read, or while the engine is asked. */
 let duringFetch: () => unknown;
 let duringStatus: () => unknown;
@@ -136,13 +143,16 @@ function engine([group, verb, , about, offset]: string[], options: { stdio?: unk
     poolRuns = false;
   }
   if (group === 'up') {
+    if (!poolRuns) poolProcess += 1;
     poolRuns = true;
+    if (starting === 'is late') return { status: 1, stdout: '' };
     if (booting === 'until up') booting = 'no';
     else if (booting === 'never') told.push('wait for the VM');
   }
   // Only Windows asks. What it does under WSL has tests of its own.
   if (group === 'egress') return say({ enforcement: { backend: 'stand-in' } });
-  if (group !== 'runtime') return say({ running: poolRuns });
+  if (group === 'runtime-policy' && !takesPolicy) return { status: 1, stdout: '' };
+  if (group !== 'runtime') return say({ running: poolRuns, ...(poolRuns ? { pid: poolProcess } : {}) });
   if (verb === 'status') {
     duringStatus();
     if (booting !== 'no') return { status: 1, stdout: '' };
@@ -160,9 +170,10 @@ function engine([group, verb, , about, offset]: string[], options: { stdio?: unk
   const plan = JSON.parse(about!) as { appId: string; version: string };
   told.push(`${verb} ${plan.version}`);
   if (verb === 'prepare') {
+    duringPrepare();
     const restartRequired = hasNewShare;
     hasNewShare = false;
-    return say({ restartRequired });
+    return say({ restartRequired, shareTransport: transport });
   }
   if (verb !== 'start') return say({});
   if (starting === 'fails') return say({ state: 'failed', message: 'out of memory' });
@@ -218,8 +229,11 @@ beforeEach(() => {
   booting = 'no';
   starting = 'works';
   poolRuns = true;
+  poolProcess = 100;
+  takesPolicy = true;
   hasNewShare = false;
-  duringFetch = duringStatus = () => undefined;
+  transport = 'drvfs';
+  duringFetch = duringStatus = duringPrepare = () => undefined;
   ended = { state: 'missing' };
   pin.question = async () => '';
   pin.isDiskFull = false;
@@ -642,6 +656,7 @@ describe('opening an app that runs', () => {
 
   it('restarts the pool at the next start if that has failed', async () => {
     await install('2.0.0');
+    transport = 'virtiofs';
     hasNewShare = true;
     starting = 'waits';
     expect(await open()).toMatchObject({ told: ['stop 1.0.0', 'prepare 2.0.0', 'restart the pool'] });
@@ -649,6 +664,89 @@ describe('opening an app that runs', () => {
     expect(await open()).toMatchObject({ told: ['prepare 2.0.0', 'restart the pool', 'start 2.0.0'] });
     running.clear();
     expect(await open()).toMatchObject({ told: ['prepare 2.0.0', 'start 2.0.0'] });
+  });
+
+  it.each([
+    ['restarts the pool', 'virtiofs', true, ['prepare 1.0.0', 'restart the pool', 'start 1.0.0']],
+    ['needs no restart of a VM that is off', 'virtiofs', false, ['prepare 1.0.0', 'start 1.0.0']],
+    ['needs no restart of a VM that finds it by its path', 'drvfs', true, ['prepare 1.0.0', 'start 1.0.0']],
+  ] as const)('%s for another file with the same version', async (_, shares, isOn, steps) => {
+    await install('1.0.0', { publisher: 'Someone else' });
+    transport = shares;
+    running.clear();
+    poolRuns = isOn;
+    expect(await open({ accept: true })).toMatchObject({ url: expect.stringMatching(PAGE), told: steps });
+    running.clear();
+    expect(await open({ accept: true })).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+  });
+
+  describe('for another file with the same version, when the start was cut off', () => {
+    const again = () => open({ accept: true });
+    beforeEach(async () => {
+      await install('1.0.0', { publisher: 'Someone else' });
+      transport = 'virtiofs';
+      running.clear();
+    });
+
+    it('restarts no pool that has started since, but was late', async () => {
+      starting = 'is late';
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool'] });
+      expect(row().appId).toBe('journal');
+      starting = 'works';
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+    });
+
+    it('restarts no pool that someone else has restarted', async () => {
+      starting = 'waits';
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool'] });
+      starting = 'works';
+      poolProcess += 1;
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+    });
+
+    it('restarts a pool that has just started, and still at the next open if that failed', async () => {
+      poolRuns = false;
+      starting = 'waits';
+      duringPrepare = () => {
+        poolRuns = true;
+        poolProcess += 1;
+        hasNewShare = true;
+        duringPrepare = () => undefined;
+      };
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool'] });
+      starting = 'works';
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool', 'start 1.0.0'] });
+    });
+
+    it('stops no pool that has just stopped', async () => {
+      duringPrepare = () => {
+        poolRuns = false;
+      };
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+    });
+
+    it('still restarts it after the app was stopped', async () => {
+      starting = 'waits';
+      await again();
+      await open({ with: () => runRuntimeCommand('stop', ['journal']) });
+      expect(readRuntimeRegistry()).toEqual([]);
+      starting = 'works';
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool', 'start 1.0.0'] });
+      running.clear();
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+    });
+
+    it('still restarts it if the engine did not take the policy', async () => {
+      running.clear();
+      await again();
+      running.clear();
+      // The engine says it only at the first of the two.
+      hasNewShare = true;
+      takesPolicy = false;
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0'] });
+      takesPolicy = true;
+      expect(await again()).toMatchObject({ told: ['prepare 1.0.0', 'restart the pool', 'start 1.0.0'] });
+    });
   });
 
   it('is not stopped by an update that has no page', async () => {

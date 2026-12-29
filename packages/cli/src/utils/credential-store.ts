@@ -18,7 +18,6 @@ export const CREDENTIAL_STORE_SCHEMA = 'appliance.credential-store/v1' as const;
 const SECURITY_BIN = '/usr/bin/security';
 const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
-const LOCK_STALE_MS = 30_000;
 const LOCK_TIMEOUT_MS = 5_000;
 
 export type CredentialErrorState = 'denied' | 'malformed' | 'invalid-identifier' | 'internal' | 'helper-missing';
@@ -1113,42 +1112,9 @@ function atomicWriteJson(file: string, value: unknown): void {
   writeOwnerOnlyFile(file, Buffer.from(JSON.stringify(value, null, 2), 'utf8'));
 }
 
+/** The desktop app and the credential helper take the same lock. */
 function withCredentialStoreLock<T>(home: string, operation: () => T): T {
-  ensurePrivateDirectory(home);
-  const lock = path.join(home, 'credential-store.lock');
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  for (;;) {
-    try {
-      fs.mkdirSync(lock, { mode: 0o700 });
-      break;
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') {
-        throw new CredentialStoreError('denied', 'Could not acquire the credential-store migration lock.', { cause });
-      }
-      try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
-          fs.rmdirSync(lock);
-          continue;
-        }
-      } catch {
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new CredentialStoreError('denied', 'Timed out acquiring the credential-store migration lock.');
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    }
-  }
-  try {
-    restrictWindowsAcl(lock);
-    return operation();
-  } finally {
-    try {
-      fs.rmdirSync(lock);
-    } catch {
-      // A stale empty lock directory is safely reaped on the next attempt.
-    }
-  }
+  return withProfilesLock(path.join(home, 'credential-store.lock'), operation, LOCK_TIMEOUT_MS);
 }
 
 function migrateWindowsCredentialFilesWithBackend(

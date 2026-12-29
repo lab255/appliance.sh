@@ -1,12 +1,12 @@
 pub mod able;
 
-use appliance_credential_store::{CredentialStore, Presence, StoreError, StoreKey};
+use appliance_credential_store::{
+    lock_credential_store, CredentialStore, Presence, ProfilesLock, StoreError, StoreKey,
+};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use std::fs;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 const MAX_VALUE_BYTES: u64 = 1024 * 1024;
@@ -107,7 +107,7 @@ pub fn execute<S: CredentialStore, R: Read, W: Write>(
             },
         },
         Request::EntitlementKeyGetOrCreate => {
-            let lock = UserGlobalLock::acquire()?;
+            let lock = lock_store()?;
             let key = StoreKey::entitlement_key();
             let value = get_or_create_entitlement_key(store, &key)?;
             output.write_all(&value)?;
@@ -116,7 +116,7 @@ pub fn execute<S: CredentialStore, R: Read, W: Write>(
             Ok(())
         }
         Request::EntitlementKeyImport => {
-            let lock = UserGlobalLock::acquire()?;
+            let lock = lock_store()?;
             let key = StoreKey::entitlement_key();
             let candidate = read_secret(input)?;
             validate_entitlement_key(&candidate)?;
@@ -138,7 +138,7 @@ pub fn execute<S: CredentialStore, R: Read, W: Write>(
             Ok(())
         }
         Request::EntitlementAnchorImport => {
-            let lock = UserGlobalLock::acquire()?;
+            let lock = lock_store()?;
             let key = StoreKey::entitlement_anchor();
             let candidate = read_secret(input)?;
             validate_entitlement_anchor(&candidate)?;
@@ -149,7 +149,7 @@ pub fn execute<S: CredentialStore, R: Read, W: Write>(
             Ok(())
         }
         Request::EntitlementAnchorPut => {
-            let _lock = UserGlobalLock::acquire()?;
+            let _lock = lock_store()?;
             let value = read_secret(input)?;
             validate_entitlement_anchor(&value)?;
             let key = StoreKey::entitlement_anchor();
@@ -303,109 +303,19 @@ fn validate_entitlement_anchor(value: &[u8]) -> Result<(), StoreError> {
     Ok(())
 }
 
-struct UserGlobalLock {
-    path: PathBuf,
-}
-
-impl UserGlobalLock {
-    fn acquire() -> Result<Self, CommandError> {
-        #[cfg(not(test))]
-        let home = dirs::home_dir().ok_or_else(|| {
+/// The CLI and the desktop app take the same lock.
+fn lock_store() -> Result<ProfilesLock, CommandError> {
+    #[cfg(not(test))]
+    let directory = dirs::home_dir()
+        .ok_or_else(|| {
             StoreError::Internal("cannot resolve the current user's home directory".to_owned())
-        })?;
-        #[cfg(not(test))]
-        let directory = home.join(".appliance");
-        #[cfg(test)]
-        let directory = std::env::temp_dir()
-            .join("appliance-credhelper-tests")
-            .join(std::process::id().to_string());
-        fs::create_dir_all(&directory)?;
-        let path = directory.join("credential-store.lock");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match fs::create_dir(&path) {
-                Ok(()) => break,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = fs::metadata(&path)
-                        .and_then(|metadata| metadata.modified())
-                        .ok()
-                        .and_then(|modified| modified.elapsed().ok())
-                        .is_some_and(|age| age > Duration::from_secs(30));
-                    if stale && fs::remove_dir(&path).is_ok() {
-                        continue;
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(StoreError::Denied(
-                            "timed out acquiring the credential-store lock".to_owned(),
-                        )
-                        .into());
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        if let Err(error) = restrict_lock_to_current_user(&path) {
-            let _ = fs::remove_dir(&path);
-            return Err(error);
-        }
-        Ok(Self { path })
-    }
-}
-
-#[cfg(not(windows))]
-fn restrict_lock_to_current_user(path: &Path) -> Result<(), CommandError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn restrict_lock_to_current_user(path: &Path) -> Result<(), CommandError> {
-    use std::os::windows::process::CommandExt;
-
-    // Bind the migration-lock directory's DACL to the current process SID.
-    // `*SID` avoids localized account names and matches the TS lock protocol.
-    let whoami = std::process::Command::new("whoami")
-        .args(["/user", "/fo", "csv", "/nh"])
-        .creation_flags(0x0800_0000)
-        .output()?;
-    if !whoami.status.success() {
-        return Err(StoreError::Denied(
-            "could not resolve the current Windows user SID".to_owned(),
-        )
-        .into());
-    }
-    let line = String::from_utf8_lossy(&whoami.stdout);
-    let sid = line
-        .trim()
-        .trim_matches('"')
-        .rsplit_once("\",\"")
-        .map(|(_, sid)| sid.trim_matches('"'))
-        .filter(|sid| sid.starts_with("S-1-"))
-        .ok_or_else(|| StoreError::Internal("whoami returned an invalid user SID".to_owned()))?;
-    let principal = format!("*{sid}:F");
-    let icacls = std::process::Command::new("icacls")
-        .arg(path)
-        .args(["/inheritance:r", "/grant:r", &principal])
-        .creation_flags(0x0800_0000)
-        .output()?;
-    if !icacls.status.success() {
-        return Err(StoreError::Denied(
-            "could not restrict the credential-store lock ACL".to_owned(),
-        )
-        .into());
-    }
-    Ok(())
-}
-
-impl Drop for UserGlobalLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.path);
-    }
+        })?
+        .join(".appliance");
+    #[cfg(test)]
+    let directory = std::env::temp_dir()
+        .join("appliance-credhelper-tests")
+        .join(std::process::id().to_string());
+    lock_credential_store(&directory, Duration::from_secs(5)).map_err(Into::into)
 }
 
 pub fn parse_store_key(kind: KeyKind<'_>) -> Result<StoreKey, CommandError> {

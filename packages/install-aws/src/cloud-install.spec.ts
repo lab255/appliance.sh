@@ -4,7 +4,7 @@ import {
   SetStackPolicyCommand,
   UpdateStackCommand,
 } from '@aws-sdk/client-cloudformation';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createAwsCloudInstallDependencies,
   isNoCloudFormationUpdates,
@@ -179,12 +179,14 @@ const input = {
   architecture: 'x86_64' as const,
   profileName: 'test',
   sourceImage: 'ghcr.io/lab255/api-server:1',
-  // Enough for a slow computer. Where the check never succeeds, the test makes it short.
+  // Enough for a slow computer.
   healthTimeoutMs: 10_000,
   healthPollMs: 0,
 };
 
 describe('CloudFormation cloud installer', () => {
+  afterEach(() => void vi.useRealTimers());
+
   it('refuses a legacy profile before touching AWS', async () => {
     const h = harness();
     await expect(runCloudInstall({ ...input, existingLegacyProfile: true }, h.deps)).rejects.toThrow(/legacy Pulumi/);
@@ -357,9 +359,11 @@ describe('CloudFormation cloud installer', () => {
 
   it('includes the previous digest in health-failure rollback diagnostics', async () => {
     const h = harness({ existing: true, previousImage: 'repo@sha256:old', healthFails: true });
-    await expect(runCloudInstall({ ...input, healthTimeoutMs: 1 }, h.deps)).rejects.toThrow(
-      'previous digest repo@sha256:old'
-    );
+    // The time is over after the first check, and not before it.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    h.deps.sleep = async () => void vi.advanceTimersByTime(input.healthTimeoutMs);
+    await expect(runCloudInstall(input, h.deps)).rejects.toThrow(/still cold.*previous digest repo@sha256:old/);
+    expect(h.calls.filter((call) => call === 'health')).toHaveLength(1);
   });
 
   it('recognizes the CloudFormation no-op response without hiding other failures', () => {

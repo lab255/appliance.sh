@@ -1342,57 +1342,15 @@ fn write_shared_profiles_to(
     Ok(())
 }
 
+/// The CLI and the credential helper take the same lock.
 #[cfg(windows)]
-struct CredentialMigrationLock {
-    path: PathBuf,
-}
-
-#[cfg(windows)]
-impl CredentialMigrationLock {
-    fn acquire() -> Result<Self, HostError> {
-        let home = home_dir().ok_or_else(|| {
-            StoreError::Internal("cannot resolve the current user's home directory".to_string())
-        })?;
-        let directory = home.join(SHARED_PROFILES_DIR);
-        fs::create_dir_all(&directory)?;
-        let path = directory.join("credential-store.lock");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            match fs::create_dir(&path) {
-                Ok(()) => break,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = fs::metadata(&path)
-                        .and_then(|metadata| metadata.modified())
-                        .ok()
-                        .and_then(|modified| modified.elapsed().ok())
-                        .is_some_and(|age| age > Duration::from_secs(30));
-                    if stale && fs::remove_dir(&path).is_ok() {
-                        continue;
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        return Err(StoreError::Denied(
-                            "timed out acquiring the credential-store lock".to_string(),
-                        )
-                        .into());
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        if let Err(error) = appliance_credential_store::restrict_to_current_user(&path) {
-            let _ = fs::remove_dir(&path);
-            return Err(error.into());
-        }
-        Ok(Self { path })
-    }
-}
-
-#[cfg(windows)]
-impl Drop for CredentialMigrationLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.path);
-    }
+fn lock_credential_store() -> Result<ProfilesLock, HostError> {
+    let home = home_dir().ok_or_else(|| {
+        StoreError::Internal("cannot resolve the current user's home directory".to_string())
+    })?;
+    let folder = home.join(SHARED_PROFILES_DIR);
+    appliance_credential_store::lock_credential_store(&folder, Duration::from_secs(5))
+        .map_err(Into::into)
 }
 
 /// The secret to persist into the shared profiles.json for a
@@ -1426,7 +1384,7 @@ fn effective_vm_profile_managed(managed: Option<String>) -> String {
 /// entry that is not of one of these clusters or of a removed one.
 fn mirror_to_shared_profiles(cfg: &PersistedConfig, removed: &[Cluster]) -> Result<(), HostError> {
     #[cfg(windows)]
-    let _migration_lock = CredentialMigrationLock::acquire()?;
+    let _migration_lock = lock_credential_store()?;
     let mut file = read_shared_profiles_to_change()?;
     let stored = |id: &str| read_api_key(&cluster_keychain_account(id));
     mirror_into(&mut file, cfg, removed, stored);
@@ -1632,7 +1590,7 @@ fn decide_seed(
 /// one entry was seeded, keeping the steady-state path write-free.
 ///
 /// Hold `config_lock` across the call. On Windows the caller must additionally
-/// hold `CredentialMigrationLock` across the preceding profile ingestion and
+/// hold `lock_credential_store` across the preceding profile ingestion and
 /// this import/verify/scrub operation.
 fn seed_profiles_from_keychain(cfg: &PersistedConfig) -> Result<usize, HostError> {
     // macOS keeps the Keychain canonical and the CLI reads it directly,
@@ -1732,7 +1690,7 @@ fn seed_profiles_from_keychain(cfg: &PersistedConfig) -> Result<usize, HostError
 fn seed_desktop_profiles(app: &AppHandle) -> Result<usize, HostError> {
     let _guard = config_lock();
     #[cfg(windows)]
-    let _migration_lock = CredentialMigrationLock::acquire()?;
+    let _migration_lock = lock_credential_store()?;
     let persisted = read_persisted_config(app)?;
     seed_profiles_from_keychain(&persisted)
 }

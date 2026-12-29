@@ -1,4 +1,5 @@
-//! The lock around the shared profiles, `~/.appliance/profiles.json.lock`.
+//! The locks around the shared profiles, `~/.appliance/profiles.json.lock`, and
+//! around changes of the stored keys, `~/.appliance/credential-store.lock`.
 //!
 //! Keep the rule the same as in the CLI's `profiles-lock.ts`. The file has four
 //! lines: the number of the process that holds the lock, the computer it runs
@@ -15,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
+
+const TEN_YEARS: Duration = Duration::from_secs(10 * 365 * 86_400);
 
 #[derive(Debug)]
 pub struct ProfilesLock {
@@ -85,7 +88,13 @@ fn create(path: &Path, text: &str) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let written = options.open(path)?.write_all(text.as_bytes());
+    let mut file = options.open(path)?;
+    let written = file.write_all(text.as_bytes());
+    // Up to 1.71 `credential-store.lock` counted as left over 30 seconds after its
+    // time. Such a program cannot remove a file there, and the CLI would try
+    // without a pause. No version looks at the time of the other locks.
+    let _ = file.set_modified(SystemTime::now() + TEN_YEARS);
+    drop(file);
     if written.is_err() {
         let _ = fs::remove_file(path);
     }
@@ -458,7 +467,19 @@ mod tests {
         std::thread::scope(|scope| {
             let taker = scope.spawn(|| ProfilesLock::acquire(&path, Duration::ZERO));
             // It opens once the other one has looked at the lock, and reads the guard.
-            let mut pipe = OpenOptions::new().write(true).open(&guard).unwrap();
+            let mut pipe = loop {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                let mut options = OpenOptions::new();
+                match options
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&guard)
+                {
+                    Ok(pipe) => break pipe,
+                    Err(_) => assert!(!taker.is_finished(), "it did not look at the guard"),
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
             let live = this_process();
             fs::write(&path, &live).unwrap();
             pipe.write_all(left.as_bytes()).unwrap();
