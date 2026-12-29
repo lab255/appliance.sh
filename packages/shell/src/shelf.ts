@@ -19,6 +19,8 @@ export interface Listing {
   categories: string[];
   /** What installing takes. */
   source: string;
+  /** What the file is, byte for byte. */
+  digest: string;
 }
 
 /** An appliance on this computer. */
@@ -29,6 +31,8 @@ export interface Owned {
   license: string;
   publisher: string;
   tier: Tier;
+  /** What it was installed from, as in `Listing`. */
+  digest: string;
   running: boolean;
   /** It stopped, and was not meant to. `exit`: the code it ended with. */
   trouble?: { exit?: number };

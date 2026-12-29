@@ -15,7 +15,8 @@ import { words } from './words.ts';
 const listing = (name: string, about: string, publisher: string, tier: Tier, category: string): Listing => {
   const id = name.toLowerCase().replaceAll(' ', '-');
   const source = `https://example.com/${id}.appliance.zip`;
-  return { id, name, about, publisher, tier, source, version: '1.2.0', license: 'MIT', categories: [category] };
+  const [version, license, digest] = ['1.2.0', 'MIT', `sha256:${id}`];
+  return { id, name, about, publisher, tier, source, digest, version, license, categories: [category] };
 };
 
 const LISTINGS = [
@@ -49,8 +50,8 @@ export class DemoStore implements Store {
       { id: 'files', text: words.asks.folder('Pictures', true), without: 'works', notYet: true },
     ]);
   }
-  private add({ id, name, version, license, publisher, tier }: Listing): void {
-    this.have.set(id, { id, name, version, license, publisher, tier, running: false, opens: true });
+  private add({ id, name, version, license, publisher, tier, digest }: Listing): void {
+    this.have.set(id, { id, name, version, license, publisher, tier, digest, running: false, opens: true });
   }
   async browse() {
     return { listings: LISTINGS, stale: false, checked: new Date() };

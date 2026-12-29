@@ -175,9 +175,12 @@ function facts(item: Listing | undefined, have: Owned | undefined) {
 const about = (item: Listing) =>
   Column(heading(words.page.about), Text(item.about).color(colors.secondaryLabel).wrap()).gap(6).align('stretch');
 
-/** What to install again, for what was taken back. Only the same one: another's would take its place. */
+/**
+ * What to install again, for what was taken back. Only the very same file: anyone can use the name
+ * of an app and of its publisher, and theirs would take its place.
+ */
 export const sameAs = (item: Listing | undefined, have: Owned | undefined): Listing | null =>
-  item && item.version === have?.version && item.publisher === have.publisher ? item : null;
+  item?.digest && item.digest === have?.digest ? item : null;
 
 /** What it may do, each to be taken back. */
 function can(desk: Desk, item: Listing | undefined, have: Owned | undefined) {

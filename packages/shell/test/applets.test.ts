@@ -141,6 +141,21 @@ test('what an app may do is listed, and taken back', async () => {
   assert.deepEqual(await store.permissions(id), { can: [all[0], all[2]], less: true });
   // It needs that one. A command that doesn't say so in a code only fails.
   assert.deepEqual(await store.open(id), { lacks: 'Connect to example.org' });
+  // Nor is it said what it lacks if that is not all there.
+  const value = {};
+  for (const grant of [
+    {},
+    { id: 'egress:x', control: 'egress-host' },
+    { id: 'egress:x', control: 'egress-host', value },
+    { control: 'egress-host', value: { host: 'example.org' } },
+    { id: 'mount:x', control: 'mount', value: { name: 'x' } },
+    { id: 'port:x', control: 'published-port', value },
+    { id: 'resources:x', control: 'resources', value },
+    { id: 'resources:x', control: 'resources', value: { cpus: 'many' } },
+  ]) {
+    process.env.GRANT = JSON.stringify(grant);
+    await assert.rejects(store.open(id), /not granted/, process.env.GRANT).finally(() => delete process.env.GRANT);
+  }
   process.env.NO_CODES = '1';
   await assert.rejects(store.open(id), /not granted/).finally(() => delete process.env.NO_CODES);
   await assert.rejects(store.takeBack(id, 'egress:example.org'), /not active/);

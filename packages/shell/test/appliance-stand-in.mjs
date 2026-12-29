@@ -59,7 +59,7 @@ const LISTED = {
   license: 'MIT',
   categories: ['Writing'],
   publisher: { name: 'Example', tier: 'known' },
-  bundle: { url: 'https://example.org/journal.zip' },
+  bundle: { url: 'https://example.org/journal.zip', digest: 'sha256:1' },
 };
 const GRANTS = [
   { id: 'mount:data', control: 'mount', value: { name: 'data', source: 'volume', access: 'read-write' } },
@@ -117,7 +117,10 @@ function runtime([command, id, ...rest]) {
       );
     }
     const granted = rest.filter((_, n) => rest[n - 1] === '--grant-id');
-    return keep({ ...all, [app.appId]: { ...app, state: 'stopped', granted, given: granted } });
+    return keep({
+      ...all,
+      [app.appId]: { ...app, digest: app.bundle.digest, state: 'stopped', granted, given: granted },
+    });
   }
   if (command === 'entitlements') {
     const [app, grant] = rest;
@@ -159,7 +162,7 @@ function runtime([command, id, ...rest]) {
     const lapsed = existsSync(join(process.env.HOME, 'lapsed'));
     slowly('slow');
     const remembered = join(process.env.HOME, 'remembered');
-    const { name, version, publisher, digest = 'sha256:1' } = all[id];
+    const { name, version, publisher, digest } = all[id];
     // As in the real one, an app can have any name, and an error quotes it.
     if (all[id].unseen) refuse(`'${name}' has no web UI`);
     const taken = GRANTS.find(
@@ -167,7 +170,9 @@ function runtime([command, id, ...rest]) {
     );
     if (taken) {
       if (rest.includes('--json-question') && !process.env.NO_CODES)
-        console.log(JSON.stringify({ error: { code: 'not-granted', grant: taken } }));
+        console.log(
+          JSON.stringify({ error: { code: 'not-granted', grant: JSON.parse(process.env.GRANT ?? 'null') ?? taken } })
+        );
       refuse(`Runtime start refused: required control is not granted: ${taken.id}.`);
     }
     const subject = { appId: id, name, version, digest, publisher: publisher.name };

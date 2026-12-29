@@ -32,10 +32,17 @@ interface Entry {
   license: string;
   categories: string[];
   publisher: { name: string; tier: Tier };
-  bundle: { url: string };
+  bundle: { url: string; digest: string };
 }
 interface Row {
-  app: { appId: string; name: string; version: string; license: string; publisher: { name: string; tier: string } };
+  app: {
+    appId: string;
+    name: string;
+    version: string;
+    license: string;
+    publisher: { name: string; tier: string };
+    digest: string;
+  };
   descriptor: { ui: { type: string }; state: string; exitCode?: number };
 }
 type Grant = { id: string } & (
@@ -44,6 +51,27 @@ type Grant = { id: string } & (
   | { control: 'published-port'; value: { name: string } }
   | { control: 'resources'; value: { cpus?: number; memoryMib?: number; diskGib?: number } }
 );
+
+/** All that `needText` says is there. If not, it is not known what this is about. */
+function isGrant(grant: Grant): boolean {
+  const all = (...said: unknown[]) => said.every((each) => typeof each === 'string' && each);
+  if (!all(grant.id, grant.control)) return false;
+  switch (grant.control) {
+    case 'egress-host':
+      return all(grant.value.host);
+    case 'mount':
+      return all(grant.value.name, grant.value.source, grant.value.access);
+    case 'published-port':
+      return all(grant.value.name);
+    case 'resources': {
+      const { cpus, memoryMib, diskGib } = grant.value;
+      const known = [cpus, memoryMib, diskGib].filter((each) => each !== undefined);
+      return known.length > 0 && known.every((each) => Number.isFinite(each) && each > 0);
+    }
+    default:
+      return true;
+  }
+}
 
 /** What it is allowed to do, for someone who has never seen a manifest. */
 export function needText(grant: Grant): string {
@@ -132,7 +160,7 @@ export function unvouchedIn(out: string): Unvouched | null {
 function lackingIn(out: string): Lacking | null {
   try {
     const { code, grant } = JSON.parse(out).error;
-    return code === 'not-granted' ? { lacks: needText(grant) } : null;
+    return code === 'not-granted' && isGrant(grant) ? { lacks: needText(grant) } : null;
   } catch {
     return null;
   }
@@ -255,6 +283,7 @@ export class DesktopStore implements Store {
         tier: e.publisher.tier,
         categories: e.categories,
         source: e.bundle.url,
+        digest: e.bundle.digest,
       })
     );
     // An answer that was overtaken by a later one is not shown, and does not count here either.
@@ -281,6 +310,7 @@ export class DesktopStore implements Store {
       license: app.license,
       publisher: app.publisher.name,
       tier: tier(app.publisher.tier),
+      digest: app.digest,
       running: ['starting', 'running', 'degraded'].includes(state),
       ...(state === 'failed' || (state === 'exited' && exitCode)
         ? { trouble: exitCode ? { exit: exitCode } : {} }

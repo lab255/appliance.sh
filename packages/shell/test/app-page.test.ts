@@ -81,15 +81,34 @@ test('one that is nowhere says so', async () => {
 
 test('one that lacks what it needs says what that is, and is installed again', async () => {
   tell('less=yes');
-  tell('open:journal');
+  tell('app:journal');
+  await until('its page', () => has('Journal can') && button('Open')?.enabled === true);
+  await press('Enter');
   await until('what it needs', () =>
     starts('It needs this, which isn’t allowed now: “Connect to weather.example.com”')
   );
   assert.ok(has('Journal didn’t open') && !button('Try Again'));
+  // The Return that opened it may still be held.
+  await press('Enter');
+  await press('Enter');
+  assert.ok(has('Journal didn’t open') && button('Install Again')?.enabled);
   await click('Install Again');
   await until('that it is being installed', () => has('Journal can') && button('Install Again')?.enabled === false);
   await until('that it was', () => button('Install Again')?.enabled === true);
   tell('less=no');
+});
+
+test('another file with the same names is not offered as the same app', async () => {
+  tell('less=yes');
+  tell('store=replaced');
+  tell('app:journal');
+  await until('what it can do', () => has('Journal can') && button('Open')?.enabled === true);
+  await until('no other in its place', () => !button('Install Again'));
+  tell('open:journal');
+  await until('what it needs', () => has('Journal didn’t open'));
+  assert.ok(!button('Install Again'));
+  tell('less=no');
+  tell('store=works');
 });
 
 test('from an old list there is nothing to install, and the page says why', async () => {

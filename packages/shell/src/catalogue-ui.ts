@@ -450,6 +450,7 @@ function player(desk: Desk, id: string) {
               id: 'player.lacks',
               title: words.app.failed(name()),
               message: words.app.lacks(lacks),
+              stands: false,
               actions: [
                 // Its page, as that is where the questions are asked.
                 ...(again

@@ -34,7 +34,9 @@ Object.assign(host.store, {
           ? { listings, stale: false, refused: true, saved: true }
           : store === 'saved'
             ? { listings, stale: false, saved: true }
-            : { listings: store === 'none' ? [] : listings, stale: false };
+            : store === 'replaced'
+              ? { listings: listings.map((each) => ({ ...each, digest: `${each.digest}-other` })), stale: false }
+              : { listings: store === 'none' ? [] : listings, stale: false };
     }),
   open: (id: string) =>
     answer(async () => (less ? { lacks: 'Connect to weather.example.com' } : open.call(host.store, id))),
