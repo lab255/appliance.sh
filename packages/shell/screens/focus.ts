@@ -102,6 +102,8 @@ interface Look {
   box: [number, number, number, number];
   /** How far outside the box the middle of the line is, how wide it should be, and its colour. */
   line: { out: number; least: number; color: Rgb } | null;
+  /** It has the ring that Aluminium draws inside its edge, too. */
+  second: boolean;
 }
 
 /** In the page: what has the focus, and where its ring should be by the style it ended up with. */
@@ -143,6 +145,7 @@ function look(rest: boolean): Look | null {
     field,
     box: [left, top, right, bottom],
     line,
+    second: !rest && at.matches('[role=radiogroup]') && (rgb(own.borderTopColor)[3] ?? 1) > 0,
   };
 }
 
@@ -353,6 +356,7 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
       seen.add(now.name);
       const say = (what: string[]) =>
         what.forEach((one) => faults.push(`${when}, ${where}: “${now.name.replace(/\s+/g, ' ')}” ${one}`));
+      if (now.second) say(['has a second ring']);
       say((await wrong(now)).map((one) => one.replace(/^is/, 'has a ring that is')));
       if (!now.field) continue;
       // The next Tab goes on from here all the same.
