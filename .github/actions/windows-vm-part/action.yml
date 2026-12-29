@@ -1,0 +1,26 @@
+name: Windows VM part
+description: Run one part of the VM test, then upload what was measured on the machine so far
+inputs:
+  part:
+    description: A part of packages/vm/scripts/windows-lifecycle.mjs
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        PART: ${{ inputs.part }}
+      run: >-
+        node packages/vm/scripts/windows-lifecycle.mjs
+        packages/vm/target/debug/appliance-vm.exe
+        packages/cli/dist/appliance.exe
+        packages/api-server/dist/guest/appliance-api-server-linux-x64
+        $env:PART
+    # A machine that freezes takes its log along, but not this.
+    - if: always()
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: machine-${{ github.run_attempt }}-after-${{ inputs.part }}
+        path: ${{ runner.temp }}/machine-data.tsv
+        retention-days: 14
