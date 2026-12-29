@@ -59,6 +59,9 @@ jobs:
       - run: wsl.exe --version
         env:
           WSL_UTF8: '1'
+      # Docker in a VM fetches through the engine, and nobody can answer
+      # Windows' question about that here.
+      - run: Set-NetFirewallProfile -All -Enabled False
       - name: Try it
         timeout-minutes: 55
         run: >-

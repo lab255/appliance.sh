@@ -154,11 +154,12 @@ const UPGRADE = `set -eu
 echo "PHASE sources"
 [ -f /etc/apk/world.before ] || cp /etc/apk/world /etc/apk/world.before
 sed -i 's/=.*//' /etc/apk/world
-sed -i 's#/v3[.]21/#/v3.23/#' /etc/apk/repositories
+for part in main community; do echo "https://dl-cdn.alpinelinux.org/alpine/v3.23/$part"; done > /etc/apk/repositories
 echo "PHASE update"; apk update --no-progress
 echo "PHASE apk itself"; apk add --no-progress --upgrade apk-tools
 echo "PHASE all"; apk upgrade --no-progress --available
-sync; echo "PHASE done"
+sync; grep -q "^3[.]23" /etc/alpine-release || { echo "error: it is still $(cat /etc/alpine-release)"; exit 9; }
+echo "PHASE done"
 `;
 function upgrade(distro, what = 'upgrade in place') {
   const { out, err, took, code } = inside(distro, UPGRADE, { seconds: 600, code: 'any' });
@@ -191,7 +192,14 @@ function copyOf(name, before) {
   const one = wsl(['--export', distro, tar], { seconds: 900 });
   say('copy as tar', `${one.took.toFixed(1)}s, ${megabytes(tar)}`);
   const vhd = join(work, `${name}.vhdx`);
-  const two = wsl(['--export', distro, vhd, '--format', 'vhd'], { seconds: 900, code: 'any' });
+  // The disk file is still in use for a while after the VM has ended.
+  let two;
+  const waited = Date.now();
+  do {
+    two = wsl(['--export', distro, vhd, '--format', 'vhd'], { seconds: 900, code: 'any' });
+    if (two.code !== 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+  } while (two.code !== 0 && Date.now() - waited < 90_000);
+  say('the disk file was free after', `${((Date.now() - waited) / 1000 - two.took).toFixed(0)}s`);
   say(
     'copy as disk file',
     two.code === 0 ? `${two.took.toFixed(1)}s, ${megabytes(vhd)}` : `not possible: ${two.out}${two.err}`.trim()
