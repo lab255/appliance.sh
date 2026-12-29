@@ -267,7 +267,7 @@ function installed(desk: Desk, width: () => number, drawn: boolean) {
   /** What the one at this path asks for. What one in the Catalogue does is on its page. */
   const asked = () => {
     const now = shelf.asking.get();
-    return now && now.source === file.get().trim() ? now : null;
+    return now && now.source === file.get() ? now : null;
   };
   const question = () => {
     const now = asked();
@@ -366,9 +366,7 @@ function byPath({ shelf }: Desk, question: () => Child | null) {
         .onSubmit(add)
         .grow(),
       Button(() =>
-        shelf.busy.get() && shelf.busy.get() === file.get().trim()
-          ? words.installed.installing
-          : words.installed.install
+        shelf.busy.get() && shelf.busy.get() === file.get() ? words.installed.installing : words.installed.install
       )
         .testId('installed.add')
         .enabled(() => file.get().trim() !== '' && !adding.get() && !shelf.busy.get())

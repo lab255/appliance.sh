@@ -196,6 +196,8 @@ export function wordsFor(system: System) {
       installing,
       isInstalled: 'Installed',
       notInstalled: (why: string) => `Not installed: ${why}`,
+      unreadable:
+        'the name of the file, or of a folder it is in, has characters that can’t be read. Rename it, then choose the file again.',
       notStopped: (why: string) => `Not stopped: ${why}`,
       notUninstalled: (why: string) => `Not uninstalled: ${why}`,
       askUninstall: (name: string) => `Uninstall ${name}?`,

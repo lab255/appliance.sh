@@ -66,6 +66,70 @@ test('a file is chosen in the system’s dialog, and asked about', async () => {
   desk.shelf.asking.set(null);
 });
 
+/** What the command does with the menu, whose dialogs are given back. */
+const choose = (): Op[] => {
+  dialogs();
+  runtime.dispatch([{ Command: { id: 'open-file', callback: 0, window: 1 } }]);
+  return dialogs();
+};
+const letters = (text: string) => [...text].map((letter) => letter.charCodeAt(0));
+
+test('a path that is no text is refused, as the nearest text can be another file', async () => {
+  asked.length = 0;
+  const paths = [
+    { Unix: [...letters('/tmp/app-'), 0xff, ...letters('.zip')] },
+    { Windows: [...letters('C:\\app-'), 0xd800, ...letters('.zip')] },
+  ];
+  for (const path of paths) {
+    const [{ id }] = choose();
+    answer(id, path);
+    await settle();
+    assert.equal(asked.length, 0);
+    const said = ops.findLast((op) => op.ShowToast)?.ShowToast.toast.message;
+    assert.match(said, /^Not installed: the name of the file, .* Rename it/);
+  }
+  // Cancel, and then one that is text, work as before.
+  answer(choose()[0].id);
+  await settle();
+  assert.equal(asked.length, 0);
+  answer(choose()[0].id, { Unix: [...Buffer.from('/tmp/é.zip')] });
+  await settle();
+  assert.deepEqual(
+    asked.map(([source]) => source),
+    ['/tmp/é.zip']
+  );
+  desk.shelf.asking.set(null);
+});
+
+test('one dialog is open at a time', async () => {
+  asked.length = 0;
+  const [{ id }] = choose();
+  assert.deepEqual(choose(), []);
+  answer(id);
+  const [next] = choose();
+  // An answer that comes twice is not one to the next.
+  answer(id, { Utf8: '/tmp/old.zip' });
+  answer(next.id, { Utf8: '/tmp/new.zip' });
+  await settle();
+  assert.deepEqual(
+    asked.map(([source]) => source),
+    ['/tmp/new.zip']
+  );
+  desk.shelf.asking.set(null);
+});
+
+test('a space at the end of a path is part of it', async () => {
+  asked.length = 0;
+  ops.length = 0;
+  const [{ id }] = choose();
+  answer(id, { Utf8: '/tmp/end.zip ' });
+  await settle();
+  assert.equal(asked[0][0], '/tmp/end.zip ');
+  assert.ok(ops.some((op) => op.SetProp?.prop.Text === 'packing-list asks to'));
+  assert.ok(desk.shelf.adding.peek());
+  desk.shelf.asking.set(null);
+});
+
 test('with nothing installed, Browse is what Return does, and a file is the other way', async () => {
   desk.shelf.owned.set([]);
   await settle();
