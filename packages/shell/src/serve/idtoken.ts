@@ -23,8 +23,10 @@ const namedIn = (part: string) => JSON.parse(Buffer.from(part, 'base64url').toSt
  */
 function isSigned(token: string[], keys: unknown): boolean {
   const { alg, typ = 'JWT', kid, crit } = namedIn(token[0]);
-  // An access token has another `typ`. `crit` names what one has to know, and none of it is known here.
-  if (alg !== 'EdDSA' || typ !== 'JWT' || typeof kid !== 'string' || crit !== undefined) return false;
+  // An access token has another one. Capitals don't count in it.
+  if (typeof typ !== 'string' || typ.toUpperCase() !== 'JWT') return false;
+  // `crit` names what one has to know, and none of it is known here.
+  if (alg !== 'EdDSA' || typeof kid !== 'string' || crit !== undefined) return false;
   const key = (keys as Record<string, string>[]).find((one) => one.kid === kid)!;
   // Whatever kind the key says it is, it is used as this one.
   const its = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: key.x }, format: 'jwk' });

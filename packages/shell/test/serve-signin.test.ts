@@ -88,7 +88,7 @@ test('a token that is not made for this sign-in, by the site, is not good', asyn
   assert.equal(await claiming({}), 'good');
   assert.equal(await claiming({ aud: [CLIENT], azp: CLIENT }), 'good');
   assert.equal(await claiming({ auth_time: seconds() - 12 * HOUR + 60 }), 'good');
-  assert.equal(await claiming({}, { typ: 'JWT' }), 'good');
+  for (const typ of ['JWT', 'jwt']) assert.equal(await claiming({}, { typ }), 'good');
   const wrong: [string, Claims, Claims?][] = [
     ['for the app itself', { aud: 'appliance-desktop' }],
     ['for others, too', { aud: [CLIENT, 'appliance-desktop'] }],
@@ -109,6 +109,7 @@ test('a token that is not made for this sign-in, by the site, is not good', asyn
     ['about no name', { sub: '' }],
     ['about many', { sub: ['person-1'] }],
     ['an access token', {}, { typ: 'at+jwt' }],
+    ['of many kinds', {}, { typ: ['JWT'] }],
     ['something else', {}, { typ: 'logout+jwt' }],
     ['with more to know', {}, { crit: ['more'], more: true }],
     ['by a key that is not there', {}, { kid: 'two' }],
@@ -255,6 +256,19 @@ test('five are at it at most, each browser once', async (t) => {
   assert.equal(await signIn.begin('key-7'), null);
   t.mock.timers.tick(WITHIN);
   assert.ok(await signIn.begin('key-7'));
+});
+
+test('for a browser that has no place the site is not asked', async (t) => {
+  const { site, signIn } = await start(t);
+  // One that the site did not answer has no place, either.
+  site.instead = { '/.well-known/openid-configuration': { status: 500 } };
+  for (let n = 0; n < MOST_WAITING; n++) await assert.rejects(signIn.begin(`other-${n}`));
+  site.instead = {};
+  site.asked.length = 0;
+  // All at once, too.
+  const begun = await Promise.all(Array.from({ length: MOST_WAITING + 3 }, (_, n) => signIn.begin(`key-${n}`)));
+  assert.equal(begun.filter((one) => one).length, MOST_WAITING);
+  assert.equal(site.asked.length, MOST_WAITING);
 });
 
 test('only the account site is asked, whatever anyone says', async (t) => {
