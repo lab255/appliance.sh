@@ -35,9 +35,11 @@ afterEach(async () => {
 });
 
 const frame = () => act(async () => frames.splice(0).forEach((callback) => callback(0)));
-/** The dialog is outside the container. The last match is on top. */
+/** What a person can use: the open dialog, or else the page. */
 const button = (text: string) =>
-  [...document.querySelectorAll('button')].filter((one) => one.textContent === text).at(-1);
+  [...(document.querySelector('[role=dialog]') ?? container).querySelectorAll('button')].find(
+    (one) => one.textContent === text
+  );
 const click = (text: string) => act(async () => button(text)!.click());
 /** Work that a test ends itself. */
 function work() {
@@ -90,6 +92,20 @@ it.each(['the page', 'the dialog'])('Open existing project on %s', async (place)
   await pick.end();
   expect(button('Opening folder…')).toBeUndefined();
   expect(button('Open existing project')!.disabled).toBe(false);
+});
+
+it('shows it in the dialog also after the form for a blank workspace was left', async () => {
+  const pick = work();
+  await open([], { local: { pickDirectory: pick.call } });
+  await click('Create blank workspace');
+  expect(document.querySelector('[role=dialog] form')).not.toBeNull();
+  await click('Cancel');
+  await act(() => vi.waitFor(() => expect(document.querySelector('[role=dialog]')).toBeNull()));
+  await click('Open existing project');
+  expect(document.querySelector('[role=dialog]')).not.toBeNull();
+  // No way to the form, which would hide it, while it works.
+  expect(button('Create blank workspace')!.disabled).toBe(true);
+  await showsBeforeWork('Opening folder…', pick.call);
 });
 
 it('creates a blank workspace', async () => {

@@ -36,6 +36,8 @@ export function WorkbenchPage() {
   async function existing() {
     await paintPending(() => {
       setWorking('open');
+      // The first view of the dialog says that it opens a folder.
+      setBlank(false);
       setError('');
     });
     try {
@@ -97,7 +99,7 @@ export function WorkbenchPage() {
               <Button onClick={existing} disabled={busy}>
                 {working === 'open' ? 'Opening folder…' : 'Open existing project'}
               </Button>
-              <Button variant="outline" onClick={() => setBlank(true)}>
+              <Button variant="outline" onClick={() => setBlank(true)} disabled={busy}>
                 Create blank workspace
               </Button>
             </div>
