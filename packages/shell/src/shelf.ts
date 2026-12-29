@@ -409,7 +409,7 @@ export class Shelf {
   install(source: string, asked: Consent = {}, place?: string): Promise<void> {
     const listed = this.listings.peek()?.find((l) => l.source === source);
     const digest = asked.digest ?? listed?.digest;
-    const name = listed?.name ?? source.split(/[\\/]/).pop()!;
+    const name = listed?.name ?? words.installed.quoted(source.split(/[\\/]/).pop()!);
     return this.start({ source, digest, id: listed?.id, name }, asked, place);
   }
 

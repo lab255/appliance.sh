@@ -141,7 +141,7 @@ test('Try Again installs the same file, and asks everything that was asked befor
   };
   const agreed = { digest: 'sha256:1', publisher: 'anyone', needs: ['net'] } as Consent;
   await desk.shelf.install('/tmp/own.zip', agreed);
-  assert.equal(now()?.title, 'own.zip wasn’t installed');
+  assert.equal(now()?.title, '“own.zip” wasn’t installed');
   assert.equal(now()?.why, 'It is no app.');
   assert.equal((await toasts()).length, 0);
   now()!.again!();

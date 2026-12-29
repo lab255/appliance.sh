@@ -211,6 +211,8 @@ export function wordsFor(system: System) {
       installing,
       isInstalled: 'Installed',
       notInstalled: (name: string) => `${name} wasn’t installed`,
+      /** A file can have any name, so it is told apart from our own words. */
+      quoted: (file: string) => `“${file}”`,
       noFile: 'The file wasn’t installed',
       another: t('Choose another file…'),
       unreadable:

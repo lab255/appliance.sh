@@ -13,6 +13,7 @@ import {
   BlacklistedBundleError,
   OtherBundleError,
   installProblem,
+  readLocal,
   UnknownPublisherError,
   assertBlacklistStaleness,
   blacklistRefreshDue,
@@ -625,6 +626,21 @@ describe('runtime install --expect-digest', () => {
       const options = { root, verifiedIndex: index, verifiedBlacklist: null };
       expect(await installBundle(text, options).catch(code)).toBe('not-an-app');
     }
+  });
+
+  it('does not blame the file for what the system refused', () => {
+    const read = (error: Error) => {
+      try {
+        return readLocal(() => {
+          throw error;
+        });
+      } catch (thrown) {
+        return installProblem(thrown);
+      }
+    };
+    expect(read(Object.assign(new Error('EACCES'), { code: 'EACCES', syscall: 'open' }))).toBe('not-allowed');
+    expect(read(Object.assign(new Error('EIO'), { code: 'EIO', syscall: 'read' }))).toBeUndefined();
+    expect(read(new Error('Invalid ZIP: EOCD not found.'))).toBe('not-an-app');
   });
 
   it('has a code only for what it knows', () => {

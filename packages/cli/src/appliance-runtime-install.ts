@@ -320,7 +320,7 @@ function parseSourceUrl(source: string): URL | null {
 }
 
 /** What can't be read in a file of this computer is wrong with that file. */
-function readLocal<T>(read: () => T): T {
+export function readLocal<T>(read: () => T): T {
   try {
     return read();
   } catch (cause) {
