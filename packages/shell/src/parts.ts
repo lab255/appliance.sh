@@ -19,7 +19,7 @@ import {
   type Signal,
 } from 'aluminium';
 import type { Transcript } from './output.ts';
-import { colors, text } from './tokens.ts';
+import { colors, systemOf, text } from './tokens.ts';
 import { words } from './words.ts';
 
 /** Where the sidebar folds away, and what it takes when it does not. */
@@ -218,12 +218,27 @@ export function chip(state: () => State, of: string, { id, says }: { id: string;
     .shrink(0);
 }
 
+/** Where Return is for the default button, wherever the focus is. */
+const RETURN_IS_DEFAULT = systemOf(navigator.platform) === 'mac';
+
+interface Reached {
+  get(): boolean;
+  set(on: boolean): void;
+}
+
 /**
  * Return presses it too, while it has the focus. A Mac presses what we draw only
  * with Space, and gives Return to a default button: this one is it for as long.
+ * Windows and Linux give Return to what has the focus, so there it keeps its role.
+ *
+ * `reached`: whether it has the focus, for one that is drawn anew in its place.
  */
-export function pressedByReturn(view: ReturnType<typeof Surface>, otherwise: 'normal' | 'cancel' = 'normal') {
-  const reached = signal(false);
+export function pressedByReturn(
+  view: ReturnType<typeof Surface>,
+  otherwise: 'normal' | 'cancel' = 'normal',
+  reached: Reached = signal(false)
+) {
+  if (!RETURN_IS_DEFAULT) return view.role(otherwise);
   return view.onFocus((on) => reached.set(on)).role(() => (reached.get() ? 'default' : otherwise));
 }
 
@@ -241,9 +256,11 @@ export function iconButton(
     quiet?: boolean;
     /** Escape presses it, wherever the focus is. */
     cancels?: boolean;
+    /** See `pressedByReturn`. */
+    reached?: Reached;
   } = {}
 ) {
-  const { size = 26, on = () => false, enabled = () => true, hint, round, quiet, cancels } = options;
+  const { size = 26, on = () => false, enabled = () => true, hint, round, quiet, cancels, reached } = options;
   const over = signal(false);
   const marked = () => on() && !quiet && enabled();
   const button = Surface(
@@ -271,8 +288,8 @@ export function iconButton(
     .enabled(enabled)
     .onClick(run);
   // It has one role at a time, so with the focus on it Escape is its shortcut.
-  if (cancels) button.keyEquivalent('escape');
-  return pressedByReturn(button, cancels ? 'cancel' : 'normal');
+  if (cancels && RETURN_IS_DEFAULT) button.keyEquivalent('escape');
+  return pressedByReturn(button, cancels ? 'cancel' : 'normal', reached);
 }
 
 /** A view that takes the space left over, however tall its content is. */

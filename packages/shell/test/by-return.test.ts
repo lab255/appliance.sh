@@ -1,11 +1,15 @@
 // What we draw as a button is pressed by Return as well as by Space. A Mac gives
 // Return to the default button of the page, wherever the focus is: with a comment
-// on a card in focus, that could be the one that installs something.
+// on a card in focus, that could be the one that installs something. Windows and
+// Linux give it to what has the focus, so there each keeps the role it has.
 
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { DemoHost } from '../src/demo-host.ts';
+import { systemOf } from '../src/tokens.ts';
+
+const MAC = systemOf(navigator.platform) === 'mac';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- what Aluminium is sent, of which this looks at a part
 type Op = Record<string, any>;
@@ -63,7 +67,7 @@ async function check(...expected: string[]): Promise<void> {
     const before = role(id);
     assert.notEqual(before, 'Default', `Return presses ${name} without the focus`);
     focus(id, true);
-    assert.equal(role(id), 'Default', `Return does not press ${name}`);
+    assert.equal(role(id), MAC ? 'Default' : before, `with the focus on ${name}`);
     focus(id, false);
     assert.equal(role(id), before, `${name} after the focus`);
   }
@@ -79,10 +83,15 @@ test('the cards of the Catalogue, and what is installed', async () => {
   await check('installed.journal');
 });
 
-test('the comments on a card, the buttons over the board, and those of the panels', async () => {
+async function board() {
+  for (let n = 0; n < 100 && !desk.loaded.peek(); n++) await settle();
   desk.go('appliance:corner-shop');
   await settle();
-  const live = desk.current()!;
+  return desk.current()!;
+}
+
+test('the comments on a card, the buttons over the board, and those of the panels', async () => {
+  const live = await board();
   live.board.set({ ...live.board.peek(), notes: [{ id: 'n1', on: 'block.tests', text: 'Hello' }] });
   await check('block.tests.pin', 'comments.pick', 'comments.list', 'comments.customize');
   desk.comment(['block.tests']);
@@ -94,10 +103,44 @@ test('the comments on a card, the buttons over the board, and those of the panel
   await check('comments.close', 'comments.resolve.n1', 'comments.agents');
 });
 
+test('it stays so when the comments are drawn anew, and goes with what had the focus', async () => {
+  const live = await board();
+  const note = (id: string) => ({ id, on: 'board', text: id });
+  const notes = (...ids: string[]) => live.board.set({ ...live.board.peek(), notes: ids.map(note) });
+  const focused = MAC ? 'Default' : 'Normal';
+  const resolve = (id: string) => buttons().find(([name]) => name === `comments.resolve.${id}`)![1];
+  notes('n1', 'n2');
+  desk.closeComments();
+  desk.listing.set(true);
+  await settle();
+  const first = resolve('n1');
+  focus(first, true);
+  notes('n1', 'n2', 'n3');
+  await settle();
+  assert.deepEqual([resolve('n1'), role(first)], [first, focused]);
+  // Resolved: the next one is in its place, and has the focus.
+  notes('n2', 'n3');
+  await settle();
+  assert.deepEqual([resolve('n2'), role(first), role(resolve('n3'))], [first, focused, 'Normal']);
+  focus(first, false);
+  // Gone with the focus on it, without a word: what comes in its place does not have it.
+  focus(resolve('n3'), true);
+  notes('n2');
+  await settle();
+  notes('n2', 'n4');
+  await settle();
+  assert.deepEqual([role(resolve('n2')), role(resolve('n4'))], ['Normal', 'Normal']);
+});
+
 test('Escape closes the comments, also with the focus on Close', async () => {
+  await board();
+  desk.closeComments();
+  desk.listing.set(true);
+  await settle();
   const [, close] = buttons().find(([name]) => name === 'comments.close')!;
   assert.equal(role(close), 'Cancel');
   focus(close, true);
-  // It has one role at a time, and this is what is left for Escape.
-  assert.deepEqual(drawn.get(close)!.KeyEquivalent.key, 'Escape');
+  // It has one role at a time. On a Mac this is what is left for Escape, and GTK would not look at it.
+  assert.equal(role(close), MAC ? 'Default' : 'Cancel');
+  assert.equal(drawn.get(close)!.KeyEquivalent?.key, MAC ? 'Escape' : undefined);
 });

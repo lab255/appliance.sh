@@ -363,8 +363,11 @@ function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boo
 
 function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
   const shown = computed(() => JSON.stringify(live.board.get().notes.filter(only ?? (() => true))));
+  // The buttons stay when the rows are drawn anew, and with them the focus: by their place, not by their comment.
+  const reached = signal(-1);
   return Dyn(() => {
     const all = JSON.parse(shown.get()) as Board['notes'];
+    if (reached.peek() >= all.length) reached.set(-1);
     if (all.length === 0) return Column();
     const rows = Column(
       ...all.flatMap((note, n) => [
@@ -381,6 +384,10 @@ function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
             .margin([4, 0]),
           iconButton('check', words.comments.resolves(note.text), () => void desk.resolve(live, note.id), {
             hint: () => words.comments.resolve,
+            reached: {
+              get: () => reached.get() === n,
+              set: (on) => (on || reached.peek() === n) && reached.set(on ? n : -1),
+            },
           }).testId(`comments.resolve.${note.id}`)
         )
           .gap(8)
@@ -402,6 +409,7 @@ function list(desk: Desk, live: Live, width: number) {
     const proposal = live.proposal.get();
     if (proposal) return panel(width, panelHead(words.comments.proposed, close), ...review(desk, live, proposal));
     const count = computed(() => live.board.get().notes.length);
+    const none = computed(() => count.get() === 0);
     const kinds = desk.kinds.get();
     const using = () => kinds.findIndex((a) => a.id === desk.settings.get().use);
     // The one that was chosen may have gone with its plugin.
@@ -415,7 +423,7 @@ function list(desk: Desk, live: Live, width: number) {
         iconButton('settings', words.comments.agents, () => desk.go(AGENTS_PAGE)).testId('comments.agents')
       ),
       Dyn(() =>
-        count.get() === 0
+        none.get()
           ? caption(live.name === SELF ? words.comments.noneAppliance : words.comments.none)
               .wrap()
               .margin([4, 0])
