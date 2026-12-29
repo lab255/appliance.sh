@@ -209,13 +209,13 @@ test('it is turned on only on a computer that is signed in', async () => {
   await click('Turn on use from a browser');
   await until(
     'that it waits for the person',
-    () => has('Finish signing in in your browser. It asks for your account.') && names().includes('signIn')
+    () => has('Finish signing in in your browser.') && names().includes('signIn')
   );
   assert.deepEqual(await asks(), ['isSignedIn', 'signIn']);
   await click('Cancel');
   await until('that it is stopped', () => names().includes('stopSignIn'));
   answers({ signIn: new Error('Sign-in cancelled') });
-  await until('the end', () => !has('Finish signing in in your browser. It asks for your account.'));
+  await until('the end', () => !has('Finish signing in in your browser.'));
   assert.ok(!has('You weren’t signed in'), 'they know that');
 
   // It can have worked just before they stopped it.
@@ -333,7 +333,7 @@ test('what went wrong is beside the browser that it was for', async () => {
   await until('both', () => has('Chrome') && has('Firefox'));
   const says = widgets().flatMap(({ text }) => (/^(Firefox|Chrome|Last problem.*)$/.test(text) ? [text] : []));
   assert.deepEqual(
-    says.map((text) => text.replace(/, at .*: /, ': ')),
+    says.map((text) => text.replace(/ at .*?: /, ': ')),
     ['Firefox', 'Chrome', 'Last problem: the page did not answer', 'Last problem: the account site answered 500']
   );
 });

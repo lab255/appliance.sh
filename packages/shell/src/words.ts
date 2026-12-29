@@ -389,7 +389,7 @@ export function wordsFor(system: System) {
       turn: (on: boolean) => `${on ? 'Turn off' : 'Turn on'} use from a browser`,
       off: 'Get and use apps from a browser on this computer. You sign in there with your account, and allow each browser here first.',
       on: 'A browser on this computer can get, open and stop apps for you. Turning this off disconnects every browser.',
-      signingIn: 'Finish signing in in your browser. It asks for your account.',
+      signingIn: 'Finish signing in in your browser.',
       signedOut: {
         title: 'This computer is signed out',
         message: 'No browser is let in until you sign in again.',
@@ -398,7 +398,7 @@ export function wordsFor(system: System) {
       starting: 'Starting…',
       taken: {
         title: 'The port is taken',
-        message: 'Another program answers at the address that Appliance needs. Close that program, then try again.',
+        message: 'Another program answers at the address Appliance needs. Close it, then try again.',
       },
       failed: { title: 'Browsers can’t be let in', message: 'A part of Appliance didn’t start. Try again.' },
       open: t('Open in browser'),
@@ -408,7 +408,7 @@ export function wordsFor(system: System) {
       end: t('End'),
       endOne: (browser: string, code: string) => `End ${browser}, ${code}`,
       endAll: t('End all'),
-      problem: (time: string, why: string) => `Last problem, at ${time}: ${why}`,
+      problem: (time: string, why: string) => `Last problem at ${time}: ${why}`,
       /** In place of Settings in the sidebar, for as long as one is let in. */
       inUse: (n: number) => `Settings (${counted(n, 'browser')})`,
       notOn: 'Use from a browser wasn’t turned on',
