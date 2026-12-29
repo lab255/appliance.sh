@@ -27,6 +27,8 @@ import { digest, readSource } from '../src/self-files.ts';
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const build = JSON.parse(readFileSync(here('preview.json'), 'utf8'));
 const { version } = JSON.parse(readFileSync(here('../package.json'), 'utf8'));
+/** The release that its programs are from. An older one only goes in with `--or-older`. */
+const { version: programs } = JSON.parse(readFileSync(here('../.package/programs.json'), 'utf8'));
 const app = here(`../.package/${build.name}.app`);
 const inside = (path) => join(app, 'Contents', path);
 const node = inside(`MacOS/${build.name}`);
@@ -99,18 +101,19 @@ test('each program in it is signed, with only the rights it needs', () => {
   }
 });
 
-test('its programs run, and are of this version', () => {
+test('its programs run, and are of this version', (t) => {
+  if (programs !== version) t.diagnostic(`FOR TESTS ONLY: its programs are of ${programs}, not ${version}`);
   const says = (program) => {
     const { status, stdout } = start(program, ['--version']);
     return [status, stdout.trim()];
   };
-  assert.deepEqual(says(inside('MacOS/appliance')), [0, `v${version}`]);
+  assert.deepEqual(says(inside('MacOS/appliance')), [0, `v${programs}`]);
   assert.deepEqual(says(node), [0, `v${readFileSync(here('../../../.nvmrc'), 'utf8').trim()}`]);
   const engine = start(inside('Resources/vm-bin/appliance-vm'), ['capabilities', '--json']);
   assert.equal(engine.status, 0, engine.stderr);
   // Those up to 1.70.0 don't say which version they are from.
-  const { formatVersion, backend, engineVersion = version } = JSON.parse(engine.stdout);
-  assert.deepEqual([formatVersion, backend, engineVersion], [1, 'vz', version]);
+  const { formatVersion, backend, engineVersion = programs } = JSON.parse(engine.stdout);
+  assert.deepEqual([formatVersion, backend, engineVersion], [1, 'vz', programs]);
   // It answers, and touches no Keychain.
   const helper = start(inside('MacOS/appliance-credhelper'), ['--help']);
   assert.equal(helper.status, 0, helper.stderr);
@@ -185,6 +188,14 @@ test('only a released Appliance is taken apart for it', () => {
     const made = spawnSync(process.execPath, [here('../scripts/package.mjs'), '--app', other], { encoding: 'utf8' });
     assert.equal(made.status, 1);
     assert.match(made.stderr, /is not a released Appliance/);
+  }
+  // What people get never has the programs of an older one.
+  for (const real of [['--identity', 'none'], ['--dmg']]) {
+    const made = spawnSync(process.execPath, [here('../scripts/package.mjs'), '--or-older', ...real], {
+      encoding: 'utf8',
+    });
+    assert.equal(made.status, 1);
+    assert.match(made.stderr, /--or-older is for tests/);
   }
   assert.ok(existsSync(inside('Info.plist')), 'the one that was made is still there');
   rmSync(mine, { recursive: true });
