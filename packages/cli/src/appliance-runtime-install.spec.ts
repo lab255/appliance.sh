@@ -619,7 +619,8 @@ describe('runtime install --expect-digest', () => {
     expect(await get(first, served, { grantAll: true }).done.catch(code)).toBeUndefined();
     expect(await get(first, served, { expectDigest: first.digest }).done.catch(code)).toBeUndefined();
     // Whether or not there is a list to look it up in.
-    const { verifiedIndex } = get(first, first, { grantAll: true });
+    const { done, verifiedIndex } = get(first, first, { grantAll: true });
+    expect((await done).digest).toBe(first.digest);
     for (const index of [verifiedIndex, { ...verifiedIndex, stale: true }]) {
       const options = { root, verifiedIndex: index, verifiedBlacklist: null };
       expect(await installBundle(text, options).catch(code)).toBe('not-an-app');
