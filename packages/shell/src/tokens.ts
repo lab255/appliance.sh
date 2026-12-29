@@ -48,6 +48,13 @@ const NATIVE = {
   clear: '#ffffff00',
 } satisfies Record<string, Color>;
 
+/**
+ * Round what has the keyboard's focus: gray, as in the rest of Appliance, and
+ * 3:1 or more on everything it is on. The native windows' own controls don't
+ * take it: their system draws their ring.
+ */
+const FOCUS = '#a0a19f';
+
 /** `macos_palette`, and `macos_high_contrast` where that has a value. */
 const mac = {
   ...NATIVE,
@@ -61,7 +68,7 @@ const mac = {
   fillDisabled: '#ffffff0d',
   // The preset's is the solid blue of a list's row. Ours is an icon button's, so it is `FillPressed`.
   selectedBackground: '#ffffff26',
-  focusRing: { system: 'accent' },
+  focusRing: FOCUS,
   success: '#30db5b',
   warning: '#ffb340',
   // Ours: the preset's #409cff and #ff6961 are 3.9:1 as text on a card.
@@ -97,8 +104,7 @@ const windows: Palette = {
   fillPressed: '#ffffff0a',
   fillDisabled: '#ffffff0b',
   selectedBackground: '#ffffff0f',
-  // White, as in the preset, and the text's own colour in a contrast theme.
-  focusRing: { system: 'label' },
+  focusRing: FOCUS,
   success: '#6ccb5f',
   warning: '#fce100',
   info: '#60cdff',
@@ -121,7 +127,7 @@ const linux: Palette = {
   fillPressed: '#ffffff29',
   fillDisabled: '#ffffff0d',
   selectedBackground: '#ffffff1a',
-  focusRing: { system: 'accent' },
+  focusRing: FOCUS,
   success: '#8ff0a4',
   warning: '#f8e45c',
   info: '#78aeed',

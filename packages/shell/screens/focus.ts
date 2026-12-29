@@ -98,12 +98,12 @@ interface Look {
   /** It is in a panel with comments. */
   panel: boolean;
   field: boolean;
-  /** It has a ring of its own inside its edge too, which is on its own colours. */
-  inside: boolean;
   /** Left, top, right and bottom. */
   box: [number, number, number, number];
   /** How far outside the box the middle of the line is, how wide it should be, and its colour. */
   line: { out: number; least: number; color: Rgb } | null;
+  /** It has the ring that Aluminium draws inside its edge, too. */
+  second: boolean;
 }
 
 /** In the page: what has the focus, and where its ring should be by the style it ended up with. */
@@ -143,9 +143,9 @@ function look(rest: boolean): Look | null {
     ours: !location.pathname.endsWith('/shop.html') || at.getRootNode() !== document,
     panel: !!at.closest('[data-testid="comments.panel"]'),
     field,
-    inside: at.getAttribute('role') === 'radiogroup',
     box: [left, top, right, bottom],
     line,
+    second: !rest && at.matches('[role=radiogroup]') && (rgb(own.borderTopColor)[3] ?? 1) > 0,
   };
 }
 
@@ -280,7 +280,7 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
   };
 
   /** What is wrong with the line round a control, as it is on the screen. */
-  const wrong = async ({ box, line, inside }: Look): Promise<string[]> => {
+  const wrong = async ({ box, line }: Look): Promise<string[]> => {
     if (!line) return ['has no ring'];
     const [left, top, right, bottom] = box;
     const x = Math.max(0, Math.floor(left) - ROUND);
@@ -324,8 +324,8 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
       };
       return Object.entries(beside).flatMap(([where, colors]) => {
         const there = colors.filter((color) => !!color);
-        // The window ends there, or it is a ring inside a ring.
-        if (!there.length || (inside && where === 'inside')) return [];
+        // The window ends there.
+        if (!there.length) return [];
         const contrast = Math.max(...there.map((color) => ratio(on[start]!, color)));
         least = Math.min(least, contrast);
         return contrast < 3 ? [`is ${contrast.toFixed(2)}:1 ${where} its ${side}`] : [];
@@ -356,6 +356,7 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
       seen.add(now.name);
       const say = (what: string[]) =>
         what.forEach((one) => faults.push(`${when}, ${where}: “${now.name.replace(/\s+/g, ' ')}” ${one}`));
+      if (now.second) say(['has a second ring']);
       say((await wrong(now)).map((one) => one.replace(/^is/, 'has a ring that is')));
       if (!now.field) continue;
       // The next Tab goes on from here all the same.
