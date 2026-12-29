@@ -500,6 +500,8 @@ export function wordsFor(system: System) {
 
     plugins: {
       about: 'Change Appliance itself: add pages, commands and a status line, or replace the sidebar and boards.',
+      /** Where one can't have code. */
+      aboutPlain: 'Add buttons and cards for your projects, and agents.',
       plain: 'Appliance was opened without plugins, so none of their code is running.',
       loading: 'Looking for your plugins…',
       empty: 'No plugins yet',
@@ -539,12 +541,13 @@ export function wordsFor(system: System) {
       doMake: 'Make…',
       needsName: 'give it a name with some letters or numbers',
       taken: (id: string) => `there is a plugin “${id}” already`,
-      folderHelp: 'Or add one from a folder with a plugin.json in it.',
+      folderHelp: (also: boolean) => `${also ? 'Or add' : 'Add'} one from a folder with a plugin.json in it.`,
       noFolder: 'Adding one from a folder works only in the desktop app. Here you can make one, or paste it.',
       folder: 'Folder',
       folderExample: '/path/to/plugin',
       reviewFolder: t('Review folder…'),
       paste: 'Or paste a plugin.json. One without code only adds buttons, cards and agents.',
+      pastePlain: (also: boolean) => `${also ? 'Or paste' : 'Paste'} a plugin.json.`,
       fromBoard: 'Start from a board',
       fromBoardPick: 'Start from a board…',
       text: 'Plugin',

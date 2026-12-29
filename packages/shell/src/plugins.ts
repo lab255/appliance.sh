@@ -80,6 +80,9 @@ export const BUILT_IN: Plugin = {
   agents: [],
 };
 
+/** Said of one with code where `Plugins.code` is off. */
+export const HAS_CODE = 'it has code, which this version of Appliance does not run';
+
 export const isPluginId = (id: string) => /^[a-z0-9][a-z0-9-]{0,63}$/.test(id);
 
 export function parsePlugin(json: string, code?: string): Plugin {

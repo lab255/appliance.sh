@@ -58,21 +58,26 @@ export class DesktopHost implements Host {
   private readonly home: string;
   private readonly helpers: DesktopAgents;
   readonly plugins: DesktopPlugins;
-  readonly self: DesktopSelf;
+  readonly self?: DesktopSelf;
   readonly store: DesktopStore;
   readonly only = (process.env.APPLIANCE_SHELL_APPLET || null) as Applet | null;
   private readonly user: string;
   readonly notice = process.env.APPLIANCE_SHELL_NOTE || undefined;
 
-  constructor(options: { cli?: string[]; home?: string } = {}) {
+  readonly packaged: boolean;
+
+  /** `packaged` and `changeable`: see build.ts. */
+  constructor(options: { cli?: string[]; home?: string; packaged?: boolean; changeable?: boolean } = {}) {
+    this.packaged = options.packaged ?? false;
     this.cli = options.cli ?? ['appliance'];
     const home = options.home ?? homedir();
     this.home = join(home, '.appliance');
     this.user = home;
     this.store = new DesktopStore(this.cli);
     this.helpers = new DesktopAgents(this.cli, home);
-    this.plugins = new DesktopPlugins(home);
-    this.self = new DesktopSelf((name, command) => this.ask(name, command), home);
+    const changeable = options.changeable ?? true;
+    this.plugins = new DesktopPlugins(home, changeable);
+    if (changeable) this.self = new DesktopSelf((name, command) => this.ask(name, command), home);
   }
 
   private file(name: string): string {

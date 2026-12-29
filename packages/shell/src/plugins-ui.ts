@@ -89,7 +89,9 @@ export function pluginsPage(desk: Desk): Child {
           .testId('plugins.done')
           .onClick(() => desk.goBack())
       ).align('center'),
-      Text(words.plugins.about).color(colors.secondaryLabel).wrap(),
+      Text(desk.host.plugins.code ? words.plugins.about : words.plugins.aboutPlain)
+        .color(colors.secondaryLabel)
+        .wrap(),
       ...(desk.host.plugins.plain ? [caption(words.plugins.plain).wrap()] : []),
       Dyn(() => {
         const all = desk.plugins.get();
@@ -248,17 +250,23 @@ function adding(desk: Desk, { draft, name, folder, error }: Fields, read: Read, 
   return card(
     heading(words.plugins.addOne),
     message(error, 'plugins.error'),
-    caption(words.plugins.make).wrap(),
-    line(words.plugins.newName, 'new-plugin', name, words.plugins.newExample, words.plugins.doMake, make),
+    ...(plugins.code
+      ? [
+          caption(words.plugins.make).wrap(),
+          line(words.plugins.newName, 'new-plugin', name, words.plugins.newExample, words.plugins.doMake, make),
+        ]
+      : []),
     ...(plugins.open
       ? [
-          caption(words.plugins.folderHelp),
+          caption(words.plugins.folderHelp(plugins.code)),
           line(words.plugins.folder, 'folder', folder, words.plugins.folderExample, words.plugins.reviewFolder, () =>
             plugins.open!(folder.peek().trim())
           ),
         ]
-      : [unavailable({ id: 'plugins.no-folder', message: words.plugins.noFolder })]),
-    caption(words.plugins.paste).wrap(),
+      : plugins.code
+        ? [unavailable({ id: 'plugins.no-folder', message: words.plugins.noFolder })]
+        : []),
+    caption(plugins.code ? words.plugins.paste : words.plugins.pastePlain(!!plugins.open)).wrap(),
     ...(boards.length
       ? [
           Row(

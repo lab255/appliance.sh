@@ -75,6 +75,17 @@ function shop(page: boolean): Board {
   return board;
 }
 
+/** Stands for Appliance's own source. */
+const SAMPLE_SELF: Self = {
+  edited: false,
+  prepare: async () => undefined,
+  changes: async () => [EDIT],
+  discard: async () => undefined,
+  use: async () => undefined,
+  restore: async () => undefined,
+  reopen: () => false,
+};
+
 /** Sample data, for the web preview and `--demo`. It runs nothing. */
 export class DemoHost implements Host {
   readonly notice = 'Sample data. Commands are not run, and changes are gone when you leave.';
@@ -90,22 +101,19 @@ export class DemoHost implements Host {
   private readonly sample?: SamplePage;
   private readonly windows?: DemoWindows;
   private kept: Prefs = { ...PREFS, workspace: true };
-  constructor(sample?: SamplePage, windows?: DemoWindows) {
+  readonly plugins: Plugins;
+  readonly self?: Self;
+  /** `changeable`: see build.ts. */
+  constructor(sample?: SamplePage, windows?: DemoWindows, changeable = true) {
+    this.plugins = new DemoPlugins(changeable);
+    // A new one each time: tests change it.
+    if (changeable) this.self = { ...SAMPLE_SELF };
     this.sample = sample;
     this.windows = windows;
     this.store = new DemoStore(windows?.page);
     this.only = windows?.only ?? ((globalThis.process?.env?.APPLIANCE_SHELL_APPLET || null) as Applet | null);
     this.boards = new Map([['corner-shop', shop(!!sample)], ...this.boards]);
   }
-  readonly self: Self = {
-    edited: false,
-    prepare: async () => undefined,
-    changes: async () => [EDIT],
-    discard: async () => undefined,
-    use: async () => undefined,
-    restore: async () => undefined,
-    reopen: () => false,
-  };
   async prefs(): Promise<Prefs> {
     return this.windows?.prefs() ?? this.kept;
   }
@@ -209,7 +217,6 @@ export class DemoHost implements Host {
   stop(name: string, block: string): void {
     this.end(`${name}/${block}`);
   }
-  readonly plugins: Plugins = new DemoPlugins();
 
   private settings: AgentSettings = DEFAULTS;
   private readonly keys = new Set<AgentId>(['claude-code']);

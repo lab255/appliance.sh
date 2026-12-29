@@ -499,7 +499,7 @@ export function settingsPage(desk: Desk): Child {
             )
               .gap(8)
               .align('center'),
-            caption(words.settings.plugins).wrap()
+            caption(desk.host.plugins.code ? words.settings.plugins : words.plugins.aboutPlain).wrap()
           )
         )
           .gap(16)

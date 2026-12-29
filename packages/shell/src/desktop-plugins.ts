@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Start } from './extend.ts';
 import {
+  HAS_CODE,
   PARTS,
   type Part,
   type Picks,
@@ -49,7 +50,9 @@ export class DesktopPlugins {
   readonly plain = !!process.env.APPLIANCE_SHELL_PLAIN;
   private readonly folder: string;
   private readonly marks = new Set<string>();
-  constructor(home: string) {
+  readonly code: boolean;
+  constructor(home: string, code = true) {
+    this.code = code;
     this.folder = join(home, '.appliance', 'shell-plugins');
   }
 
@@ -99,7 +102,12 @@ export class DesktopPlugins {
   async open(folder: string): Promise<Plugin> {
     const json = await maybe(join(folder, 'plugin.json'));
     if (json === undefined) throw new Error('there is no plugin.json in it');
-    return parsePlugin(json, await maybe(join(folder, 'main.ts')));
+    return this.allowed(parsePlugin(json, await maybe(join(folder, 'main.ts'))));
+  }
+
+  private allowed(plugin: Plugin): Plugin {
+    if (!this.code && plugin.code !== undefined) throw new Error(HAS_CODE);
+    return plugin;
   }
 
   private async put(path: string, text: string): Promise<void> {
@@ -114,7 +122,7 @@ export class DesktopPlugins {
   }
 
   async save(plugin: Plugin): Promise<void> {
-    const folder = this.where(plugin.id);
+    const folder = this.where(this.allowed(plugin).id);
     await mkdir(folder, { recursive: true });
     // Without its manifest it is no plugin, so a crash in between leaves none that was not read.
     await rm(join(folder, 'plugin.json'), { force: true });
@@ -146,6 +154,8 @@ export class DesktopPlugins {
 
   /** Turn off what ended Appliance last time, and return which. */
   async suspects(): Promise<string[]> {
+    // Another Appliance's, which shares this folder and does run their code.
+    if (!this.code) return [];
     const names = await readdir(this.folder).catch(() => []);
     const found: string[] = [];
     for (const name of names.filter((name) => name.startsWith(STARTING))) {
@@ -160,7 +170,7 @@ export class DesktopPlugins {
   }
 
   async load(plugin: Plugin): Promise<Start> {
-    const file = join(this.where(plugin.id), 'main.ts');
+    const file = join(this.where(this.allowed(plugin).id), 'main.ts');
     // What runs is what was read.
     if (readFileSync(file, 'utf8') !== plugin.code) throw new Error('main.ts was changed just now. Reload it');
     const mark = join(this.folder, `${STARTING}${plugin.id}.${process.pid}`);

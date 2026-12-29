@@ -2,7 +2,7 @@
 // windows there are, and how what is installed is read.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -188,17 +188,33 @@ test('a board changed by the other window is found, once', async () => {
 });
 
 /** The launcher, with windows that say which applet they are for and then do `script`. */
-async function launch(args: string[], prefs: object, script: string): Promise<string[]> {
+async function launch(
+  args: string[],
+  prefs: object,
+  script: string,
+  also: (child: ChildProcess, out: () => string) => void = () => undefined
+): Promise<string[]> {
   const root = await mkdtemp(join(home, 'root-'));
   const source = fileURLToPath(new URL('..', import.meta.url));
-  for (const file of ['bin/appliance-shell.mjs', 'src/self-files.ts', 'src/applets.ts', 'src/windows.ts']) {
+  for (const file of [
+    'bin/appliance-shell.mjs',
+    'bin/parent.mjs',
+    'bin/keeper-gone.mjs',
+    'src/build.ts',
+    'src/self-files.ts',
+    'src/applets.ts',
+    'src/windows.ts',
+  ]) {
     await cp(join(source, file), join(root, file));
   }
   await writeFile(join(root, 'src/desktop.ts'), '');
   await writeFile(
     join(root, 'bin/window.mjs'),
     `import { writeFileSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
 const applet = process.env.APPLIANCE_SHELL_APPLET;
+const note = process.env.APPLIANCE_SHELL_NOTE;
+const alone = () => new Worker(new URL('./keeper-gone.mjs', import.meta.url), { workerData: process.ppid });
 const ask = (what) => {
   writeFileSync(process.env.APPLIANCE_SHELL_REQUESTS + '/' + process.pid, JSON.stringify(what));
   process.kill(Number(process.env.APPLIANCE_SHELL_KEEPER), 'SIGUSR2');
@@ -219,6 +235,7 @@ setTimeout(() => process.exit(0), 1500);`
   let errors = '';
   child.stdout.on('data', (data) => (out += data));
   child.stderr.on('data', (data) => (errors += data));
+  also(child, () => out);
   const code = await new Promise((resolve) => child.on('close', resolve));
   return [...out.trim().split('\n'), ...errorsIn(errors), `ended ${code}`];
 }
@@ -242,8 +259,9 @@ test('the launcher opens a window or two', async () => {
 /** What is seen on Windows: the window that asks ends, badly, and nothing is done. */
 const ASKED_IN_VAIN = [
   ['opened both', UNKNOWN_SIGNAL, 'ended 1'],
-  [UNKNOWN_SIGNAL, 'ended 1', 'opened catalogue', 'opened workspace'],
-  [UNKNOWN_SIGNAL, 'ended 1', 'opened catalogue', 'opened workspace'],
+  // Opened again, and once more in vain.
+  [UNKNOWN_SIGNAL, UNKNOWN_SIGNAL, 'ended 1', 'opened catalogue', 'opened catalogue', 'opened workspace'],
+  [UNKNOWN_SIGNAL, UNKNOWN_SIGNAL, 'ended 1', 'opened catalogue', 'opened catalogue', 'opened workspace'],
 ];
 test(
   'the launcher opens the other window for one that asks, and closes it',
@@ -267,3 +285,52 @@ test(
     );
   })
 );
+
+test('a window that crashes while another is open is opened again, once', async () => {
+  const [once, always] = await Promise.all([
+    launch(
+      [],
+      apart,
+      `if (note) console.log(note); else if (applet === 'catalogue') later(() => process.exit(1), 300);`
+    ),
+    launch([], apart, `if (applet === 'catalogue') later(() => process.exit(1), 300);`),
+  ]);
+  const note = 'This window ended unexpectedly, so it was opened again.';
+  assert.deepEqual(once.sort(), [note, 'ended 0', 'opened catalogue', 'opened catalogue', 'opened workspace']);
+  assert.deepEqual(always.sort(), ['ended 1', 'opened catalogue', 'opened catalogue', 'opened workspace']);
+});
+
+const unix = { skip: process.platform === 'win32' && 'Windows has no such signals' };
+test('a window that is asked for while it quits is not opened', unix, async () => {
+  const slow = `process.removeAllListeners('SIGTERM');
+process.on('SIGTERM', () => { ask({ do: 'open', applet: 'workspace', self: 'catalogue' }); later(() => process.exit(0), 600); });`;
+  const lines = await launch(['catalogue'], apart, slow, (child, out) => {
+    const timer = setInterval(() => {
+      if (!out().includes('opened')) return;
+      clearInterval(timer);
+      setTimeout(() => child.kill('SIGTERM'), 200);
+    }, 20);
+  });
+  assert.deepEqual(lines, ['opened catalogue', 'ended 0']);
+});
+
+test('the windows close when what opened them is gone', unix, async () => {
+  const began = Date.now();
+  const stay = `alone(); setInterval(() => {}, 1000); globalThis.setTimeout = () => {};`;
+  // It ends only when the windows have closed what they print to.
+  const lines = await launch([], apart, stay, (child, out) => {
+    const timer = setInterval(() => {
+      if (out().split('opened').length < 3) return;
+      clearInterval(timer);
+      setTimeout(() => child.kill('SIGKILL'), 200);
+    }, 20);
+  });
+  assert.deepEqual(lines.sort(), [
+    'closed catalogue',
+    'closed workspace',
+    'ended null',
+    'opened catalogue',
+    'opened workspace',
+  ]);
+  assert.ok(Date.now() - began < 5000);
+});

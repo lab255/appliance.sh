@@ -1,0 +1,315 @@
+#!/usr/bin/env node
+// Makes a Mac app of this package that needs nothing else installed:
+//
+//   node scripts/package.mjs [--build app/preview.json] [--app <Appliance.app>]
+//                            [--identity <Developer ID>] [--dmg]
+//
+// `--build`     its name, identifier, icon and update address, and whether
+//               people can change Appliance itself in it
+// `--app`       the released app of this version, whose `appliance`,
+//               `appliance-credhelper` and `appliance-vm` go in as they are.
+//               Without it, it is downloaded
+// `--identity`  what to sign with. Without it the app runs on this computer
+//               only. It is never looked up, so no key is used by accident
+//
+// The app is left in .package/. See docs/shell-app.md.
+
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { here, ready, REV, root as aluminium } from './aluminium.mjs';
+
+/** The Node that goes in: that of .nvmrc, and the checksum nodejs.org gives for it. */
+const NODE = {
+  version: '24.24.0',
+  sha256: 'a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14',
+  // The oldest macOS it runs on.
+  macos: '13.5',
+};
+/** Whose Developer ID the released programs carry. It can be read in each of them. */
+const TEAM = 'CPSYSMAZTA';
+const RELEASED =
+  `anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and ` +
+  `certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "${TEAM}"`;
+/** Of the released app, which this must never be taken for. */
+const TAKEN = ['sh.appliance.desktop'];
+/** The licence of Aluminium at REV. */
+const ALUMINIUM_LICENSE = 'e4298983195a9d433cf879cece6fedb026893a265dfa4743af48a99620d0220d';
+const PROGRAMS = ['MacOS/appliance', 'MacOS/appliance-credhelper', 'Resources/vm-bin/appliance-vm'];
+const LAUNCHER = 'appliance-app';
+
+const fail = (why) => {
+  console.error(`package: ${why}`);
+  process.exit(1);
+};
+const run = (command, ...args) =>
+  execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
+const megabytes = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
+
+const { values: options } = parseArgs({
+  options: {
+    build: { type: 'string', default: join(here, 'app/preview.json') },
+    app: { type: 'string' },
+    identity: { type: 'string' },
+    dmg: { type: 'boolean', default: false },
+  },
+});
+const { version } = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
+const build = JSON.parse(readFileSync(options.build, 'utf8'));
+const { name, identifier, icon, updates, changeable } = build;
+
+if (process.platform !== 'darwin' || process.arch !== 'arm64') fail('this makes an app for Apple silicon, on one');
+if (!ready('source') || !ready('native')) fail('Aluminium is not here. Run: pnpm run setup --native');
+if (readFileSync(join(here, '../../.nvmrc'), 'utf8').trim() !== NODE.version) fail('NODE is not the version of .nvmrc');
+if (!/^[A-Za-z0-9][A-Za-z0-9 ]*$/.test(name)) fail(`“${name}” is not a name for it`);
+if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(identifier)) fail(`“${identifier}” is not an identifier`);
+if (TAKEN.includes(identifier)) fail(`${identifier} is the released app’s`);
+if (updates) fail('it has no updater yet, so there is nothing to give an address');
+
+const place = join(here, '.package');
+const cache = join(place, 'cache');
+const bundle = join(place, `${name}.app`);
+const inside = (...path) => join(bundle, 'Contents', ...path);
+mkdirSync(cache, { recursive: true });
+
+async function download(url, file, sha256) {
+  const path = join(cache, file);
+  const checksum = (of) => createHash('sha256').update(readFileSync(of)).digest('hex');
+  // One that is damaged is got again.
+  if (existsSync(path) && (!sha256 || checksum(path) === sha256)) return path;
+  console.log(`Getting ${url}`);
+  let answer = await fetch(url);
+  // The server's own trouble is often over soon.
+  for (let more = 3; answer.status >= 500 && more > 0; more--) {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    answer = await fetch(url);
+  }
+  if (!answer.ok) fail(`${url}: ${answer.status}`);
+  const part = `${path}.part`;
+  writeFileSync(part, Buffer.from(await answer.arrayBuffer()));
+  const is = checksum(part);
+  if (sha256 && is !== sha256) fail(`${url} has the checksum ${is}, not ${sha256}`);
+  renameSync(part, path);
+  return path;
+}
+
+/** The released app of this version, once it is known to be that. */
+async function released() {
+  let app = options.app && resolve(options.app);
+  if (!app) {
+    const base = `https://github.com/lab255/appliance.sh/releases/download/v${version}`;
+    const file = 'Appliance_aarch64.app.tar.gz';
+    const archive = await download(`${base}/${file}`, `v${version}-${file}`);
+    const folder = join(cache, `v${version}`);
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder);
+    run('tar', '-xzf', archive, '-C', folder);
+    app = join(folder, 'Appliance.app');
+  }
+  try {
+    run('codesign', '--verify', '--deep', '--strict', `-R=identifier "${TAKEN[0]}" and ${RELEASED}`, app);
+  } catch {
+    fail(`${app} is not a released Appliance`);
+  }
+  const is = run('plutil', '-extract', 'CFBundleShortVersionString', 'raw', join(app, 'Contents/Info.plist')).trim();
+  if (is !== version) fail(`${app} is version ${is}, not ${version}`);
+  // There is one for Intel too, of the same version and signed in the same way.
+  for (const program of PROGRAMS) {
+    const { status } = spawnSync('lipo', [join(app, 'Contents', program), '-verify_arch', 'arm64']);
+    if (status !== 0) fail(`${program} in ${app} is not for Apple silicon`);
+  }
+  return app;
+}
+
+async function node() {
+  const file = `node-v${NODE.version}-darwin-arm64`;
+  const archive = await download(
+    `https://nodejs.org/dist/v${NODE.version}/${file}.tar.gz`,
+    `${file}.tar.gz`,
+    NODE.sha256
+  );
+  run('tar', '-xzf', archive, '-C', cache, `${file}/bin/node`, `${file}/LICENSE`);
+  return join(cache, file);
+}
+
+/** On this computer only, or for other people's too, which Apple then has to check. */
+const sign = (path, id, entitlements = []) => {
+  const rights = join(place, 'entitlements.plist');
+  const args = ['--force', '--options', 'runtime', '--sign', options.identity ?? '-', '--identifier', id];
+  args.push(options.identity ? '--timestamp' : '--timestamp=none');
+  if (entitlements.length) {
+    plist(rights, Object.fromEntries(entitlements.map((right) => [`com.apple.security.cs.${right}`, true])));
+    args.push('--entitlements', rights);
+  }
+  run('codesign', ...args, path);
+  rmSync(rights, { force: true });
+};
+const plist = (path, value) => {
+  writeFileSync(path, json(value));
+  run('plutil', '-convert', 'xml1', path);
+};
+
+const from = await released();
+const runtime = await node();
+// Not from .aluminium: what CI keeps of that is only what is needed to run it.
+const license = await download(
+  `https://raw.githubusercontent.com/lab255/aluminium/${REV}/LICENSE`,
+  `aluminium-${REV.slice(0, 12)}-LICENSE`,
+  ALUMINIUM_LICENSE
+);
+rmSync(bundle, { recursive: true, force: true });
+for (const folder of ['MacOS', 'Resources/licenses', 'Resources/vm-bin'])
+  mkdirSync(inside(folder), { recursive: true });
+
+// The programs of the released app, with their signatures.
+for (const program of PROGRAMS) {
+  cpSync(join(from, 'Contents', program), inside(program));
+  run('codesign', '--verify', '--strict', `-R=${RELEASED}`, inside(program));
+}
+
+// Its own code. A module is looked for in each folder further up, and those
+// are not all ours: what is imported by name lies next to what imports it.
+const shell = inside('Resources/shell');
+const host = join(shell, '.aluminium/packages/aluminium-node');
+const only = (ending) => (path) => statSync(path).isDirectory() || path.endsWith(ending);
+cpSync(join(here, 'bin'), join(shell, 'bin'), { recursive: true, filter: only('.mjs') });
+cpSync(join(here, 'src'), join(shell, 'src'), { recursive: true, filter: only('.ts') });
+writeFileSync(
+  join(shell, 'package.json'),
+  json({ name: '@appliance.sh/shell', version, private: true, type: 'module' })
+);
+writeFileSync(join(shell, 'build.json'), json({ name, identifier, version, updates, changeable: changeable === true }));
+const files = (folder, to, names) => {
+  for (const file of names) cpSync(join(aluminium, 'packages', folder, file), join(to, file));
+};
+files('aluminium-node', host, [
+  'package.json',
+  'index.js',
+  'host.js',
+  'native.js',
+  'main-native.js',
+  'worker-native.js',
+]);
+const modules = join(host, 'node_modules');
+files('aluminium-ts', join(modules, 'aluminium'), [
+  'package.json',
+  ...['index.js', 'reactive.js', 'schema.js', 'host/runner.js', 'host/worker.js', 'host/platform.js'],
+]);
+const native = join(modules, '@aluminium/node-darwin-arm64');
+files('aluminium-node/npm/darwin-arm64', native, ['package.json']);
+cpSync(join(aluminium, 'target/release/libaluminium_node.dylib'), join(native, 'aluminium.node'));
+
+// Node is called what the app is: macOS names a window's app after its program.
+// Not where that is the name of another program here, in capitals or not.
+const taken = [LAUNCHER, ...PROGRAMS.map((program) => program.split('/').at(-1))];
+const nodeName = taken.includes(name.toLowerCase()) ? `${name} Desktop` : name;
+cpSync(join(runtime, 'bin/node'), inside('MacOS', nodeName));
+run('strip', '-x', inside('MacOS', nodeName));
+run(
+  'swiftc',
+  '-O',
+  '-target',
+  `arm64-apple-macos${NODE.macos}`,
+  join(here, 'app/launcher.swift'),
+  '-o',
+  inside('MacOS', LAUNCHER)
+);
+
+cpSync(join(runtime, 'LICENSE'), inside('Resources/licenses/Node.js.txt'));
+cpSync(license, inside('Resources/licenses/Aluminium.txt'));
+cpSync(join(here, '../../LICENSE'), inside('Resources/licenses/Appliance.txt'));
+cpSync(join(dirname(options.build), icon), inside('Resources/icon.icns'));
+plist(inside('Info.plist'), {
+  CFBundleDevelopmentRegion: 'en',
+  CFBundleDisplayName: name,
+  CFBundleExecutable: LAUNCHER,
+  CFBundleIconFile: 'icon.icns',
+  CFBundleIdentifier: identifier,
+  CFBundleInfoDictionaryVersion: '6.0',
+  CFBundleName: name,
+  CFBundlePackageType: 'APPL',
+  CFBundleShortVersionString: version,
+  CFBundleVersion: version,
+  LSApplicationCategoryType: 'public.app-category.developer-tools',
+  LSMinimumSystemVersion: NODE.macos,
+  // The launcher has no icon in the Dock. A window's own process gives itself one.
+  LSUIElement: true,
+  // Installed apps are reached as http://<name>.appliance.localhost.
+  NSAppTransportSecurity: {
+    NSExceptionDomains: {
+      'appliance.localhost': { NSExceptionAllowsInsecureHTTPLoads: true, NSIncludesSubdomains: true },
+    },
+  },
+  NSHighResolutionCapable: true,
+  NSHumanReadableCopyright: 'Copyright © Appliance',
+  ApplianceNode: nodeName,
+});
+
+// From the inside out: each seals what is in it. Node compiles JavaScript as it
+// runs. Signed for this computer only, nothing shows that it and Aluminium are
+// from the same people, so the check that they are has to be left out.
+// Node runs whatever it is given, so it is not signed as the app: a script that
+// someone else starts with it is not to be taken for the app by macOS.
+sign(join(native, 'aluminium.node'), `${identifier}.aluminium`);
+sign(inside('MacOS', nodeName), `${identifier}.node`, [
+  'allow-jit',
+  ...(options.identity ? [] : ['disable-library-validation']),
+]);
+sign(bundle, identifier);
+run('codesign', '--verify', '--deep', '--strict', bundle);
+
+// It builds its first window, with sample data and nothing on screen.
+const home = mkdtempSync(join(tmpdir(), 'appliance-package-'));
+const check = spawnSync(
+  inside('MacOS', nodeName),
+  [join(shell, 'bin/window.mjs'), join(shell, 'src/desktop.ts'), '--check'],
+  {
+    cwd: home,
+    env: { HOME: home, PATH: '/usr/bin:/bin', APPLIANCE_SHELL_DEMO: '1' },
+    stdio: 'inherit',
+    timeout: 60_000,
+  }
+);
+rmSync(home, { recursive: true, force: true });
+if (check.status !== 0) fail('its first window can’t be built');
+
+const size = (path) =>
+  statSync(path).isDirectory()
+    ? readdirSync(path).reduce((sum, file) => sum + size(join(path, file)), 0)
+    : statSync(path).size;
+const parts = {
+  Node: size(inside('MacOS', nodeName)),
+  ...Object.fromEntries(PROGRAMS.map((program) => [program.split('/').at(-1), size(inside(program))])),
+  Aluminium: size(host),
+  'Appliance itself': size(shell) - size(host),
+};
+for (const [part, bytes] of Object.entries(parts)) console.log(`  ${part}: ${megabytes(bytes)}`);
+console.log(`${bundle}\n  in all: ${megabytes(size(bundle))}`);
+
+if (options.dmg) {
+  const image = join(place, `${name.replaceAll(' ', '-')}_${version}_aarch64.dmg`);
+  const contents = join(place, 'dmg');
+  rmSync(contents, { recursive: true, force: true });
+  mkdirSync(contents);
+  run('cp', '-Rc', bundle, contents);
+  run('ln', '-s', '/Applications', join(contents, 'Applications'));
+  run('hdiutil', 'create', '-quiet', '-ov', '-format', 'ULMO', '-volname', name, '-srcfolder', contents, image);
+  rmSync(contents, { recursive: true, force: true });
+  if (options.identity) run('codesign', '--sign', options.identity, '--timestamp', image);
+  console.log(`${image}\n  to download: ${megabytes(size(image))}`);
+}
