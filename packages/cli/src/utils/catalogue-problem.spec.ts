@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { canonicaliseJson, CatalogueTransportError, CatalogueTrustError } from '@appliance.sh/sdk';
+import { installBundle } from '../appliance-runtime-install';
 import { searchCatalogue } from '../appliance-runtime-search';
 import { catalogueProblem } from './catalogue-problem';
 
@@ -91,6 +92,25 @@ describe('what is wrong with the catalogue', () => {
     expect(await search(fetcher, new Date('2026-10-09T00:00:00Z'))).toMatchObject({ stale: true, problem: code });
     expect(fs.readFileSync(saved, 'utf8')).toBe(before);
   });
+
+  it.each(FAILURES)(
+    'and installs from the saved list only if none came that was refused: %s',
+    async (_, fetcher, code, reason) => {
+      await search(publishes(8));
+      const url = 'https://example.test/journal.zip';
+      const install = installBundle(url, {
+        root: path.join(directory, 'runtime'),
+        catalogueOrigin: 'https://example.test',
+        fetcher: async (...request) => (request[0].toString() === url ? new Response('an app') : fetcher(...request)),
+        policy,
+        now,
+      });
+      const error = await install.catch((error) => error);
+      // With the saved list it goes on, and stops at what is no bundle.
+      if (code === 'unverified') expect(catalogueProblem(error)).toEqual({ code, reason });
+      else expect(error.message).toMatch(/zip/i);
+    }
+  );
 
   it('says when the list came, not when the saved one was looked at again', async () => {
     expect(await search(publishes(8))).toMatchObject({ fetchedAt: now.toISOString() });

@@ -1,5 +1,6 @@
 import { withProfilesLock } from './utils/profiles-lock.js';
 import { cachedCatalogueIndex, loadCatalogueIndex } from './utils/catalogue-index.js';
+import { catalogueProblem } from './utils/catalogue-problem.js';
 import chalk from 'chalk';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -127,6 +128,10 @@ export async function installBundle(source: string, options: InstallBundleOption
             fetch: options.fetcher,
             policy,
             now,
+            // The saved list is for when no new one comes, not for when one came that can't be trusted.
+            onSaved: (why) => {
+              if (catalogueProblem(why).code === 'unverified') throw why;
+            },
           })
         : await readCachedIndex(policy, now, root));
     const expectedEntry = sourceUrl
