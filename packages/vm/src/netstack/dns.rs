@@ -25,7 +25,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::Duration;
 
 use super::guard::{self, Resolved};
-use crate::egress::EgressPolicy;
+use crate::egress::{EgressPolicy, PolicyContext};
 
 /// Upstream lookups are bounded so a slow/hostile resolver can neither
 /// stall the netstack nor serve as an internal-host timing oracle (#1).
@@ -40,6 +40,65 @@ pub fn name_allowed(name: &Option<String>, policy: &EgressPolicy) -> bool {
         Some(n) => guard::name_is_allowed(n, policy),
         None => false,
     }
+}
+
+/// What to do with a query.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Send this to the host's resolver.
+    Forward(Vec<u8>),
+    /// Do not send it. The guest gets this answer, if there is one.
+    Deny(Option<Vec<u8>>),
+}
+
+/// An app looks up the hosts that it may connect to. The cluster names that
+/// [`name_allowed`] lets through are for VMs, not for apps. An app is told at
+/// once that any other name does not exist: without an answer, it would wait
+/// for seconds each time.
+pub fn verdict(query: &[u8], name: &Option<String>, context: &PolicyContext) -> Verdict {
+    match context {
+        PolicyContext::Unknown { .. } => Verdict::Deny(None),
+        PolicyContext::Legacy(policy) if name_allowed(name, policy) => Verdict::Forward(query.to_vec()),
+        PolicyContext::Legacy(_) => Verdict::Deny(None),
+        PolicyContext::Runtime(runtime) => match question_only(query) {
+            Some(question) if name.as_ref().is_some_and(|name| runtime.policy.allows(name)) => {
+                Verdict::Forward(question)
+            }
+            Some(question) => Verdict::Deny(Some(no_such_name(question))),
+            None => Verdict::Deny(None),
+        },
+    }
+}
+
+/// An ordinary query in its plainest form: one question, and of the EDNS record
+/// the size of the answer that fits and the DNSSEC flag. `None` for any other.
+fn question_only(query: &[u8]) -> Option<Vec<u8>> {
+    let is_query = query.get(2)? & 0xf8 == 0;
+    let counts = query.get(4..12)?;
+    if !is_query || counts[..7] != [0, 1, 0, 0, 0, 0, 0] || counts[7] > 1 {
+        return None;
+    }
+    let end = skip_name(query, 12)?.checked_add(4)?;
+    if query.get(end - 2..end)? != [0, 1] {
+        return None; // not the internet class
+    }
+    let mut out = query[..end].to_vec();
+    (out[2], out[3]) = (1, 0); // only "recursion desired"
+    if counts[7] == 1 {
+        let edns = query.get(end..end + 11)?;
+        if edns[..3] != [0, 0, 41] {
+            return None;
+        }
+        out.extend_from_slice(&edns[..5]);
+        out.extend_from_slice(&[0, 0, edns[7] & 0x80, 0, 0, 0]);
+    }
+    Some(out)
+}
+
+/// "No such name", as an answer to `question`.
+fn no_such_name(mut question: Vec<u8>) -> Vec<u8> {
+    (question[2], question[3]) = (0x81, 0x83);
+    question
 }
 
 /// §8.1 #1 — vet a resolved answer before it reaches the guest. Returns
@@ -226,7 +285,12 @@ pub fn query_name(query: &[u8]) -> Option<String> {
         if end > query.len() || labels.len() > 127 {
             return None;
         }
-        labels.push(String::from_utf8_lossy(&query[start..end]).to_ascii_lowercase());
+        // Host names have only these, and `_` as in `_dmarc`.
+        let label = std::str::from_utf8(&query[start..end]).ok()?;
+        if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return None;
+        }
+        labels.push(label.to_ascii_lowercase());
         i = end;
     }
     if labels.is_empty() {
@@ -255,6 +319,114 @@ mod tests {
     #[test]
     fn extracts_query_name() {
         assert_eq!(query_name(&example_query()).as_deref(), Some("example.com"));
+    }
+
+    /// A query for `labels`, just as they are.
+    fn query_for(labels: &[&str]) -> Vec<u8> {
+        let mut q = vec![0x12, 0x34, 0x01, 0x20, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in labels {
+            q.push(label.len() as u8);
+            q.extend_from_slice(label.as_bytes());
+        }
+        q.extend_from_slice(&[0, 0, 1, 0, 1]);
+        q
+    }
+
+    fn app_with(host: &str) -> PolicyContext {
+        PolicyContext::Runtime(crate::egress::RuntimePolicy {
+            version: 1,
+            app: "app".into(),
+            service: None,
+            vm: "vm".into(),
+            principal: "app".into(),
+            source: Ipv4Addr::new(192, 168, 127, 10),
+            policy: only(host),
+            allow_ports: [(host.to_string(), vec![443])].into(),
+            proxy_credential: None,
+        })
+    }
+
+    fn only(host: &str) -> EgressPolicy {
+        EgressPolicy {
+            default: crate::egress::Action::Deny,
+            allow: vec![host.into()],
+            deny: Vec::new(),
+            mitm: false,
+        }
+    }
+
+    fn verdict_on(query: &[u8], context: &PolicyContext) -> Verdict {
+        verdict(query, &query_name(query), context)
+    }
+
+    #[test]
+    fn an_app_looks_up_only_what_it_may_connect_to() {
+        let app = app_with("example.com");
+        for labels in [&["example", "com"][..], &["API", "Example", "com"]] {
+            assert!(matches!(verdict_on(&query_for(labels), &app), Verdict::Forward(_)), "{labels:?}");
+        }
+        for labels in [
+            &["other", "test"][..],
+            &["example", "com", "other", "test"],
+            &["notexample", "com"],
+            &["com"],
+            // Local names for a VM with a cluster, but not for an app.
+            &["db", "svc"],
+            &["db", "cluster", "local"],
+            &["localhost"],
+            // Not host names.
+            &["example", "com:x", "other", "test"],
+            &["example", "com:80"],
+            &["www", "example.com"],
+            &["example", "com\0", "other", "test"],
+        ] {
+            let query = query_for(labels);
+            let Verdict::Deny(Some(answer)) = verdict_on(&query, &app) else {
+                panic!("{labels:?} is not sent on, but answered");
+            };
+            assert_eq!(answer[..2], query[..2], "the same id");
+            assert_eq!(answer[2..4], [0x81, 0x83], "no such name");
+            assert_eq!(answer[4..], query[4..], "the same question");
+        }
+        let unknown = PolicyContext::Unknown { source: Ipv4Addr::LOCALHOST };
+        assert_eq!(verdict_on(&query_for(&["example", "com"]), &unknown), Verdict::Deny(None));
+    }
+
+    #[test]
+    fn a_vm_looks_up_only_allowed_host_names() {
+        let vm = PolicyContext::Legacy(only("example.com"));
+        let query = query_for(&["example", "com"]);
+        assert_eq!(verdict_on(&query, &vm), Verdict::Forward(query.clone()));
+        for labels in [&["example", "com:x", "other", "test"][..], &["www", "example.com"], &["other", "test"]] {
+            assert_eq!(verdict_on(&query_for(labels), &vm), Verdict::Deny(None), "{labels:?}");
+        }
+    }
+
+    #[test]
+    fn a_query_of_an_app_is_sent_on_in_its_plainest_form() {
+        let app = app_with("example.com");
+        let plain = query_for(&["example", "com"]);
+        let mut sent = plain.clone();
+        sent[3] = 0;
+        assert_eq!(verdict_on(&plain, &app), Verdict::Forward(sent.clone()));
+        // Something after the question.
+        let more = [&plain[..], b"more"].concat();
+        assert_eq!(verdict_on(&more, &app), Verdict::Forward(sent.clone()));
+        // Something in the EDNS record. Its size and DNSSEC flag stay.
+        let mut edns = [&plain[..], &[0, 0, 41, 4, 208, 7, 7, 0xff, 7, 0, 4], b"more"].concat();
+        edns[11] = 1;
+        sent[11] = 1;
+        sent.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0x80, 0, 0, 0]);
+        assert_eq!(verdict_on(&edns, &app), Verdict::Forward(sent));
+        // Two questions, an answer, another opcode, another class, a cut-off record.
+        for (at, value) in [(5, 2), (7, 1), (9, 1), (11, 2), (2, 0x81), (2, 0x29), (plain.len() - 1, 3), (11, 1)] {
+            let mut other = plain.clone();
+            other[at] = value;
+            assert_eq!(verdict_on(&other, &app), Verdict::Deny(None), "byte {at}");
+        }
+        for end in 0..edns.len() {
+            let _ = verdict_on(&edns[..end], &app);
+        }
     }
 
     #[test]
