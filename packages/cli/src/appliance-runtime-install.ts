@@ -53,6 +53,7 @@ const DEFAULT_CATALOGUE_ORIGIN = 'https://www.appliance.sh';
 const MAX_BUNDLE_BYTES = 2 * 1024 ** 3;
 const UNKNOWN_WARNING_MS = 30 * 24 * 60 * 60 * 1000;
 const BLACKLIST_REFRESH_MS = 6 * 60 * 60 * 1000;
+/** How long after it expires a saved list still opens what is installed. Nothing new is installed with it. */
 const BLACKLIST_STALE_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface UnknownPublisherDetails {
@@ -449,11 +450,13 @@ export function assertBlacklistStaleness(
   preOpen = false
 ): void {
   const staleFor = now.getTime() - Date.parse(verified.payload.expiresAt);
-  if ((networkInstall || preOpen) && staleFor > BLACKLIST_STALE_LIMIT_MS) {
+  if (networkInstall && staleFor > 0) {
     throw new Error(
-      `Verified unsafe-app blacklist is more than seven days stale; ${networkInstall ? 'network install' : 'open'} stopped.`
+      'The saved list of blocked apps has expired, and no new one could be read. Connect to the internet and try again.'
     );
   }
+  if (preOpen && staleFor > BLACKLIST_STALE_LIMIT_MS)
+    throw new Error('Verified unsafe-app blacklist is more than seven days stale; open stopped.');
 }
 
 export async function loadBlacklist(options: {

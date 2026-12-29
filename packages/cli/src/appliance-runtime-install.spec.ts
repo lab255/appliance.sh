@@ -208,13 +208,20 @@ describe('runtime install', () => {
     expect((error as UnknownPublisherError).details.signature).toBe('valid');
   });
 
-  it('refreshes blacklist evidence after six hours and fails network installs after seven stale days', () => {
+  it('refreshes the block list after six hours, installs with none that expired, and opens for seven more days', () => {
     const verified = blacklist('journal');
     expect(blacklistRefreshDue(verified, new Date('2026-08-28T05:59:59.000Z'))).toBe(false);
     expect(blacklistRefreshDue(verified, new Date('2026-08-28T06:00:00.000Z'))).toBe(true);
-    expect(() => assertBlacklistStaleness(verified, new Date('2026-09-10T00:00:00.001Z'), true)).toThrow(
-      'more than seven days stale'
+    const at = (when: string, networkInstall: boolean, preOpen: boolean) => () =>
+      assertBlacklistStaleness(verified, new Date(when), networkInstall, preOpen);
+    expect(at('2026-09-03T00:00:00.000Z', true, false)).not.toThrow();
+    expect(at('2026-09-03T00:00:00.001Z', true, false)).toThrow(
+      'The saved list of blocked apps has expired, and no new one could be read. Connect to the internet and try again.'
     );
+    expect(at('2026-09-10T00:00:00.000Z', false, true)).not.toThrow();
+    expect(at('2026-09-10T00:00:00.001Z', false, true)).toThrow('more than seven days stale');
+    // An install from a file has never had such a limit.
+    expect(at('2026-12-01T00:00:00.000Z', false, false)).not.toThrow();
   });
 
   it('accepts HTTPS only for URL installs', async () => {
