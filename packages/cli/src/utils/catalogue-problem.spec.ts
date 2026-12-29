@@ -18,11 +18,14 @@ const policy = { keys: { [ours.keyId]: ours.wire }, generationFloor: 2 };
 const now = new Date('2026-10-03T00:00:00Z');
 
 /** Answers with a list, as it is signed, and as `change` leaves it. */
-function publishes(generation: number, { by = ours, change = (json: string) => json } = {}): typeof fetch {
+function publishes(
+  generation: number,
+  { by = ours, change = (json: string) => json, issuedAt = '2026-10-01T00:00:00Z' } = {}
+): typeof fetch {
   const payload = {
     schema: 'appliance.catalogue-index/v1',
     generation,
-    issuedAt: '2026-10-01T00:00:00Z',
+    issuedAt,
     expiresAt: '2026-10-08T00:00:00Z',
     entries: [],
   };
@@ -41,6 +44,13 @@ const breaks = (code: string) => async () => {
   throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code }) });
 };
 
+/** Answers `calls` requests like the first of them, the next like the second, and so on. */
+const then = (first: typeof fetch, calls: number, second: typeof fetch): typeof fetch => {
+  let n = 0;
+  return (...request) => (n++ % (calls + 1) < calls ? first : second)(...request);
+};
+const changed = publishes(9, { change: (json) => json.replace('9', '10') });
+
 let directory: string;
 beforeEach(() => (directory = fs.mkdtempSync(path.join(os.tmpdir(), 'catalogue-problem-'))));
 afterEach(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -55,7 +65,10 @@ const search = (fetcher: typeof fetch, at = now) =>
 
 describe('what is wrong with the catalogue', () => {
   const FAILURES: Array<[string, typeof fetch, string, string]> = [
-    ['changed', publishes(9, { change: (json) => json.replace('9', '10') }), 'unverified', 'bad-signature'],
+    ['changed', changed, 'unverified', 'bad-signature'],
+    ['changed, and then a server in trouble', then(changed, 2, answers(503)), 'unverified', 'bad-signature'],
+    ['valid for too long', publishes(9, { issuedAt: '2026-09-01T00:00:00Z' }), 'unverified', 'invalid-validity'],
+    ['from later than this clock', publishes(9, { issuedAt: '2026-10-05T00:00:00Z' }), 'unknown', 'not-yet-valid'],
     ['signed by someone else', publishes(9, { by: other }), 'unverified', 'unknown-key'],
     ['older than one may be', publishes(1), 'unverified', 'generation-below-floor'],
     ['no JSON', publishes(9, { change: () => 'no' }), 'unverified', 'invalid-json'],
@@ -79,6 +92,24 @@ describe('what is wrong with the catalogue', () => {
     expect(fs.readFileSync(saved, 'utf8')).toBe(before);
   });
 
+  it('says when the list came, not when the saved one was looked at again', async () => {
+    expect(await search(publishes(8))).toMatchObject({ fetchedAt: now.toISOString() });
+    const later = new Date('2026-10-05T00:00:00Z');
+    expect(await search(answers(503), later)).toMatchObject({
+      fetchedAt: now.toISOString(),
+      verifiedAt: later.toISOString(),
+    });
+    // The one that the app of before saved says so itself, or it is not known.
+    const file = path.join(directory, 'catalogue', 'verified-cli-index.json');
+    const native = path.join(directory, 'catalogue', 'verified-pair.json');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.rmSync(file);
+    fs.writeFileSync(native, JSON.stringify({ ...saved, fetchedAt: '2026-10-02T00:00:00Z' }));
+    expect(await search(answers(503), later)).toMatchObject({ fetchedAt: '2026-10-02T00:00:00Z' });
+    fs.writeFileSync(native, JSON.stringify(saved));
+    expect(await search(answers(503), later)).not.toHaveProperty('fetchedAt');
+  });
+
   it('an older list than one already seen is not used', async () => {
     await search(publishes(8));
     expect(await search(publishes(7))).toMatchObject({ problem: 'unverified' });
@@ -89,5 +120,18 @@ describe('what is wrong with the catalogue', () => {
       expect(catalogueProblem(new Error(text))).toEqual({ code: 'unknown', reason: 'other' });
     expect(catalogueProblem(new CatalogueTrustError('expired', '')).code).toBe('unknown');
     expect(catalogueProblem(new CatalogueTransportError('invalid-answer', '')).code).toBe('unknown');
+  });
+
+  it('is unknown for a code that has no place here', () => {
+    for (const code of ['from-later', 'toString']) {
+      expect(catalogueProblem(new CatalogueTrustError(code as 'expired', ''))).toEqual({
+        code: 'unknown',
+        reason: 'other',
+      });
+      expect(catalogueProblem(new CatalogueTransportError(code as 'no-answer', ''))).toEqual({
+        code: 'unknown',
+        reason: 'other',
+      });
+    }
   });
 });

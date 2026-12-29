@@ -22,7 +22,15 @@ function catalogueOrigin(): string {
 export async function searchCatalogue(
   query: string,
   options: { root?: string; origin?: string; fetch?: typeof fetch; policy?: CatalogueTrustPolicy; now?: Date } = {}
-): Promise<{ entries: CatalogueEntry[]; stale: boolean; verifiedAt: string; problem?: CatalogueProblem['code'] }> {
+): Promise<{
+  entries: CatalogueEntry[];
+  stale: boolean;
+  /** When its signature was last checked. For a saved list that is now. */
+  verifiedAt: string;
+  /** When the list came from the catalogue, if that is known. */
+  fetchedAt?: string;
+  problem?: CatalogueProblem['code'];
+}> {
   const origin = (options.origin ?? catalogueOrigin()).replace(/\/$/, '');
   const fetcher = options.fetch ?? fetch;
   let problem: CatalogueProblem['code'] | undefined;
@@ -43,7 +51,8 @@ export async function searchCatalogue(
       .toLocaleLowerCase()
       .includes(needle);
   });
-  return { entries, stale: verified.stale, verifiedAt: verified.verifiedAt, ...(problem && { problem }) };
+  const { stale, verifiedAt, fetchedAt } = verified;
+  return { entries, stale, verifiedAt, ...(fetchedAt && { fetchedAt }), ...(problem && { problem }) };
 }
 
 export async function runRuntimeSearch(argv = process.argv.slice(2)): Promise<void> {
