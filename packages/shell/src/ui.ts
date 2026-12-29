@@ -97,6 +97,7 @@ export interface Platform {
 /** Opens the window. Returns what it shows, for whoever wants to steer it. */
 export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
   const desk = new Desk(host);
+  desk.shelf.picks = !drawToolbar;
   run(
     // Appliance's design system is dark only (DS v2, rule 4).
     // Both open in the middle, so apart they differ in shape: neither hides the other.
@@ -409,8 +410,34 @@ function workspaceRows(desk: Desk) {
   };
 }
 
+/** What did not work on this page, above all of it, so that it is in view however far the rest is scrolled. */
+const failure = (desk: Desk) =>
+  Dyn(() => {
+    const place = desk.place.get();
+    const now = desk.failures.at(place);
+    if (!now) return Column();
+    const { title, why: message, said, again, instead } = now;
+    // In line with what is below it.
+    const side = place.startsWith('appliance:') ? 16 : 20;
+    return Column(
+      banner('failed', {
+        id: 'failure',
+        title,
+        message,
+        actions: [
+          ...(again ? [{ title: words.tryAgain, id: 'failure.again', run: again }] : []),
+          ...(instead ? [{ ...instead, id: 'failure.instead' }] : []),
+        ],
+        said,
+        close: () => desk.failures.clear(place),
+      })
+    )
+      .padding({ left: side, top: 16, right: side, bottom: 0 })
+      .align('stretch');
+  });
+
 function page(desk: Desk, width: () => number, small: () => boolean, mac: boolean, keys: boolean) {
-  return Dyn(() => {
+  const shown = Dyn(() => {
     if (!desk.prefs.get()) return Column();
     const place = desk.place.get();
     if (place === SETTINGS) return settingsPage(desk);
@@ -442,6 +469,7 @@ function page(desk: Desk, width: () => number, small: () => boolean, mac: boolea
       ).shrink(0)
     ).grow();
   }).grow();
+  return Column(failure(desk).shrink(0), shown).grow();
 }
 
 // ---------------------------------------------------------------------------

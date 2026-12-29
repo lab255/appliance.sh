@@ -148,6 +148,28 @@ test('nor is it shown again while what is installed is not known', async () => {
   assert.equal(one.desk.welcomes.peek(), true);
 });
 
+test('it makes room for what did not work, and comes back', async () => {
+  const one = computer();
+  assert.ok(await opened(one));
+  one.desk.failures.attempt()('Not installed', 'the disk is full');
+  assert.equal(one.desk.welcomes.peek(), false);
+  one.desk.failures.clear(one.desk.place.peek());
+  assert.equal(one.desk.welcomes.peek(), true);
+  // Nor does it count as shown while that is there.
+  const other = computer();
+  const { desk } = other;
+  other.has.installed = fails;
+  await opened(other);
+  desk.failures.attempt()('Not installed', 'the disk is full');
+  other.has.installed = async () => [];
+  await desk.shelf.list();
+  await settle();
+  assert.equal(other.welcomed(), false);
+  desk.failures.clear(desk.place.peek());
+  await settle();
+  assert.ok(desk.welcomes.peek() && other.welcomed());
+});
+
 test('of two windows one welcomes', async () => {
   const saved = { prefs: null };
   const both = [computer(saved), computer(saved)];

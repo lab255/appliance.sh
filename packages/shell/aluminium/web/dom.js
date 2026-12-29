@@ -697,6 +697,8 @@ export async function mount(root, source, onEvents) {
         break;
       case 'AccessibilityIdentifier':
         el.dataset.testid = value;
+        // What did not work is said when it comes into view. There is no role for that to be given.
+        if (value === 'failure') el.setAttribute('role', 'alert');
         break;
       case 'AccessibilityRole':
         if (ROLES[value]) el.setAttribute('role', ROLES[value]);

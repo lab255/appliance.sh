@@ -12,6 +12,8 @@ import {
 import {
   BlacklistedBundleError,
   OtherBundleError,
+  installProblem,
+  readLocal,
   UnknownPublisherError,
   assertBlacklistStaleness,
   blacklistRefreshDue,
@@ -446,7 +448,7 @@ describe('runtime install --expect-digest', () => {
       verifiedAt: '2026-08-28T00:00:00.000Z',
     };
     const done = installBundle(url, { root, verifiedIndex, verifiedBlacklist: null, fetcher, ...options });
-    return { done, fetcher };
+    return { done, fetcher, verifiedIndex };
   };
   /** All files there are, and what is in them. */
   const files = () =>
@@ -564,6 +566,68 @@ describe('runtime install --expect-digest', () => {
       await expect(runRuntimeInstallCommand([...args, '--json'])).rejects.toBeInstanceOf(OtherBundleError);
       expect(log.mock.calls).toEqual([['{"error":{"code":"changed"}}']]);
     }
+  });
+
+  it('says in a code why a file can’t be installed', async () => {
+    for (const home of ['HOME', 'USERPROFILE']) vi.stubEnv(home, directory);
+    expect(os.homedir()).toBe(directory);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const text = path.join(directory, 'text.appliance.zip');
+    fs.writeFileSync(text, 'This is no archive.');
+    for (const [file, code] of [
+      [path.join(directory, 'missing.appliance.zip'), 'no-file'],
+      [path.join(text, 'below.appliance.zip'), 'no-file'],
+      [text, 'not-an-app'],
+      [directory, 'not-an-app'],
+    ]) {
+      log.mockClear();
+      await expect(runRuntimeInstallCommand([file])).rejects.toMatchObject({ code });
+      expect(log).not.toHaveBeenCalled();
+      await expect(runRuntimeInstallCommand([file, '--json'])).rejects.toMatchObject({ code });
+      expect(log.mock.calls).toEqual([[JSON.stringify({ error: { code } })]]);
+    }
+  });
+
+  it('blames a file of this computer for what is in it, and not one that was downloaded', async () => {
+    const first = await release('1.2.0');
+    const text = path.join(directory, 'text.appliance.zip');
+    fs.writeFileSync(text, 'This is no archive.');
+    const code = (error: unknown) => installProblem(error);
+    const served = { ...first, bytes: fs.readFileSync(text) };
+    // Another try can get a good one.
+    expect(await get(first, served, { grantAll: true }).done.catch(code)).toBeUndefined();
+    expect(await get(first, served, { expectDigest: first.digest }).done.catch(code)).toBeUndefined();
+    // Whether or not there is a list to look it up in.
+    const { done, verifiedIndex } = get(first, first, { grantAll: true });
+    expect((await done).digest).toBe(first.digest);
+    for (const index of [verifiedIndex, { ...verifiedIndex, stale: true }]) {
+      const options = { root, verifiedIndex: index, verifiedBlacklist: null };
+      expect(await installBundle(text, options).catch(code)).toBe('not-an-app');
+    }
+  });
+
+  it('does not blame the file for what the system refused', () => {
+    const read = (error: Error) => {
+      try {
+        return readLocal(() => {
+          throw error;
+        });
+      } catch (thrown) {
+        return installProblem(thrown);
+      }
+    };
+    expect(read(Object.assign(new Error('EACCES'), { code: 'EACCES', syscall: 'open' }))).toBe('not-allowed');
+    expect(read(Object.assign(new Error('EIO'), { code: 'EIO', syscall: 'read' }))).toBeUndefined();
+    expect(read(new Error('Invalid ZIP: EOCD not found.'))).toBe('not-an-app');
+  });
+
+  it('has a code only for what it knows', () => {
+    const system = (code: string) => Object.assign(new Error(code), { code, syscall: 'write' });
+    expect(installProblem(system('ENOSPC'))).toBe('disk-full');
+    expect(installProblem(system('EACCES'))).toBe('not-allowed');
+    expect(installProblem(new BlacklistedBundleError('org.example.app', 'malware', '2026-12-01'))).toBe('blocked');
+    for (const other of [system('EIO'), new Error('ENOSPC'), 'disk-full', null, undefined])
+      expect(installProblem(other)).toBeUndefined();
   });
 });
 

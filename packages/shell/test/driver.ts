@@ -2,7 +2,7 @@
 // stand-in for `appliance`.
 
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,6 +78,20 @@ export async function until(what: string, ready: () => boolean): Promise<void> {
       .map((w) => `${w.kind} ${w.text}`)
       .join('\n')}`
   );
+}
+/** Write it all at once: a program may be reading it, and would find it empty. */
+export async function replace(file: string, value: object): Promise<void> {
+  await writeFile(`${file}.new`, JSON.stringify(value));
+  for (const end = Date.now() + 5000; ; ) {
+    try {
+      return await rename(`${file}.new`, file);
+    } catch (error) {
+      // Windows refuses while another has it open: soon it won't.
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code!) || Date.now() > end)
+        throw error;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  }
 }
 export function click(label: string): Promise<unknown> {
   const found = widgets().find((w) => (w.kind === 'Button' && says(w.text, label)) || says(w.a11yLabel, label));

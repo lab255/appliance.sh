@@ -146,7 +146,7 @@ function parts(desk: Desk): Child {
   return rows.length ? card(heading(words.plugins.who), ...rows) : Column();
 }
 
-function pluginCard(desk: Desk, { id, on, plugin, problem }: Installed, edit: (plugin: Plugin) => void) {
+function pluginCard(desk: Desk, { id, on, plugin, problem, ended }: Installed, edit: (plugin: Plugin) => void) {
   const using = signal(on);
   const open = signal(false);
   const name = plugin?.name ?? id;
@@ -182,6 +182,7 @@ function pluginCard(desk: Desk, { id, on, plugin, problem }: Installed, edit: (p
                 .color(colors.danger)
                 .wrap(),
         ]),
+    ...(ended && !on ? [caption(words.plugins.ended).color(colors.danger).wrap()] : []),
     Dyn(() => {
       const why = desk.extensions.problems.get()[id];
       return why ? caption(plainly(why)).color(colors.danger).wrap() : Column();

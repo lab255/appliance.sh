@@ -45,8 +45,20 @@ const write = (machine) => {
 
 // Installed appliances, as `appliance runtime` keeps them.
 const apps = join(process.env.HOME, 'apps.json');
-const owned = () => (existsSync(apps) ? JSON.parse(readFileSync(apps, 'utf8')) : {});
-const keep = (all) => writeFileSync(apps, JSON.stringify(all));
+const owned = () => {
+  try {
+    return JSON.parse(insist(() => readFileSync(apps, 'utf8')));
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw error;
+  }
+};
+/** All at once, as others may be reading it. */
+const keep = (all) => {
+  const next = `${apps}.${process.pid}`;
+  writeFileSync(next, JSON.stringify(all));
+  insist(() => renameSync(next, apps));
+};
 const refuse = (why) => {
   console.error(why);
   process.exit(1);
@@ -117,7 +129,10 @@ function runtime([command, id, ...rest]) {
     }
     const stranger = id !== LISTED.bundle.url;
     const app = stranger ? { ...LISTED, appId: 'org.example.own', name: 'Own' } : LISTED;
-    if (stranger && !existsSync(id)) refuse(`no such file: ${id}`);
+    if (stranger && !existsSync(id)) {
+      console.log(JSON.stringify({ error: { code: 'no-file' } }));
+      refuse(`no such file: ${id}`);
+    }
     if (only && only !== app.bundle.digest) {
       console.log(JSON.stringify({ error: { code: 'changed' } }));
       refuse('Install refused: expected another one.');

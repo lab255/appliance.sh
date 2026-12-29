@@ -119,7 +119,7 @@ test('a yes to an earlier question gets nothing from a list that was refused sin
   tell('look');
   await ui.settle();
   await click('Allow and Install');
-  await until('why not', () => has('Not installed: The Catalogue couldn’t be verified'));
+  await until('why not', () => has('Recipe Box wasn’t installed') && has('The Catalogue couldn’t be verified.'));
   await until('its page again, and why it can’t be installed', () => {
     return button('Get')?.enabled === false && has('The Catalogue couldn’t be verified');
   });

@@ -16,6 +16,7 @@ import {
 } from './applets.ts';
 import type { Edit } from './diff.ts';
 import { Extensions, type Reach, type View } from './extend.ts';
+import { Failures, type Ways } from './failures.ts';
 import { brief, FEEDBACK, partAt, PROPOSAL, selfBrief, spotAt, TASK } from './feedback.ts';
 import {
   APPS,
@@ -132,6 +133,7 @@ export class Desk {
   /** Where each applet was left. */
   private readonly left: Record<Applet, string> = { catalogue: BROWSE, workspace: NEW };
   readonly shelf: Shelf;
+  readonly failures: Failures;
   /** It says what this is, until that is closed. */
   readonly welcome = signal(false);
   /** Who this is for has nothing here yet, no app and no project, as is known now, and there is a Catalogue to look at. */
@@ -142,9 +144,11 @@ export class Desk {
       this.shelf.listed.get() &&
       this.shelf.owned.get()?.length === 0
   );
-  readonly welcomes = computed(() => this.welcome.get() && this.isNew.get());
+  readonly welcomes = computed(() => this.welcome.get() && this.isNew.get() && !this.failures.at(BROWSE));
   /** It would be seen now. */
-  private readonly greets = computed(() => this.isNew.get() && this.place.get() === BROWSE);
+  private readonly greets = computed(
+    () => this.isNew.get() && this.place.get() === BROWSE && !this.failures.at(BROWSE)
+  );
   private greeted = false;
   private stopGreeting = () => {};
   readonly loaded = signal(false);
@@ -180,7 +184,8 @@ export class Desk {
 
   constructor(host: Host) {
     this.host = host;
-    this.shelf = new Shelf(host.store);
+    this.failures = new Failures(() => this.place.peek(), host.packaged);
+    this.shelf = new Shelf(host.store, this.failures);
     this.extensions = new Extensions(this.reach());
   }
 
@@ -248,12 +253,13 @@ export class Desk {
   }
 
   private async keep(change: Partial<Prefs>): Promise<boolean> {
+    const fail = this.failures.attempt(undefined, words.window.notSaved);
     try {
       await this.host.savePrefs(change);
       this.prefs.set({ ...this.prefs.peek()!, ...change });
       return true;
     } catch (error) {
-      toast(words.window.notSaved((error as Error).message));
+      fail(words.window.notSaved, error);
       return false;
     }
   }
@@ -323,9 +329,10 @@ export class Desk {
       this.problem.set(null);
       this.loaded.set(false);
     });
+    const fail = this.failures.attempt(AGENTS_PAGE, words.agents.settings);
     this.host.agentSettings().then(
       (settings) => this.settings.set(settings),
-      () => toast(words.agents.settings)
+      () => fail(words.agents.settings, words.agents.settingsHelp)
     );
     try {
       const all = await this.host.list();
@@ -542,10 +549,11 @@ export class Desk {
   }
 
   async forget(live: Live): Promise<void> {
+    const fail = this.failures.attempt();
     try {
       await this.host.forget(live.name);
     } catch (error) {
-      return toast(words.project.notRemoved((error as Error).message));
+      return fail(words.project.notRemoved(live.board.peek().name), error, { again: () => void this.forget(live) });
     }
     batch(() => {
       this.all.update((all) => all.filter((l) => l !== live));
@@ -556,11 +564,12 @@ export class Desk {
 
   /** Change the board and save it. Nothing changes on screen unless it was saved. */
   edit(change: (board: Board) => void, live = this.now()): Promise<boolean> {
+    const fail = this.failures.attempt(undefined, words.window.notSaved);
     const work = async () => {
       if (!live) return false;
       // What is on screen is not what the file says: never save over it.
       if (live.problem.peek()) {
-        toast(words.board.problemSave);
+        fail(words.window.notSaved, words.board.problemSave);
         return false;
       }
       let next: Board;
@@ -571,7 +580,7 @@ export class Desk {
         change(next);
         await this.host.save(live.name, next);
       } catch (error) {
-        toast(words.window.notSaved((error as Error).message));
+        fail(words.window.notSaved, error);
         return false;
       }
       this.show(live, next);
@@ -787,6 +796,7 @@ export class Desk {
     return made;
   }
   private async makeSelf(): Promise<Live | null> {
+    const fail = this.failures.attempt();
     const there = this.all.peek().find((l) => l.name === SELF) ?? (await this.findSelf().catch(() => null));
     if (there) return there;
     const board = newBoard(words.self.name);
@@ -795,7 +805,7 @@ export class Desk {
     try {
       await this.host.save(SELF, board);
     } catch (error) {
-      toast(words.window.notSaved((error as Error).message));
+      fail(words.window.notSaved, error);
       return null;
     }
     return this.addSelf(board);
@@ -825,13 +835,15 @@ export class Desk {
 
   /** Read what there is, and have its code run or not. `again`: one to start anew. */
   async findPlugins(again?: string): Promise<void> {
+    // This also runs by itself, which ends nothing else that failed there.
+    const fail = this.failures.attempt(PLUGINS, words.plugins.cantRead);
     const { plugins } = this.host;
     let found: Installed[] = [];
     try {
       found = await plugins.list();
       this.extensions.picks.set(await plugins.picks());
     } catch (error) {
-      toast(words.plugins.cantRead((error as Error).message));
+      fail(words.plugins.cantRead, error, { again: () => void this.findPlugins() });
     }
     this.plugins.set(found);
     if (!plugins.plain) await this.extensions.follow(found, again);
@@ -847,14 +859,15 @@ export class Desk {
     } else if (crashed.length) toast(crashed[0]);
   }
   private async changePlugins(change: Promise<void>): Promise<boolean> {
+    const fail = this.failures.attempt(PLUGINS);
     const problem = await change.then(
       () => null,
-      (error: Error) => error.message
+      (error: Error) => error
     );
     // What is on screen is what there is, also when it did not work.
     await this.findPlugins();
-    if (problem !== null) toast(words.window.notSaved(problem));
-    return problem === null;
+    if (problem) fail(words.window.notSaved, problem);
+    return !problem;
   }
   addPlugin = (plugin: Plugin): Promise<boolean> => this.changePlugins(this.host.plugins.save(plugin));
   turnPlugin = (id: string, on: boolean): Promise<boolean> => this.changePlugins(this.host.plugins.turn(id, on));
@@ -903,6 +916,7 @@ export class Desk {
         return live ? this.runInShell(live, command) : Promise.resolve(null);
       },
       toast: (message) => toast(message),
+      fail: (title, error) => this.failures.attempt()(title, error),
     };
   }
 
@@ -912,11 +926,12 @@ export class Desk {
 
   async saveSettings(change: Partial<AgentSettings>): Promise<void> {
     const next = { ...this.settings.peek(), ...change };
+    const fail = this.failures.attempt();
     try {
       await this.host.saveAgentSettings(next);
       this.settings.set(next);
     } catch (error) {
-      toast(words.window.notSaved((error as Error).message));
+      fail(words.window.notSaved, error, { again: () => void this.saveSettings(change) });
     }
   }
 
@@ -937,11 +952,13 @@ export class Desk {
       words.agents.askRemove(name),
       words.agents.askRemoveHelp(name),
       { title: words.remove, destructive: true },
-      () =>
+      () => {
+        const fail = this.failures.attempt();
         this.host
           .disconnect(id)
           .then(() => this.findAgents())
-          .catch((error: Error) => toast(words.agents.notRemoved(error.message)))
+          .catch((error: Error) => fail(words.agents.notRemoved(name), error, { again: () => this.disconnect(id) }));
+      }
     );
   }
 
@@ -952,17 +969,20 @@ export class Desk {
     if (board.notes.length === 0 || live.asked.peek()) return;
     // It would go to the agent as any project, and nobody would be shown the change.
     if (live.name === SELF && !this.host.self) return;
-    const trouble = (why: string) => {
+    const fail = this.failures.attempt(`appliance:${live.name}`);
+    const again = () => void this.send(live);
+    const instead = { title: words.comments.agents, run: () => this.go(AGENTS_PAGE) };
+    const trouble = (why: string, ways: Ways, title = words.agents.notSent, error: unknown = why) => {
       live.trouble.set(why);
       // The list shows it, if it is still open.
-      if (this.now() !== live || !this.listing.peek()) toast(why);
+      if (this.now() !== live || !this.listing.peek()) fail(title, error, ways);
     };
     const kind = this.kinds.peek().find((a) => a.id === use);
     // Never another one in its place: they differ in what they may do.
-    if (!kind) return trouble(words.agents.gone);
+    if (!kind) return trouble(words.agents.gone, { instead });
     const { name, inside, pick, run } = kind;
-    if (inside && live.status.peek().is === 'running') return trouble(words.agents.busy);
-    if (pick && !picks[use]) return trouble(words.agents.pickFirst(pick, name));
+    if (inside && live.status.peek().is === 'running') return trouble(words.agents.busy, { again });
+    if (pick && !picks[use]) return trouble(words.agents.pickFirst(pick, name), { instead });
     live.trouble.set(null);
     live.asked.set(name);
     const own = live.name === SELF ? this.host.self : undefined;
@@ -987,8 +1007,13 @@ export class Desk {
       live.edits.set(null);
       await done;
     } catch (error) {
+      const all = await this.host.agents().catch(() => []);
       live.asked.set(null);
-      return trouble(words.agents.unfinished(name, (error as Error).message));
+      // Until it is connected, it would say the same again.
+      const ways = all.some(({ id, ready }) => id === use && !ready)
+        ? { instead, next: words.agents.connectFirst }
+        : { again };
+      return trouble(words.agents.unfinished(name, (error as Error).message), ways, words.agents.notDone(name), error);
     }
     live.asked.set(null);
     await this.checkProposal(live);
@@ -998,6 +1023,7 @@ export class Desk {
   async checkProposal(live: Live): Promise<void> {
     if (live.machine.power.peek() !== 'running') return toast(words.project.startFirst);
     if (live.name === SELF && this.host.self) return this.checkEdits(live);
+    const fail = this.failures.attempt(`appliance:${live.name}`);
     try {
       const text = await this.host.read(live.name, PROPOSAL);
       if (text === null) return toast(words.comments.noBoard);
@@ -1008,11 +1034,12 @@ export class Desk {
         this.listing.set(true);
       } else toast(words.comments.newBoard(live.board.peek().name));
     } catch (error) {
-      toast(words.comments.badBoard((error as Error).message));
+      fail(words.comments.badBoard, error, { next: words.comments.badBoardNext });
     }
   }
 
   private async checkEdits(live: Live): Promise<void> {
+    const fail = this.failures.attempt(`appliance:${live.name}`);
     try {
       const edits = await this.host.self!.changes(live.name);
       if (!edits.length) return toast(words.self.nothing);
@@ -1022,7 +1049,7 @@ export class Desk {
         this.customizing.set(false);
       } else toast(words.self.toRead, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
     } catch (error) {
-      toast(words.self.cantRead((error as Error).message));
+      fail(words.self.cantRead, error, { again: () => void this.checkEdits(live) });
     }
   }
 
@@ -1042,21 +1069,21 @@ export class Desk {
   }
 
   async dropEdits(live: Live): Promise<void> {
+    const fail = this.failures.attempt();
     live.edits.set(null);
-    await this.host.self!.discard(live.name).catch((error: Error) => toast(words.self.notDiscarded(error.message)));
+    await this.host
+      .self!.discard(live.name)
+      .catch((error: Error) => fail(words.self.notDiscarded, error, { again: () => void this.dropEdits(live) }));
   }
 
   restoreSelf(): void {
-    ask(
-      words.self.askOriginal,
-      words.self.askOriginalHelp,
-      { title: words.self.doOriginal, destructive: true },
-      () =>
-        void this.host
-          .self!.restore()
-          .then(() => this.reopen(words.self.originalNextTime))
-          .catch((error: Error) => toast(words.self.notUndone(error.message)))
-    );
+    ask(words.self.askOriginal, words.self.askOriginalHelp, { title: words.self.doOriginal, destructive: true }, () => {
+      const fail = this.failures.attempt();
+      void this.host
+        .self!.restore()
+        .then(() => this.reopen(words.self.originalNextTime))
+        .catch((error: Error) => fail(words.self.notUndone, error, { again: () => this.restoreSelf() }));
+    });
   }
 
   /** What it started ends with the window. */

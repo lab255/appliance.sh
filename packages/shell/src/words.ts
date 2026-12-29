@@ -97,8 +97,20 @@ export function wordsFor(system: System) {
       /** In a packaged app, which has the command inside. What people save is not in the app. */
       broken: 'Appliance needs to be installed again',
       brokenHelp: 'Part of it is missing. What you have saved is still there.',
-      noCommand: 'The appliance command was not found on this computer.',
-      oldCommand: 'The appliance command on this computer is too old to check what it installs.',
+      noCommand: 'The appliance command was not found on this computer. Install it, then try again.',
+      oldCommand:
+        'The appliance command on this computer is too old to check what it installs. Update it, then try again.',
+    },
+
+    /** Why something did not work, and what to do next. */
+    causes: {
+      full: 'The disk is full. Free some space, then try again.',
+      notAllowed:
+        'Appliance isn’t allowed to use a file or folder it needs. The details say which. Change its permissions, then try again.',
+      noFile: 'The file isn’t there any more. Look for where it is now, or choose another.',
+      notAnApp: 'The file is damaged or isn’t an app. Get a new copy, or choose another file.',
+      tooLarge: 'The file is too large to be installed. Choose another.',
+      blocked: 'It’s on the list of unsafe apps, so Appliance doesn’t install it.',
     },
 
     window: {
@@ -123,7 +135,7 @@ export function wordsFor(system: System) {
       fromPlugins: t('From plugins'),
       switch: 'Catalogue or Workspace',
       elsewhere: (applet: string) => `Open the ${applet} from where you opened this.`,
-      notSaved: (why: string) => `Not saved: ${why}`,
+      notSaved: 'Your change wasn’t saved',
     },
 
     browse: {
@@ -198,11 +210,15 @@ export function wordsFor(system: System) {
       install: 'Install',
       installing,
       isInstalled: 'Installed',
-      notInstalled: (why: string) => `Not installed: ${why}`,
+      notInstalled: (name: string) => `${name} wasn’t installed`,
+      /** A file can have any name, so it is told apart from our own words. */
+      quoted: (file: string) => `“${file}”`,
+      noFile: 'The file wasn’t installed',
+      another: t('Choose another file…'),
       unreadable:
         'the name of the file, or of a folder it is in, has characters that can’t be read. Rename it, then choose the file again.',
-      notStopped: (why: string) => `Not stopped: ${why}`,
-      notUninstalled: (why: string) => `Not uninstalled: ${why}`,
+      notStopped: (name: string) => `${name} wasn’t stopped`,
+      notUninstalled: (name: string) => `${name} wasn’t uninstalled`,
       askUninstall: (name: string) => `Uninstall ${name}?`,
       askUninstallHelp: 'What it has saved on this computer is deleted too.',
       doUninstall: 'Uninstall',
@@ -244,7 +260,7 @@ export function wordsFor(system: System) {
           `${name} works without this, from the next time it starts. To allow it again, install it again.`,
       },
       changed: 'This app changed while you were looking at it. Look again before you install it.',
-      notTakenBack: (why: string) => `Not taken back: ${why}`,
+      notTakenBack: 'The permission wasn’t taken back',
       again: t('Install again'),
       againHelp: 'To allow something you took back, install it again. What it has saved is kept.',
     },
@@ -381,7 +397,7 @@ export function wordsFor(system: System) {
       ownName: (name: string) => `Appliance uses the name “${name}” itself. Choose another.`,
       taken: (name: string) => `There is already a project called “${name}”.`,
       notMade: (why: string) => `It was not made: ${why}`,
-      notRemoved: (why: string) => `It was not removed: ${why}`,
+      notRemoved: (name: string) => `${name} wasn’t removed`,
       starting: 'You can use its terminal when it’s ready.',
       stopping: 'Its files are kept.',
       stopped: 'Start it to use its terminal and cards. Its files are as you left them.',
@@ -416,7 +432,7 @@ export function wordsFor(system: System) {
     board: {
       problem: 'This board can’t be read',
       problemHelp: 'Fix the file and restart. Nothing in it has been changed.',
-      problemSave: 'Not saved: this board’s file can’t be read.',
+      problemSave: 'This board’s file can’t be read. Fix the file, then restart Appliance.',
       edited: 'You’re using Appliance with your changes',
       editedHelp: 'To undo every change, go back to the original.',
       original: t('Use original…'),
@@ -468,10 +484,10 @@ export function wordsFor(system: System) {
       kept: 'Kept in Appliance Desktop',
       nothing: 'Nothing in Appliance’s source was changed.',
       toRead: 'There are changes to Appliance to read.',
-      cantRead: (why: string) => `The changes can’t be read: ${why}`,
+      cantRead: 'The changes can’t be read',
       notUsed: (why: string) => `Not used: ${why}`,
-      notDiscarded: (why: string) => `Not discarded: ${why}`,
-      notUndone: (why: string) => `Not undone: ${why}`,
+      notDiscarded: 'The changes weren’t discarded',
+      notUndone: 'Your changes to Appliance weren’t undone',
       nextTime: 'Your changes are used the next time Appliance opens.',
       originalNextTime: 'The original is used the next time Appliance opens.',
       askOriginal: 'Go back to the original Appliance?',
@@ -498,13 +514,17 @@ export function wordsFor(system: System) {
         'To use your Claude account instead, run “appliance agent login --oauth” in this computer’s own terminal, then check again.',
       askRemove: (name: string) => `Remove the key for ${name}?`,
       askRemoveHelp: (name: string) => `Projects can’t use ${name} until you connect it again.`,
-      notRemoved: (why: string) => `Not removed: ${why}`,
-      settings: 'Your agent settings can’t be read, so the usual ones are used.',
+      notRemoved: (name: string) => `The key for ${name} wasn’t removed`,
+      notSent: 'Your comments weren’t sent',
+      notDone: (name: string) => `${name} didn’t finish`,
+      settings: 'Your agent settings can’t be read',
+      settingsHelp: 'The usual ones are used until you choose an agent again.',
       gone: 'The agent you chose came with a plugin that is off or gone. Choose another.',
       busy: 'The terminal is busy. Stop its command first.',
       pickFirst: (what: string, name: string) =>
         `Choose the ${what.toLowerCase()} ${name} should use first, in Agents.`,
       has: (name: string) => `${name} has your comments`,
+      connectFirst: 'Connect it in Agents, then send your comments again.',
       notStarted: 'it did not start',
       terminalSays: 'the terminal says why',
       unfinished: (name: string, why: string) => `${name} did not finish: ${why}`,
@@ -588,7 +608,8 @@ export function wordsFor(system: System) {
       use: t('Use this board'),
       noBoard: 'No new board. Agents edit code directly.',
       newBoard: (name: string) => `There is a new board for “${name}” to look at.`,
-      badBoard: (why: string) => `The new board can’t be used: ${why}`,
+      badBoard: 'The new board can’t be used',
+      badBoardNext: 'Send your comments again to get another.',
       inUse: 'The new board is in use',
       /** What a comment is on. */
       parts: {
@@ -674,7 +695,8 @@ export function wordsFor(system: System) {
       accessCode:
         'Read the code. It runs as part of Appliance, with all your access to this computer. Add it only if you trust the author.',
       again: ' This takes the place of the one you have. Boards that use it stay as they are.',
-      cantRead: (why: string) => `Your plugins can’t be read: ${why}`,
+      cantRead: 'Your plugins can’t be read',
+      ended: 'Appliance turned this off, as it closed while this was starting. Turn it on to try it again.',
       turnedOff: (names: string[]) => `Turned off, as Appliance closed while it was starting: ${names.join(', ')}`,
       askRemove: (name: string) => `Remove “${name}”?`,
       askRemoveHelp:
@@ -685,6 +707,7 @@ export function wordsFor(system: System) {
       noStop: (why: string) => `It did not stop cleanly: ${why}`,
       noDraw: (why: string) => `It could not draw: ${why}`,
       commandFailed: (title: string, why: string) => `“${title}” failed: ${why}`,
+      commandDidNot: (title: string) => `“${title}” failed`,
       noExport: 'main.ts has no default export to start it with',
       badId: (id: string) => `“${id}” is not an id: use lower case letters, numbers and dashes`,
       usedId: (id: string) => `the id “${id}” is used twice`,

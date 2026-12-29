@@ -15,7 +15,9 @@ export class Unverified extends Error {}
 export class Unreachable extends Error {}
 
 /** What is there now is not what was looked at, so it was not installed. */
-export class Changed extends Error {}
+export class Changed extends Error {
+  readonly code = 'changed';
+}
 
 /** Why something can't be shown. `why`: what the program that was asked said. */
 export interface Trouble {

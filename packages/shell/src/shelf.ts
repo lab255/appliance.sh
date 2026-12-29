@@ -1,6 +1,7 @@
 /** The appliances there are to get, and the ones that are installed. No views here. */
 
 import { batch, computed, signal, type Signal } from 'aluminium';
+import { Failures, type Ways } from './failures.ts';
 import { CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
 import { ask, chooseFile, toast } from './parts.ts';
 import { words } from './words.ts';
@@ -95,6 +96,18 @@ export interface Consent {
   needs?: string[];
   /** Only the file with this digest, as in `Listing`. What is from the Catalogue always has one. */
   digest?: string;
+}
+
+/** What is to be installed, as it was when that was asked for: nothing of it is looked up again. */
+interface Wanted {
+  source: string;
+  /** None for a file of this computer. */
+  digest?: string;
+  /** The app's, if the Catalogue has it. */
+  id?: string;
+  name: string;
+  /** It failed before. */
+  again?: true;
 }
 
 /** One that is to be opened, and that nobody vouches for now. `subject`: what exactly this is about. */
@@ -208,9 +221,13 @@ export class Shelf {
   private listing = 0;
   private browsing = 0;
   private readonly store: Store;
+  private readonly failures: Failures;
+  /** There is a dialog for files. A browser has none. */
+  picks = false;
 
-  constructor(store: Store) {
+  constructor(store: Store, failures = new Failures(() => '')) {
     this.store = store;
+    this.failures = failures;
   }
 
   readonly categories = computed(() => [...new Set((this.listings.get() ?? []).flatMap((l) => l.categories))].sort());
@@ -348,29 +365,39 @@ export class Shelf {
     }
   }
 
-  takeBack({ id, name }: Owned, permission: Permission): void {
+  takeBack(owned: Owned, permission: Permission): void {
+    const { id, name } = owned;
     ask(
       words.page.askTakeBack(permission.text),
       words.page.without[permission.without](name),
       { title: words.page.takeBack, destructive: true },
       () => {
-        void this.during(id, words.page.notTakenBack, async () => {
+        const work = async () => {
           await this.store.takeBack(id, permission.id);
           await this.list();
-        });
+        };
+        void this.during(id, words.page.notTakenBack, work, { again: () => this.takeBack(owned, permission) });
       }
     );
   }
 
-  /** One thing at a time. Says what went wrong, and returns whether nothing did. */
-  private async during(what: string, not: (why: string) => string, work: () => Promise<void>): Promise<boolean> {
+  /** One thing at a time. Says `not` if it went wrong, and returns whether it did not. `ways`: trying again asks what was asked before. */
+  private async during(
+    what: string,
+    not: string,
+    work: () => Promise<void>,
+    ways: Ways,
+    place?: string
+  ): Promise<boolean> {
     if (this.busy.peek()) return false;
+    const fail = this.failures.attempt(place);
+    this.stopped.set(null);
     this.busy.set(what);
     try {
       await work();
       return true;
     } catch (error) {
-      toast(not((error as Error).message));
+      fail(not, error, ways);
       return false;
     } finally {
       this.busy.set(null);
@@ -382,16 +409,32 @@ export class Shelf {
     return this.install(source, { digest });
   }
 
-  async install(source: string, asked: Consent = {}): Promise<void> {
-    await this.during(source, words.installed.notInstalled, async () => {
-      this.stopped.set(null);
+  install(source: string, asked: Consent = {}, place?: string): Promise<void> {
+    const listed = this.listings.peek()?.find((l) => l.source === source);
+    const digest = asked.digest ?? listed?.digest;
+    const name = listed?.name ?? words.installed.quoted(source.split(/[\\/]/).pop()!);
+    return this.start({ source, digest, id: listed?.id, name }, asked, place);
+  }
+
+  /** `place`: the page that this was done on, if that is not the one that is shown. */
+  private async start(what: Wanted, asked: Consent, place = this.failures.here()): Promise<void> {
+    const { source, digest, id, name } = what;
+    const consent = { ...asked, digest };
+    // Nothing was agreed to, so this is from the beginning.
+    const anew = !asked.unknown && !asked.needs;
+    const work = async () => {
+      // What was agreed to before is not for this.
+      if (anew && this.asking.peek()?.source === source) this.asking.set(null);
       this.heed();
-      const listed = this.listings.peek()?.find((l) => l.source === source);
-      const consent = { ...asked, digest: asked.digest ?? listed?.digest };
       // From a file: whatever was typed since, this is the one it is about.
-      if (!consent.digest) this.file.set(source);
+      if (!digest) this.file.set(source);
+      // It may be good again by now.
+      else if (what.again && this.stale.peek()) {
+        await this.browse();
+        this.heed();
+      }
       // Also if it was asked about while the list was still good.
-      if (this.stale.peek() && listed) {
+      if (this.stale.peek() && digest) {
         this.asking.set(null);
         throw new Error(this.refused.peek() ? words.browse.unverified : words.browse.offline);
       }
@@ -399,30 +442,39 @@ export class Shelf {
         const changed = error instanceof Changed;
         if (changed || error instanceof Unavailable) this.asking.set(null);
         if (changed) await this.refresh();
-        if (!listed || listed.id !== this.about || !(changed || error instanceof Unavailable)) throw error;
-        this.stopped.set({ id: listed.id, why: changed ? null : troubleOf(error) });
+        if (!id || id !== this.about || !(changed || error instanceof Unavailable)) throw error;
+        this.stopped.set({ id, why: changed ? null : troubleOf(error) });
         return 'stopped' as const;
       });
       if (question === 'stopped') return;
       this.asking.set(null);
-      if (question?.about === 'publisher') return this.askAnyway(source, consent, question);
+      if (question?.about === 'publisher') return this.askAnyway(what, question, place);
       if (question) {
         const needs = question.needs.map((need) => ({ ...need, chosen: signal(need.required) }));
-        return this.asking.set({ source, id: listed?.id, consent, name: question.name, needs });
+        return this.asking.set({ source, id, consent, name: question.name, needs });
       }
       if (this.file.peek() === source) this.file.set('');
       await this.list();
       toast(words.installed.isInstalled);
-    });
+    };
+    const ways = {
+      // Of what was agreed to, nothing is kept: only which file it is.
+      again: () => void this.start({ ...what, again: true }, {}),
+      ...(!digest && this.picks && { instead: this.another }),
+    };
+    await this.during(source, words.installed.notInstalled(name), work, ways, place);
     this.dropOld();
   }
 
+  private readonly another = { title: words.installed.another, run: () => this.choose() };
   /** Let an app's file be chosen, and install it. */
   choose(): void {
     if (this.busy.peek()) return;
+    const place = this.failures.here();
     chooseFile(words.installed.choose, 'zip', (path) => {
-      if (path === null) toast(words.installed.notInstalled(words.installed.unreadable));
-      else void this.install(path);
+      if (path === null)
+        this.failures.attempt(place)(words.installed.noFile, words.installed.unreadable, { instead: this.another });
+      else void this.install(path, {}, place);
     });
   }
 
@@ -436,14 +488,14 @@ export class Shelf {
   }
 
   /** As if it could do harm: Return is no. */
-  private askAnyway(source: string, consent: Consent, question: Question & { about: 'publisher' }) {
+  private askAnyway(what: Wanted, question: Question & { about: 'publisher' }, place: string) {
     const { name, publisher, signed, replaces, replaced } = question;
     ask(
       words.asks.unknown(name),
       [words.asks.unknownHelp(publisher, signed), replaces && words.asks.replaces(replaces)].filter(Boolean).join(' '),
       { title: words.asks.anyway, destructive: true },
       // What was allowed before this question was about an app that may be gone.
-      () => void this.install(source, { digest: consent.digest, unknown: true, ...(replaced && { replaced }) })
+      () => void this.start(what, { unknown: true, ...(replaced && { replaced }) }, place)
     );
   }
 
@@ -469,23 +521,26 @@ export class Shelf {
     }
   }
 
-  stop(id: string): Promise<boolean> {
-    return this.during(id, words.installed.notStopped, async () => {
+  stop({ id, name }: Pick<Owned, 'id' | 'name'>): Promise<boolean> {
+    const work = async () => {
       await this.store.stop(id);
       await this.list();
-    });
+    };
+    return this.during(id, words.installed.notStopped(name), work, { again: () => void this.stop({ id, name }) });
   }
 
-  uninstall({ id, name }: Owned): void {
+  uninstall(owned: Owned): void {
+    const { id, name } = owned;
     ask(
       words.installed.askUninstall(name),
       words.installed.askUninstallHelp,
       { title: words.installed.doUninstall, destructive: true },
       () => {
-        void this.during(id, words.installed.notUninstalled, async () => {
+        const work = async () => {
           await this.store.uninstall(id);
           await this.list();
-        });
+        };
+        void this.during(id, words.installed.notUninstalled(name), work, { again: () => this.uninstall(owned) });
       }
     );
   }
