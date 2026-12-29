@@ -130,6 +130,7 @@ test('from a browser come these two messages', () => {
   assert.deepEqual(heard(JSON.stringify(hello)), hello);
   assert.ok(hears({ ...hello, with: { session: b32 } }));
   assert.ok(hears({ ...hello, with: { code: 'a.b-c', state: b32 } }));
+  assert.ok(hears({ ...hello, open: op }));
 
   for (const message of ['', 'null', '1', '[]', '{}', '{', 'hello', '[{"is":"hello"}]'])
     assert.equal(heard(message), null);
@@ -178,6 +179,8 @@ test('a key comes without its private half', () => {
     b32,
   ])
     assert.ok(!hears({ ...hello, key: wrong }), JSON.stringify(wrong));
+  for (const open of ['', op.slice(1), `${op}A`, `${op.slice(1)}B`, b32, null, [op]])
+    assert.ok(!hears({ ...hello, open }), JSON.stringify(open));
   for (const its of [
     {},
     { code: 'a' },

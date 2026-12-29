@@ -158,11 +158,11 @@ export class Key {
   get code() {
     return fingerprintOf(this.name);
   }
-  hello(nonce: string, its?: Hello['with'], origin = thisComputer().origin): Hello {
+  hello(nonce: string, its?: Hello['with'], origin = thisComputer().origin, open?: string): Hello {
     const said = { build: BUILD, ...(its && { with: its }) };
     const signed = Buffer.from(toSign(origin, nonce, said));
     const proof = sign('sha256', signed, { key: this.secret, dsaEncoding: 'ieee-p1363' }).toString('base64url');
-    return { is: 'hello', api: 1, key: this.jwk, proof, ...said };
+    return { is: 'hello', api: 1, key: this.jwk, proof, ...said, ...(open && { open }) };
   }
 }
 

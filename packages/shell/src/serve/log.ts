@@ -6,6 +6,7 @@ import type { Browser } from './key.ts';
 export interface Entry {
   what:
     | 'bad proof'
+    | 'not opened from Appliance'
     | 'sent to sign in'
     | 'sign-in not good'
     | 'another account'

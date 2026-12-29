@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { calls, check } from '../src/serve/api.ts';
 import { Calls } from '../src/serve/calls.ts';
-import { hello, journal, nobody, op, Page, Recorder, serve } from './serving.ts';
+import { Sessions } from '../src/serve/sessions.ts';
+import { thisComputer } from '../src/serve/ways.ts';
+import { freePort, get, hello, journal, Key, nobody, op, Page, Recorder, serve } from './serving.ts';
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
 
@@ -127,6 +129,7 @@ const never = {
     'browsers.list',
     'serve.off',
     'prefs.save',
+    ...['ticket', 'tickets', 'tickets.make', 'sessions.ticket', 'session.ticket', 'open'],
   ],
 };
 
@@ -172,6 +175,33 @@ test('a page that asks for anything else gets nothing, and nothing is done', asy
   }
   assert.ok(id > 1000);
   assert.deepEqual(store.asked, []);
+});
+
+test('a browser cannot have a ticket made, only Appliance can', async (t) => {
+  // There is one place that makes them, and nothing that a request or a call reaches uses it.
+  const uses = (readdirSync(join(src, 'serve'), { recursive: true }) as string[])
+    .filter((name) => name.endsWith('.ts'))
+    .flatMap((name) => {
+      const text = readFileSync(join(src, 'serve', name), 'utf8');
+      return [...text.matchAll(/\bnew Tickets\b|\btickets\.make\b|\.ticket\(/g)].map(([use]) => `${name}: ${use}`);
+    });
+  assert.deepEqual(uses, ['sessions.ts: new Tickets', 'sessions.ts: tickets.make']);
+
+  const way = thisComputer(await freePort());
+  const signIn = { begin: async () => null, finish: async () => 'not good' as const };
+  const { broke } = nobody;
+  const [ask, log] = [async () => false, () => undefined];
+  const sessions = new Sessions({ way, store: new Recorder(), signIn, ask, log, broke });
+  const make = t.mock.method(sessions, 'ticket');
+  await serve(t, { way, welcome: sessions.welcome, planted: sessions.planted });
+  for (const path of ['/ticket', '/tickets', '/open', '/api/v1/ticket', '/api/v1/open'])
+    for (const method of ['GET', 'POST']) assert.equal((await get(way, path, {}, method))?.status, 404, path);
+  const page = new Page(way);
+  const { nonce } = await page.next('challenge');
+  page.send(new Key().hello(nonce, undefined, way.origin));
+  page.send({ is: 'call', id: 1, name: 'ticket', args: {} });
+  assert.deepEqual(await page.next('end'), { is: 'end', why: 'open-from-app' });
+  assert.equal(make.mock.callCount(), 0);
 });
 
 test('nor does a call that is there take more than it should', async () => {

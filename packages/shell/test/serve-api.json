@@ -337,6 +337,7 @@
       "no-answer",
       "other-account",
       "elsewhere",
+      "open-from-app",
       "stale",
       "off",
       "try-later"
@@ -385,6 +386,10 @@
         }
       },
       "some": {
+        "open": {
+          "is": "text",
+          "like": "[A-Za-z0-9_-]{21}[AQgw]"
+        },
         "with": {
           "is": "either",
           "of": [
@@ -680,6 +685,7 @@
             "no-answer",
             "other-account",
             "elsewhere",
+            "open-from-app",
             "stale",
             "off",
             "try-later"

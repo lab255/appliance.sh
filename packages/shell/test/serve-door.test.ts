@@ -33,6 +33,7 @@ test('the address is this one, as the sign-in returns to it', () => {
     port: 43105,
     host: 'localhost:43105',
     origin: 'http://localhost:43105',
+    needsTicket: true,
   });
 });
 

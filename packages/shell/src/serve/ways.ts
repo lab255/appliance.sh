@@ -13,6 +13,11 @@ export interface Way {
   readonly host: string;
   /** Where a page that connects has to come from, exactly. */
   readonly origin: string;
+  /**
+   * Whether a page has to be opened from Appliance. Another program on this computer
+   * can have been at this address before, and left a page of its own in the browser.
+   */
+  readonly needsTicket: boolean;
 }
 
 /** The sign-in returns to an address that is registered letter by letter, with its port, so it is always this one. */
@@ -20,5 +25,12 @@ export const PORT = 43105;
 
 export function thisComputer(port: number = PORT): Way {
   const host = `localhost:${port}`;
-  return { name: 'this computer', addresses: ['127.0.0.1', '::1'], port, host, origin: `http://${host}` };
+  return {
+    name: 'this computer',
+    addresses: ['127.0.0.1', '::1'],
+    port,
+    host,
+    origin: `http://${host}`,
+    needsTicket: true,
+  };
 }

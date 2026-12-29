@@ -225,6 +225,8 @@ export const fromBrowser = {
       proof: bytes(64),
     },
     {
+      /** What Appliance put in the address when it opened the browser. */
+      open: bytes(16),
       with: either(fields({ code: like('[!-~]+', 2048), state: bytes(32) }), fields({ session: bytes(32) })),
     }
   ),
@@ -240,6 +242,8 @@ export const ends = one(
   'no-answer',
   'other-account',
   'elsewhere',
+  /** The page was opened by something else, and Appliance has to open it. */
+  'open-from-app',
   'stale',
   'off',
   'try-later'
