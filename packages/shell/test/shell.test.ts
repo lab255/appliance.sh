@@ -74,6 +74,9 @@ test('comment on a part, have an agent answer, and choose whether to use what it
   assert.equal(log().split('\npinned 42').length, ran);
   const area = widgets().find((w) => w.kind === 'TextArea')!;
   await ui.act({ cmd: 'type', id: area.id, text: 'Call it Answer' });
+  // Pressed while the panel closes, a button that is drawn anew would do nothing.
+  const all = () => widgets().find((w) => w.a11yLabel?.startsWith('All '))!.id;
+  const before = all();
   // Return alone is a new line, and Command with Return adds the comment.
   await press('Enter');
   await ui.settle();
@@ -83,6 +86,7 @@ test('comment on a part, have an agent answer, and choose whether to use what it
   );
   await press('Enter', COMMAND);
   await until('its count', () => has('All Comments (1)'));
+  assert.equal(all(), before);
   assert.deepEqual((await board()).notes, [{ id: 'note', on: 'run.echo', text: 'Call it Answer' }]);
 
   await click('All Comments (1)');

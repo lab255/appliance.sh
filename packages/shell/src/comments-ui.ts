@@ -103,26 +103,29 @@ export function floating(
 ) {
   const shown = computed(() => live.machine.power.get() === 'running' && !desk.customizing.get());
   const wide = computed(() => Math.min(PANEL, width() - 24));
-  return Dyn(() => {
-    const thread = desk.thread.get();
-    const parts: Child[] = [];
-    // In a small window the popover has them.
-    if (!small()) {
-      if (thread && !thread.at) parts.push(comments(desk, live, thread, wide.get(), mac));
-      else if (desk.listing.get()) parts.push(list(desk, live, wide.get()));
-    }
-    if (shown.get()) parts.push(pill(desk, live, mac, keys));
-    return Column(
-      Column(...parts)
-        .gap(7)
-        .align('center')
-        .margin({ bottom: 11 })
-        .shrink(0)
+  return Column(
+    Column(
+      // Apart from the buttons below, which stay as they are while this comes and goes.
+      Dyn(() => {
+        const thread = desk.thread.get();
+        // In a small window the popover has them.
+        if (small()) return Column();
+        if (thread && !thread.at) return Column(comments(desk, live, thread, wide.get(), mac)).margin({ bottom: 7 });
+        return desk.listing.get() ? Column(list(desk, live, wide.get())).margin({ bottom: 7 }) : Column();
+      }),
+      Show(
+        () => shown.get(),
+        () => pill(desk, live, mac, keys)
+      )
     )
-      .height(0)
-      .justify('end')
-      .align('center');
-  }).shrink(0);
+      .align('center')
+      .margin({ bottom: 11 })
+      .shrink(0)
+  )
+    .height(0)
+    .justify('end')
+    .align('center')
+    .shrink(0);
 }
 
 function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
