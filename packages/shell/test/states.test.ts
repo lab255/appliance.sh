@@ -107,22 +107,27 @@ test('a list that can’t be verified is not used, and is no matter of the netwo
   assert.equal(button('Get')?.enabled, true);
 });
 
-const recipes = () => widgets().find((w) => w.a11yLabel === 'Get: Recipe Box');
-
 test('a yes to an earlier question gets nothing from a list that was refused since', async () => {
   tell('browse');
   await until('the list', listed);
   await click('Get: Recipe Box');
+  await until('its page', () => has('Back') && !!button('Get'));
+  await click('Get');
   await until('what it asks for', () => has('Allow and Install'));
   tell('now=refused');
   tell('look');
   await ui.settle();
   await click('Allow and Install');
   await until('why not', () => has('Not installed: The Catalogue couldn’t be verified'));
-  await until('the list again', () => recipes()?.enabled === false);
+  await until('its page again, and why it can’t be installed', () => {
+    return button('Get')?.enabled === false && has('The Catalogue couldn’t be verified');
+  });
   tell('now=works');
+  await click('Back');
+  await until('the list', listed);
+  assert.equal(button('Get')?.enabled, false);
   await click('Try Again');
-  await until('a new list', () => recipes()?.enabled === true);
+  await until('a new list', () => button('Get')?.enabled === true);
 });
 
 test('offline: the last list stays, and only getting from it is off', async () => {
@@ -201,6 +206,21 @@ test('empty: what belongs there, and where it comes from', async () => {
   await until('that nothing matches', () => has('No apps match your search'));
   await click('Show All Apps');
   await until('all of them', listed);
+});
+
+test('a card says who made it, and cards go beside each other where they can be read', async () => {
+  tell('browse');
+  tell('store=works');
+  await until('the list', listed);
+  for (const by of ['By Appliance', 'Lantern · Known publisher', 'R. Someone · Unknown publisher'])
+    assert.ok(has(by), by);
+  const about = () => widgets().find((w) => w.text === 'A private diary that stays on your computer.')?.frame[2];
+  const beside = about();
+  // As wide as the page, and then no longer as wide as half of it.
+  await ui.act({ cmd: 'resize', window: 1, width: 700, height: 760 });
+  await until('one on each row', () => about() !== undefined && about() !== beside);
+  await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
+  await until('two again', () => about() === beside);
 });
 
 test('a Catalogue with no apps yet is not a search that found none', async () => {

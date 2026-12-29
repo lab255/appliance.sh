@@ -1,7 +1,7 @@
 /** The appliances there are to get, and the ones that are installed. No views here. */
 
 import { batch, computed, signal } from 'aluminium';
-import { CANCELLED, troubleOf, type Trouble } from './host.ts';
+import { CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
 import { ask, toast } from './parts.ts';
 import { words } from './words.ts';
 
@@ -19,6 +19,8 @@ export interface Listing {
   categories: string[];
   /** What installing takes. */
   source: string;
+  /** What the file is, byte for byte. */
+  digest: string;
 }
 
 /** An appliance on this computer. */
@@ -26,8 +28,11 @@ export interface Owned {
   id: string;
   name: string;
   version: string;
+  license: string;
   publisher: string;
   tier: Tier;
+  /** What it was installed from, as in `Listing`. */
+  digest: string;
   running: boolean;
   /** It stopped, and was not meant to. `exit`: the code it ended with. */
   trouble?: { exit?: number };
@@ -40,6 +45,29 @@ export interface Need {
   id: string;
   text: string;
   required: boolean;
+  /** Nothing can give it this yet, even if it is agreed to. */
+  notYet?: true;
+}
+
+/** Something an installed app was allowed to do. */
+export interface Permission {
+  id: string;
+  text: string;
+  /**
+   * What taking it back does: the app no longer opens, it loses what it saves
+   * from then on, or it does without.
+   */
+  without: 'closed' | 'forgets' | 'works';
+  /** It was not used for 30 days, or never if there is no `since`. */
+  unused?: { since?: Date };
+  /** It has no use of it yet, as nothing can give it this. */
+  notYet?: true;
+}
+
+export interface Permissions {
+  can: Permission[];
+  /** Something was taken back since it was installed. */
+  less: boolean;
 }
 
 /** What has to be agreed to before it is installed. */
@@ -52,6 +80,8 @@ export interface Consent {
   unknown?: boolean;
   /** The ids of the needs that were agreed to. */
   needs?: string[];
+  /** Only the file with this digest, as in `Listing`. What is from the Catalogue always has one. */
+  digest?: string;
 }
 
 /** One that is to be opened, and that nobody vouches for now. `subject`: what exactly this is about. */
@@ -59,6 +89,11 @@ export interface Unvouched {
   name: string;
   publisher: string;
   subject: object;
+}
+
+/** One that can't be opened without this, which it may not do now. */
+export interface Lacking {
+  lacks: string;
 }
 
 /** To open it all the same: this time, or without asking again for 30 days. */
@@ -86,14 +121,22 @@ export interface Store {
   /** The last list could not be verified, whoever read it. Until a later one is, nothing from the Catalogue is installed. */
   refused(): boolean;
   installed(): Promise<Owned[]>;
-  /** Install it, or return what has to be agreed to first. Fails for what is `refused`. */
+  /**
+   * Install it, or return what has to be agreed to first. Fails for what is `refused`, with `Changed` if
+   * there is another file by now, and with `Unavailable` if that can't be checked.
+   */
   install(source: string, consent: Consent): Promise<Question | null>;
   /**
    * Start it if it is not running, and return where its page is. If nobody
    * vouches for who made it, return that instead, unless exactly that is `accepted`.
+   * The same if it lacks something it needs.
    */
-  open(id: string, accepted?: Accepted): Promise<string | Unvouched>;
+  open(id: string, accepted?: Accepted): Promise<string | Unvouched | Lacking>;
   stop(id: string): Promise<void>;
+  /** What an installed one may do. */
+  permissions(id: string): Promise<Permissions>;
+  /** It may no longer do this. What has to stop for that, stops. */
+  takeBack(id: string, permission: string): Promise<void>;
   /** Remove it and its data. */
   uninstall(id: string): Promise<void>;
 }
@@ -113,6 +156,8 @@ export class Shelf {
   readonly ownTrouble = signal<Trouble | null>(null);
   readonly query = signal('');
   readonly category = signal('');
+  /** How often they were put back, for a field that has its own text. */
+  readonly cleared = signal(0);
   /** What is being installed, opened or removed, by id or source. */
   readonly busy = signal<string | null>(null);
   readonly asking = signal<{ source: string; consent: Consent; question: Question } | null>(null);
@@ -121,6 +166,15 @@ export class Shelf {
   readonly pageTrouble = signal<string | null>(null);
   /** What is being opened waits for a yes. `again`: it is not what the last yes was about. */
   readonly unvouched = signal<(Unvouched & { again: boolean }) | null>(null);
+  /** What the one being opened needs and may not do. */
+  readonly lacks = signal<string | null>(null);
+  /** What the app may do whose page is shown, once it is known, or why it is not. */
+  readonly permissions = signal<Permissions | null>(null);
+  readonly permissionTrouble = signal<Trouble | null>(null);
+  /** Why this app was not installed, for its page. `why`: null if it changed since it was looked at. */
+  readonly stopped = signal<{ id: string; why: Trouble | null } | null>(null);
+  private about: string | null = null;
+  private asked = 0;
   private opening = 0;
   private listing = 0;
   private browsing = 0;
@@ -140,6 +194,15 @@ export class Shelf {
         [l.name, l.about, l.publisher, ...l.categories].join('\n').toLowerCase().includes(words)
     );
   });
+
+  /** Search for nothing, in every category. */
+  showAll(): void {
+    batch(() => {
+      this.query.set('');
+      this.category.set('');
+      this.cleared.update((n) => n + 1);
+    });
+  }
 
   async refresh(): Promise<void> {
     await Promise.all([this.list(), this.browse()]);
@@ -202,9 +265,51 @@ export class Shelf {
       const owned = await this.store.installed();
       if (turn !== this.listing) return;
       this.owned.set(owned);
+      void this.readPermissions();
     } catch (error) {
       if (turn === this.listing) this.ownTrouble.set(troubleOf(error as Error));
     }
+  }
+
+  /** This app's page is shown, or none is. */
+  look(id: string | null): void {
+    this.about = id;
+    this.stopped.set(null);
+    this.permissions.set(null);
+    void this.readPermissions();
+  }
+
+  /** What was read before stays until there is something newer. */
+  async readPermissions(): Promise<void> {
+    const turn = ++this.asked;
+    const id = this.about;
+    this.permissionTrouble.set(null);
+    // One that is not installed may do nothing yet.
+    if (!id || !this.owned.peek()?.some((o) => o.id === id)) return;
+    try {
+      const all = await this.store.permissions(id);
+      if (turn === this.asked) this.permissions.set(all);
+    } catch (error) {
+      if (turn !== this.asked) return;
+      batch(() => {
+        this.permissions.set(null);
+        this.permissionTrouble.set(troubleOf(error as Error));
+      });
+    }
+  }
+
+  takeBack({ id, name }: Owned, permission: Permission): void {
+    ask(
+      words.page.askTakeBack(permission.text),
+      words.page.without[permission.without](name),
+      { title: words.page.takeBack, destructive: true },
+      () => {
+        void this.during(id, words.page.notTakenBack, async () => {
+          await this.store.takeBack(id, permission.id);
+          await this.list();
+        });
+      }
+    );
   }
 
   /** One thing at a time. Says what went wrong, and returns whether nothing did. */
@@ -222,15 +327,31 @@ export class Shelf {
     }
   }
 
-  async install(source: string, consent: Consent = {}): Promise<void> {
+  /** What is installed is the file that this is about, whatever the Catalogue has by the time of each answer. */
+  get({ source, digest }: Listing): Promise<void> {
+    return this.install(source, { digest });
+  }
+
+  async install(source: string, asked: Consent = {}): Promise<void> {
     await this.during(source, words.installed.notInstalled, async () => {
+      this.stopped.set(null);
       this.heed();
+      const listed = this.listings.peek()?.find((l) => l.source === source);
+      const consent = { ...asked, digest: asked.digest ?? listed?.digest };
       // Also if it was asked about while the list was still good.
-      if (this.stale.peek() && this.listings.peek()?.some((l) => l.source === source)) {
+      if (this.stale.peek() && listed) {
         this.asking.set(null);
         throw new Error(this.refused.peek() ? words.browse.unverified : words.browse.offline);
       }
-      const question = await this.store.install(source, consent);
+      const question = await this.store.install(source, consent).catch(async (error) => {
+        const changed = error instanceof Changed;
+        if (changed || error instanceof Unavailable) this.asking.set(null);
+        if (changed) await this.refresh();
+        if (!listed || listed.id !== this.about || !(changed || error instanceof Unavailable)) throw error;
+        this.stopped.set({ id: listed.id, why: changed ? null : troubleOf(error) });
+        return 'stopped' as const;
+      });
+      if (question === 'stopped') return;
       if (question) return this.asking.set({ source, consent, question });
       this.asking.set(null);
       await this.list();
@@ -253,11 +374,13 @@ export class Shelf {
       this.page.set(null);
       this.pageTrouble.set(null);
       this.unvouched.set(null);
+      this.lacks.set(null);
     });
     try {
       const now = await this.store.open(id, accepted);
       if (turn === this.opening) {
         if (typeof now === 'string') this.page.set(now);
+        else if ('lacks' in now) this.lacks.set(now.lacks);
         else this.unvouched.set({ ...now, again: Boolean(accepted) });
       }
       await this.list();

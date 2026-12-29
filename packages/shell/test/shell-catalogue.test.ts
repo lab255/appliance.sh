@@ -27,10 +27,13 @@ test('a new computer opens the Catalogue, with nothing about building', async ()
 
 test('getting one asks first, and then it can be used', async () => {
   await click('Get');
+  await until('its page', () => has('Back') && !!button('Get') && has('A diary that stays here.'));
+  assert.ok(has('MIT') && has('1.2.0') && !has('Allow and Install'));
+  await click('Get');
   await until('what it asks for', () => has('Allow and Install'));
   assert.ok(widgets().some((w) => w.text.includes('Keep files of its own')));
   await click('Cancel');
-  await until('the catalogue again', () => !!button('Get'));
+  await until('its page again', () => has('Back') && !!button('Get'));
   await click('Get');
   await until('what it asks for', () => has('Allow and Install'));
   await click('Allow and Install');
@@ -44,6 +47,28 @@ test('getting one asks first, and then it can be used', async () => {
   await until('it is running', () => has('Running'));
   await click('Stop');
   await until('it stopped', () => has('Stopped'));
+});
+
+test('installing it again never brings another release', async () => {
+  const [id] = Object.keys(JSON.parse(await readFile(join(home, 'apps.json'), 'utf8')));
+  const file = join(home, 'apps.json');
+  const kept = async () => JSON.parse(await readFile(file, 'utf8'))[id];
+  // As if it had been allowed one more thing, which was taken back.
+  const app = await kept();
+  await writeFile(file, JSON.stringify({ [id]: { ...app, given: [...app.granted, 'egress:example.org'] } }));
+  await click('Permissions Journal');
+  await until('its page', () => button('Install Again')?.enabled === true);
+  await click('Install Again');
+  await until('what it asks for', () => !!button('Allow and Install'));
+  await writeFile(join(home, 'next-release'), '');
+  await click('Allow and Install');
+  await until('that it changed', () => widgets().some((w) => w.text.startsWith('This app changed while')));
+  assert.deepEqual([(await kept()).version, (await kept()).digest], ['1.2.0', 'sha256:1']);
+  // There is only the other one now, which is an update and says so.
+  assert.ok(has('1.3.0') && !button('Install Again') && !!button('Update'));
+  await rm(join(home, 'next-release'));
+  await writeFile(file, JSON.stringify({ [id]: app }));
+  await click('Back');
 });
 
 test('one whose publisher nobody vouches for now can still be opened, after asking', async () => {
@@ -244,7 +269,7 @@ test('it can be put away again, and building is out of sight', async () => {
 
 test('a page that is too tall scrolls inside the window', async () => {
   await ui.act({ cmd: 'resize', window: 1, width: 380, height: 200 });
-  for (const place of ['settings', 'installed', 'build', 'browse']) {
+  for (const place of ['settings', 'installed', 'build', 'browse', 'app:org.example.journal']) {
     choose(place);
     await new Promise((r) => setTimeout(r, 50));
     await ui.settle();

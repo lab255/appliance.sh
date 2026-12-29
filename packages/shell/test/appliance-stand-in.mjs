@@ -59,8 +59,17 @@ const LISTED = {
   license: 'MIT',
   categories: ['Writing'],
   publisher: { name: 'Example', tier: 'known' },
-  bundle: { url: 'https://example.org/journal.zip' },
+  bundle: { url: 'https://example.org/journal.zip', digest: 'sha256:1' },
 };
+// What the Catalogue has once there is this file. It is at the same address.
+if (existsSync(join(process.env.HOME, 'next-release')))
+  Object.assign(LISTED, { version: '1.3.0', bundle: { ...LISTED.bundle, digest: 'sha256:2' } });
+const GRANTS = [
+  { id: 'mount:data', control: 'mount', value: { name: 'data', source: 'volume', access: 'read-write' } },
+  { id: 'egress:example.org', control: 'egress-host', value: { host: 'example.org' } },
+  { id: 'resources:runtime', control: 'resources', value: { memoryMib: 512 } },
+  { id: 'mount:photos', control: 'mount', value: { name: 'photos', source: 'host', access: 'read-only' } },
+];
 /** Whoever is told to be slow answers once the test takes this away. */
 const slowly = (name) => {
   const slow = join(process.env.HOME, name);
@@ -87,7 +96,7 @@ function runtime([command, id, ...rest]) {
     slowly('slow-list');
     console.log(
       JSON.stringify(
-        Object.values(all).map(({ state, granted: _, ...app }) => ({
+        Object.values(all).map(({ state, granted: _, given: __, ...app }) => ({
           target: '',
           app,
           descriptor: { ui: { type: 'web' }, state },
@@ -98,23 +107,69 @@ function runtime([command, id, ...rest]) {
     return appendFileSync(join(process.env.HOME, 'listed'), 'x');
   }
   if (command === 'install') {
+    const old = process.env.OLD_COMMAND;
+    if (id === '--help') return console.log(`Usage: install <url>${old ? '' : ' [--expect-digest <digest>]'}`);
+    let only;
+    if (id === '--expect-digest') {
+      if (old) refuse(`ENOENT: no such file or directory, stat '${rest[0]}'`);
+      [only, id, ...rest] = rest;
+      appendFileSync(join(process.env.HOME, 'folders'), `${process.cwd()}\n`);
+    }
     const stranger = id !== LISTED.bundle.url;
     const app = stranger ? { ...LISTED, appId: 'org.example.own', name: 'Own' } : LISTED;
     if (stranger && !existsSync(id)) refuse(`no such file: ${id}`);
+    if (only && only !== app.bundle.digest) {
+      console.log(JSON.stringify({ error: { code: 'changed' } }));
+      refuse('Install refused: expected another one.');
+    }
     if (stranger && !rest.includes('--accept-unknown-publisher')) {
       refuse(`UNKNOWN_PUBLISHER:${JSON.stringify({ name: 'Own', publisher: 'Someone', signature: 'missing' })}`);
     }
     if (!rest.includes('--grant-selection')) {
-      const grants = [
-        { id: 'mount:data', control: 'mount', value: { name: 'data', source: 'managed', access: 'read-write' } },
-        { id: 'egress:example.org', control: 'egress-host', value: { host: 'example.org' } },
-      ];
+      const grants = GRANTS.slice(0, 2);
       refuse(
         `ENTITLEMENT_GRANT_REQUIRED:${JSON.stringify({ appId: app.appId, grants, requiredGrantIds: ['mount:data'] })}`
       );
     }
     const granted = rest.filter((_, n) => rest[n - 1] === '--grant-id');
-    return keep({ ...all, [app.appId]: { ...app, state: 'stopped', granted } });
+    return keep({
+      ...all,
+      [app.appId]: { ...app, digest: app.bundle.digest, state: 'stopped', granted, given: granted },
+    });
+  }
+  if (command === 'entitlements') {
+    const [app, grant] = rest;
+    if (id === 'revoke') {
+      if (!rest.includes('--yes') || !all[app]?.granted.includes(grant)) refuse(`Grant '${grant}' is not active`);
+      return keep({ ...all, [app]: { ...all[app], granted: all[app].granted.filter((g) => g !== grant) } });
+    }
+    const records = Object.values(all).map(({ appId, granted }) => ({
+      appId,
+      state: 'installed',
+      installerId: 'desktop:2',
+      grants: GRANTS.filter((g) => granted.includes(g.id)),
+    }));
+    if (id === 'show') {
+      const now = records.find((record) => record.appId === app);
+      if (!now) refuse(`No entitlement history exists for '${app}'.`);
+      // All that was ever allowed, the first time it was installed, and this time.
+      const before = GRANTS.filter((g) => all[app].given.includes(g.id));
+      return console.log(
+        JSON.stringify([{ ...now, installerId: 'desktop:1', grants: GRANTS }, { ...now, grants: before }, now])
+      );
+    }
+    if (id === 'list') return console.log(JSON.stringify(records));
+    // As the real one, which has no way to know when memory was last used.
+    const unused = records.flatMap(({ appId, grants }) =>
+      grants
+        .filter((grant) => grant.control !== 'mount')
+        .map((grant) => ({
+          appId,
+          grant,
+          ...(grant.id.startsWith('egress') && { lastUsedAt: '2026-11-02T12:00:00Z' }),
+        }))
+    );
+    return console.log(JSON.stringify(unused));
   }
   if (!all[id]) refuse(`${id} is not installed`);
   if (command === 'open') {
@@ -122,9 +177,19 @@ function runtime([command, id, ...rest]) {
     const lapsed = existsSync(join(process.env.HOME, 'lapsed'));
     slowly('slow');
     const remembered = join(process.env.HOME, 'remembered');
-    const { name, version, publisher, digest = 'sha256:1' } = all[id];
+    const { name, version, publisher, digest } = all[id];
     // As in the real one, an app can have any name, and an error quotes it.
     if (all[id].unseen) refuse(`'${name}' has no web UI`);
+    const taken = GRANTS.find(
+      (g) => g.control !== 'mount' && all[id].given.includes(g.id) && !all[id].granted.includes(g.id)
+    );
+    if (taken) {
+      if (rest.includes('--json-question') && !process.env.NO_CODES)
+        console.log(
+          JSON.stringify({ error: { code: 'not-granted', grant: JSON.parse(process.env.GRANT ?? 'null') ?? taken } })
+        );
+      refuse(`Runtime start refused: required control is not granted: ${taken.id}.`);
+    }
     const subject = { appId: id, name, version, digest, publisher: publisher.name };
     const text = rest.includes('--answer-stdin') ? readFileSync(0, 'utf8') : '{}';
     const answer = JSON.parse(text);
