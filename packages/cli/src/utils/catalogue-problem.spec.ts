@@ -4,9 +4,9 @@ import * as path from 'node:path';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { canonicaliseJson, CatalogueTransportError, CatalogueTrustError } from '@appliance.sh/sdk';
-import { loadBlacklist } from '../appliance-runtime-install';
 import { searchCatalogue } from '../appliance-runtime-search';
 import { catalogueProblem } from './catalogue-problem';
+import { loadBlacklist } from '../appliance-runtime-install';
 
 function signer() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');

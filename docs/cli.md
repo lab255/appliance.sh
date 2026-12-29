@@ -48,10 +48,14 @@ are labelled. Set `APPLIANCE_CATALOGUE_URL` to override the default
 runtime checks the current blacklist before installation. Existing colliding
 top-level commands remain unchanged.
 
-To install from a URL, the runtime asks for a new index, and for a new blacklist
-if the saved one is over six hours old. If one arrives but fails its check, the
-installation stops. If none arrives, the saved one is used. The runtime does not
-remember a failed check for the next installation. What protects each one is:
+To install from a URL, the runtime asks for a new index. It asks for a new
+blacklist if the saved one has expired or was verified six or more hours ago. If
+what arrives is `unverified`, the installation stops: its signature, key or form
+is wrong, it is valid for too long, or it is older than one already verified. If
+none arrives (`unreachable`), or it is not known what is wrong (`unknown`, such as
+a list from later than this computer's clock), the saved one is used if the rules
+below allow it. The runtime does not remember a failed check for the next
+installation. What protects each one is:
 
 - **Expiry.** A saved index that has expired is not used to install. A saved
   blacklist is used for up to seven days after it expires.
