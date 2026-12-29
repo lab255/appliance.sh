@@ -383,6 +383,57 @@ export function wordsFor(system: System) {
       changesLater: 'Appliance can be changed the next time it opens.',
     },
 
+    /** Appliance used from a browser: what is said of that on the computer. */
+    browsers: {
+      title: t('Use from a browser'),
+      turn: (on: boolean) => `${on ? 'Turn off' : 'Turn on'} use from a browser`,
+      off: 'Get and use apps from a browser on this computer. You sign in there with your account, and allow each browser here first.',
+      on: 'A browser on this computer can get, open and stop apps for you. Turning this off disconnects every browser.',
+      signingIn: 'Finish signing in in your browser. It asks for your account.',
+      signedOut: {
+        title: 'This computer is signed out',
+        message: 'No browser is let in until you sign in again.',
+      },
+      signIn: t('Sign in'),
+      starting: 'Starting…',
+      taken: {
+        title: 'The port is taken',
+        message: 'Another program answers at the address that Appliance needs. Close that program, then try again.',
+      },
+      failed: { title: 'Browsers can’t be let in', message: 'A part of Appliance didn’t start. Try again.' },
+      open: t('Open in browser'),
+      copy: t('Copy address'),
+      copied: 'The address is copied. It works for one browser, within ten minutes.',
+      since: (code: string, time: string) => `${code}, since ${time}`,
+      end: t('End'),
+      endOne: (browser: string, code: string) => `End ${browser}, ${code}`,
+      endAll: t('End all'),
+      problem: (time: string, why: string) => `Last problem, at ${time}: ${why}`,
+      /** In place of Settings in the sidebar, for as long as one is let in. */
+      inUse: (n: number) => `Settings (${counted(n, 'browser')})`,
+      notOn: 'Use from a browser wasn’t turned on',
+      oldCommand: 'The appliance command on this computer is too old for this. Update it, then try again.',
+      notOff: 'Your choice wasn’t kept',
+      notSignedIn: 'You weren’t signed in',
+      notOpened: 'Your browser wasn’t opened',
+      noBrowser: 'this computer has no browser that opens it',
+      notCopied: 'The address wasn’t copied',
+      notEnded: 'The browser wasn’t disconnected',
+      /** Asked when a browser wants to come in. */
+      ask: {
+        title: 'Let this browser use Appliance?',
+        help: (browser: string, code: string) =>
+          `${browser}, through this computer’s own address, signed in to your account. Check that it shows the same code: ${code}`,
+        allow: 'Allow',
+      },
+      /** After another program left something in a browser at Appliance’s address. */
+      stray: {
+        title: 'Another program was in your browser',
+        help: (browser: string) =>
+          `It had left something in ${browser} where Appliance’s page is. Appliance removed it. Every browser has to sign in again, and you are asked again whether to allow it.`,
+      },
+    },
+
     /** Making a project, and starting and stopping it. */
     project: {
       loading: 'Looking for your projects…',
@@ -804,12 +855,6 @@ export function wordsFor(system: System) {
       },
       /** All that a browser gets that does not say what it asks for, as those from before 2023 do. */
       tooOld: 'This browser is too old for Appliance. Update it, or use another one.',
-      /** On the computer, after another program left something in the browser at Appliance’s address. */
-      stray: {
-        title: 'Another program was in your browser',
-        help: (browser: string) =>
-          `It had left something in ${browser} where Appliance’s page is. Appliance removed it. Every browser has to sign in again, and you are asked again whether to allow it.`,
-      },
       /** Why something has to be done at the computer. */
       asks: {
         publisher: 'Nobody vouches for who made this app. Only someone at your computer can decide to install it.',

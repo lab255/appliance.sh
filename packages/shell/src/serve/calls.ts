@@ -48,6 +48,8 @@ export interface CallsOptions {
   /** Where this server listens. No app is there. */
   port: number;
   tell: Told;
+  /** Asked right before anything is changed. It fails if this session can’t have that now. */
+  sure(session: string): Promise<void>;
   now?: () => number;
 }
 
@@ -61,6 +63,7 @@ export class Calls {
   private readonly store: Store;
   private readonly port: number;
   private readonly tell: Told;
+  private readonly sure: CallsOptions['sure'];
   private readonly ops: Ops;
   private readonly now: () => number;
   private readonly waiting = new Map<string, number>();
@@ -71,10 +74,11 @@ export class Calls {
   /** For the whole computer, whoever asked. */
   private changing = false;
 
-  constructor({ store, port, tell, now = Date.now }: CallsOptions) {
+  constructor({ store, port, tell, sure, now = Date.now }: CallsOptions) {
     this.store = store;
     this.port = port;
     this.tell = tell;
+    this.sure = sure;
     this.ops = new Ops(now);
     this.now = now;
   }
@@ -148,7 +152,7 @@ export class Calls {
     let outcome: Outcome = { error: { code: 'failed' } };
     this.changing = true;
     try {
-      outcome = { value: await this.work(asked) };
+      outcome = { value: await this.work(session, asked) };
     } catch (error) {
       outcome = { error: this.errorOf(error, failed) };
     } finally {
@@ -159,14 +163,14 @@ export class Calls {
     return outcome;
   }
 
-  private work(asked: Changing): Promise<null | { url: string }> {
+  private work(session: string, asked: Changing): Promise<null | { url: string }> {
     switch (asked.name) {
       case 'catalogue.install':
-        return this.install(asked.args);
+        return this.install(session, asked.args);
       case 'catalogue.open':
-        return this.open(asked.args.id);
+        return this.open(session, asked.args.id);
       case 'catalogue.stop':
-        return this.stop(asked.args.id);
+        return this.stop(session, asked.args.id);
     }
   }
 
@@ -188,10 +192,11 @@ export class Calls {
   }
 
   /** Do something that changes what is installed or runs. It may have if it fails, but not if it asks. */
-  private async touching<T>(work: Promise<T>): Promise<T> {
+  private async touching<T>(session: string, work: () => Promise<T>): Promise<T> {
+    await this.sure(session);
     let asked = false;
     try {
-      const done = await work;
+      const done = await work();
       asked = typeof done === 'object' && done !== null;
       return done;
     } finally {
@@ -201,7 +206,10 @@ export class Calls {
     }
   }
 
-  private async install({ id, version, digest }: { id: string; version: string; digest: string }): Promise<null> {
+  private async install(
+    session: string,
+    { id, version, digest }: { id: string; version: string; digest: string }
+  ): Promise<null> {
     if (!this.listed || this.listed.until <= this.now()) await this.browse();
     if (this.isStale()) throw refuse('stale-catalogue');
     const found = this.listed!.listings.find((one) => one.id === id && one.version === version);
@@ -210,7 +218,7 @@ export class Calls {
     // The person saw another one.
     if (found.digest !== digest) throw refuse('changed');
     // The command checks what this address is, and what comes from there, against the signed list and this digest.
-    const question = await this.touching(this.store.install(found.source, { digest: found.digest }));
+    const question = await this.touching(session, () => this.store.install(found.source, { digest: found.digest }));
     if (question) throw asks(question.about);
     return null;
   }
@@ -224,18 +232,18 @@ export class Calls {
     return found;
   }
 
-  private async open(id: string): Promise<{ url: string }> {
+  private async open(session: string, id: string): Promise<{ url: string }> {
     const { opens } = await this.find(id);
     if (!opens) throw refuse('no-page');
-    const url = await this.touching(this.store.open(id));
+    const url = await this.touching(session, () => this.store.open(id));
     if (typeof url !== 'string') throw asks('lacks' in url ? 'needs' : 'unvouched');
     if (!isApp(url, this.port)) throw new Error('its page is not on this computer');
     return { url };
   }
 
-  private async stop(id: string): Promise<null> {
+  private async stop(session: string, id: string): Promise<null> {
     await this.find(id);
-    await this.touching(this.store.stop(id));
+    await this.touching(session, () => this.store.stop(id));
     return null;
   }
 }

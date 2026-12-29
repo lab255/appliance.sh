@@ -6,12 +6,13 @@
 import type { Store } from '../shelf.ts';
 import { Talk, type Message } from '../talk.ts';
 import { openDoor, PortTaken, type Door, type Seen } from './door.ts';
+import type { Account } from './account.ts';
 import type { Files } from './files.ts';
 import type { Browser } from './key.ts';
 import { lineOf } from './log.ts';
 import { Sessions, type FailedCall, type SignIn } from './sessions.ts';
 import type { Way } from './ways.ts';
-import type { Question } from './yes.ts';
+import type { Ask, Question } from './yes.ts';
 
 /** What Appliance can ask of it. */
 export type Server = {
@@ -24,12 +25,16 @@ export type Server = {
   /** See `Door`: whether it is this that answers there. */
   expect(number: string): void;
   seen(number: string): Seen[];
-  guests(): { browser: Browser; code: string; since: string }[];
   /** Send one browser away, or all of them without a code. */
   end(code: string | null): void;
-  /** This computer is nobody's by now. */
-  signedOut(): void;
 };
+
+/** A browser that is let in. */
+export interface Its {
+  browser: Browser;
+  code: string;
+  since: string;
+}
 
 /** What it asks of Appliance. */
 export type Keeper = {
@@ -39,9 +44,11 @@ export type Keeper = {
   closed(its: { taken: true } | { why: string }): void;
   /** An address of it is not safe any more. No ticket from before is good. */
   lost(): void;
-  yes(question: Question, over?: AbortSignal): boolean | Promise<boolean>;
+  yes(question: Question, over?: AbortSignal): ReturnType<Ask> | Awaited<ReturnType<Ask>>;
   /** Another program was in this browser. It is done once the person has seen that. */
   tell(browser: Browser): void | Promise<void>;
+  /** Those that are let in now, each time that others are. */
+  guests(all: Its[]): void;
   /** For the person at the computer only. */
   broke(its: { why: string; call?: FailedCall }): void;
 };
@@ -51,6 +58,7 @@ export interface MainOptions {
   files: () => Files;
   store: Store;
   signIn: SignIn;
+  account: Account;
   /** Whether browsers are let in from the start. */
   on: boolean;
   send: (message: Message) => void;
@@ -64,16 +72,18 @@ export interface Main {
   close(): Promise<void>;
 }
 
-export function main({ way, files, store, signIn, on, send, write }: MainOptions): Main {
+export function main({ way, files, store, signIn, account, on, send, write }: MainOptions): Main {
   const whyOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
   const broke = (error: unknown, call?: FailedCall) =>
     void talk.ask('broke', { why: whyOf(error), ...(call && { call }) }).catch(() => undefined);
   const sessions = new Sessions({
-    ...{ way, store, signIn, broke },
+    ...{ way, store, signIn, account, broke },
     ask: (question, over) => talk.ask('yes', question, over),
     tell: (browser) => talk.ask('tell', browser),
+    changed: () => void talk.ask('guests', guests()).catch(() => undefined),
     log: (entry) => write(lineOf(entry, new Date())),
   });
+  const guests = (): Its[] => sessions.guests().map((one) => ({ ...one, since: one.since.toISOString() }));
   let door: Door | null = null;
   let isOn = on;
   let all = 0;
@@ -87,9 +97,7 @@ export function main({ way, files, store, signIn, on, send, write }: MainOptions
     takeBack: (ticket) => sessions.takeBack(ticket),
     expect: (number) => door?.expect(number),
     seen: (number) => door?.seen(number) ?? [],
-    guests: () => sessions.guests().map((one) => ({ ...one, since: one.since.toISOString() })),
     end: (code) => (code === null ? sessions.endAll('ended') : sessions.end(code)),
-    signedOut: () => sessions.endAll('signed-out'),
   });
 
   const open = async () => {

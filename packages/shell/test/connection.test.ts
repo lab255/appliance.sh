@@ -13,7 +13,7 @@ import { Sessions, type SignIn } from '../src/serve/sessions.ts';
 import { thisComputer } from '../src/serve/ways.ts';
 import { arrive } from '../web/address.ts';
 import { keyOf, newPair } from '../web/key.ts';
-import { BUILD, freePort, journal, Recorder, token, writePage } from './serving.ts';
+import { BUILD, freePort, journal, Recorder, signedIn, token, writePage } from './serving.ts';
 
 // Without a window: what it would show goes nowhere.
 (globalThis as Record<symbol, unknown>)[Symbol.for('aluminium.host')] = {
@@ -54,7 +54,8 @@ async function start(t: TestContext) {
   };
   const asked: string[] = [];
   const sessions = new Sessions({
-    ...{ way, store, signIn, log: () => undefined, tell: async () => undefined, broke: () => undefined },
+    ...{ way, store, signIn, account: signedIn(), changed: () => undefined, log: () => undefined },
+    ...{ tell: async () => undefined, broke: () => undefined },
     ask: async ({ code }) => !!asked.push(code),
   });
   const files = readFiles(writePage(t));

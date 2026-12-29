@@ -25,8 +25,11 @@ export interface Question {
 }
 /** Why `gone` is aborted if it was Appliance that sent the browser away. The person is not to blame for that. */
 export const SENT_AWAY = 'sent away';
-/** Ask the person. `over`: the answer counts no more, so the question can go. */
-export type Ask = (question: Question, over: AbortSignal) => Promise<boolean>;
+/**
+ * Ask the person. `over`: the answer counts no more, so the question can go. `early`: they allowed it before they
+ * can have read it.
+ */
+export type Ask = (question: Question, over: AbortSignal) => Promise<boolean | 'early'>;
 
 /** `later`: nobody was asked, as there were too many already. `failed`: the question could not be put. */
 export type Answer = 'yes' | 'no' | 'no answer' | 'later' | 'failed';
@@ -98,8 +101,7 @@ export class Yes {
     else if (this.given.has(key)) answer('yes');
     else if (this.isQuiet(key)) answer('later');
     else {
-      this.shown.set(key, [...this.lately(key), Date.now()]);
-      let got = await this.show({ browser, code: fingerprintOf(key) }, gone);
+      let got = await this.show(key, { browser, code: fingerprintOf(key) }, gone);
       // It was sent away as the answer came.
       if (gone.aborted) got = 'no answer';
       if (got === 'yes') this.given.add(key);
@@ -111,23 +113,20 @@ export class Yes {
     void this.next();
   }
 
-  private async show(question: Question, gone: AbortSignal): Promise<Answer> {
+  /** All of it is in one time, however often the question is put. */
+  private async show(key: string, question: Question, gone: AbortSignal): Promise<Answer> {
     const over = new AbortController();
     const stop = () => over.abort();
     const timer = setTimeout(stop, ANSWER_WITHIN);
     gone.addEventListener('abort', stop);
     try {
       return await Promise.race([
-        // Whatever is not a yes is a no.
-        (async () => this.put(question, over.signal))().then(
-          (is) => (is === true ? 'yes' : 'no'),
-          (error) => {
-            // Nobody waits for it any more.
-            if (over.signal.aborted) return 'no answer';
-            this.broke(error);
-            return 'failed';
-          }
-        ),
+        this.answerTo(key, question, over.signal).catch((error) => {
+          // Nobody waits for it any more.
+          if (over.signal.aborted) return 'no answer';
+          this.broke(error);
+          return 'failed';
+        }),
         new Promise<Answer>((resolve) => over.signal.addEventListener('abort', () => resolve('no answer'))),
       ]);
     } finally {
@@ -135,6 +134,17 @@ export class Yes {
       gone.removeEventListener('abort', stop);
       // It may still be on the screen.
       stop();
+    }
+  }
+
+  private async answerTo(key: string, question: Question, over: AbortSignal): Promise<Answer> {
+    for (;;) {
+      this.shown.set(key, [...this.lately(key), Date.now()]);
+      const is = await this.put(question, over);
+      // Whatever is not a yes is a no.
+      if (is !== 'early') return is === true ? 'yes' : 'no';
+      if (over.aborted) return 'no answer';
+      if (this.isQuiet(key)) return 'later';
     }
   }
 

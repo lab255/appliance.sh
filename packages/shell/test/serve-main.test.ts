@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { readFiles } from '../src/serve/files.ts';
-import { main, type Keeper, type MainOptions, type Server } from '../src/serve/main.ts';
+import { main, type Its, type Keeper, type MainOptions, type Server } from '../src/serve/main.ts';
 import type { SignIn } from '../src/serve/sessions.ts';
 import { thisComputer } from '../src/serve/ways.ts';
 import { Talk } from '../src/talk.ts';
-import { freePort, get, goes, Key, Page, Recorder, serve, token, writePage } from './serving.ts';
+import { freePort, get, goes, Key, Page, Recorder, serve, signedIn, token, writePage } from './serving.ts';
 
 /** Everybody is who they should be. */
 const good: SignIn = {
@@ -20,7 +20,7 @@ async function run(t: TestContext, change: Partial<MainOptions> = {}, does: Part
   const asked: [string, unknown][] = [];
   const lines: string[] = [];
   const keeper = {} as Keeper;
-  for (const name of ['opened', 'closed', 'lost', 'yes', 'tell', 'broke'] as const)
+  for (const name of ['opened', 'closed', 'lost', 'yes', 'tell', 'guests', 'broke'] as const)
     keeper[name] = ((its: never, over: never) => {
       asked.push([name, its]);
       return (does[name] as ((...its: unknown[]) => unknown) | undefined)?.(its, over);
@@ -31,14 +31,19 @@ async function run(t: TestContext, change: Partial<MainOptions> = {}, does: Part
   );
   const folder = writePage(t);
   const its = main({
-    ...{ way, on: true, store: new Recorder(), signIn: good, files: () => readFiles(folder) },
+    ...{ way, on: true, store: new Recorder(), signIn: good, account: signedIn(), files: () => readFiles(folder) },
     send: (message) => setImmediate(() => talk.hear(message)),
     write: (line) => lines.push(line),
     ...change,
   });
   t.after(() => its.close());
   const names = () => asked.map(([name]) => name);
-  return { way, talk, asked, names, lines, its, isOpen: await its.opened };
+  /** As they were last told, with all that is on its way. */
+  const guests = async () => {
+    await talk.ask('takeBack', '');
+    return (asked.findLast(([name]) => name === 'guests')?.[1] ?? []) as Its[];
+  };
+  return { way, talk, asked, names, guests, lines, its, isOpen: await its.opened };
 }
 /** A page that was opened with this ticket, and comes back from the sign-in. */
 async function comes({ way, talk }: Pick<Awaited<ReturnType<typeof run>>, 'way' | 'talk'>, key = new Key()) {
@@ -57,15 +62,15 @@ test('whoever started it is asked whether a browser may come in, and can send it
   await page.next('ready');
   const [, question] = its.asked.find(([name]) => name === 'yes')!;
   assert.equal((question as { code: string }).code, key.code);
-  const [guest, ...others] = await its.talk.ask('guests');
+  const [guest, ...others] = await its.guests();
   assert.deepEqual([guest.code, others.length], [key.code, 0]);
   assert.ok(Math.abs(Date.now() - Date.parse(guest.since)) < 60_000);
 
   await its.talk.ask('end', 'another code');
-  assert.equal((await its.talk.ask('guests')).length, 1);
+  assert.equal((await its.guests()).length, 1);
   await its.talk.ask('end', key.code);
   assert.equal((await page.next('end')).why, 'ended');
-  assert.deepEqual(await its.talk.ask('guests'), []);
+  assert.deepEqual(await its.guests(), []);
 });
 
 test('without a yes nobody comes in: a no, no answer, or nobody to ask', async (t) => {
@@ -81,23 +86,25 @@ test('without a yes nobody comes in: a no, no answer, or nobody to ask', async (
     const its = await run(t, {}, { yes });
     const { page } = await comes(its);
     assert.match((await page.next('end')).why, /^(refused|try-later)$/);
-    assert.deepEqual(await its.talk.ask('guests'), []);
+    assert.deepEqual(await its.guests(), []);
   }
 });
 
 test('every browser is sent away, and told why', async (t) => {
-  const ways: [(talk: Talk<Keeper, Server>) => Promise<unknown>, why: string][] = [
+  const account = signedIn();
+  const ways: [(talk: Talk<Keeper, Server>) => unknown, why: string][] = [
     [(talk) => talk.ask('end', null), 'ended'],
-    [(talk) => talk.ask('signedOut'), 'signed-out'],
+    [() => account.over(), 'signed-out'],
     [(talk) => talk.ask('turn', false), 'off'],
   ];
   for (const [ends, why] of ways) {
-    const its = await run(t, {}, { yes: () => true });
+    const its = await run(t, { account }, { yes: () => true });
     const { page } = await comes(its);
     await page.next('ready');
+    assert.equal((await its.guests()).length, 1);
     await ends(its.talk);
     assert.equal((await page.next('end')).why, why);
-    assert.deepEqual(await its.talk.ask('guests'), []);
+    assert.deepEqual(await its.guests(), []);
   }
 });
 
@@ -114,7 +121,16 @@ test('it can be turned while it opens', async (t) => {
     const way = thisComputer(await freePort());
     const folder = writePage(t);
     const files = () => readFiles(folder);
-    const its = main({ way, on: !on, store: new Recorder(), signIn: good, files, send() {}, write() {} });
+    const its = main({
+      way,
+      on: !on,
+      store: new Recorder(),
+      signIn: good,
+      account: signedIn(),
+      files,
+      send() {},
+      write() {},
+    });
     t.after(() => its.close());
     its.hear({ ask: 'turn', id: 1, its: on });
     let said;

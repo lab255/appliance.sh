@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { WebSocket } from 'ws';
+import { Account } from '../src/serve/account.ts';
 import { SOCKET, type FromServer, type Hello } from '../src/serve/api.ts';
 import { openDoor, type Door, type Options } from '../src/serve/door.ts';
 import { readFiles } from '../src/serve/files.ts';
@@ -62,6 +63,9 @@ export const nobody = {
     });
   },
 };
+
+/** This computer is signed in, and stays so. */
+export const signedIn = () => new Account(async () => ({ subject: 'person-1', signIn: 'first' }));
 
 export interface Served {
   way: Way;

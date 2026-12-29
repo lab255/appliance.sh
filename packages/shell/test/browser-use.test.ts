@@ -4,11 +4,13 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { BrowserUse, environment, isOurs, type Ours, type Use } from '../src/browser-use.ts';
+import { BrowserUse, environment, isOurs, type BrowserUseOptions, type Ours, type Use } from '../src/browser-use.ts';
+import type { Its } from '../src/serve/main.ts';
 import { accountOf } from '../src/desktop-account.ts';
+import { Unsure } from '../src/host.ts';
 import type { Door } from '../src/serve/door.ts';
 import { thisComputer, type Way } from '../src/serve/ways.ts';
 import { freePort, get, goes, Key, Page, serve, writePage } from './serving.ts';
@@ -132,7 +134,7 @@ test('nothing for this computer goes through a proxy, whatever the person has th
 });
 
 /** The program itself, in a home of its own. */
-async function use(t: TestContext, change: { port?: number; folder?: string; yes?: () => boolean } = {}) {
+async function use(t: TestContext, change: Partial<BrowserUseOptions> = {}) {
   const home = mkdtempSync(join(tmpdir(), 'home-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const cli = join(home, 'cli.mjs');
@@ -149,11 +151,14 @@ async function use(t: TestContext, change: { port?: number; folder?: string; yes
   const uses: Use[] = [];
   let heard = () => {};
   const it = new BrowserUse({
+    ...{ folder: change.folder ?? writePage(t), asks: { yes: async () => false, tell: async () => undefined } },
+    ...change,
     port,
     node: PRETEND,
-    folder: change.folder ?? writePage(t),
-    asks: { yes: async () => change.yes?.() ?? false, tell: async () => undefined },
-    changed: (use) => (uses.push(use), heard()),
+    changed() {
+      if (it.use !== uses.at(-1)) uses.push(it.use);
+      heard();
+    },
   });
   t.after(() => it.stop());
   const until = async (use: Use) => {
@@ -174,7 +179,7 @@ async function says(way: Way, ticket: string) {
 }
 const ticketOf = (address: string) => new URL(address).searchParams.get('open')!;
 /** The server, as the system knows it. */
-const childOf = (it: BrowserUse) => (it as unknown as { child: { pid: number; kill(signal: string): void } }).child;
+const childOf = (it: BrowserUse) => (it as unknown as { child: ChildProcess }).child;
 
 test('it gives an address that lets a browser begin, and takes it back', async (t) => {
   const { it, way, uses, until } = await use(t);
@@ -184,7 +189,7 @@ test('it gives an address that lets a browser begin, and takes it back', async (
   await until('on');
   const [one, other] = [await it.address(), await it.address()];
   assert.match(one!, new RegExp(`^${way.origin}/\\?open=[\\w-]{22}$`));
-  it.takeBack(ticketOf(one!));
+  it.takeBack(one!);
   assert.equal(await says(way, ticketOf(one!)), 'open-from-app');
   assert.equal(await says(way, ticketOf(other!)), 'signin');
 
@@ -208,6 +213,26 @@ test('it gives none if it is another program that answers, or passes it on', asy
   // As if a browser were sent there.
   (it as unknown as { way: Way }).way = { ...way, port };
   assert.equal(await it.address(), null);
+});
+
+test('what the person chose is kept, and off is off even if it can’t be', async (t) => {
+  const kept: boolean[] = [];
+  let isFull = false;
+  const keep = (on: boolean) => {
+    if (isFull) throw new Error('the disk is full');
+    kept.push(on);
+  };
+  const { it, until } = await use(t, { keep });
+  it.choose(true);
+  await until('on');
+  it.choose(false);
+  assert.deepEqual([kept, it.state().on, it.use], [[true, false], false, 'holding']);
+  isFull = true;
+  assert.throws(() => it.choose(true), /the disk is full/);
+  assert.equal(it.state().on, false);
+  it.turn(true);
+  assert.throws(() => it.choose(false), /the disk is full/);
+  assert.deepEqual([it.state().on, it.use], [false, 'holding']);
 });
 
 test('off from the start, it only holds the port', async (t) => {
@@ -251,10 +276,10 @@ test('when an address is lost while it is asked for, it is not given', async (t)
   const { it, way, until } = await use(t);
   it.turn(true);
   await until('on');
-  const its = it as unknown as { turns: number; takeBack(ticket: string): void };
+  const its = it as unknown as { turns: number; takeBack(address: string): void };
   const back: string[] = [];
   const { takeBack } = its;
-  its.takeBack = (ticket) => (back.push(ticket), takeBack.call(it, ticket));
+  its.takeBack = (address) => (back.push(ticketOf(address)), takeBack.call(it, address));
   const asked = it.address();
   const timer = setInterval(() => its.turns++);
   assert.equal(await asked, null);
@@ -269,13 +294,23 @@ test('when it ends by itself it is started again, and no address from before is 
   await until('on');
   const before = await it.address();
   const { pid } = childOf(it);
+  const all: Its[] = [{ browser: 'Chrome', code: 'K7QM-2XTR', since: new Date().toISOString() }];
+  const letIn = () => {
+    childOf(it).emit('message', { ask: 'guests', id: 0, its: all });
+    assert.deepEqual(it.state().guests, all);
+  };
+  letIn();
   childOf(it).kill('SIGKILL');
   await until('starting');
+  assert.deepEqual(it.state().guests, [], 'they went with it');
   assert.equal(await it.address(), null);
   await until('on');
   assert.notEqual(childOf(it).pid, pid);
   assert.deepEqual(uses, ['starting', 'on', 'starting', 'on']);
   assert.equal(await says(way, ticketOf(before!)), 'open-from-app');
+  letIn();
+  await it.stop();
+  assert.deepEqual(it.state().guests, []);
 });
 
 test('it ends with the program that started it, however that ends, and a proxy is not in its way', async (t) => {
@@ -283,7 +318,7 @@ test('it ends with the program that started it, however that ends, and a proxy i
   const source = `
     import { BrowserUse } from ${JSON.stringify(new URL('../src/browser-use.ts', import.meta.url).href)};
     const it = new BrowserUse({ port: ${port}, folder: ${JSON.stringify(writePage(t))}, asks: {},
-      changed: async (use) => use === 'on' && console.log(await it.address()) });
+      changed: async () => it.use === 'on' && console.log(await it.address()) });
     it.turn(true);`;
   const program = spawn(process.execPath, ['--input-type=module', '-e', source], {
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -351,16 +386,21 @@ test('who this computer is signed in as is read from the command', async (t) => 
   const cli = join(folder, 'cli.mjs');
   const says = (code: string) => (writeFileSync(cli, code), accountOf([process.execPath, cli]));
   const print = (its: unknown) => says(`console.log(${JSON.stringify(JSON.stringify(its))})`);
-  assert.equal(await print({ signedIn: true, subject: 'someone' }), 'someone');
+  const signIn = 'a'.repeat(64);
+  assert.deepEqual(await print({ signedIn: true, subject: 'someone', signIn }), { subject: 'someone', signIn });
+  for (const its of [{}, { signIn: 1 }, { signIn: '' }])
+    await assert.rejects(print({ signedIn: true, subject: 'someone', ...its }), Unsure);
   assert.equal(await print({ signedIn: false }), null);
   assert.equal(await print({ signedIn: false, subject: 'someone' }), null);
-  for (const its of [{ signedIn: true }, { signedIn: true, subject: '' }, { subject: 'someone' }, [], 'no'])
+  for (const its of [{ signedIn: true }, { signedIn: true, subject: '' }, { subject: 'someone' }, [], 'no', null])
     await assert.rejects(print(its), /did not say who is signed in/);
   await assert.rejects(says('console.log("no")'), /did not say who is signed in/);
   await assert.rejects(says('console.error("no network"); process.exit(1)'), { message: 'no network' });
   await assert.rejects(accountOf(['not-there-at-all']));
-  assert.equal(
-    await says('console.log(JSON.stringify({ signedIn: true, subject: process.argv.slice(2).join(" ") }))'),
-    'account status --json'
+  assert.deepEqual(
+    await says(
+      'console.log(JSON.stringify({ signedIn: true, signIn: "1", subject: process.argv.slice(2).join(" ") }))'
+    ),
+    { subject: 'account status --json', signIn: '1' }
   );
 });

@@ -60,8 +60,18 @@ let isEnding = false;
 let worst = 0;
 
 /** For browsers. On Windows another program could have its port at the same time. With sample data there is nothing to use. */
-const asks = new BrowserAsks(() => leaving || open('catalogue'));
-const browsers = process.platform === 'win32' || args.includes('--demo') ? null : new BrowserUse({ asks });
+const asks = new BrowserAsks(
+  () => leaving || open('catalogue'),
+  () => browsers
+);
+const browsers =
+  process.platform === 'win32' || args.includes('--demo')
+    ? null
+    : new BrowserUse({
+        asks,
+        changed: () => asks.changed(),
+        keep: (on) => writePrefs({ browser: on ? 'on' : 'off' }),
+      });
 
 /** `retry`: it is opened again after it crashed. */
 function open(applet, note, useCopy = true, retry = false) {

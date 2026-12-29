@@ -5,6 +5,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
+import type { Who } from './account.ts';
 import { subjectOf } from './idtoken.ts';
 import type { SignedIn, SignIn } from './sessions.ts';
 import type { Way } from './ways.ts';
@@ -34,8 +35,8 @@ export const ASKED_AGE = MAX_AGE - (WITHIN + 3 * ANSWER_WITHIN) / 1000;
 
 export interface AccountOptions {
   way: Way;
-  /** Who this computer is signed in as, by the name that the site has for them, or null. It is asked each time. */
-  computer: () => Promise<string | null>;
+  /** Who this computer is signed in as, or null. It is asked each time. */
+  computer: () => Promise<Who | null>;
   fetch?: typeof fetch;
   /** How long the site has for an answer, in milliseconds. */
   within?: number;
@@ -123,7 +124,7 @@ export class AccountSignIn implements SignIn {
     if (!subject) return 'not good';
     const its = await this.computer();
     if (!its) return 'not good';
-    return subject === its ? 'good' : 'another account';
+    return subject === its.subject ? 'good' : 'another account';
   }
 
   forget(): string[] {

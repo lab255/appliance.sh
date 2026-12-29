@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { check, fits, fromBrowser, fromServer, type Call, type FromServer, type Hello } from '../src/serve/api.ts';
+import { Unsure } from '../src/host.ts';
+import { Account, EVERY, SILENCES, type Who } from '../src/serve/account.ts';
 import { Calls } from '../src/serve/calls.ts';
 import { browserOf, fingerprintOf, provenKey, toSign } from '../src/serve/key.ts';
 import { lineOf, type Entry } from '../src/serve/log.ts';
@@ -8,7 +10,7 @@ import { Sessions, type SessionsOptions, type SignIn } from '../src/serve/sessio
 import type { Line } from '../src/serve/socket.ts';
 import { thisComputer } from '../src/serve/ways.ts';
 import type { Question } from '../src/serve/yes.ts';
-import { freePort, get, goes, Key, nobody, op, Page, Recorder, serve, token } from './serving.ts';
+import { freePort, get, goes, journal, Key, nobody, op, Page, Recorder, serve, signedIn, token } from './serving.ts';
 
 const way = thisComputer();
 /** What is the same with a ticket and without is tried without. */
@@ -74,7 +76,7 @@ function start(t: TestContext, way = open) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2026, 0, 1) });
   const store = new Recorder();
   const log: string[] = [];
-  const asked: (Question & { say: (yes: boolean) => void; over: AbortSignal })[] = [];
+  const asked: (Question & { say: (yes: boolean | 'early') => void; over: AbortSignal })[] = [];
   const state = token('state');
   /** Only this code is good, and only for a key that began. */
   const begun = new Set<string>();
@@ -82,6 +84,7 @@ function start(t: TestContext, way = open) {
     begin: async (key) => (begun.add(key), { url: 'https://account.example/sign-in', state }),
     finish: async (key, { code, state: its }) => {
       if (!begun.delete(key) || its !== state) return 'not good';
+      await watched.read();
       return code === 'other' ? 'another account' : code === 'good' ? 'good' : 'not good';
     },
     forget: () => {
@@ -91,6 +94,15 @@ function start(t: TestContext, way = open) {
     },
   };
   const broken: unknown[][] = [];
+  /** Who the command says that this computer is signed in as, or why it doesn’t. */
+  const computer = { is: { subject: 'person-1', signIn: 'first' } as Who | null | Error, looks: 0 };
+  const watched = new Account(async () => {
+    computer.looks++;
+    if (computer.is instanceof Error) throw computer.is;
+    return computer.is;
+  });
+  /** How often the list of those that are let in was said to be another. */
+  const changes = { all: 0 };
   /** What can be put in their place later. */
   const options: Pick<SessionsOptions, 'ask' | 'tell' | 'log' | 'broke'> = {
     ask: (question, over) => new Promise((say) => asked.push({ ...question, say, over })),
@@ -99,7 +111,7 @@ function start(t: TestContext, way = open) {
     broke: (error, ...its) => broken.push([(error as Error).message, ...its]),
   };
   const sessions = new Sessions({
-    ...{ way, store, signIn: account },
+    ...{ way, store, signIn: account, account: watched, changed: () => void changes.all++ },
     ask: (...its) => options.ask(...its),
     tell: (...its) => options.tell(...its),
     log: (entry) => options.log(entry),
@@ -126,7 +138,8 @@ function start(t: TestContext, way = open) {
     t.mock.timers.tick(time);
     await settle();
   };
-  return { sessions, store, log, asked, broken, options, account, state, signIn, leaves, enter, pass };
+  const more = { computer, changes };
+  return { sessions, store, log, asked, broken, options, account, state, signIn, leaves, enter, pass, ...more };
 }
 
 test('a key is called the same as elsewhere, and in short', () => {
@@ -768,7 +781,7 @@ test('a browser that is sent away needs a new yes', async (t) => {
   assert.deepEqual(await back.hears(), [`wait ${one.key.code}`]);
   assert.equal(asked.length, 3);
 
-  for (const why of ['ended', 'signed-out', 'off'] as const) {
+  for (const why of ['ended', 'off'] as const) {
     const [here, waits] = [await enter(two.key), signIn(new Key())];
     await settle();
     // One that has a yes and no page open now.
@@ -789,7 +802,7 @@ test('a yes that comes as the browser is sent away does not count', async (t) =>
     const before = asked.length;
     asked.at(-1)!.say(true);
     for (let n = 0; n < steps; n++) await null;
-    sessions.endAll('signed-out');
+    sessions.endAll('off');
     await settle();
     assert.deepEqual(sessions.guests(), []);
     await pass(10 * MINUTE);
@@ -799,6 +812,213 @@ test('a yes that comes as the browser is sent away does not count', async (t) =>
     again.leave();
     await pass(10 * MINUTE);
   }
+});
+
+test('a yes that comes too early does not count, and the question is put again in the same minute', async (t) => {
+  const { sessions, asked, signIn, pass } = start(t);
+  const key = new Key();
+  const tab = signIn(key);
+  assert.deepEqual(await tab.hears(), [`wait ${key.code}`]);
+  await pass(40_000);
+  asked[0].say('early');
+  assert.deepEqual(await tab.hears(), []);
+  assert.deepEqual(sessions.guests(), []);
+  assert.deepEqual([asked.length, asked[1].code], [2, key.code]);
+  await pass(20_000);
+  assert.ok(asked[1].over.aborted, 'the minute did not begin again');
+  assert.deepEqual(await tab.hears(), ['end no-answer', 'closed']);
+  asked[1].say('early');
+  await settle();
+  assert.equal(asked.length, 2, 'it is over');
+
+  const other = signIn(new Key());
+  await settle();
+  asked[2].say('early');
+  await settle();
+  asked[3].say(true);
+  assert.deepEqual((await other.hears()).at(-1), 'ready');
+});
+
+test('each time that the question is put counts towards the three for one browser', async (t) => {
+  const { sessions, asked, signIn, pass } = start(t);
+  const key = new Key();
+  const tab = signIn(key);
+  await settle();
+  for (let n = 0; n < 3; n++) {
+    assert.equal(asked.length, n + 1);
+    asked[n].say('early');
+    await settle();
+  }
+  assert.equal(asked.length, 3);
+  assert.deepEqual((await tab.hears()).slice(-2), ['end try-later', 'closed']);
+  assert.deepEqual(await signIn(key).hears(), ['end try-later', 'closed']);
+  assert.equal(asked.length, 3);
+  assert.deepEqual(sessions.guests(), []);
+  // Another browser is still asked about, and after ten minutes this one, too.
+  await signIn(new Key()).hears();
+  assert.equal(asked.length, 4);
+  asked[3].say(false);
+  await pass(10 * MINUTE);
+  await signIn(key).hears();
+  assert.equal(asked.length, 5);
+});
+
+test('while a browser is let in, a sign-out is noticed within a minute', async (t) => {
+  for (const [is, what] of [
+    [null, 'nobody'],
+    [{ subject: 'person-2', signIn: 'first' }, 'somebody else'],
+    [{ subject: 'person-1', signIn: 'second' }, 'the same person, signed in again'],
+    [new Unsure(), 'one that does not say which sign-in it is'],
+  ] as const)
+    await t.test(what, async (t) => {
+      const { sessions, asked, computer, signIn, enter, pass } = start(t);
+      const [one, idle] = [await enter(), await enter()];
+      idle.tab.call('session.end');
+      await idle.tab.hears();
+      const [begins, looks] = [new Tab(sessions, new Key()), computer.looks];
+      await begins.hears();
+      await pass(EVERY);
+      assert.equal(computer.looks, looks + 1);
+      assert.deepEqual(await one.tab.hears(), [], 'nothing changed');
+
+      await pass(EVERY / 2);
+      const waits = signIn(new Key());
+      await waits.hears();
+      computer.is = is;
+      await pass(EVERY / 2);
+      assert.deepEqual(await one.tab.hears(), ['end signed-out', 'closed']);
+      assert.deepEqual(await waits.hears(), ['end signed-out', 'closed']);
+      assert.ok(asked.at(-1)!.over.aborted, 'the question goes');
+      assert.deepEqual(await begins.hears(), [], 'who is not signed in yet can go on');
+      assert.deepEqual(sessions.guests(), []);
+      // No yes is left, not even of one that has no page open.
+      if (is instanceof Error) computer.is = { subject: 'person-1', signIn: 'first' };
+      const before = asked.length;
+      for (const { key } of [one, idle]) {
+        assert.deepEqual(await signIn(key).hears(), [`wait ${key.code}`]);
+        asked.at(-1)!.say(false);
+        await settle();
+      }
+      assert.equal(asked.length, before + 2);
+    });
+});
+
+test('who was at a sign-in as the computer signed out begins again', async (t) => {
+  const { sessions, computer, state, enter, pass } = start(t);
+  await enter();
+  const key = new Key();
+  new Tab(sessions, key).leave();
+  computer.is = null;
+  await pass(EVERY);
+  assert.deepEqual(await new Tab(sessions, key, { code: 'good', state }).hears(), ['end try-later', 'closed']);
+});
+
+test('a browser that signs in is let in for the sign-in that is there now', async (t) => {
+  const { sessions, asked, computer, signIn, enter } = start(t);
+  const { key, tab } = await enter();
+  computer.is = { subject: 'person-1', signIn: 'second' };
+  // Nobody has looked since. It is this one that notices, and it is not sent away for that.
+  const again = signIn(key);
+  assert.deepEqual(await again.hears(), [`wait ${key.code}`]);
+  assert.deepEqual(await tab.hears(), ['end signed-out', 'closed']);
+  asked.at(-1)!.say(true);
+  assert.deepEqual(await again.hears(), ['ready']);
+  assert.equal(sessions.guests().length, 1);
+});
+
+test('no browser is let in if the computer does not say which sign-in it is', async (t) => {
+  const { sessions, asked, computer, signIn } = start(t);
+  computer.is = new Unsure();
+  assert.deepEqual(await signIn(new Key()).hears(), ['end try-later', 'closed']);
+  assert.deepEqual([asked, sessions.guests()], [[], []]);
+});
+
+test('nobody looks while no browser is let in', async (t) => {
+  const { computer, enter, pass } = start(t);
+  await pass(10 * MINUTE);
+  assert.equal(computer.looks, 0);
+  const { tab } = await enter();
+  await pass(EVERY);
+  assert.equal(computer.looks, 2);
+  tab.call('session.end');
+  await tab.hears();
+  await pass(EVERY);
+  await pass(EVERY);
+  assert.equal(computer.looks, 2);
+  await enter();
+  await pass(EVERY);
+  assert.equal(computer.looks, 4, 'and again once one is');
+});
+
+test('one silence says nothing, and five in a row are a sign-out', async (t) => {
+  const { sessions, asked, computer, signIn, enter, pass } = start(t);
+  const { key, tab } = await enter();
+  const signed = computer.is;
+  assert.deepEqual([EVERY, SILENCES], [60_000, 5]);
+  const silent = async (times: number) => {
+    computer.is = new Error('no answer');
+    for (let n = 0; n < times; n++) await pass(EVERY);
+  };
+  await silent(SILENCES - 1);
+  computer.is = signed;
+  await pass(EVERY);
+  await silent(SILENCES - 1);
+  assert.deepEqual(await tab.hears(), []);
+  await silent(1);
+  assert.deepEqual(await tab.hears(), ['end signed-out', 'closed']);
+  assert.deepEqual(sessions.guests(), []);
+  computer.is = signed;
+  assert.deepEqual(await signIn(key).hears(), [`wait ${key.code}`], 'its yes is gone, too');
+  asked.at(-1)!.say(false);
+});
+
+test('nothing is changed before it is certain that the computer is still signed in', async (t) => {
+  const { store, computer, broken, enter } = start(t);
+  const { digest, id, version } = journal;
+  const calls: [string, Call['args']][] = [
+    ['catalogue.install', { id, version, digest }],
+    ['catalogue.open', { id }],
+    ['catalogue.stop', { id }],
+  ];
+  const done = () => store.asked.map(([what]) => what).filter((what) => !/browse|installed/.test(String(what)));
+  const signed = computer.is;
+  let n = 0;
+  for (const [name, args] of calls) {
+    const { tab } = await enter();
+    const looks = computer.looks;
+    tab.call('catalogue.installed');
+    await tab.hears();
+    assert.equal(computer.looks, looks, 'only looking needs none of it');
+
+    computer.is = new Error('no answer');
+    tab.call(name, args, op(++n));
+    assert.deepEqual(await tab.hears(), ['op.done', 'unavailable'], name);
+    assert.deepEqual([done(), broken.pop()![0]], [[], 'no answer']);
+
+    computer.is = signed;
+    tab.call(name, args, op(++n));
+    assert.ok((await tab.hears()).includes('answer'), name);
+    assert.deepEqual(done(), [name.split('.')[1]]);
+    store.asked.length = 0;
+
+    computer.is = { subject: 'person-1', signIn: name };
+    tab.call(name, args, op(++n));
+    assert.deepEqual(await tab.hears(), ['end signed-out', 'closed'], name);
+    assert.deepEqual(done(), []);
+    computer.is = signed;
+  }
+});
+
+test('it is said each time that others are let in', async (t) => {
+  const { sessions, changes, enter, pass } = start(t);
+  const { key } = await enter();
+  assert.equal(changes.all, 1);
+  await enter();
+  assert.equal(changes.all, 2);
+  sessions.end(key.code);
+  assert.equal(changes.all, 3);
+  await pass(30 * MINUTE);
+  assert.deepEqual([changes.all, sessions.guests()], [4, []]);
 });
 
 test('a key that another account signs in with needs a new yes', async (t) => {
@@ -948,7 +1168,7 @@ test('a browser that has a yes and no page open can be sent away, too', async (t
   const { key, tab } = await enter();
   tab.call('session.end');
   await tab.hears();
-  sessions.endAll('signed-out');
+  sessions.endAll('ended');
   assert.deepEqual(await signIn(key).hears(), [`wait ${key.code}`]);
   assert.equal(asked.length, 2);
 });
@@ -1023,6 +1243,8 @@ test('a page that was not opened from Appliance gets nothing, whatever else it h
     way,
     store: new Recorder(),
     signIn: null!,
+    account: signedIn(),
+    changed: null!,
     ask: null!,
     tell: null!,
     log: () => undefined,
@@ -1254,8 +1476,10 @@ test('over the wires: from hello to a call, and the log holds no secret', async 
       finish: async (_key, its) => (its.code === code ? 'good' : 'not good'),
       forget: () => [],
     },
+    account: signedIn(),
     ask: async () => true,
     tell: async () => undefined,
+    changed: () => undefined,
     log: (entry) => log.push(entry),
     broke: nobody.broke,
   });

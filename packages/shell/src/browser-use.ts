@@ -7,9 +7,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { get } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import type { BrowserAsks } from './browser-asks.ts';
+import type { BrowserAsks, Does, State } from './browser-asks.ts';
 import type { Seen } from './serve/door.ts';
-import type { Keeper, Server } from './serve/main.ts';
+import type { Its, Keeper, Server } from './serve/main.ts';
 import { HERE, PORT, thisComputer, type Way } from './serve/ways.ts';
 import { Talk, type Message } from './talk.ts';
 
@@ -19,7 +19,10 @@ export type Use = 'off' | 'starting' | 'on' | 'holding' | 'taken' | 'failed';
 export interface BrowserUseOptions {
   /** Asks the person. */
   asks: Pick<BrowserAsks, 'yes' | 'tell'>;
-  changed?: (use: Use) => void;
+  /** Something of `state` is not as it was. */
+  changed?: () => void;
+  /** Keep what the person chose, for the next time. */
+  keep?: (on: boolean) => void;
   /** Another port, and page, for tests. */
   port?: number;
   folder?: string;
@@ -59,7 +62,7 @@ export function environment(env = process.env): NodeJS.ProcessEnv {
 }
 
 /** What went wrong, for the person at the computer only: it is never written down. */
-export type Problem = Parameters<Keeper['broke']>[0] & { at: Date };
+export type Problem = Parameters<Keeper['broke']>[0] & { at: string };
 const MOST_PROBLEMS = 20;
 
 /** After it ended by itself, it is started again so soon, in milliseconds, and then twice as late each time. */
@@ -111,13 +114,14 @@ export async function isOurs(way: Way, { has, expect, seen }: Ours): Promise<boo
   return all(await seen(number)) === all(ours);
 }
 
-export class BrowserUse {
+export class BrowserUse implements Does {
   private readonly options: BrowserUseOptions;
   private readonly way: Way;
   private child: ChildProcess | null = null;
   private talk: Talk<Keeper, Server> | null = null;
   private has: readonly string[] = [];
   private isOn = false;
+  private guests: Its[] = [];
   private again = AGAIN;
   private timer?: NodeJS.Timeout;
   /** Counts what an earlier check says nothing about any more. */
@@ -137,12 +141,30 @@ export class BrowserUse {
     if (!this.child) return this.start();
     void this.talk!.ask('turn', on).catch(() => undefined);
     if (this.has.length) this.set(on ? 'on' : 'holding');
+    this.options.changed?.();
+  }
+
+  /** The person turns it on or off, also for the next time. */
+  choose(on: boolean): void {
+    // Off is off, also if that can’t be kept.
+    if (!on) this.turn(false);
+    this.options.keep?.(on);
+    if (on) this.turn(true);
+  }
+
+  state(): State {
+    const { isOn: on, use, guests, problems } = this;
+    return { on, use, guests, problems };
+  }
+  /** Send one browser away, or all of them without a code. */
+  end(code: string | null): void {
+    void this.talk?.ask('end', code).catch(() => undefined);
   }
 
   private set(use: Use): void {
     if (use === this.use) return;
     this.use = use;
-    this.options.changed?.(use);
+    this.options.changed?.();
   }
 
   private start(): void {
@@ -160,8 +182,9 @@ export class BrowserUse {
     let ends: Use = 'starting';
     const { yes, tell } = this.options.asks;
     const broke = (its: Parameters<Keeper['broke']>[0]) => {
-      this.problems.push({ ...its, at: new Date() });
+      this.problems.push({ ...its, at: new Date().toISOString() });
       if (this.problems.length > MOST_PROBLEMS) this.problems.shift();
+      this.options.changed?.();
     };
     const talk = new Talk<Keeper, Server>((message) => child.connected && child.send(message, () => undefined), {
       ...{ yes, tell, broke },
@@ -174,6 +197,10 @@ export class BrowserUse {
         if ('why' in why) broke(why);
       },
       lost: () => void this.turns++,
+      guests: (all) => {
+        this.guests = all;
+        this.options.changed?.();
+      },
     });
     this.talk = talk;
     child.on('message', (message) => talk.hear(message as Message));
@@ -184,7 +211,7 @@ export class BrowserUse {
       talk.end();
       if (this.child !== child) return;
       this.turns++;
-      [this.child, this.talk, this.has] = [null, null, []];
+      [this.child, this.talk, this.has, this.guests] = [null, null, [], []];
       this.set(ends);
       if (ends !== 'starting') return;
       if (Date.now() - began > AT_MOST) this.again = AGAIN;
@@ -199,7 +226,7 @@ export class BrowserUse {
   async stop(): Promise<void> {
     clearTimeout(this.timer);
     const { child, talk } = this;
-    [this.child, this.talk, this.has] = [null, null, []];
+    [this.child, this.talk, this.has, this.guests] = [null, null, [], []];
     this.turns++;
     this.set('off');
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -227,12 +254,13 @@ export class BrowserUse {
       expect: (number) => talk.ask('expect', number),
       seen: (number) => talk.ask('seen', number),
     }).catch(() => false);
-    if (is && this.turns === turns) return `${this.way.origin}/?open=${ticket}`;
-    this.takeBack(ticket);
+    const address = `${this.way.origin}/?open=${ticket}`;
+    if (is && this.turns === turns) return address;
+    this.takeBack(address);
     return null;
   }
   /** Nothing was opened with it. */
-  takeBack(ticket: string): void {
-    void this.talk?.ask('takeBack', ticket).catch(() => undefined);
+  takeBack(address: string): void {
+    void this.talk?.ask('takeBack', new URL(address).searchParams.get('open')!).catch(() => undefined);
   }
 }
