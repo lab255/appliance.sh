@@ -348,6 +348,34 @@ test('so many connections can be open and no more, at both addresses together', 
   assert.equal((await get(way, '/'))?.status, 200);
 });
 
+test('whoever holds them all and does no more with them keeps nobody out for long', async (t) => {
+  const file = { type: 'application/wasm', body: Buffer.alloc(16 * 1024 * 1024) };
+  const files = { build: 'build-1', at: new Map([['/', file]]) };
+  const holds = async (name: string, method = '', headers = '', again = '') => {
+    const { way } = await serve(t, { files, requestWithin: 400 });
+    const page = new Page(way);
+    await page.next('challenge');
+    page.send(hello);
+    const sockets = Array.from({ length: MOST }, () => connect({ host: '127.0.0.1', port: way.port }));
+    t.after(() => sockets.forEach((socket) => socket.destroy()));
+    const first = method && `${method} / HTTP/1.1\r\nHost: ${way.host}\r\n${headers}`;
+    for (const socket of sockets) socket.on('error', () => undefined).write(first);
+    const timer = setInterval(() => again && sockets.forEach((one) => one.writable && one.write(again)), 20);
+    t.after(() => clearInterval(timer));
+    assert.equal(await get(way, '/a'), null, `${name}: all are held`);
+    const until = Date.now() + 5000;
+    while (Date.now() < until && !(await get(way, '/a'))) await new Promise((done) => setTimeout(done, 50));
+    assert.equal((await get(way, '/a'))?.status, 404, name);
+    assert.equal(page.socket.readyState, WebSocket.OPEN, `${name}: a page that is connected stays`);
+  };
+  await Promise.all([
+    holds('nothing'),
+    holds('headers without an end', 'GET', '', 'a: b\r\n'),
+    holds('a request without an end', 'POST', 'Content-Length: 999999\r\n\r\n', 'a'),
+    holds('an answer that is not read', 'GET', '\r\n'),
+  ]);
+});
+
 test('only a few of them can be for a page that has not said hello', async (t) => {
   const { way } = await serve(t);
   const pages = Array.from({ length: MOST_NEW }, () => new Page(way));

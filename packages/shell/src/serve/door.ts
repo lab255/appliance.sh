@@ -104,10 +104,13 @@ export interface Options {
   on?: boolean;
   /** How long a page has for its `hello`, in milliseconds. */
   helloWithin?: number;
+  /** How long a request can take to arrive, in milliseconds. */
+  requestWithin?: number;
 }
 
 /** Listen. Throws `PortTaken` if another program does. */
-export async function openDoor({ way, files, welcome, planted, on = true, helloWithin }: Options): Promise<Door> {
+export async function openDoor(options: Options): Promise<Door> {
+  const { way, files, welcome, planted, on = true, helloWithin, requestWithin = 10_000 } = options;
   const headers = headersOf(way);
   let isOn = on;
   const talks = new Set<Line['end']>();
@@ -208,7 +211,12 @@ export async function openDoor({ way, files, welcome, planted, on = true, helloW
         maxHeaderSize: MAX_HEADERS,
         // Its own answers to these would be without the headers above.
         requireHostHeader: false,
+        // Whoever opens connections and does no more with them may not keep everybody else out.
+        requestTimeout: requestWithin,
+        connectionsCheckingInterval: requestWithin / 10,
       });
+      // Nor may one that asks for a file and does not read it. A browser with much to do can be slow at that.
+      server.timeout = 3 * requestWithin;
       if (await listen(server, address, port, n > 0)) servers.push(server);
     }
   } catch (error) {
