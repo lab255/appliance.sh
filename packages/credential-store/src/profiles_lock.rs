@@ -14,8 +14,10 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::FILETIME;
 
 const TEN_YEARS: Duration = Duration::from_secs(10 * 365 * 86_400);
 
@@ -40,6 +42,7 @@ impl ProfilesLock {
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(lock) = Self::try_acquire(path, &link)? {
+                remove_written(path);
                 return Ok(lock);
             }
             if Instant::now() >= deadline {
@@ -148,19 +151,64 @@ fn write(path: &Path, text: &str) -> io::Result<()> {
     written
 }
 
+/// Deletes what `create` wrote if its process ended before it could do that.
+/// Nobody waits for such a file, so once for each process is enough.
+fn remove_written(path: &Path) {
+    static TIDIED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let mut tidied = TIDIED.lock().unwrap_or_else(|e| e.into_inner());
+    if tidied.iter().any(|done| done == path) {
+        return;
+    }
+    tidied.push(path.into());
+    drop(tidied);
+    let (Some(folder), Some(lock)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+    else {
+        return;
+    };
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let rest = name.to_str().and_then(|name| name.strip_prefix(lock));
+        if rest.is_some_and(is_written_name) {
+            remove_leftover_with(&entry.path(), &guard_of(path));
+        }
+    }
+}
+
+/// Whether `create` gives a file such a name first, here or in the CLI. This is
+/// what follows the name of the lock.
+fn is_written_name(mut rest: &str) -> bool {
+    while let Some(shorter) = rest.strip_prefix(".r") {
+        rest = shorter;
+    }
+    let Some(token) = rest.strip_prefix('.') else {
+        return false;
+    };
+    let is_part =
+        |part: &str| !part.is_empty() && part.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
+    matches!(token.split('-').count(), 4 | 5) && token.split('-').all(is_part)
+}
+
 /// Deletes the lock of a process that is gone, and says whether it did.
 ///
 /// Between the look at it and its deletion, another process could put its own
 /// there. So only the holder of a second lock deletes the first, and looks again
 /// once it has it. That one can be left over too, and is removed the same way.
 fn remove_leftover(path: &Path) -> bool {
+    remove_leftover_with(path, &guard_of(path))
+}
+
+fn guard_of(path: &Path) -> PathBuf {
+    let mut guard = OsString::from(path);
+    guard.push(".r");
+    guard.into()
+}
+
+fn remove_leftover_with(path: &Path, guard: &Path) -> bool {
     if !is_leftover(path) {
         return false;
     }
-    let mut guard = OsString::from(path);
-    guard.push(".r");
     let link = |made: &Path, path: &Path| fs::hard_link(made, path);
-    match ProfilesLock::try_acquire(Path::new(&guard), link) {
+    match ProfilesLock::try_acquire(guard, link) {
         Ok(Some(_guard)) => is_leftover(path) && fs::remove_file(path).is_ok(),
         _ => false,
     }
@@ -178,8 +226,76 @@ fn is_leftover(path: &Path) -> bool {
         return true;
     }
     // The number can belong to another process by now.
-    let present = birth_of(owner.pid);
-    !owner.birth.is_empty() && present.is_some_and(|present| present != owner.birth)
+    let said = !owner.birth.is_empty();
+    match said.then(|| birth_of(owner.pid)).flatten() {
+        Some(present) => present != owner.birth,
+        None => times_of(path, owner.pid).is_some_and(|times| times.is_from_before_restart()),
+    }
+}
+
+/// When a lock was made, the computer was started, and the process that has the
+/// number of its owner now began. In units of 100 nanoseconds.
+struct Times {
+    made: i64,
+    started: i64,
+    began: i64,
+}
+
+impl Times {
+    /// True if the computer was restarted since, and another process has the number.
+    ///
+    /// Either time alone could be wrong: clocks are set, and a virtual machine that
+    /// was paused finds that hours went by. So the process also has to be younger
+    /// than its lock. Both must be by a minute.
+    fn is_from_before_restart(&self) -> bool {
+        const MINUTE: i64 = 60 * 10_000_000;
+        let made = self.made.saturating_add(MINUTE);
+        made < self.started && made < self.began
+    }
+}
+
+/// Only known on Windows, where the locks of the CLI do not say when it began.
+#[cfg(unix)]
+fn times_of(_: &Path, _: u32) -> Option<Times> {
+    None
+}
+
+#[cfg(windows)]
+fn times_of(path: &Path, pid: u32) -> Option<Times> {
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+    use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
+
+    // In a shared folder it is the time of another computer.
+    let whole = fs::canonicalize(path).ok()?;
+    let Some(Component::Prefix(drive)) = whole.components().next() else {
+        return None;
+    };
+    if !matches!(drive.kind(), Prefix::VerbatimDisk(_) | Prefix::Disk(_)) {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<FILE_BASIC_INFO>() as u32;
+    let into = (&mut info as *mut FILE_BASIC_INFO).cast();
+    let handle = file.as_raw_handle();
+    if unsafe { GetFileInformationByHandleEx(handle, FileBasicInfo, into, size) } == 0 {
+        return None;
+    }
+    let mut now = FILETIME_ZERO;
+    let ticks = unsafe {
+        GetSystemTimeAsFileTime(&mut now);
+        GetTickCount64()
+    };
+    Some(Times {
+        // Not when it was written, which is years ahead.
+        made: info.ChangeTime,
+        started: number(now) - i64::try_from(ticks).ok()?.checked_mul(10_000)?,
+        began: number(created(pid)?),
+    })
 }
 
 struct Owner {
@@ -274,7 +390,23 @@ fn birth_of(pid: u32) -> Option<String> {
 
 #[cfg(windows)]
 fn birth_of(pid: u32) -> Option<String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    created(pid).map(|time| format!("{}/{}", time.dwHighDateTime, time.dwLowDateTime))
+}
+
+#[cfg(windows)]
+const FILETIME_ZERO: FILETIME = FILETIME {
+    dwLowDateTime: 0,
+    dwHighDateTime: 0,
+};
+
+#[cfg(windows)]
+fn number(time: FILETIME) -> i64 {
+    i64::from(time.dwHighDateTime) << 32 | i64::from(time.dwLowDateTime)
+}
+
+#[cfg(windows)]
+fn created(pid: u32) -> Option<FILETIME> {
+    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
@@ -284,14 +416,11 @@ fn birth_of(pid: u32) -> Option<String> {
         if handle.is_null() {
             return None;
         }
-        let mut times = [FILETIME {
-            dwLowDateTime: 0,
-            dwHighDateTime: 0,
-        }; 4];
+        let mut times = [FILETIME_ZERO; 4];
         let [created, exited, kernel, user] = &mut times;
         let known = GetProcessTimes(handle, created, exited, kernel, user) != 0;
         CloseHandle(handle);
-        known.then(|| format!("{}/{}", created.dwHighDateTime, created.dwLowDateTime))
+        known.then_some(*created)
     }
 }
 
@@ -677,6 +806,88 @@ mod tests {
             1,
             "it got the guard, and let go of it"
         );
+    }
+
+    #[test]
+    fn what_a_program_wrote_before_it_ended_is_removed_and_nothing_else() {
+        let folder = Folder::new("written");
+        let left = owner(ended_process(), computer_id(), "");
+        let uuid = "0b9c4d1e-0f7a-4c55-9d1b-6a1f0e2d3c4b";
+        let gone = [
+            format!("lock.{uuid}"),
+            "lock.12-34-5-6".into(),
+            format!("lock.r.r.{uuid}"),
+        ];
+        let other = [
+            format!("lock.{uuid}.tmp"),
+            format!("lock2.{uuid}"),
+            "lock.old".into(),
+            "lock.12-34".into(),
+        ];
+        for name in gone.iter().chain(&other) {
+            fs::write(folder.0.join(name), &left).unwrap();
+        }
+        // One of a process that runs, and one that does not say whose it is.
+        let runs = "lock.12-34-5-7";
+        fs::write(folder.0.join(runs), this_process()).unwrap();
+        let empty = "lock.12-34-5-8";
+        fs::write(folder.0.join(empty), "").unwrap();
+
+        let names = || -> Vec<String> {
+            let all = fs::read_dir(&folder.0).unwrap().flatten();
+            let mut names: Vec<_> = all.map(|e| e.file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        let mut kept: Vec<String> = other.to_vec();
+        kept.extend([runs.into(), empty.into()]);
+        kept.sort();
+        drop(ProfilesLock::acquire(&folder.0.join("lock"), Duration::ZERO).unwrap());
+        assert_eq!(names(), kept);
+    }
+
+    #[test]
+    fn only_a_restart_and_a_younger_process_show_that_a_lock_is_left_over() {
+        const HOUR: i64 = 3600 * 10_000_000;
+        let is = |made, started, began| {
+            let times = Times {
+                made,
+                started,
+                began,
+            };
+            times.is_from_before_restart()
+        };
+        assert!(is(HOUR, 2 * HOUR, 3 * HOUR));
+        assert!(!is(3 * HOUR, HOUR, 2 * HOUR), "no restart since");
+        // The clock was set ahead, or a virtual machine was paused.
+        assert!(!is(3 * HOUR, 4 * HOUR, 2 * HOUR), "its process is older");
+        // The clock was set back after the process began.
+        assert!(!is(2 * HOUR, HOUR, 3 * HOUR), "no restart since");
+        assert!(!is(HOUR, HOUR + 1, HOUR + 1), "too close to say");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_says_when_a_lock_was_made_and_the_computer_started() {
+        let folder = Folder::new("times");
+        let path = folder.lock();
+        write(&path, &this_process()).unwrap();
+        let mut now = FILETIME_ZERO;
+        unsafe {
+            windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut now);
+        }
+        let Times {
+            made,
+            started,
+            began,
+        } = times_of(&path, std::process::id()).unwrap();
+        assert!(started < began && began < made, "{started} {began} {made}");
+        assert!((number(now) - made).abs() < 60 * 10_000_000);
+        assert!(times_of(
+            Path::new(r"\\localhost\C$\Windows\win.ini"),
+            std::process::id()
+        )
+        .is_none());
     }
 
     #[cfg(unix)]

@@ -14,6 +14,18 @@ import {
 } from './credential-store.js';
 import { birthOf, computerId } from './process-identity.js';
 
+/** Lets a test wait less for the Windows helper. */
+const helper = vi.hoisted(() => ({ limits: [] as unknown[], limit: undefined as number | undefined }));
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:child_process')>();
+  const run = (command: string, args: string[], options: { timeout?: number }) => {
+    if (helper.limit === undefined) return original.spawnSync(command, args, options);
+    helper.limits.push(options.timeout);
+    return original.spawnSync(command, args, { ...options, timeout: helper.limit });
+  };
+  return { ...original, spawnSync: run };
+});
+
 const temporaryDirectories: string[] = [];
 
 function temporaryDirectory(name: string): string {
@@ -383,6 +395,27 @@ describe('Windows helper fail-closed behavior', () => {
       backend.get({ kind: 'agent', identifier: 'anthropic' });
     } catch (error) {
       expect((error as CredentialStoreError).state).toBe('helper-missing');
+    }
+  });
+
+  it('does not wait for ever for a helper that does not answer', () => {
+    // Node, which first runs a file that takes 20 seconds.
+    const slow = path.join(temporaryDirectory('slow-helper'), 'slow.cjs');
+    fs.writeFileSync(slow, 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20_000);');
+    vi.stubEnv('NODE_OPTIONS', `--require ${JSON.stringify(slow.replaceAll('\\', '/'))}`);
+    const backend = new __testing.WindowsBackend(process.execPath);
+    const target = { kind: 'agent' as const, identifier: 'anthropic' };
+    helper.limit = 500;
+    try {
+      const late = 'Windows credential helper did not answer within 30 seconds.';
+      expect(() => backend.get(target)).toThrowError(new CredentialStoreError('internal', late));
+      const unsure = `${late} The credential may or may not have been changed.`;
+      for (const change of [() => backend.put(target, Buffer.from('new')), () => backend.delete(target)])
+        expect(change).toThrowError(new CredentialStoreError('internal', unsure));
+      expect(helper.limits).toEqual([30_000, 30_000, 30_000]);
+    } finally {
+      helper.limit = undefined;
+      vi.unstubAllEnvs();
     }
   });
 
