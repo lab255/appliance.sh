@@ -40,6 +40,12 @@ const NEARBY: u16 = 100;
 /// restarting does not lose its place.
 const MISSED_POLLS: u8 = 5;
 
+/// Where a browser finds Appliance itself: the two ways back from a sign-in
+/// (`packages/credhelper/src/able.rs`), and its page
+/// (`packages/shell/src/serve/ways.ts`). A browser keeps what a page stores by
+/// its address, so no VM is ever there, also while nothing of Appliance is.
+const APPLIANCE: std::ops::RangeInclusive<u16> = 43103..=43105;
+
 /// What every VM's own address ends in. Browsers and curl send all of
 /// `*.localhost` to this computer without any setup.
 pub const DOMAIN: &str = ".appliance.localhost";
@@ -416,7 +422,18 @@ mod mirror {
     /// proof: macOS lets 127.0.0.1 be bound under someone's wildcard
     /// listener, which would quietly take over their port.
     fn is_free(port: u16) -> bool {
-        !is_answered(port) && TcpListener::bind(("127.0.0.1", port)).is_ok()
+        !APPLIANCE.contains(&port) && !is_answered(port) && TcpListener::bind(("127.0.0.1", port)).is_ok()
+    }
+
+    #[test]
+    fn no_vm_gets_the_address_of_appliance() {
+        // Whether or not something is there now.
+        for port in [43103, 43104, 43105] {
+            assert!(!is_free(port), "{port}");
+        }
+        // Nor does one whose own number just below is taken.
+        let local = pick_local(43102, |port| port != 43102 && is_free(port)).unwrap();
+        assert!(local > 43105, "{local}");
     }
 
     pub fn is_answered(port: u16) -> bool {
