@@ -125,10 +125,28 @@ test('one from a file is asked about where it was added', async () => {
   assert.deepEqual(path(), ['/own.zip', true, true]);
 });
 
+test('what another app asks for is not under the path of a file', async () => {
+  tell('app:recipe-box');
+  await until('its page', () => has('Back') && button('Get')?.enabled === true);
+  await click('Get');
+  await until('what it asks for', () => has('Recipe Box asks to'));
+  tell('installed');
+  await until('a place for a path', () => input()?.enabled);
+  await ui.act({ cmd: 'type', id: input().id, text: '/slow.zip' });
+  await click('Install');
+  await until('that it is being read', () => !input().enabled);
+  assert.ok(!has('Recipe Box asks to') && !button('Allow and Install'));
+  tell('slow=done');
+  await until('its own question', () => has('own asks to'));
+  await click('Cancel');
+  await until('no question', () => !has('own asks to'));
+});
+
 test('Return leaves a question about a file where it is, also with nothing installed', async () => {
   tell('store=empty');
   tell('installed');
-  await until('that there is nothing', () => !!button('Browse the Catalogue') && button('Install')?.enabled === true);
+  await until('that there is nothing', () => !!button('Browse the Catalogue') && input()?.enabled);
+  await ui.act({ cmd: 'type', id: input().id, text: '/own.zip' });
   await click('Install');
   await until('what it asks for', () => has('own asks to'));
   await press('Enter');

@@ -136,7 +136,7 @@ const DRAWN: Drawn[] = [
   ],
   [['onMark'], [['mark']], 4.5],
   // `mark`: its sign.
-  [['controlBackground'], [['success'], ['warning']], 4.5],
+  [['controlBackground'], [['success'], ['warning'], ['danger'], ['info']], 4.5],
 ];
 
 /** The buttons of dom.css in each state, by their own rules. */

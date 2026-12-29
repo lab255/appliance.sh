@@ -10,7 +10,7 @@
 
 import { Button, Column, Composite, onCleanup, Row, Show, signal, Surface, Text, type Child } from 'aluminium';
 import type { Trouble } from './host.ts';
-import { buttons, caption, heading, mono, title } from './parts.ts';
+import { buttons, caption, heading, mark, mono, title } from './parts.ts';
 import { colors, systemOf } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -39,28 +39,28 @@ export const ways = (all: Way[], stands = true, more: Parameters<typeof buttons>
   ]);
 
 const warning = {
-  icon: 'warning',
+  sign: 'warning',
   says: words.states.warning,
   color: colors.warning,
   background: colors.warningBackground,
-};
+} as const;
 const KINDS = {
-  failed: { icon: 'error', says: words.states.problem, color: colors.danger, background: colors.dangerBackground },
+  failed: { sign: 'bad', says: words.states.problem, color: colors.danger, background: colors.dangerBackground },
   offline: warning,
   warning,
-  unavailable: { icon: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
-  note: { icon: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
-};
+  unavailable: { sign: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
+  note: { sign: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
+} as const;
 
 /** Something about all that is below it. It stays as long as it is so. */
 export function banner(
   kind: keyof typeof KINDS,
   { id, title, message, actions = [] }: { id: string; title?: string; message: string; actions?: Way[] }
 ): Child {
-  const { icon, says, color, background } = KINDS[kind];
+  const { sign, says, color, background } = KINDS[kind];
   return Surface(
     Row(
-      Composite('Icon', { icon, size: 16, color, a11yLabel: says }).shrink(0),
+      mark(sign, 16).margin({ top: 1 }).accessibilityRole('image').accessibilityLabel(says),
       Column(
         Column(...(title ? [heading(title).wrap()] : []), Text(message).wrap()).gap(4),
         ...(actions.length ? [ways(actions, false)] : [])
