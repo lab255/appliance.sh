@@ -1,3 +1,4 @@
+import { adapterForType, installCommandFor, supportedAgentTypes } from './agent.js';
 import { shQuote } from './sh-quote.js';
 
 // The parts of `appliance workspace` that need no VM: reading what a
@@ -155,6 +156,8 @@ export interface Project {
   manager?: { name: 'npm' | 'pnpm' | 'yarn' | 'bun'; version?: string };
   compose: boolean;
   recipe: Recipe;
+  /** Nobody wrote down how it runs: `run` is what its files suggest. */
+  isGuessed?: true;
 }
 
 export function readProject(files: ProjectFiles, given?: Recipe): Project {
@@ -188,6 +191,7 @@ export function readProject(files: ProjectFiles, given?: Recipe): Project {
   const own = files['.appliance/workspace.json'];
   const recipe = { ...(given ?? (own ? parseRecipe(own) : {})) };
   if (!recipe.setup && manager) recipe.setup = [`${manager.name} install`];
+  const isGuessed = !recipe.run;
   if (!recipe.run) {
     const scripts = (pkg.scripts ?? {}) as Record<string, unknown>;
     const script = ['dev', 'start'].find((key) => typeof scripts[key] === 'string');
@@ -196,7 +200,13 @@ export function readProject(files: ProjectFiles, given?: Recipe): Project {
       ...(manager && script ? { app: `${manager.name} run ${script}` } : {}),
     };
   }
-  return { ...(node ? { node } : {}), ...(manager ? { manager } : {}), compose, recipe };
+  return {
+    ...(node ? { node } : {}),
+    ...(manager ? { manager } : {}),
+    compose,
+    recipe,
+    ...(isGuessed && { isGuessed }),
+  };
 }
 
 /** Docker is needed when the project has compose services, or says so. */
@@ -211,7 +221,10 @@ const HOME = '/persist/workspace';
 const STATE = `${HOME}/.appliance/workspaces`;
 
 export const projectDir = (name: string): string => `${HOME}/${name}`;
-export const sessionId = (name: string, command: string): string => `${name}-${command}`;
+/** `_` is in no name, so no two projects can have the same session. */
+export const sessionId = (name: string, command: string): string => `${name}_${command}`;
+/** A shell, or an agent. Not one of the project's commands, whatever those are called. */
+export const terminalId = (name: string, what: string): string => sessionId(name, `_${what}`);
 const envFile = (name: string): string => `${STATE}/${name}.env`;
 
 /** Where the project's own tools come first. Everything run for it, and
@@ -245,14 +258,18 @@ export function cloneScript(source: Source): string {
   ].join('\n');
 }
 
-/** Prints each project file as `name<TAB>base64`, one a line. */
+/** Prints each project file as `name<TAB>base64<TAB>.`, one a line. The dot
+ *  is there because blanks at the end of the output are lost on the way. */
 export function readFilesScript(name: string): string {
   const each = PROJECT_FILES.map((file) =>
     BY_PRESENCE.has(file)
-      ? `[ ! -f ${file} ] || printf '%s\\t\\n' ${file}`
-      : `[ ! -f ${file} ] || printf '%s\\t%s\\n' ${file} "$(base64 ${file} | tr -d '\\n')"`
+      ? `[ ! -f ${file} ] || printf '%s\\t\\t.\\n' ${file}`
+      : `[ ! -f ${file} ] || printf '%s\\t%s\\t.\\n' ${file} "$(base64 ${file} | tr -d '\\n')"`
   );
-  return [`cd ${projectDir(name)} || exit 1`, ...each].join('\n');
+  return [
+    `cd ${projectDir(name)} 2>/dev/null || { echo "There is no workspace called ${name} in this VM."; exit 1; }`,
+    ...each,
+  ].join('\n');
 }
 
 export function parseFiles(stdout: string): ProjectFiles {
@@ -353,36 +370,272 @@ export function setupScript(name: string, setup: string[], force: boolean): stri
 }
 
 const TMUX = 'tmux -L appliance -f /etc/appliance/tmux.conf';
+const tmuxSession = (name: string, command: string): string => `appliance-${sessionId(name, command)}`;
 
-/** Start each command in its own terminal, leaving running ones alone.
- *  The terminal stays after a command ends, so what it said can be read. */
-export function runScript(name: string, run: Record<string, string>): string {
-  return Object.entries(run)
-    .map(([key, command]) => {
-      const session = `appliance-${sessionId(name, key)}`;
-      const inside = `${enter(name)}; ${command}\ncode=$?; echo; echo "[${key} ended, exit $code]"; exec bash -l`;
-      return (
-        `if ${TMUX} has-session -t =${session} 2>/dev/null; then echo "${key}: already running"; else ` +
-        `${TMUX} new-session -d -s ${session} ${shQuote(`bash -lc ${shQuote(inside)}`)} && echo "${key}: started"; fi`
-      );
-    })
-    .join('\n');
-}
+/** What `runScript` marks as the project's own, which `stop` ends. */
+const MARK = '@appliance-project';
 
-/** Says `answers` once the app does, seen from inside the VM. A server error
- *  is not an answer yet, as in `answers` for this computer. */
-export const answersScript = (address: string, seconds: number): string =>
+/** `ask <tmux arguments>`: prints nothing if there is no such session, and fails if tmux does not say. */
+const ASK = [
+  'ask() {',
+  '  local said',
+  `  if said=$(${TMUX} "$@" 2>&1); then printf '%s\\n' "$said"; return 0; fi`,
+  '  case "$said" in *"can\'t find"* | *"no server running"* | *"error connecting"*"No such file"*) return 0 ;; esac',
+  '  return 1',
+  '}',
+].join('\n');
+
+/** What an earlier version started a shell and each agent with. `*` stands for the version of an agent. */
+const OLD_TERMINALS = [
+  `shell) case "$2" in *'}; exec bash\\ncode='*) return 0 ;; esac ;;`,
+  ...supportedAgentTypes().map((type) => {
+    const [before, after] = installCommandFor({ ...adapterForType(type)!.install, version: '*' }).split('*');
+    return `${type}) case "$2" in *'}; (${before}'*'${after}) && env '*) return 0 ;; esac ;;`;
+  }),
+];
+
+/**
+ * `adopt <command>`, or `adopt <terminal> _`: gives a session that an earlier
+ * version started its name of today. Its old name can also be that of another
+ * project's command, such as `shop` + `api-web` and `shop-api` + `web`, or of a
+ * shell. So what it was started with decides whose it is.
+ *
+ * $UNSEEN is set if that cannot be found out. $TWICE gets the old session if
+ * there is one of today, too: someone used both versions in turn.
+ */
+const adopt = (name: string): string =>
   [
-    `while [ $SECONDS -lt ${seconds} ]; do`,
-    `  CODE=$(curl -sL --noproxy '*' -m 3 -o /dev/null -w '%{http_code}' ${shQuote(address)})`,
-    '  if [ "${CODE:-0}" -ge 100 ] && [ "$CODE" -lt 500 ]; then echo answers; break; fi',
-    '  sleep 1',
-    'done',
+    ASK,
+    `is_terminal() { case "$1" in\n${OLD_TERMINALS.join('\n')}\nesac; return 1; }`,
+    'UNSEEN=; TWICE=',
+    'adopt() {',
+    `  local start today kind= old="appliance-${name}-$1" new="appliance-${name}_$2$1"`,
+    `  start=$(ask list-panes -s -t "=$old" -F '#{pane_start_command}') || { UNSEEN=1; return 0; }`,
+    `  case "$start" in *"cd ${projectDir(name)} && {"*) ;; *) return 0 ;; esac`,
+    '  ! is_terminal "$1" "$start" || kind=_',
+    '  [ "$kind" = "$2" ] || return 0',
+    `  today=$(ask list-panes -s -t "=$new" -F '#{pane_pid}') || { UNSEEN=1; return 0; }`,
+    '  [ -z "$today" ] || { TWICE="$TWICE $old"; return 0; }',
+    `  ${TMUX} rename-session -t "=$old" "$new" || UNSEEN=1`,
+    '}',
   ].join('\n');
 
-export const stopScript = (name: string, run: Record<string, string>, compose: boolean): string =>
+/** Prints `session` and the one to attach to for `--session`, `unseen` if tmux does not say, or nothing. */
+export const findScript = (name: string, what: string): string =>
   [
-    ...Object.keys(run).map((key) => `${TMUX} kill-session -t =appliance-${sessionId(name, key)} 2>/dev/null`),
-    ...(compose ? [`cd ${projectDir(name)} && docker compose stop 2>/dev/null`] : []),
+    adopt(name),
+    `KEY=${shQuote(what)}`,
+    'adopt "$KEY"; adopt "$KEY" _',
+    `for one in "${name}_$KEY" "${name}__$KEY"; do`,
+    `  its=$(ask list-panes -s -t "=appliance-$one" -F '#{pane_pid}') || UNSEEN=1`,
+    '  [ -z "$its" ] || { echo "session $one"; exit 0; }',
+    'done',
+    '[ -z "$UNSEEN" ] || echo unseen',
+  ].join('\n');
+
+/**
+ * `state <session> <command>`: `gone`, `running`, `unseen` if tmux does not
+ * say, or `ended` and the exit code. Once a command has ended, its terminal
+ * belongs to `bash -l`. Something that goes on in it, or was started there by
+ * hand, runs, too.
+ */
+const STATE_OF = [
+  'state() {',
+  `  local pid; pid=$(ask list-panes -s -t "=$1" -F '#{pane_pid}') || { echo unseen; return; }`,
+  '  pid=$(echo "$pid" | head -n 1); [ -n "$pid" ] || { echo gone; return; }',
+  "  case \"$(tr '\\0' ' ' 2>/dev/null < /proc/$pid/cmdline)\" in 'bash -l ') ;; '') echo unseen; return ;; *) echo running; return ;; esac",
+  '  [ -z "$(pgrep -s "$pid" | grep -vx "$pid")" ] || { echo running; return; }',
+  `  echo ended $(${TMUX} capture-pane -p -J -S - -t "=$1:" | sed -n "s/^\\[$2 ended, exit \\([0-9]*\\)\\] *$/\\1/p" | tail -n 1)`,
+  '}',
+].join('\n');
+
+/**
+ * `processes`: `<pid>:<start>` of all that belongs to the terminals in $ROOTS,
+ * which are written the same way, and of all in $KNOWN that still runs. The
+ * start tells a process from a later one that got the same number.
+ */
+const PROCESSES = [
+  "stats() { cat /proc/[0-9]*/stat 2>/dev/null | sed 's/^\\([0-9]*\\) (.*) /\\1 /'; }",
+  'processes() {',
+  '  stats | awk -v roots="$(echo $ROOTS)" -v known="$(echo $KNOWN)" \'',
+  '    BEGIN {',
+  '      n = split(known " " roots, list, /[ \\n]+/); for (i = 1; i <= n; i++) ours[list[i]] = 1',
+  '      n = split(roots, list, /[ \\n]+/); for (i = 1; i <= n; i++) { split(list[i], one, ":"); root[one[1]] = list[i] }',
+  '    }',
+  '    $2 != "Z" { parent[$1] = $3; terminal[$1] = $5; id[$1] = $1 ":" $21 }',
+  '    function isOurs(pid, its) {',
+  '      if (id[pid] in ours) return 1',
+  '      its = terminal[pid]',
+  '      return its in root && (!(its in id) || id[its] == root[its])',
+  '    }',
+  '    END { for (pid in id) for (at = pid; at > 1 && at in id; at = parent[at]) if (isOurs(at)) { print id[pid]; break } }',
+  "  '",
+  '}',
+  // Each of these numbers, with its start.
+  'identify() { [ -z "$*" ] || stats | awk -v pids="$*" \'BEGIN { n = split(pids, list, /[ \\n]+/); for (i = 1; i <= n; i++) want[list[i]] = 1 } $1 in want { print $1 ":" $21 }\'; }',
+  // Looked at right before, as a number can be another's by now.
+  'signal() {',
+  '  local one pid; for one in $KNOWN; do',
+  '    pid=${one%%:*}',
+  `    [ "$(sed 's/^\\([0-9]*\\) (.*) /\\1 /' /proc/$pid/stat 2>/dev/null | awk '{ print $1 ":" $21 }')" != "$one" ] || kill -$1 $pid 2>/dev/null`,
+  '  done',
+  '}',
+].join('\n');
+
+/** `containers <format>`: of the project's compose files, those that run. Fails if Docker does not say. */
+const containers = (name: string): string =>
+  [
+    'containers() {',
+    '  local all',
+    `  all=$(docker ps --format "{{.Label \\"com.docker.compose.project.working_dir\\"}}|$1" 2>/dev/null) || return 1`,
+    `  printf '%s\\n' "$all" | awk -F'|' -v dir=${projectDir(name)} '$1 == dir || index($1, dir "/") == 1 { print $2 }'`,
+    '}',
+  ].join('\n');
+
+/** Start each command in its own terminal, leaving running ones alone.
+ *  The terminal stays after a command ends, so what it said can be read.
+ *  `isProject`: they are the project's own, and not a shell or an agent.
+ *  `on`: the flag that names the VM, for a next step. */
+export function runScript(name: string, run: Record<string, string>, isProject = false, on = ''): string {
+  const mark = isProject ? ` \\; set-option ${MARK} ${name}` : '';
+  const sessionOf = (key: string) => `appliance-${isProject ? sessionId(name, key) : terminalId(name, key)}`;
+  const starts = Object.entries(run).map(([key, command]) => {
+    const session = sessionOf(key);
+    // An `exit` or `exec` of the project's own must not take the terminal along.
+    const inside = `${enter(name)}; ${isProject ? `( ${command}\n)` : command}\ncode=$?; echo; echo "[${key} ended, exit $code]"; exec bash -l`;
+    // An open shell looks as if it had ended without a code.
+    const ended = isProject ? 'ended*' : "'ended '[0-9]*";
+    return [
+      `case "$(state ${session} ${key})" in ${ended}) echo "${key}: had ended, so it is started again"; ${TMUX} kill-session -t =${session} ;; esac`,
+      `if ${TMUX} has-session -t =${session} 2>/dev/null; then echo "${key}: already running"; else ` +
+        `${TMUX} new-session -d -s ${session} ${shQuote(`bash -lc ${shQuote(inside)}`)}${mark} || exit 1; fi`,
+    ].join('\n');
+  });
+  const names = Object.keys(run).map((key) => (isProject ? key : `${key} _`));
+  return [
+    adopt(name),
+    STATE_OF,
+    ...names.map((args) => `adopt ${args}`),
+    ...Object.keys(run).map((key) => `[ "$(state ${sessionOf(key)} ${key})" != unseen ] || UNSEEN=1`),
+    // It may run already, and must not run twice.
+    'if [ -n "$UNSEEN" ]; then echo "Its terminals in the VM could not be looked at, so nothing was started. Try again in a moment."; exit 1; fi',
+    ...(isProject
+      ? [
+          `if [ -n "$TWICE" ]; then echo "Two versions of Appliance started it. Stop both first:  appliance workspace stop ${name}${on}"; exit 1; fi`,
+        ]
+      : []),
+    ...starts,
+  ].join('\n');
+}
+
+/** What can be seen of a project's commands from inside the VM. */
+export interface Seen {
+  /** Each command: whether it runs, or the code it ended with, if that is known. */
+  commands: Record<string, 'running' | 'gone' | 'unseen' | 'ended' | number>;
+  /** Open ports, and the HTTP status that each answers with, or 0. */
+  ports: { port: number; status: number; isContainer: boolean }[];
+  /** Containers that run, or null if Docker did not say. */
+  containers: string[] | null;
+  /** The HTTP status that the address answers with, or 0. */
+  status: number;
+}
+
+/** Look once. Without an `address`, every port that the project opened is asked. */
+export function lookScript(name: string, commands: string[], address?: string): string {
+  const ports = [
+    'KNOWN=; ROOTS=$(identify $PANES)',
+    `OPEN=$(netstat -ltnp 2>/dev/null | awk -v pids="$(echo $(processes))" '`,
+    '  BEGIN { n = split(pids, list, /[ \\n]+/); for (i = 1; i <= n; i++) { split(list[i], one, ":"); ours[one[1]] = 1 } }',
+    `  { split($7, by, "/"); if (by[1] in ours) { sub(/.*:/, "", $4); print $4 } }' | sort -un)`,
+    "PUBLISHED=$(containers '{{.Ports}}' | grep -oE ':[0-9]+->' | tr -dc '0-9\\n' | sort -un)",
+    'for port in $OPEN; do echo "port $port $(status "http://localhost:$port/") command" & done',
+    'for port in $PUBLISHED; do echo "port $port $(status "http://localhost:$port/") container" & done',
+    'wait',
+  ];
+  return [
+    adopt(name),
+    STATE_OF,
+    PROCESSES,
+    containers(name),
+    "status() { curl -sL --noproxy '*' -m 3 -o /dev/null -w '%{http_code}' \"$1\"; }",
+    'PANES=',
+    ...commands.flatMap((key) => {
+      const session = tmuxSession(name, key);
+      return [
+        `adopt ${key}; echo "command ${key} $(state ${session} ${key})"`,
+        `PANES="$PANES $(${TMUX} list-panes -s -t =${session} -F '#{pane_pid}' 2>/dev/null)"`,
+      ];
+    }),
+    'if NAMES=$(containers \'{{.Names}}\'); then for one in $NAMES; do echo "container $one"; done; else echo unsure; fi',
+    ...(address ? [`echo "status $(status ${shQuote(address)})"`] : ports),
     'true',
+  ].join('\n');
+}
+
+export function parseSeen(stdout: string): Seen {
+  const seen: Seen = { commands: {}, ports: [], containers: [], status: 0 };
+  for (const line of stdout.split(/\r?\n/)) {
+    const [what, name, value, by] = line.trim().split(' ');
+    if (what === 'command' && (value === 'running' || value === 'gone' || value === 'unseen'))
+      seen.commands[name] = value;
+    if (what === 'command' && value === 'ended') seen.commands[name] = by ? Number(by) : 'ended';
+    if (what === 'port')
+      seen.ports.push({ port: Number(name), status: Number(value), isContainer: by === 'container' });
+    if (what === 'container') seen.containers?.push(name);
+    if (what === 'unsure') seen.containers = null;
+    if (what === 'status') seen.status = Number(name);
+  }
+  return seen;
+}
+
+/** A server error is not an answer yet. */
+export const isAnswer = (status: number): boolean => status >= 100 && status < 500;
+
+/** What a command said last, each line after a `|`, without what its terminal shows after it ended. */
+export const lastWordsScript = (name: string, command: string): string =>
+  `${TMUX} capture-pane -p -J -S -200 -t "=${tmuxSession(name, command)}:" | sed '/^\\[${command} ended, exit [0-9]*\\] *$/,$d' | ` +
+  "grep -v '^[[:space:]]*$' | tail -n 30 | sed 's/^/|/'";
+
+/** Printed once all was looked at. Without it, nothing is known. */
+export const CHECKED = 'checked';
+
+/** Stops the commands and their containers, and prints what still runs after that. */
+export const stopScript = (name: string, commands: string[], compose: boolean): string =>
+  [
+    adopt(name),
+    PROCESSES,
+    containers(name),
+    ...commands.map((key) => `adopt ${key}`),
+    // Also a command that the recipe no longer has.
+    `ALL=$(ask list-sessions -F '#{session_name} #{${MARK}}') || UNSEEN=1`,
+    'SESSIONS=; PANES=',
+    `for one in $({ ${commands.map((key) => `echo ${tmuxSession(name, key)}; `).join('')}echo "$ALL" | awk '$2 == "${name}" { print $1 }'; for one in $TWICE; do echo $one; done; } | sort -u); do`,
+    `  if its=$(ask list-panes -s -t "=$one" -F '#{pane_pid}'); then`,
+    '    [ -z "$its" ] || { SESSIONS="$SESSIONS $one"; PANES="$PANES $its"; }',
+    '  else UNSEEN=1; fi',
+    'done',
+    'ROOTS=$(identify $PANES)',
+    // What an earlier stop could not end has no terminal any more. A start is
+    // counted from the last boot.
+    // In memory, so that a full disk is no obstacle.
+    `LEFT=/tmp/appliance-${name}_left; BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); KNOWN=; was=`,
+    '[ ! -e $LEFT ] || read -r was KNOWN 2>/dev/null < $LEFT || UNSEEN=1; [ "$was" = "$BOOT" ] || KNOWN=',
+    // Each look adds what was started since, and leaves out what has ended.
+    'look() { KNOWN=$(processes); if [ -n "$KNOWN" ]; then echo $BOOT $KNOWN 2>/dev/null > $LEFT; else rm -f $LEFT 2>/dev/null || true; fi; }',
+    `look || { echo unsaved; echo ${CHECKED}; exit 0; }`,
+    `for one in $SESSIONS; do ${TMUX} kill-session -t "=$one" 2>/dev/null; done`,
+    'for signal in TERM KILL NONE; do',
+    '  for _ in 1 2 3 4 5 6 7 8 9 10; do look; [ -n "$KNOWN" ] || break 2; sleep 0.5; done',
+    '  [ $signal = NONE ] || { look; signal $signal; }',
+    'done',
+    'if docker info >/dev/null 2>&1; then',
+    ...(compose ? [`  (${enter(name)} && docker compose stop) >/dev/null 2>&1`] : []),
+    // Whichever compose file they are from.
+    '  if IDS=$(containers \'{{.ID}}\'); then [ -z "$IDS" ] || docker stop $IDS >/dev/null 2>&1; fi',
+    '  if NAMES=$(containers \'{{.Names}}\'); then for one in $NAMES; do echo "container $one"; done; else echo unsure; fi',
+    'elif pgrep -x dockerd >/dev/null; then echo unsure; fi',
+    'look; for one in $KNOWN; do echo "process ${one%%:*}"; done',
+    `for one in $SESSIONS; do its=$(ask list-panes -s -t "=$one" -F '#{pane_pid}') && [ -z "$its" ] || UNSEEN=1; done`,
+    '[ -z "$UNSEEN" ] || echo unseen',
+    `echo ${CHECKED}`,
   ].join('\n');

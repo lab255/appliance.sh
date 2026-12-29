@@ -13,6 +13,10 @@ appliance workspace package formsg                    # turn it into an app (doc
 
 `open` can be run again at any time. It repeats only what changed: a second open of FormSG takes seconds. Use `--setup` to force the setup.
 
+`open` says that a project is ready only once its page answers. If its containers do not run yet at that moment, it says so too. If a command ends by itself, or nothing answers in time, `open` fails with the last output of that command and says how to look into it. Opening the project again starts a command that ended, and leaves those that run alone.
+
+`stop` ends the project's commands and its containers, and checks that they are gone. If something still runs, it says what, and fails.
+
 ## What it works out by itself
 
 - The Node version from `.npmrc`, `.nvmrc`, `.node-version` or `package.json`, and the package manager and version from `packageManager`.
@@ -20,6 +24,8 @@ appliance workspace package formsg                    # turn it into an app (doc
 - Which ports its servers listen on. Each appears on this computer at the same number, on `localhost` only, even when the server listens only on the VM's own `localhost`. If a number is taken here, the next free one is used and `open` says so.
 
 On Windows the engine opens no ports yet, so there are no `.appliance.localhost` addresses. WSL itself passes the app's port on to `localhost`; `open` checks that and says when it does not work. All VMs share their ports there, so two projects cannot use the same one at once.
+
+Without a recipe, `open` starts what the project's files suggest and looks for the page itself: a port of its commands that answers and that this computer reaches. It waits one minute, or five if the project uses Docker.
 
 ## Its address
 
@@ -56,13 +62,13 @@ Every port works this way, so the two mail inboxes are at `:1080` of the same na
 
 The rest is written once in a recipe: `.appliance/workspace.json` in the project, or a file given with `--recipe`.
 
-| Field      | Meaning                                                                |
-| ---------- | ---------------------------------------------------------------------- |
-| `packages` | Alpine packages the project needs to build                             |
-| `setup`    | Commands run in order; repeated only when they or the lockfile change  |
-| `run`      | Named commands kept running, each in a terminal you can attach to      |
-| `open`     | The address to open                                                    |
-| `ready`    | An address that answers only once everything is up. Defaults to `open` |
+| Field      | Meaning                                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `packages` | Alpine packages the project needs to build                                                                                    |
+| `setup`    | Commands run in order; repeated only when they or the lockfile change                                                         |
+| `run`      | Named commands kept running, each in a terminal you can attach to                                                             |
+| `open`     | The address to open. Without one, commands only have to keep running                                                          |
+| `ready`    | An address that answers only once everything is up. Then `open` is shown without a try, except on Windows. Defaults to `open` |
 
 [`examples/formsg.workspace.json`](examples/formsg.workspace.json) is a complete one, and [`examples/formsg-app`](examples/formsg-app) packages the same project as an app.
 
