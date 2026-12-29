@@ -65,6 +65,14 @@ Object.assign(host.store, {
     answer(async () => {
       if (store === 'empty') return [];
       const owned = await installed.call(host.store);
+      // One of each, by what can be done with it.
+      if (store === 'several')
+        return [
+          { ...owned[0], id: 'a', name: 'Has all', running: true },
+          { ...owned[0], id: 'b', name: 'Has stopped' },
+          { ...owned[0], id: 'c', name: 'Has no page', running: true, opens: false },
+          { ...owned[0], id: 'd', name: 'Has failed', trouble: { exit: 137 } },
+        ];
       return store === 'crashed' ? owned.map((each) => ({ ...each, trouble: { exit: 137 } })) : owned;
     }),
 });

@@ -66,6 +66,16 @@ test('a file is chosen in the system’s dialog, and asked about', async () => {
   desk.shelf.asking.set(null);
 });
 
+test('with nothing installed, Browse is what Return does, and a file is the other way', async () => {
+  desk.shelf.owned.set([]);
+  await settle();
+  const role = (called: string) => {
+    const { id } = ops.findLast((op) => op.SetProp?.prop.AccessibilityIdentifier === called)!.SetProp;
+    return ops.findLast((op) => op.SetProp?.id === id && 'ButtonRole' in op.SetProp.prop)?.SetProp.prop.ButtonRole;
+  };
+  assert.deepEqual([role('installed.browse'), role('installed.open-file')], ['Default', 'Normal']);
+});
+
 test('it is in the menu from everywhere in the Catalogue, and not in that of the Workspace', async () => {
   const menu = () => ops.findLast((op) => op.SetCommands)?.SetCommands.commands.map(({ id }: { id: string }) => id);
   desk.switchTo('workspace');

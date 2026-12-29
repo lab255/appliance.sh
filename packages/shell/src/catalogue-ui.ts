@@ -250,8 +250,10 @@ function listing(desk: Desk, item: Listing) {
   ).align('stretch');
 }
 
-/** What a row needs to have its buttons beside it. */
+/** What a row needs to have its buttons beside it, and what its state and all of its buttons take there. */
 const ROW = 620;
+const STATE = 76;
+const WAYS = 236;
 
 function installed(desk: Desk, width: () => number, drawn: boolean) {
   const { shelf } = desk;
@@ -291,7 +293,8 @@ function installed(desk: Desk, width: () => number, drawn: boolean) {
       )
         .gap(8)
         .align('center'),
-      ...(drawn ? [] : [chosen(desk, question)])
+      // What a file asks for is at the top too, however long the list is.
+      drawn ? byPath(desk, question) : chosen(desk, question)
     ).align('stretch'),
     Dyn(() => {
       const why = shelf.ownTrouble.get();
@@ -325,8 +328,7 @@ function installed(desk: Desk, width: () => number, drawn: boolean) {
         'installed.list',
         ...all.flatMap((item, at) => [...(at ? [Divider()] : []), row(desk, item, beside)])
       );
-    }),
-    ...(drawn ? [byPath(desk, question)] : [])
+    })
   );
 }
 
@@ -369,6 +371,7 @@ function byPath({ shelf }: Desk, question: () => Child | null) {
     caption(words.installed.fileHelp).wrap(),
     Dyn(() => question() ?? Column())
   )
+    .margin({ top: 16 })
     .gap(8)
     .align('stretch');
 }
@@ -431,7 +434,13 @@ function row(desk: Desk, item: Owned, beside: boolean) {
     Column(...parts)
       .gap(8)
       .align('stretch');
-  const top = Row(what, state, ...(beside ? [buttons(ways, true)] : []))
+  const top = Row(
+    what,
+    // As wide in every row, so that the states are below each other.
+    ...(beside
+      ? [Row(state).width(STATE).shrink(0), Row(buttons(ways, true)).minWidth(WAYS).shrink(0).justify('end')]
+      : [state])
+  )
     .gap(16)
     .align('center');
   const said = Text(words.app.itself).wrap();

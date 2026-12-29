@@ -186,7 +186,11 @@ export function wordsFor(system: System) {
       reading: (file: string) => `Reading ${file}…`,
       addFile: t('Add from a file'),
       file: 'Path of an app file',
-      fileExample: '/Users/you/Downloads/journal.appliance.zip',
+      fileExample: {
+        mac: '/Users/you/Downloads/journal.appliance.zip',
+        windows: 'C:\\Users\\you\\Downloads\\journal.appliance.zip',
+        linux: '/home/you/Downloads/journal.appliance.zip',
+      }[system],
       fileHelp: 'An app file that someone gave you, or that you packaged yourself.',
       install: 'Install',
       installing,

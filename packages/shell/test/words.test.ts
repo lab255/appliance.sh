@@ -153,7 +153,7 @@ const ALLOWED = [
   /“appliance[^”]*”/g,
   /\bThe appliance command\b/g,
   // What a file on this computer is called.
-  /\/journal\.appliance\.zip$/g,
+  /[/\\]journal\.appliance\.zip$/g,
   // What a board's file has.
   /“isolation” is shared or vm/g,
   // herdr's own word for what it opens.
@@ -241,13 +241,20 @@ test('capitals are what each system uses', () => {
   assert.deepEqual([mac.tryAgain, linux.tryAgain, windows.tryAgain], ['Try Again', 'Try Again', 'Try again']);
   assert.deepEqual([mac.build.on, windows.build.on], ['Turn On the Workspace', 'Turn on the Workspace']);
   assert.deepEqual([mac.comments.sendAll(3), windows.comments.sendAll(3)], ['Send All 3', 'Send all 3']);
-  // Only capitals differ, and never in a sentence.
+  // Only capitals differ, and never in a sentence. Keys and paths are the system's own.
   const [ours, theirs] = [all(mac), all(windows)];
   for (const [n, [path, text]] of ours.entries()) {
-    if (path.endsWith('Keys')) continue;
+    if (/(Keys|fileExample)$/.test(path)) continue;
     assert.equal(text.toLowerCase(), theirs[n][1].toLowerCase(), path);
     if (/[.?]$/.test(text)) assert.equal(text, theirs[n][1], `${path} is a sentence`);
   }
+});
+
+test('the example of a path is one that the system has', () => {
+  const [mac, windows, linux] = (['mac', 'windows', 'linux'] as const).map((s) => wordsFor(s).installed.fileExample);
+  assert.match(mac, /^\/Users\/you\//);
+  assert.match(windows, /^C:\\Users\\you\\/);
+  assert.match(linux, /^\/home\/you\//);
 });
 
 test('what a yes starts is named before', () => {
