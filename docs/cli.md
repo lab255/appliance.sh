@@ -57,8 +57,9 @@ a list from later than this computer's clock), the saved one is used if the rule
 below allow it. The runtime does not remember a failed check for the next
 installation. What protects each one is:
 
-- **Expiry.** A saved index that has expired is not used to install. A saved
-  blacklist is used for up to seven days after it expires.
+- **Expiry.** Nothing is installed from a URL with a saved index or a saved
+  blacklist that has expired. An app that is installed already still opens for up
+  to seven days after the blacklist expired.
 - **Generation.** A list older than one this computer has already verified is
   refused, and so is one below the lowest generation that the runtime accepts.
 - **The bundle itself.** Its digest must be the one in the index, and its

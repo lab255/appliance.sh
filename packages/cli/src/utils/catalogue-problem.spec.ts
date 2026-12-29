@@ -169,6 +169,13 @@ describe('what is wrong with the catalogue', () => {
     // To open what is installed, or install from a file, the saved one still does.
     expect(await load(fetcher, later, { networkInstall: false, preOpen: true })).toMatchObject(kept);
     expect(await load(fetcher, later, { networkInstall: false })).toMatchObject(kept);
+    // Nothing new is installed with one that has expired.
+    const expired = new Date('2026-10-08T00:00:01Z');
+    const late = await load(fetcher, expired, { networkInstall: true }).catch((error) => error);
+    if (code === 'unverified') expect(catalogueProblem(late)).toEqual({ code, reason });
+    else expect(late.message).toMatch(/list of blocked apps has expired.* Connect to the internet and try again/);
+    expect(await load(fetcher, expired, { networkInstall: false, preOpen: true })).toMatchObject(kept);
+    expect(await load(fetcher, expired, { networkInstall: false })).toMatchObject(kept);
     expect(fs.readFileSync(saved, 'utf8')).toBe(before);
   });
 

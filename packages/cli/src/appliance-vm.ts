@@ -17,7 +17,7 @@ import {
   renderVmStatus,
   type EngineVmStatus,
 } from './utils/microvm-up.js';
-import { runVmCapture } from './utils/sandbox.js';
+import { dockerFailure, readVmSpec, runVmCapture } from './utils/sandbox.js';
 import { wslModeCommandArgs } from './utils/runtime-wsl-egress.js';
 import { recoverKey } from './utils/vm-recover-key.js';
 import { microVmSelfUpdateEnabled, updateMicroVm } from './utils/microvm-update.js';
@@ -180,6 +180,10 @@ program
       return;
     }
     for (const line of renderVmStatus(status)) console.log(line);
+    if (status.running && (status.coreReady || status.clusterReady) && readVmSpec(opts.name)?.docker) {
+      const failure = dockerFailure(opts.name);
+      if (failure) console.log(chalk.yellow(`  Warning: ${failure.replace(/\n/g, '\n  ')}`));
+    }
   });
 
 program

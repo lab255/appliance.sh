@@ -617,6 +617,22 @@ export async function waitForAgentRuntime(vm: string, timeoutMs: number): Promis
   }
 }
 
+/** Why a VM has no Docker and what to do, when the VM has given up starting it. */
+export function dockerFailure(vm: string, timeout = 5_000): string | undefined {
+  // A VM that is marked as ready can still not answer. Then this has nothing to say.
+  const { status, stdout } = spawnSync(
+    vmBinary(),
+    ['shell', vm, '--', 'cat', '/run/appliance-docker-failed', '2>/dev/null'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout, killSignal: 'SIGKILL' }
+  );
+  if (status !== 0 || !stdout.trim()) return undefined;
+  return (
+    `Docker is not running in VM '${vm}'. It failed several times and is not started again. ` +
+    `Stop the VM and start it again:\n  appliance vm stop --name ${vm}\n  appliance vm up --name ${vm}\n` +
+    'The log is /var/log/appliance-docker.log in the VM.'
+  );
+}
+
 /** Poll until the in-guest dockerd is provisioned (`.docker-ready`
  *  marker present and `docker version` answers). Provisioning is
  *  backgrounded so it can lag the cluster by up to ~1 min on a cold
@@ -632,6 +648,8 @@ export async function waitForDocker(vm: string, timeoutMs: number): Promise<void
         console.log(`${chalk.green('✓')} docker engine ready`);
         return;
       }
+      const failure = dockerFailure(vm);
+      if (failure) throw new Error(failure);
     }
     if (Date.now() >= deadline) {
       throw new Error(

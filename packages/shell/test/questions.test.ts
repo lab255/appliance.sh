@@ -26,6 +26,13 @@ const DESTRUCTIVE = [
   ['agents', 'Remove Key…', 'Remove the key for Claude Code?', 'Remove', 'disconnect'],
   ['plugins', 'Remove Overview', 'Remove “Overview”?', 'Remove', 'remove'],
   ['installed', 'Uninstall Journal', 'Uninstall Journal?', 'Uninstall', 'uninstall'],
+  [
+    'app:journal',
+    'Take Back: Connect to weather.example.com',
+    'Take back “Connect to weather.example.com”?',
+    'Take Back',
+    'takeBack',
+  ],
 ] as const;
 
 async function asked(place: string, button: string, title: string): Promise<void> {

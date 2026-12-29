@@ -2,12 +2,27 @@
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, readdirSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { Unavailable, Unreachable, Unverified } from './host.ts';
+import { lstatSync, readdirSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { Changed, Unavailable, Unreachable, Unverified } from './host.ts';
 import { spawnProblem } from './session.ts';
-import type { Accepted, Browsed, Consent, Listing, Need, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
+import type {
+  Accepted,
+  Browsed,
+  Consent,
+  Listing,
+  Need,
+  Owned,
+  Lacking,
+  Permission,
+  Permissions,
+  Question,
+  Store,
+  Tier,
+  Unvouched,
+} from './shelf.ts';
 import { words } from './words.ts';
 
 interface Entry {
@@ -18,10 +33,17 @@ interface Entry {
   license: string;
   categories: string[];
   publisher: { name: string; tier: Tier };
-  bundle: { url: string };
+  bundle: { url: string; digest: string };
 }
 interface Row {
-  app: { appId: string; name: string; version: string; publisher: { name: string; tier: string } };
+  app: {
+    appId: string;
+    name: string;
+    version: string;
+    license: string;
+    publisher: { name: string; tier: string };
+    digest: string;
+  };
   descriptor: { ui: { type: string }; state: string; exitCode?: number };
 }
 type Grant = { id: string } & (
@@ -30,6 +52,27 @@ type Grant = { id: string } & (
   | { control: 'published-port'; value: { name: string } }
   | { control: 'resources'; value: { cpus?: number; memoryMib?: number; diskGib?: number } }
 );
+
+/** All that `needText` says is there. If not, it is not known what this is about. */
+function isGrant(grant: Grant): boolean {
+  const all = (...said: unknown[]) => said.every((each) => typeof each === 'string' && each);
+  if (!all(grant.id, grant.control)) return false;
+  switch (grant.control) {
+    case 'egress-host':
+      return all(grant.value.host);
+    case 'mount':
+      return all(grant.value.name, grant.value.source, grant.value.access);
+    case 'published-port':
+      return all(grant.value.name);
+    case 'resources': {
+      const { cpus, memoryMib, diskGib } = grant.value;
+      const known = [cpus, memoryMib, diskGib].filter((each) => each !== undefined);
+      return known.length > 0 && known.every((each) => Number.isFinite(each) && each > 0);
+    }
+    default:
+      return true;
+  }
+}
 
 /** What it is allowed to do, for someone who has never seen a manifest. */
 export function needText(grant: Grant): string {
@@ -74,10 +117,21 @@ export function questionIn(said: string): Question | null {
     requiredGrantIds: string[];
   };
   const needs = grants.map(
-    (grant): Need => ({ id: grant.id, text: needText(grant), required: requiredGrantIds.includes(grant.id) })
+    (grant): Need => ({
+      id: grant.id,
+      text: needText(grant),
+      required: requiredGrantIds.includes(grant.id),
+      ...(isFolder(grant) ? { notYet: true } : {}),
+    })
   );
   return { about: 'needs', name: appId, needs };
 }
+
+/**
+ * A folder of this computer. `appliance` asks for one, but shares none with any app so far:
+ * `unattachedMountWarnings` there says so each time an app starts.
+ */
+const isFolder = (grant: Grant) => grant.control === 'mount' && grant.value.source === 'host';
 
 /** `out`: what it wrote besides its error, to standard output. */
 class CommandError extends Error {
@@ -103,6 +157,25 @@ export function unvouchedIn(out: string): Unvouched | null {
   }
 }
 
+/** The code of an error, which with `--json` is all there is on standard output. */
+function codeIn(out: string): unknown {
+  try {
+    return JSON.parse(out).error.code;
+  } catch {
+    return null;
+  }
+}
+
+/** What it refused to open an app without, which is not for the text of an error to say either. */
+function lackingIn(out: string): Lacking | null {
+  try {
+    const { code, grant } = JSON.parse(out).error;
+    return code === 'not-granted' && isGrant(grant) ? { lacks: needText(grant) } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Why there is no Catalogue, by the code of `appliance runtime search --json`.
  * One without a code is about something else, or from a command that has none yet.
@@ -123,7 +196,7 @@ function noCatalogue(error: unknown): unknown {
 const DOWNLOADED = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 /** What a refusal is called. Any other file beside them is not ours, so it says nothing and stays. */
-const REFUSAL = /^refused-[0-9a-f-]{36}$/;
+const REFUSAL = /^refused-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export class DesktopStore implements Store {
   private readonly cli: string[];
@@ -137,8 +210,14 @@ export class DesktopStore implements Store {
   /** One could not be kept, so only this window knows. */
   private unkept = false;
   private browsing = 0;
+  /** `checksDigests` found that it does. */
+  private checks = false;
+  /** `cli`: how to run `appliance`, from this folder. */
   constructor(cli: string[], refusals: string) {
-    this.cli = cli;
+    this.cli = cli.map((part, n) => {
+      const isPath = n === 0 ? /[\\/]/.test(part) : statSync(part, { throwIfNoEntry: false })?.isFile();
+      return isPath ? resolve(part) : part;
+    });
     this.refusals = refusals;
   }
 
@@ -175,14 +254,14 @@ export class DesktopStore implements Store {
   }
 
   private run(...args: string[]): Promise<string> {
-    return this.tell('', ...args);
+    return this.tell('', args);
   }
-  /** `input`: what it reads. */
-  private tell(input: string, ...args: string[]): Promise<string> {
+  /** `input`: what it reads. `cwd`: the folder it runs in, if not this one. */
+  private tell(input: string, args: string[], cwd?: string): Promise<string> {
     const [command, ...rest] = this.cli;
     // A stop waits up to 20 minutes for a start.
     const timeout = args[0] === 'stop' ? 1_260_000 : 600_000;
-    const options = { maxBuffer: 32 << 20, timeout, env: { ...process.env, NO_COLOR: '1' } };
+    const options = { maxBuffer: 32 << 20, timeout, env: { ...process.env, NO_COLOR: '1' }, cwd };
     return new Promise((resolve, reject) => {
       const child = execFile(command, [...rest, 'runtime', ...args], options, (error, out, err) => {
         if (!error) return resolve(out);
@@ -220,6 +299,7 @@ export class DesktopStore implements Store {
         tier: e.publisher.tier,
         categories: e.categories,
         source: e.bundle.url,
+        digest: e.bundle.digest,
       })
     );
     // An answer that was overtaken by a later one is not shown, and does not count here either.
@@ -243,8 +323,10 @@ export class DesktopStore implements Store {
       id: app.appId,
       name: app.name,
       version: app.version,
+      license: app.license,
       publisher: app.publisher.name,
       tier: tier(app.publisher.tier),
+      digest: app.digest,
       running: ['starting', 'running', 'degraded'].includes(state),
       ...(state === 'failed' || (state === 'exited' && exitCode)
         ? { trouble: exitCode ? { exit: exitCode } : {} }
@@ -253,39 +335,56 @@ export class DesktopStore implements Store {
     }));
   }
 
-  async install(source: string, { unknown, needs }: Consent): Promise<Question | null> {
+  /** An older command knows no `--expect-digest`, and would install whatever is there. */
+  private async checksDigests(): Promise<void> {
+    this.checks ||= (await this.run('install', '--help')).includes('--expect-digest');
+    if (!this.checks) throw new Unavailable(words.states.oldCommand);
+  }
+
+  async install(source: string, { unknown, needs, digest }: Consent): Promise<Question | null> {
     if (source.startsWith('-')) throw new Error(words.app.notAFile);
     // Here, as everything that gets an app comes by: each window, and each answer to a question.
     const allowed = () => {
       if (DOWNLOADED.test(source) && this.refused()) throw new Unverified(words.browse.unverified);
     };
     allowed();
+    if (DOWNLOADED.test(source) && !digest) throw new Error(words.app.notAFile);
+    if (digest) await this.checksDigests();
+    // First, where a command that does not know it takes the digest for a file, and fails. It has a folder
+    // of its own, as there can't be such a file in it.
+    const only = digest ? ['--expect-digest', digest] : [];
+    const cwd = digest ? await mkdtemp(join(tmpdir(), 'appliance-install-')) : undefined;
     const agreed = [
       ...(unknown ? ['--accept-unknown-publisher'] : []),
       ...(needs ? ['--grant-selection', ...needs.flatMap((id) => ['--grant-id', id])] : []),
     ];
     try {
-      await this.run('install', source, '--json', '--desktop', ...agreed);
+      // Another window may have been told since.
+      allowed();
+      await this.tell('', ['install', ...only, source, '--json', '--desktop', ...agreed], cwd);
       return null;
     } catch (error) {
+      if (error instanceof CommandError && codeIn(error.out) === 'changed') throw new Changed(words.page.changed);
       const question = questionIn((error as Error).message);
       if (!question) throw error;
       // It may have been refused while this was being read.
       allowed();
       return question;
+    } finally {
+      if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 
-  async open(id: string, accepted?: Accepted): Promise<string | Unvouched> {
+  async open(id: string, accepted?: Accepted): Promise<string | Unvouched | Lacking> {
     let said: string;
     try {
       // Read only if it is written like this, with the subject as it came.
       const answer = accepted ? JSON.stringify({ subject: accepted.subject, remember: accepted.remember }) : '';
       const reads = accepted ? ['--answer-stdin'] : [];
-      said = await this.tell(answer, 'open', id, '--print', '--json-question', ...reads);
+      said = await this.tell(answer, ['open', id, '--print', '--json-question', ...reads]);
     } catch (error) {
-      const unvouched = error instanceof CommandError ? unvouchedIn(error.out) : null;
-      if (unvouched) return unvouched;
+      const instead = error instanceof CommandError ? (unvouchedIn(error.out) ?? lackingIn(error.out)) : null;
+      if (instead) return instead;
       throw error;
     }
     const url = said.trim().split('\n').pop() ?? '';
@@ -294,6 +393,38 @@ export class DesktopStore implements Store {
   }
   async stop(id: string): Promise<void> {
     await this.run('stop', id);
+  }
+  async permissions(id: string): Promise<Permissions> {
+    type Entitlements = { appId: string; state: string; installerId: string; grants: Grant[] };
+    const read = async (...args: string[]) => JSON.parse(await this.run('entitlements', ...args, '--json'));
+    const [known, suggested] = (await Promise.all([read('list'), read('--suggest-revoke')])) as [
+      Entitlements[],
+      { appId: string; grant: Grant; lastUsedAt?: string }[],
+    ];
+    // It fails for one that nothing is known of.
+    const history = known.some((r) => r.appId === id) ? ((await read('show', id)) as Entitlements[]) : [];
+    const now = history.at(-1);
+    if (now?.state !== 'installed') return { can: [], less: false };
+    const can = now.grants.map((grant): Permission => {
+      const unused = suggested.find((s) => s.appId === id && s.grant.id === grant.id);
+      return {
+        id: grant.id,
+        text: needText(grant),
+        // It starts only with all it asks for but its mounts.
+        without: grant.control !== 'mount' ? 'closed' : isFolder(grant) ? 'works' : 'forgets',
+        // Nothing keeps when it last used memory, so that always looks unused.
+        ...(unused && grant.control !== 'resources'
+          ? { unused: unused.lastUsedAt ? { since: new Date(unused.lastUsedAt) } : {} }
+          : {}),
+        ...(isFolder(grant) ? { notYet: true } : {}),
+      };
+    });
+    // Each time it is installed has an id of its own, which stays when something is taken back.
+    const had = history.filter((r) => r.installerId === now.installerId).flatMap((r) => r.grants);
+    return { can, less: had.some(({ id }) => !now.grants.some((grant) => grant.id === id)) };
+  }
+  async takeBack(id: string, permission: string): Promise<void> {
+    await this.run('entitlements', 'revoke', id, permission, '--yes', '--json');
   }
   async uninstall(id: string): Promise<void> {
     await this.run('uninstall', id);

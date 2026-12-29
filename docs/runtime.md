@@ -89,8 +89,20 @@ appliance runtime list
 appliance runtime uninstall my-app
 ```
 
-Installation records the app in the current workspace target. Use `--profile` for another target. The CLI shows publisher and requested
+Installation records the app in the current workspace target. Use `--target` for another one. The CLI shows publisher and requested
 control prompts before accepting grants when confirmation is required.
+
+To install exactly the app that you looked at, add its digest, before the app:
+
+```sh
+appliance runtime install --expect-digest sha256:… https://example.com/my-app.appliance.zip
+```
+
+The CLI downloads the bundle once, compares that file, and installs that file. If it is another one, or the catalogue has another one by
+then, nothing is installed. Approvals given with `--grant-id` must then be about what this bundle asks for, and include all that it requires.
+
+An older CLI does not know this option. After the app, it ignores it and installs whatever is there. Before the app, it takes the digest for
+the path of a file, and fails. `appliance runtime install --help` names the option if the CLI knows it.
 
 ## Inspect and control running apps
 

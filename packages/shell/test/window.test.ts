@@ -1,0 +1,66 @@
+// What a native window has and the page does not: a search field in its toolbar,
+// and questions.
+
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { alert, button, click, finish, has, start, until, widgets } from './driver.ts';
+
+interface Search {
+  id: string;
+  text: string;
+}
+const go = new BroadcastChannel('shell-go');
+const events = new BroadcastChannel('shell-events');
+const told = new BroadcastChannel('shell-toolbar');
+/** What the toolbar holds, each time it was set. */
+const set: (string | { Command: string } | { Search: Search })[][] = [];
+told.onmessage = ({ data }) => set.push(data.items.map(({ role }: { role: string }) => role));
+const field = () =>
+  set.at(-1)?.flatMap((role) => (typeof role === 'object' && 'Search' in role ? [role.Search] : []))[0];
+
+const type = (text: string) => events.postMessage({ ToolbarSearch: { window: 1, item: 'search', text } });
+
+before(() => start(undefined, undefined, './window-app.ts'));
+after(async () => {
+  for (const channel of [go, events, told]) channel.close();
+  await finish();
+});
+
+test('Browse is searched from the toolbar, and has no field of its own', async () => {
+  go.postMessage('browse');
+  await until('the list', () => has('Recipe Box') && !!field());
+  assert.ok(!widgets().some((w) => w.kind === 'TextInput'));
+  const times = set.length;
+  type('feed');
+  await until('what was searched for', () => has('Feed Reader') && !has('Recipe Box'));
+  assert.equal(set.length, times, 'a new field would take the typing away');
+});
+
+test('it is empty again once everything is shown, and gone from other pages', async () => {
+  type('no such thing');
+  await until('that there is none', () => has('Show All Apps'));
+  const { id } = field()!;
+  await click('Show All Apps');
+  await until('everything', () => has('Recipe Box') && field()?.id !== id);
+  assert.equal(field()!.text, '');
+  type('feed');
+  await until('what was searched for', () => !has('Recipe Box'));
+  go.postMessage('installed');
+  await until('a toolbar without it', () => set.at(-1)?.length === 0);
+  go.postMessage('browse');
+  await until('it is back, with what it had', () => field()?.text === 'feed');
+  assert.ok(!has('Recipe Box'));
+});
+
+test('what is taken back is gone, and the rest stays', async () => {
+  go.postMessage('app:journal');
+  await until('what it can do', () => has('Connect to weather.example.com'));
+  const left = () => widgets().filter((w) => w.kind === 'Button' && /^take back: /i.test(w.a11yLabel ?? '')).length;
+  const before = left();
+  assert.ok(!button('Install Again'));
+  await click('Take Back: Connect to weather.example.com');
+  await until('the question', () => !!alert());
+  events.postMessage({ Alert: { button: 0 } });
+  await until('it is gone', () => !has('Connect to weather.example.com') && left() === before - 1);
+  assert.ok(has('Keep files of its own (data)') && button('Install Again')?.enabled);
+});

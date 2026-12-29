@@ -182,22 +182,29 @@ export function details(
 /**
  * It did not work. It says what happened and what is safe, then what can be
  * done, the best first. `said`: what the program that failed said, as it did.
+ * `stands`: false if a Return that was meant for the page before must not do the first.
  */
 export const failed = ({
   id,
   said,
   actions,
+  stands = true,
   ...what
 }: {
   id: string;
   title: string;
   message: string;
+  stands?: boolean;
   said?: string | null;
   actions: Way[];
 }) =>
   Column(
     banner('failed', { id, ...what }),
-    ...(said ? [details(id, said, (more) => ways(actions, true, [more]))] : actions.length ? [ways(actions)] : [])
+    ...(said
+      ? [details(id, said, (more) => ways(actions, stands, [more]))]
+      : actions.length
+        ? [ways(actions, stands)]
+        : [])
   )
     .gap(12)
     .align('stretch');

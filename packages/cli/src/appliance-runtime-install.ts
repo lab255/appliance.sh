@@ -39,6 +39,7 @@ import {
   entitlementHomeForRuntimeRoot,
   grantManifestEntitlements,
   markEntitlementUninstalled,
+  requestedGrantsForManifest,
 } from './utils/entitlements.js';
 import {
   EntitlementGrantRequiredError,
@@ -52,6 +53,7 @@ const DEFAULT_CATALOGUE_ORIGIN = 'https://www.appliance.sh';
 const MAX_BUNDLE_BYTES = 2 * 1024 ** 3;
 const UNKNOWN_WARNING_MS = 30 * 24 * 60 * 60 * 1000;
 const BLACKLIST_REFRESH_MS = 6 * 60 * 60 * 1000;
+/** How long after it expires a saved list still opens what is installed. Nothing new is installed with it. */
 const BLACKLIST_STALE_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface UnknownPublisherDetails {
@@ -90,9 +92,20 @@ export class BlacklistedBundleError extends Error {
   }
 }
 
+/** It is not the app that was asked for, which someone may have looked at and agreed to. */
+export class OtherBundleError extends Error {
+  /** `found`: what is there instead, or null if the catalogue no longer has it. */
+  constructor(expected: string, found: string | null) {
+    super(`Install refused: expected ${expected}, ${found ? `found ${found}` : 'which the catalogue no longer has'}.`);
+    this.name = 'OtherBundleError';
+  }
+}
+
 export interface InstallBundleOptions {
   target?: string;
   root?: string;
+  /** Install only the bundle with this digest, and only with approvals that are about it. */
+  expectDigest?: string;
   acceptUnknownPublisher?: boolean;
   confirmUnknownPublisher?: (details: UnknownPublisherDetails) => Promise<boolean>;
   fetcher?: typeof fetch;
@@ -144,6 +157,12 @@ export async function installBundle(source: string, options: InstallBundleOption
           : options.bundlePublicKeys?.[keyId],
     });
 
+    if (options.expectDigest) {
+      // This is the staged copy, which is the one that is installed. Nothing is downloaded after this.
+      if (verified.digest !== options.expectDigest) throw new OtherBundleError(options.expectDigest, verified.digest);
+      const offered = sourceUrl ? (expectedEntry?.entry.bundle.digest ?? null) : verified.digest;
+      if (offered !== options.expectDigest) throw new OtherBundleError(options.expectDigest, offered);
+    }
     if (expectedEntry) assertIndexBinding(expectedEntry.entry, verified.digest, verified.manifest);
     if (sourceUrl && !expectedEntry) {
       throw new Error('Catalogue URL is not bound by the current verified free-app index.');
@@ -201,6 +220,13 @@ export async function installBundle(source: string, options: InstallBundleOption
           : await options.confirmEntitlementGrants?.(grantPrompt);
       if (!approved) throw new EntitlementGrantRequiredError(grantPrompt);
       approvedGrantIds = approved;
+    }
+    if (options.expectDigest) {
+      const asked = requestedGrantsForManifest(verified.manifest).map((grant) => grant.id);
+      const unknown = options.approvedGrantIds?.find((id) => !asked.includes(id));
+      if (unknown) throw new Error(`Install refused: the app does not ask for '${unknown}'.`);
+      const missing = grantPrompt?.requiredGrantIds.find((id) => !approvedGrantIds.includes(id));
+      if (missing) throw new Error(`Install refused: '${missing}' is required and was not approved.`);
     }
 
     return await withInstallLock(entitlementHome, `installing ${verified.manifest.name}`, async () => {
@@ -424,11 +450,13 @@ export function assertBlacklistStaleness(
   preOpen = false
 ): void {
   const staleFor = now.getTime() - Date.parse(verified.payload.expiresAt);
-  if ((networkInstall || preOpen) && staleFor > BLACKLIST_STALE_LIMIT_MS) {
+  if (networkInstall && staleFor > 0) {
     throw new Error(
-      `Verified unsafe-app blacklist is more than seven days stale; ${networkInstall ? 'network install' : 'open'} stopped.`
+      'The saved list of blocked apps has expired, and no new one could be read. Connect to the internet and try again.'
     );
   }
+  if (preOpen && staleFor > BLACKLIST_STALE_LIMIT_MS)
+    throw new Error('Verified unsafe-app blacklist is more than seven days stale; open stopped.');
 }
 
 export async function loadBlacklist(options: {
@@ -691,17 +719,21 @@ export async function promptForUnknownPublisher(
 export async function runRuntimeInstallCommand(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log(
-      'Usage: appliance runtime install <path|https-url> [--accept-unknown-publisher] [--grant-all] [--json]'
+      'Usage: appliance runtime install [--expect-digest <sha256:…>] <path|https-url> [--accept-unknown-publisher] [--grant-all] [--json]'
     );
+    console.log('With --expect-digest, nothing but the bundle with that digest is installed. With --json as well,');
+    console.log('another one is {"error":{"code":"changed"}} on standard output, and exit code 1.');
     return;
   }
-  const source = firstPositional(args, ['--target', '--grant-id']);
+  const expectDigest = expectedDigest(args);
+  const source = sourceIn(args);
   if (!source) throw new Error('Usage: appliance runtime install <path|https-url>');
   const target = optionValue(args, '--target');
   let installed: InstalledApp;
   try {
     installed = await installBundle(source, {
       target,
+      expectDigest,
       acceptUnknownPublisher: args.includes('--accept-unknown-publisher'),
       confirmUnknownPublisher: promptForUnknownPublisher,
       grantAll: args.includes('--grant-all'),
@@ -713,6 +745,8 @@ export async function runRuntimeInstallCommand(args: string[]): Promise<void> {
       installer: args.includes('--desktop') ? 'desktop' : 'cli',
     });
   } catch (cause) {
+    if (cause instanceof OtherBundleError && args.includes('--json'))
+      console.log(JSON.stringify({ error: { code: 'changed' } }));
     if (cause instanceof UnknownPublisherError) throw new Error(cause.serialise());
     if (cause instanceof EntitlementGrantRequiredError) throw new Error(cause.serialise());
     throw cause;
@@ -784,6 +818,34 @@ export function runRuntimeListCommand(args: string[]): void {
 function optionValue(args: string[], option: string): string | undefined {
   const index = args.indexOf(option);
   return index >= 0 ? args[index + 1] : undefined;
+}
+
+const INSTALL_FLAGS = ['--accept-unknown-publisher', '--grant-all', '--grant-selection', '--desktop', '--json'];
+const INSTALL_VALUES = ['--target', '--grant-id', '--expect-digest'];
+
+/** The one app to install. All else must be an option it knows, as one that is misspelled may be there to stop it. */
+function sourceIn(args: string[]): string | undefined {
+  const sources: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (INSTALL_VALUES.includes(argument)) {
+      index += 1;
+      if (!args[index] || args[index]!.startsWith('-')) throw new Error(`${argument} needs a value.`);
+    } else if (!argument.startsWith('-')) sources.push(argument);
+    else if (!INSTALL_FLAGS.includes(argument)) throw new Error(`Unknown option: ${argument}`);
+  }
+  if (sources.length > 1) throw new Error(`One app at a time, but there are ${sources.length}: ${sources.join(' ')}`);
+  return sources[0];
+}
+
+/** Written in any way but this one it is an error, as leaving it out would install whatever is there. */
+function expectedDigest(args: string[]): string | undefined {
+  const given = args.filter((argument) => argument.startsWith('--expect-digest'));
+  if (given.length === 0) return undefined;
+  const digest = optionValue(args, '--expect-digest');
+  if (given.length > 1 || !/^sha256:[0-9a-f]{64}$/.test(digest ?? ''))
+    throw new Error('--expect-digest takes one digest: sha256: and 64 digits of 0-9 and a-f.');
+  return digest;
 }
 
 function optionValues(args: string[], option: string): string[] {

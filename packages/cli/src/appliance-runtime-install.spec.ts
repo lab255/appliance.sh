@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PINNED_CATALOGUE_TRUST,
   type CatalogueBlacklist,
@@ -11,11 +11,13 @@ import {
 } from '@appliance.sh/sdk';
 import {
   BlacklistedBundleError,
+  OtherBundleError,
   UnknownPublisherError,
   assertBlacklistStaleness,
   blacklistRefreshDue,
   formatInstalledAppsTable,
   installBundle,
+  runRuntimeInstallCommand,
   unknownPublisherWarningDue,
   uninstallInstalledApp,
 } from './appliance-runtime-install';
@@ -206,13 +208,20 @@ describe('runtime install', () => {
     expect((error as UnknownPublisherError).details.signature).toBe('valid');
   });
 
-  it('refreshes blacklist evidence after six hours and fails network installs after seven stale days', () => {
+  it('refreshes the block list after six hours, installs with none that expired, and opens for seven more days', () => {
     const verified = blacklist('journal');
     expect(blacklistRefreshDue(verified, new Date('2026-08-28T05:59:59.000Z'))).toBe(false);
     expect(blacklistRefreshDue(verified, new Date('2026-08-28T06:00:00.000Z'))).toBe(true);
-    expect(() => assertBlacklistStaleness(verified, new Date('2026-09-10T00:00:00.001Z'), true)).toThrow(
-      'more than seven days stale'
+    const at = (when: string, networkInstall: boolean, preOpen: boolean) => () =>
+      assertBlacklistStaleness(verified, new Date(when), networkInstall, preOpen);
+    expect(at('2026-09-03T00:00:00.000Z', true, false)).not.toThrow();
+    expect(at('2026-09-03T00:00:00.001Z', true, false)).toThrow(
+      'The saved list of blocked apps has expired, and no new one could be read. Connect to the internet and try again.'
     );
+    expect(at('2026-09-10T00:00:00.000Z', false, true)).not.toThrow();
+    expect(at('2026-09-10T00:00:00.001Z', false, true)).toThrow('more than seven days stale');
+    // An install from a file has never had such a limit.
+    expect(at('2026-12-01T00:00:00.000Z', false, false)).not.toThrow();
   });
 
   it('accepts HTTPS only for URL installs', async () => {
@@ -397,6 +406,186 @@ describe('runtime install', () => {
     expect(after.grants.find((grant) => grant.id === 'egress:api.example.test')?.approvedAt).toBe(
       before.grants.find((grant) => grant.id === 'egress:api.example.test')?.approvedAt
     );
+  });
+});
+
+describe('runtime install --expect-digest', () => {
+  const url = 'https://journal.appliance.zip/';
+  let directory: string;
+  let root: string;
+  beforeEach(() => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-expect-'));
+    roots.push(directory);
+    root = path.join(directory, 'runtime');
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  /** Signed, with one permission that is required and one that is not. */
+  async function release(version: string) {
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const signingKeyPath = path.join(directory, `${version}.pem`);
+    fs.writeFileSync(signingKeyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const key = readDevSigningKey(signingKeyPath);
+    const { manifest } = await controlledBundle(directory, version, ['api.example.test']);
+    const platform = process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64';
+    const { digest, outputPath } = await writeBundle({
+      outputPath: path.join(directory, `signed-${version}.appliance.zip`),
+      manifest,
+      files: [{ path: 'payload/image.tar', data: tinyOciTar(platform) }],
+      signingKeyPath,
+    });
+    const publisher = { name: 'Local developer', tier: 'known' as const, keyId: key.keyId };
+    const entry = {
+      appId: 'journal',
+      name: 'Journal',
+      version,
+      description: 'Private daily notes.',
+      license: 'MIT',
+      publisher: { ...publisher, publicKey: key.publicKeyWire },
+      paid: false,
+      categories: [],
+      bundle: { url, digest },
+    };
+    return { digest, outputPath, bytes: fs.readFileSync(outputPath), entry };
+  }
+  type Release = Awaited<ReturnType<typeof release>>;
+  /** From the catalogue that has `listed`, and a server that has `served`. */
+  const get = (listed: Release | null, served: Release, options: Parameters<typeof installBundle>[1]) => {
+    const fetcher = vi.fn(async () => new Response(served.bytes));
+    const verifiedIndex: VerifiedCatalogue<CatalogueIndex> = {
+      payload: {
+        schema: 'appliance.catalogue-index/v1',
+        generation: 8,
+        issuedAt: '2026-08-27T00:00:00.000Z',
+        expiresAt: '2026-09-03T00:00:00.000Z',
+        entries: listed ? [listed.entry] : [],
+      },
+      envelope: { alg: 'ed25519', keyId: `ed25519:sha256:${'1'.repeat(64)}`, role: 'index', sig: 'x' },
+      stale: false,
+      verifiedAt: '2026-08-28T00:00:00.000Z',
+    };
+    const done = installBundle(url, { root, verifiedIndex, verifiedBlacklist: null, fetcher, ...options });
+    return { done, fetcher };
+  };
+  /** All files there are, and what is in them. */
+  const files = () =>
+    fs.existsSync(root)
+      ? fs
+          .readdirSync(root, { recursive: true, withFileTypes: true })
+          .filter((each) => each.isFile())
+          .map((each) => path.join(each.parentPath, each.name))
+          .map((file) => [file, fs.readFileSync(file).toString('base64')])
+      : [];
+
+  it('installs the file that it downloaded and compared, and downloads no other', async () => {
+    const first = await release('1.2.0');
+    const { done, fetcher } = get(first, first, { expectDigest: first.digest, grantAll: true });
+    const installed = await done;
+    expect(installed).toMatchObject({ version: '1.2.0', digest: first.digest });
+    expect(fs.readFileSync(installed.bundlePath).equals(first.bytes)).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a release from after it was looked at, and leaves all as it was', async () => {
+    const [first, next] = [await release('1.2.0'), await release('1.3.0')];
+    await get(first, first, { grantAll: true }).done;
+    const before = files();
+    expect(before.length).toBeGreaterThan(1);
+    const options = { expectDigest: first.digest, grantAll: true };
+    for (const [listed, served] of [
+      [next, next],
+      [next, first],
+      [first, next],
+      [null, first],
+    ] as const) {
+      await expect(get(listed, served, options).done).rejects.toBeInstanceOf(OtherBundleError);
+      expect(files()).toEqual(before);
+    }
+    // Without the digest, the next one takes its place.
+    expect((await get(next, next, { grantAll: true }).done).version).toBe('1.3.0');
+  });
+
+  it('refuses another file, before it asks anything', async () => {
+    const [first, next] = [await release('1.2.0'), await release('1.3.0')];
+    const confirmUnknownPublisher = vi.fn(async () => true);
+    const options = { root, verifiedBlacklist: null, grantAll: true, confirmUnknownPublisher };
+    const install = (expectDigest: string) => installBundle(next.outputPath, { ...options, expectDigest });
+    await expect(install(first.digest)).rejects.toBeInstanceOf(OtherBundleError);
+    expect(confirmUnknownPublisher).not.toHaveBeenCalled();
+    expect(files()).toEqual([]);
+    expect(await install(next.digest)).toMatchObject({ version: '1.3.0' });
+  });
+
+  it('takes only an approval that is about what this one asks for', async () => {
+    const first = await release('1.2.0');
+    const [required, optional] = ['egress:api.example.test', 'mount:data'];
+    const approve = (...approvedGrantIds: string[]) =>
+      get(first, first, { expectDigest: first.digest, approvedGrantIds }).done;
+    await expect(approve(required, 'egress:other.example.test')).rejects.toThrow('does not ask for');
+    await expect(approve(optional)).rejects.toThrow('required and was not approved');
+    await expect(approve()).rejects.toThrow('required and was not approved');
+    expect(readInstalledApps('local', root)).toEqual([]);
+    expect(fs.existsSync(immutableBundlePath(first.digest, root))).toBe(false);
+    expect((await approve(required)).digest).toBe(first.digest);
+    // It has that one already, and still asks for it.
+    expect((await approve(required, optional)).digest).toBe(first.digest);
+  });
+
+  it('is an error if it is written in any other way', async () => {
+    const digest = `sha256:${'1'.repeat(64)}`;
+    const none = path.join(directory, 'none.appliance.zip');
+    for (const args of [
+      [none, '--expect-digest'],
+      ['--expect-digest', none],
+      [none, '--expect-digest', '--json'],
+      [none, '--expect-digest', digest.slice(7)],
+      [none, '--expect-digest', digest.toUpperCase()],
+      [none, `--expect-digest=${digest}`],
+      [none, '--expect-digests', digest],
+      [none, '--expect-digest', digest, '--expect-digest', digest],
+    ])
+      await expect(runRuntimeInstallCommand(args)).rejects.toThrow('--expect-digest takes one digest');
+    for (const [args, why] of [
+      [[none, '--expectDigest', digest], 'Unknown option: --expectDigest'],
+      [[none, '--expect_digest', digest, '--json'], 'Unknown option: --expect_digest'],
+      [['--digest', digest, none], 'Unknown option: --digest'],
+      [[none, '--target=local'], 'Unknown option: --target=local'],
+      [[none, '--expect-digest', digest, `sha256:${'2'.repeat(64)}`], 'One app at a time'],
+      [[none, none], 'One app at a time'],
+      [[none, '--target', '--json'], '--target needs a value'],
+      [[none, '--grant-id'], '--grant-id needs a value'],
+    ] as const)
+      await expect(runRuntimeInstallCommand([...args])).rejects.toThrow(why);
+  });
+
+  it('still takes all that the desktop apps and scripts give it', async () => {
+    for (const home of ['HOME', 'USERPROFILE']) vi.stubEnv(home, directory);
+    expect(os.homedir()).toBe(directory);
+    const missing = path.join(directory, 'missing.appliance.zip');
+    const flags = ['--json', '--accept-unknown-publisher', '--desktop', '--grant-selection', '--grant-all'];
+    const args = [missing, '--target', 'local', ...flags, '--grant-id', 'mount:data', '--grant-id', 'egress:x'];
+    await expect(runRuntimeInstallCommand(args)).rejects.toThrow('ENOENT');
+  });
+
+  it('says in a code that it is another one', async () => {
+    for (const home of ['HOME', 'USERPROFILE']) vi.stubEnv(home, directory);
+    expect(os.homedir()).toBe(directory);
+    const { outputPath } = await release('1.2.0');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const digest = ['--expect-digest', `sha256:${'1'.repeat(64)}`];
+    for (const args of [
+      [outputPath, ...digest],
+      [...digest, outputPath],
+    ]) {
+      log.mockClear();
+      await expect(runRuntimeInstallCommand(args)).rejects.toBeInstanceOf(OtherBundleError);
+      expect(log).not.toHaveBeenCalled();
+      await expect(runRuntimeInstallCommand([...args, '--json'])).rejects.toBeInstanceOf(OtherBundleError);
+      expect(log.mock.calls).toEqual([['{"error":{"code":"changed"}}']]);
+    }
   });
 });
 

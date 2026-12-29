@@ -77,18 +77,18 @@ after(() => rm(home, { recursive: true, force: true }));
 
 test('an install that is asked for while that is so fails, before the command is run', async () => {
   const store = new DesktopStore(cli, refusals);
-  assert.equal((await store.install(SOURCE, {}))?.about, 'needs');
+  assert.equal((await store.install(SOURCE, { digest: 'sha256:1' }))?.about, 'needs');
   await refuse();
   // Nothing was read in this window. Neither the first try nor the one after a yes gets by.
   for (const consent of [{}, NEEDS, { unknown: true, ...NEEDS }])
-    await assert.rejects(store.install(SOURCE, consent), Unverified);
+    await assert.rejects(store.install(SOURCE, { digest: 'sha256:1', ...consent }), Unverified);
   assert.deepEqual(await installed(), {});
   // A file is not from there.
   const own = join(home, 'own.zip');
   await writeFile(own, '');
   assert.equal((await store.install(own, {}))?.about, 'publisher');
   await rm(refusals, { recursive: true });
-  assert.equal((await store.install(SOURCE, {}))?.about, 'needs');
+  assert.equal((await store.install(SOURCE, { digest: 'sha256:1' }))?.about, 'needs');
 });
 
 test('what one window was told holds in the other, also once it has the Catalogue too', async () => {
@@ -187,6 +187,38 @@ test('nor does one that is just about to end an earlier one', async () => {
   assert.equal((await new DesktopStore(cli, refusals).browse()).refused, true);
 });
 
+test('a yes gets nothing if another window is told just before the command starts', async () => {
+  const [one, other] = [1, 2].map(() => new DesktopStore(cli, refusals));
+  await rm(join(home, 'apps.json'), { force: true });
+  const { mkdtemp: make } = promises;
+  let [reach, resume] = [() => {}, () => {}];
+  const reached = new Promise<void>((done) => (reach = done));
+  const resumed = new Promise<void>((done) => (resume = done));
+  let made = '';
+  Object.assign(promises, {
+    mkdtemp: async (prefix: string) => {
+      reach();
+      await resumed;
+      return (made = await make(prefix));
+    },
+  });
+  syncBuiltinESMExports();
+  try {
+    says();
+    const answer = one.install(SOURCE, { digest: 'sha256:1', ...NEEDS });
+    await reached;
+    says('unverified');
+    await other.browse();
+    resume();
+    await assert.rejects(answer, Unverified);
+  } finally {
+    Object.assign(promises, { mkdtemp: make });
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await installed(), {});
+  assert.ok(made && !existsSync(made));
+});
+
 test('nor in another process, and all that are refused at once are kept', async () => {
   /** Another Appliance, which checks this often at once and says whether it is refused then. */
   const run = async (times: number) => {
@@ -221,7 +253,7 @@ test('nor in another process, and all that are refused at once are kept', async 
 test('what can’t be read counts as refused, until a check works', async () => {
   await writeFile(refusals, 'not a folder');
   const store = new DesktopStore(cli, refusals);
-  await assert.rejects(store.install(SOURCE, {}), Unverified);
+  await assert.rejects(store.install(SOURCE, { digest: 'sha256:1' }), Unverified);
   says('unreachable');
   assert.equal((await store.browse()).refused, true);
   says();
@@ -254,10 +286,11 @@ test('no file but its own is counted or removed, and none through a link', async
   await untouched();
   assert.equal((await readdir(refusals)).length, 1);
 
-  await writeFile(join(refusals, '.DS_Store'), '');
+  const others = ['.DS_Store', `refused-${'a'.repeat(36)}`];
+  for (const name of others) await writeFile(join(refusals, name), '');
   says();
   assert.equal((await store.browse()).refused, false);
-  assert.deepEqual(await readdir(refusals), ['.DS_Store']);
+  assert.deepEqual((await readdir(refusals)).sort(), others);
 });
 
 test(
@@ -273,7 +306,7 @@ test(
     assert.equal(store.refused(), false);
     says('unverified');
     await store.browse();
-    await assert.rejects(store.install(SOURCE, {}), Unverified);
+    await assert.rejects(store.install(SOURCE, { digest: 'sha256:1' }), Unverified);
     says();
     await store.browse();
     assert.equal(store.refused(), false);
