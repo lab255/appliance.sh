@@ -132,6 +132,46 @@ test('it stays so when the comments are drawn anew, and goes with what had the f
   assert.deepEqual([role(resolve('n2')), role(resolve('n4'))], ['Normal', 'Normal']);
 });
 
+test('it stays so when the whole panel is drawn anew, and not when it is another', async () => {
+  const live = await board();
+  const resize = (width: number, height: number) =>
+    runtime.dispatch([{ Window: { window: 1, kind: { Resized: { width, height } } } }]);
+  const called = (name: string) => buttons().find(([its]) => its === name)![1];
+  const others = (id: number) => buttons().filter(([, its]) => its !== id && role(its) === 'Default');
+  live.board.set({ ...live.board.peek(), notes: [{ id: 'n1', on: 'board', text: 'Hello' }] });
+  desk.closeComments();
+  desk.listing.set(true);
+  for (const name of ['comments.close', 'comments.check', 'comments.resolve.n1']) {
+    resize(420, 600);
+    await settle();
+    const id = called(name);
+    focus(id, true);
+    const has = role(id);
+    assert.equal(has, MAC ? 'Default' : name === 'comments.close' ? 'Cancel' : 'Normal');
+    resize(430, 610);
+    await settle();
+    assert.deepEqual([called(name), role(id)], [id, has], `${name} in a window of another size`);
+    await desk.findPlugins();
+    await settle();
+    assert.deepEqual([called(name), role(id)], [id, has], `${name} once the plugins were looked for`);
+    focus(id, false);
+    assert.deepEqual(others(-1), []);
+  }
+  // Gone with the focus in it, without a word.
+  focus(called('comments.close'), true);
+  desk.closeComments();
+  await settle();
+  desk.listing.set(true);
+  await settle();
+  assert.equal(role(called('comments.close')), 'Cancel');
+  focus(called('comments.close'), true);
+  desk.comment(['block.tests']);
+  await settle();
+  assert.equal(role(called('comments.close')), 'Cancel');
+  desk.closeComments();
+  resize(1120, 760);
+});
+
 test('Escape closes the comments, also with the focus on Close', async () => {
   await board();
   desk.closeComments();
