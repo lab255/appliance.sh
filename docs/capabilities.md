@@ -55,4 +55,4 @@ This is what the engine supports on a computer that can run VMs.
 
 <!-- End of the written part. -->
 
-On Windows, [a CI job](../.github/workflows/windows-vm.yml) starts real VMs and fails when the list there differs from what it tried. No CI job starts VMs on macOS.
+On Windows, [a CI job](../.github/workflows/windows-vm.yml) starts real VMs and fails when the list there differs from what it tried. On macOS, [a CI job](../.github/workflows/mac-vm.yml) starts real VMs on an Intel Mac, but does not compare the list.

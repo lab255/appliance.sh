@@ -117,6 +117,69 @@ The desktop installer is signed. The standalone CLI release assets
 (`release-cli-binaries.yml`) are still cross-built unsigned until the AP-202
 follow-up signs them too.
 
+## Two VMs side by side
+
+**Before each release, try this on a Mac with Apple silicon.** No CI job does: hosted
+Macs with Apple silicon cannot start VMs, and the Intel ones run one VM at a time. It
+opens one project in two new VMs, each with a page that shows the name of its VM. Use
+the command of the new version, and first close anything else that has port 5173.
+
+Run the blocks in one terminal, one after another. The names have the time in them, so
+that they are new. `made` holds the VMs of this try, and only those are deleted at the
+end.
+
+```sh
+made=()
+one=side-one-$(date +%H%M%S)
+two=side-two-${one##*-}
+folder=$(mktemp -d) && cd "$folder" && for vm in $one $two; do
+  if [ -e ~/.appliance/vm/$vm ]; then echo "$vm is there already. Stop here."; break; fi
+  made+=($vm)
+  cat > $vm.json <<EOF
+{
+  "setup": [],
+  "run": { "app": "node -e \"require('http').createServer((_, r) => r.end('$vm\\\\n')).listen(5173, '127.0.0.1')\"" },
+  "open": "http://localhost:5173"
+}
+EOF
+  appliance workspace open octocat/Hello-World --vm $vm --recipe $vm.json
+done
+```
+
+Each has to say `hello-world is ready` and print its address. If not, the try has
+failed: run only the last block. Open both addresses in a browser: each shows the name
+of its own VM. This part needs port 80, so no other Appliance may have it, such as one
+of another user. The rest does not:
+
+```sh
+curl -fsS --fail-early http://$one.appliance.localhost:5173 http://$two.appliance.localhost:5173 http://localhost:5173
+```
+
+This has to show the first VM, the second, and the first again. Stop the first:
+
+```sh
+appliance vm stop --name $one
+sleep 10
+curl -fsS --fail-early http://$two.appliance.localhost:5173 http://localhost:5173
+```
+
+Now both have to show the second VM, because it got the port. Open the first again:
+
+```sh
+appliance workspace open octocat/Hello-World --vm $one --recipe $one.json
+curl -fsS --fail-early http://$one.appliance.localhost:5173 http://$two.appliance.localhost:5173 http://localhost:5173
+```
+
+This has to show the first VM, the second, and the second again, because it keeps the
+port. At the end, delete the VMs of this try:
+
+```sh
+for vm in "${made[@]}"; do
+  appliance vm stop --name $vm
+  appliance vm delete --name $vm
+done
+```
+
 ## Alpine in the VMs
 
 `packages/vm/src/alpine.rs` names the Alpine release and, for installed apps, the
