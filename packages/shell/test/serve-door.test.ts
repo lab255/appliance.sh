@@ -28,6 +28,7 @@ const call: Call = { is: 'call', id: 1, name: 'catalogue.browse', args: {} };
 test('the address is this one, as the sign-in returns to it', () => {
   assert.equal(PORT, 43105);
   assert.deepEqual(thisComputer(), {
+    name: 'this computer',
     addresses: ['127.0.0.1', '::1'],
     port: 43105,
     host: 'localhost:43105',

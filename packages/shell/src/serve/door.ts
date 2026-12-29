@@ -12,6 +12,7 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { MAX_MESSAGE, SOCKET } from './api.ts';
 import type { Files } from './files.ts';
+import { browserOf, type Browser } from './key.ts';
 import { converse, type Broke, type Line, type Welcome } from './socket.ts';
 import type { Way } from './ways.ts';
 
@@ -99,7 +100,7 @@ export interface Options {
   files: Files;
   welcome: Welcome;
   /** A browser has a worker that is not from here. Whoever has a key or a session may not be who it was. */
-  planted: () => void;
+  planted: (browser: Browser) => void;
   broke: Broke;
   /** Whether it is on from the start. */
   on?: boolean;
@@ -135,7 +136,7 @@ export async function openDoor(options: Options): Promise<Door> {
     // No other page can ask in this way: a browser would first ask if it may, and is never told so.
     if (request.method === 'GET' && request.headers['service-worker'] === 'script') {
       try {
-        planted();
+        planted(browserOf(request.headers['user-agent']));
       } catch (error) {
         broke(error);
       }
@@ -186,6 +187,7 @@ export async function openDoor(options: Options): Promise<Door> {
         };
         const end = converse(socket, {
           build: files.build,
+          browser: browserOf(request.headers['user-agent']),
           welcome: known,
           broke,
           within: helloWithin,

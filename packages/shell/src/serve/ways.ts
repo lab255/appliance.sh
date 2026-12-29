@@ -1,6 +1,8 @@
 /** Where a browser finds Appliance. The server and all it checks are the same for each way in. */
 
 export interface Way {
+  /** What it is called in the log. */
+  readonly name: string;
   /**
    * This computer's own addresses, which no other computer reaches. A browser may
    * try any of them for `host`. Not every computer has more than the first.
@@ -18,5 +20,5 @@ export const PORT = 43105;
 
 export function thisComputer(port: number = PORT): Way {
   const host = `localhost:${port}`;
-  return { addresses: ['127.0.0.1', '::1'], port, host, origin: `http://${host}` };
+  return { name: 'this computer', addresses: ['127.0.0.1', '::1'], port, host, origin: `http://${host}` };
 }
