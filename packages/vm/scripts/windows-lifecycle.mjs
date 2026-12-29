@@ -214,7 +214,7 @@ async function madeOn321(name, flags, test) {
   run('wsl.exe', ['--import', `appliance-vm-${name}`, join(folder, 'wsl'), rootfs, '--version', '2']);
   // Twice: the second start finds what the first one installed.
   for (const start of [1, 2]) {
-    up(name);
+    up(name, ...flags);
     assert.match(rootShell(name, 'cat /etc/alpine-release'), /^3\.21\./, `the release after start ${start}`);
     test(start);
     vm(['stop', name]);

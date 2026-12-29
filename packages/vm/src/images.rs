@@ -480,8 +480,24 @@ fn validate_runtime_dependency_closure(selected: &[ApkRecord], roots: &[&str]) -
     Ok(())
 }
 
-fn runtime_apk_cache_key(release: &Release) -> String {
+/// The version of Appliance, which every release changes. That of this crate
+/// stays the same.
+fn appliance_version() -> &'static str {
+    let package = include_str!("../../../package.json");
+    package
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("\"version\": \"")?.strip_suffix("\","))
+        .expect("the version in package.json")
+}
+
+/// Names the downloaded copy. `appliance` brings the fixes of the day with each
+/// release, also when nobody raised the list. The packages of a release that is
+/// named exactly do not change, so that copy stays.
+fn runtime_apk_cache_key(release: &Release, appliance: &str) -> String {
     let mut identity = format!("branch={}\n", release.branch);
+    if release.runtime_world.iter().any(|entry| entry.contains(">=")) {
+        identity = format!("appliance={appliance}\n{identity}");
+    }
     for requirement in release.runtime_world {
         identity.push_str(requirement);
         identity.push('\n');
@@ -568,10 +584,10 @@ pub fn ensure_runtime_packages(release: &'static Release) -> Result<RuntimePacka
         .join("images")
         .join("runtime-apks")
         .join(release.branch)
-        .join(runtime_apk_cache_key(release))
+        .join(runtime_apk_cache_key(release, appliance_version()))
         .join(runtime_arch()?);
     let base = format!("https://dl-cdn.alpinelinux.org/alpine/{}", release.branch);
-    let had_index = root.join(REPOSITORIES[0]).join(APK_INDEX).is_file();
+    let had_index = REPOSITORIES.iter().any(|name| root.join(name).join(APK_INDEX).is_file());
     let repositories = match mirror_repositories(&root, &base, release) {
         // An index from an earlier try that was cut off may name packages that
         // Alpine has replaced since.
@@ -1036,17 +1052,21 @@ mod tests {
     }
 
     #[test]
-    fn the_downloaded_packages_belong_to_one_branch_and_list() {
+    fn the_downloaded_packages_belong_to_one_branch_list_and_version() {
         use crate::alpine::{CURRENT, V3_21};
         // The key 1.70 used, so that what it downloaded is found again.
-        assert_eq!(runtime_apk_cache_key(&V3_21), "16a17927a59afc3d3aee283c358a69071ed98dfdbf65b9fc8fe6cbbb0bc2ce85");
+        assert_eq!(runtime_apk_cache_key(&V3_21, "1.71.0"), "16a17927a59afc3d3aee283c358a69071ed98dfdbf65b9fc8fe6cbbb0bc2ce85");
         let changed = [
             Release { branch: "v3.24", ..CURRENT },
             Release { runtime_world: &CURRENT.runtime_world[1..], ..CURRENT },
         ];
         for other in [V3_21].into_iter().chain(changed) {
-            assert_ne!(runtime_apk_cache_key(&CURRENT), runtime_apk_cache_key(&other));
+            assert_ne!(runtime_apk_cache_key(&CURRENT, "1.71.0"), runtime_apk_cache_key(&other, "1.71.0"));
         }
+        assert_ne!(runtime_apk_cache_key(&CURRENT, "1.71.0"), runtime_apk_cache_key(&CURRENT, "1.71.1"));
+
+        let parts: Vec<_> = appliance_version().split('.').collect();
+        assert!(parts.len() == 3 && parts[0].parse::<u32>().is_ok(), "{parts:?}");
     }
 
     #[test]

@@ -24,8 +24,8 @@ pub const VERSION: &str = "3.23.8";
 /// would be gone after the next fix, and the Runtime could not be installed any
 /// more. `apk` checks them, and the signature, inside the VM.
 ///
-/// They are also the key of the downloaded copy, so raising one brings every
-/// VM the fixes of that day.
+/// Raise them before each release (docs/release.md): an older copy of Alpine's
+/// packages is refused only as far as this list goes.
 pub const CURRENT: Release = Release {
     branch: "v3.23",
     runtime_world: &[
@@ -51,11 +51,14 @@ pub const CURRENT: Release = Release {
         "openssl>=3.5.10-r0",
         "libssl3>=3.5.10-r0",
         "libcrypto3>=3.5.10-r0",
+        // Part of every VM, and named here only for a lowest version.
+        "musl>=1.2.5-r24",
+        "zlib>=1.4-r0",
     ],
 };
 
-/// For Windows VMs that were made with it. It gets no more fixes, so its
-/// newest builds stay available and can be named exactly.
+/// For Windows VMs that were made with it. Its builds do not change, so they can
+/// be named exactly.
 pub const V3_21: Release = Release {
     branch: "v3.21",
     runtime_world: &[
@@ -160,7 +163,9 @@ mod tests {
         let names = |world: &[(&'static str, &'static str)]| -> Vec<&'static str> {
             world.iter().map(|(name, _)| *name).collect()
         };
-        assert_eq!(names(&current), names(&old));
+        let (shared, added) = current.split_at(old.len());
+        assert_eq!(names(shared), names(&old));
+        assert_eq!(names(added), ["musl", "zlib"]);
         for world in [current, old] {
             let version = |name| world.iter().find(|entry| entry.0 == name).unwrap().1;
             assert_eq!(version("libssl3"), version("openssl"));

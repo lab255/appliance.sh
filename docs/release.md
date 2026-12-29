@@ -117,12 +117,25 @@ The desktop installer is signed. The standalone CLI release assets
 (`release-cli-binaries.yml`) are still cross-built unsigned until the AP-202
 follow-up signs them too.
 
-## Alpine packages of the VMs
+## Alpine in the VMs
 
 `packages/vm/src/alpine.rs` names the Alpine release and, for installed apps, the
-lowest version of each package. A Mac that has downloaded these packages keeps
-that copy as long as the list stays the same. So before a release, compare the
-list with Alpine's newest builds and raise what has moved: that is what brings
-security fixes to those Macs. Test a start on a Mac after each change.
+lowest version of each package.
 
-The list of 3.21 is only for Windows VMs that were made with it. Leave it as it is.
+**Before each release, raise the lowest versions.** Compare the list with Alpine's
+newest builds and raise what has moved. A Mac downloads these packages again for
+each version of Appliance, but only the list keeps out an older copy that Alpine
+signed. Test a start on a Mac after each change. The list of 3.21 is for Windows
+VMs that were made with it; leave it as it is.
+
+**When the Alpine version changes, check its signatures.** The hashes of the boot
+files and of the Windows root filesystem are in `images.rs`, `guest.rs` and
+`backend/wsl.rs`. A `.sha256` file from the same server proves nothing about them.
+For both processors, download `alpine-netboot-<version>` and
+`alpine-minirootfs-<version>` with their `.asc` files and run `gpg --verify`.
+Compare the fingerprint of the key with one from another source than the download
+server: <https://www.alpinelinux.org/downloads/> shows it, and it should be the
+same as at the last change. The hashes in the code have to be those of the files
+in the checked archives. Write the result in the pull request.
+
+3.23.8 was signed by `0482 D840 22F5 2DF1 C4E7 CD43 293A CD09 07D9 495A`.

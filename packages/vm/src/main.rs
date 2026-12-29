@@ -992,11 +992,7 @@ fn run() -> Result<()> {
                 if spec.cluster || spec.dev || spec.docker || spec.dev_mount.is_some() {
                     bail!("the Runtime profile cannot reuse a dev, Docker, mounted-workspace, or cluster VM");
                 }
-                spec.runtime = true;
-                spec.agent_only = true;
-                spec.net_link = NetLink::Netstack;
-                spec.image = images::RUNTIME_IMAGE.to_string();
-                spec.cmdline = guest::runtime_guest_cmdline();
+                use_runtime_profile(&mut spec);
             } else if agent_only {
                 spec.agent_only = true;
                 spec.dev = true;
@@ -1538,6 +1534,19 @@ fn run() -> Result<()> {
     }
 }
 
+/// The part of the fixed Runtime profile that a VM saves for its boot.
+fn use_runtime_profile(spec: &mut VmSpec) {
+    spec.runtime = true;
+    spec.agent_only = true;
+    spec.net_link = NetLink::Netstack;
+    // A VM of an older Appliance keeps the name that one knows, so that it can
+    // still start the VM: `alpine::image` gives today's at each boot.
+    if alpine::image(&spec.image) != images::RUNTIME_IMAGE {
+        spec.image = images::RUNTIME_IMAGE.to_string();
+    }
+    spec.cmdline = guest::runtime_guest_cmdline();
+}
+
 fn run_runtime_command(action: RuntimeCmd, backend_name: &str) -> Result<()> {
     match action {
         RuntimeCmd::Prepare { name, plan } => {
@@ -1581,15 +1590,11 @@ fn run_runtime_command(action: RuntimeCmd, backend_name: &str) -> Result<()> {
             spec.cpus = spec::DEFAULT_CPUS;
             spec.memory_mib = spec::DEFAULT_MEMORY_MIB;
             spec.disk_gib = spec::DEFAULT_DISK_GIB;
-            spec.agent_only = true;
-            spec.runtime = true;
             spec.dev = false;
             spec.dev_mount = None;
             spec.docker = false;
             spec.cluster = false;
-            spec.net_link = NetLink::Netstack;
-            spec.image = images::RUNTIME_IMAGE.to_string();
-            spec.cmdline = guest::runtime_guest_cmdline();
+            use_runtime_profile(&mut spec);
 
             let expected_tag = runtime_mount_tag(&plan.app_id, "payload")?;
             if plan.share.tag != expected_tag {
@@ -3018,6 +3023,39 @@ mod tests {
             resources: RuntimePlanResources { cpus: 1, memory_mib: 512, disk_gib: 2, pids: 256 },
             mounts: Vec::new(),
         }
+    }
+
+    /// Both ways an app is opened save the VM's settings again.
+    #[test]
+    fn opening_an_app_leaves_the_saved_image_to_an_older_appliance() {
+        const OLD: &str = "appliance-runtime-alpine-3.21.3";
+        let payload = store::test_home().join("opened-app");
+        std::fs::create_dir_all(&payload).unwrap();
+        let mut plan = valid_runtime_plan();
+        plan.share.host_path = payload.to_string_lossy().into_owned();
+        plan.share.tag = runtime_mount_tag(&plan.app_id, "payload").unwrap();
+        let plan = serde_json::to_string(&plan).unwrap();
+        for (name, saved, expected) in [
+            ("opened-old", Some(OLD), OLD),
+            ("opened-current", Some(images::RUNTIME_IMAGE), images::RUNTIME_IMAGE),
+            ("opened-new", None, images::RUNTIME_IMAGE),
+        ] {
+            if let Some(image) = saved {
+                let mut spec = VmSpec::runtime_defaults(name);
+                spec.image = image.to_string();
+                store::save_spec(&spec).unwrap();
+            }
+            let prepare = RuntimeCmd::Prepare { name: name.to_string(), plan: plan.clone() };
+            run_runtime_command(prepare, "vz").unwrap();
+            let mut spec = store::load_spec(name).unwrap().unwrap();
+            assert_eq!(spec.image, expected, "after prepare of {name}");
+            // As `up --runtime` does.
+            use_runtime_profile(&mut spec);
+            assert_eq!(spec.image, expected, "after up of {name}");
+        }
+        let mut plain = VmSpec::defaults("plain");
+        use_runtime_profile(&mut plain);
+        assert_eq!(plain.image, images::RUNTIME_IMAGE);
     }
 
     #[test]
