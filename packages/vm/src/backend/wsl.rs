@@ -43,8 +43,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-const ALPINE_BRANCH: &str = "v3.21";
-const MINIROOTFS_VERSION: &str = "3.21.3";
+use crate::alpine::VERSION as MINIROOTFS_VERSION;
 
 // Sasha condition #3: committed sha256 for the UNAUTHENTICATED distro
 // seed — the minirootfs becomes the guest's entire root filesystem, the
@@ -52,9 +51,9 @@ const MINIROOTFS_VERSION: &str = "3.21.3";
 // these; verify before import, every time (cache-hit included). Bumping
 // the Alpine pin is a deliberate change: new artifact + new digest.
 const MINIROOTFS_SHA256_X86_64: &str =
-    "1a694899e406ce55d32334c47ac0b2efb6c06d7e878102d1840892ad44cd5239";
+    "56e2810205c17a5dff78cdd7b2c2af4ccdef16f18d765d5bb0f527438b136676";
 const MINIROOTFS_SHA256_AARCH64: &str =
-    "ead8a4b37867bd19e7417dd078748e2312c0aea364403d96758d63ea8ff261ea";
+    "3f1bd6811370264cc363bb991ff15ac67621b239ea6e25ff2eb22af3d0641473";
 
 /// Where the bootstrap script lives inside the distro.
 const BOOTSTRAP_GUEST_PATH: &str = "/opt/appliance/bootstrap.sh";
@@ -216,12 +215,6 @@ impl VmBackend for WslBackend {
         } else {
             Some(crate::guest::ensure_k3s()?)
         };
-        let runtime_repositories = if spec.runtime {
-            crate::bringup::hostlog("mirroring signed Alpine packages for the WSL Runtime");
-            crate::images::ensure_runtime_apk_repositories()?
-        } else {
-            Vec::new()
-        };
         ensure_distro(&distro, &paths)?;
 
         // Stop any stale resident bootstrap before changing the distro. The
@@ -231,6 +224,14 @@ impl VmBackend for WslBackend {
         let _ = wsl_cmd().args(["--terminate", &distro]).output();
         push_wsl_conf(&distro)?;
         terminate_distro(&distro).context("apply hardened WSL configuration")?;
+
+        let runtime_packages = if spec.runtime {
+            let release = distro_release(&distro)?;
+            crate::bringup::hostlog("mirroring signed Alpine packages for the WSL Runtime");
+            crate::images::ensure_runtime_packages(release)?
+        } else {
+            Default::default()
+        };
 
         // A short WSL command starts the utility VM and gives us the exact
         // Windows-host gateway before the strict Runtime nft rules are baked.
@@ -279,7 +280,7 @@ impl VmBackend for WslBackend {
             egress_ca.as_deref(),
             release_gate,
             &bootstrap_token,
-            &runtime_repositories,
+            &runtime_packages,
             runtime_gateway,
         )?;
         // Build first so all pure validation (including repository names and
@@ -293,7 +294,7 @@ impl VmBackend for WslBackend {
             &distro,
             k3s.as_ref().map(|(path, sha)| (path.as_path(), *sha)),
             apiserver.as_ref(),
-            &runtime_repositories,
+            &runtime_packages.repositories,
         )?;
         crate::bringup::set(
             &paths.dir,
@@ -588,7 +589,8 @@ fn ensure_rootfs() -> Result<PathBuf> {
     ));
     crate::images::download_and_verify(
         &format!(
-            "https://dl-cdn.alpinelinux.org/alpine/{ALPINE_BRANCH}/releases/{arch}/alpine-minirootfs-{MINIROOTFS_VERSION}-{arch}.tar.gz"
+            "https://dl-cdn.alpinelinux.org/alpine/{}/releases/{arch}/alpine-minirootfs-{MINIROOTFS_VERSION}-{arch}.tar.gz",
+            crate::alpine::CURRENT.branch
         ),
         &dest,
         sha,
@@ -626,6 +628,22 @@ fn ensure_distro(distro: &str, paths: &VmPaths) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The Alpine release this distro was made with, which stays the same.
+fn distro_release(distro: &str) -> Result<&'static crate::alpine::Release> {
+    let out = root_script(distro, "cat /etc/alpine-release")
+        .stdin(Stdio::null())
+        .output()
+        .context("read the VM's Alpine release")?;
+    let version = decode_wsl(&out.stdout);
+    crate::alpine::release_of(&version).with_context(|| {
+        format!(
+            "this version of Appliance does not know the VM's Alpine release '{}', so nothing was installed: {}",
+            version.trim(),
+            combined_output(&out).trim()
+        )
+    })
 }
 
 /// Install the distro policy over stdin. Windows interop is unnecessary: all
@@ -997,10 +1015,15 @@ while :; do sleep 3600; done
 "#;
 
 const WSL_BASE_PACKAGE_PROVISION: &str = r#"# Idempotent; served from the persistent apk cache after the first boot.
-cat > /etc/apk/repositories <<'REPOS'
-https://dl-cdn.alpinelinux.org/alpine/__ALPINE_BRANCH__/main
-https://dl-cdn.alpinelinux.org/alpine/__ALPINE_BRANCH__/community
+# The distro stays on the Alpine release it was made with: packages of another
+# one would not work with those it has.
+ALPINE_BRANCH=$(sed -n 's/^\([0-9]*\.[0-9]*\)\..*/v\1/p' /etc/alpine-release)
+if [ -n "$ALPINE_BRANCH" ]; then
+  cat > /etc/apk/repositories <<REPOS
+https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/main
+https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/community
 REPOS
+fi
 mkdir -p /persist/apk-cache /etc/apk
 ln -sfn /persist/apk-cache /etc/apk/cache
 apk update --no-progress >/dev/null 2>&1 || true
@@ -1182,7 +1205,7 @@ fn build_bootstrap(
     // separately after this pure composition step succeeds.
     release_gate: Option<crate::guest::ReleaseGate<'_>>,
     bootstrap_token: &str,
-    runtime_repositories: &[crate::images::RuntimeApkRepository],
+    runtime_packages: &crate::images::RuntimePackages,
     runtime_gateway: Option<std::net::Ipv4Addr>,
 ) -> Result<String> {
     let state_dir = crate::store::canonicalize_with_missing_tail(&crate::store::vm_root());
@@ -1193,7 +1216,7 @@ fn build_bootstrap(
             egress_ca_pem,
             release_gate,
             bootstrap_token,
-            runtime_repositories,
+            runtime_packages,
             runtime_gateway,
             state_dir: &state_dir,
         },
@@ -1205,7 +1228,7 @@ struct BootstrapInputs<'a> {
     egress_ca_pem: Option<&'a str>,
     release_gate: Option<crate::guest::ReleaseGate<'a>>,
     bootstrap_token: &'a str,
-    runtime_repositories: &'a [crate::images::RuntimeApkRepository],
+    runtime_packages: &'a crate::images::RuntimePackages,
     runtime_gateway: Option<std::net::Ipv4Addr>,
     state_dir: &'a Path,
 }
@@ -1216,7 +1239,7 @@ fn build_bootstrap_with_inputs(spec: &VmSpec, inputs: BootstrapInputs<'_>) -> Re
         egress_ca_pem,
         release_gate,
         bootstrap_token,
-        runtime_repositories,
+        runtime_packages,
         runtime_gateway,
         state_dir,
     } = inputs;
@@ -1269,13 +1292,14 @@ fn build_bootstrap_with_inputs(spec: &VmSpec, inputs: BootstrapInputs<'_>) -> Re
         })
         .unwrap_or_default();
     let package_provision = if spec.runtime {
-        let borrowed: Vec<&str> = runtime_repositories
+        let borrowed: Vec<&str> = runtime_packages
+            .repositories
             .iter()
             .map(|repository| repository.name.as_str())
             .collect();
         crate::backend::runtime_guest::wsl_runtime_apk_install(
             &borrowed,
-            crate::images::RUNTIME_WORLD,
+            runtime_packages.world,
         )?
     } else {
         WSL_BASE_PACKAGE_PROVISION.to_string()
@@ -1401,8 +1425,7 @@ fn build_bootstrap_with_inputs(spec: &VmSpec, inputs: BootstrapInputs<'_>) -> Re
         .replace("__EGRESS_PORT__", &spec.egress_port.to_string())
         // No prebuilt agent squashfs on WSL — nothing to put PATH-first.
         .replace("__AGENT_BIN_PATH__", "")
-        .replace("__PROJECT_ID__", &project_id)
-        .replace("__ALPINE_BRANCH__", ALPINE_BRANCH))
+        .replace("__PROJECT_ID__", &project_id))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1667,7 +1690,7 @@ mod tests {
         egress_ca_pem: Option<&str>,
         apiserver: Option<&crate::guest::ApiServerAssets>,
         bootstrap_token: &str,
-        runtime_repositories: &[crate::images::RuntimeApkRepository],
+        runtime_packages: &crate::images::RuntimePackages,
         runtime_gateway: Option<std::net::Ipv4Addr>,
     ) -> Result<String> {
         let release_gate = crate::guest::ReleaseGate::from_assets(
@@ -1681,7 +1704,7 @@ mod tests {
                 egress_ca_pem,
                 release_gate,
                 bootstrap_token,
-                runtime_repositories,
+                runtime_packages,
                 runtime_gateway,
                 state_dir: Path::new(r"C:\Users\appliance-test\.appliance\vm"),
             },
@@ -1820,7 +1843,7 @@ mod tests {
             Some("-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n"),
             Some(&assets),
             "tok3n",
-            &[],
+            &Default::default(),
             None,
         )
         .unwrap();
@@ -1860,7 +1883,6 @@ mod tests {
             "__AGENT_DOCKER_STUB__",
             "__PROJECT_ID__",
             "__TMUX_CONF__",
-            "__ALPINE_BRANCH__",
         ] {
             assert!(
                 !script.contains(marker),
@@ -1921,7 +1943,7 @@ mod tests {
             None,
             None,
             "",
-            &[],
+            &Default::default(),
             None,
         )
         .unwrap();
@@ -1963,7 +1985,7 @@ mod tests {
             None,
             None,
             "",
-            &repositories,
+            &crate::images::RuntimePackages { world: crate::alpine::V3_21.runtime_world, repositories },
             Some("172.25.64.1".parse().unwrap()),
         )
         .unwrap();
@@ -2009,12 +2031,23 @@ mod tests {
         assert!(!script.contains("__"), "template marker leaked into Runtime bootstrap");
     }
 
+    /// Every start writes the package sources again, also in a distro of an
+    /// older release. The next `apk add` must not mix two releases.
+    #[test]
+    fn a_distro_keeps_the_package_sources_of_its_own_release() {
+        let script = build_bootstrap(&spec("x"), None, None, None, "", &Default::default(), None).unwrap();
+        assert!(!script.contains(crate::alpine::CURRENT.branch));
+        assert!(!script.contains(crate::alpine::V3_21.branch));
+        assert!(script.contains("https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/main\n"));
+        assert!(script.contains(" /etc/alpine-release)\nif [ -n \"$ALPINE_BRANCH\" ]; then\n"));
+    }
+
     #[test]
     fn agent_only_swaps_k3s_for_the_agent_handoff() {
         let mut s = spec("sbx");
         s.agent_only = true;
         s.dev = true;
-        let script = build_bootstrap(&s, None, None, None, "", &[], None).unwrap();
+        let script = build_bootstrap(&s, None, None, None, "", &Default::default(), None).unwrap();
         assert!(!script.contains("k3s server"), "agent-only provisions NO k3s");
         assert!(!script.contains("buildkitd"), "agent-only provisions no buildkit either");
         assert!(script.contains("while [ ! -f /persist/.dev-ready ]"));
@@ -2026,7 +2059,7 @@ mod tests {
         s.agent_only = true;
         s.dev = true;
         s.docker = true;
-        let script = build_bootstrap(&s, None, None, None, "", &[], None).unwrap();
+        let script = build_bootstrap(&s, None, None, None, "", &Default::default(), None).unwrap();
         assert!(!script.contains("docker is not provisioned in this agent sandbox."));
         assert!(script.contains("apk add --no-progress docker docker-cli-compose"));
     }
@@ -2037,14 +2070,14 @@ mod tests {
         s.dev = true;
         s.agent_only = true;
         s.dev_mount = Some(r"C:\Users\dev\proj".to_string());
-        let script = build_bootstrap(&s, None, None, None, "", &[], None).unwrap();
+        let script = build_bootstrap(&s, None, None, None, "", &Default::default(), None).unwrap();
         assert!(script.contains("rm -rf /persist/npm-global"));
         assert!(!script.contains("APPLIANCE_PROJECT=''"), "a mount must stamp a project id");
         // No mount ⇒ empty identity ⇒ the guard is inert.
         let mut s = spec("x");
         s.dev = true;
         s.agent_only = true;
-        let script = build_bootstrap(&s, None, None, None, "", &[], None).unwrap();
+        let script = build_bootstrap(&s, None, None, None, "", &Default::default(), None).unwrap();
         assert!(script.contains("APPLIANCE_PROJECT=''"));
     }
 
@@ -2069,7 +2102,7 @@ mod tests {
             }),
             evidence_poisoned: false,
         };
-        let script = build_bootstrap(&s, None, None, Some(&assets), "tok3n", &[], None).unwrap();
+        let script = build_bootstrap(&s, None, None, Some(&assets), "tok3n", &Default::default(), None).unwrap();
         assert!(script.contains(
             "APISERVER_SRC=/opt/appliance/artifacts/appliance-api-server"
         ));
@@ -2116,7 +2149,7 @@ mod tests {
 
         let mut assets = assets;
         assets.console = None;
-        let script = build_bootstrap(&s, None, None, Some(&assets), "tok3n", &[], None).unwrap();
+        let script = build_bootstrap(&s, None, None, Some(&assets), "tok3n", &Default::default(), None).unwrap();
         assert!(!script.contains("__CONSOLE_PROVISION__"));
         assert!(script.contains("CONSOLE_SRC="));
         assert!(script.contains("console skipped (api-server remains headless)"));
@@ -2136,12 +2169,12 @@ mod tests {
         s.dev_mount = Some(r"C:\proj".to_string());
         for script in [
             build_bootstrap(&s, Some((Path::new(r"C:\k3s"), "sha"))
-                , Some("-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n"), None, "", &[], None).unwrap(),
+                , Some("-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n"), None, "", &Default::default(), None).unwrap(),
             {
                 let mut a = spec("sbx");
                 a.agent_only = true;
                 a.dev = true;
-                build_bootstrap(&a, None, None, None, "", &[], None).unwrap()
+                build_bootstrap(&a, None, None, None, "", &Default::default(), None).unwrap()
             },
         ] {
             let lines: Vec<&str> = script.lines().collect();

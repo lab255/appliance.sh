@@ -191,6 +191,52 @@ function recreate(name) {
   assert.match(out, /Server reachable/, 'the key of the new cluster');
 }
 
+// A VM that an older Appliance made stays on its Alpine release, 3.21, and gets
+// its packages from there. The distro is imported as that Appliance did it.
+async function madeOn321(name, flags, test) {
+  const rootfs = join(work, 'alpine-3.21.3.tar.gz');
+  if (!existsSync(rootfs)) {
+    const url = 'https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz';
+    const bytes = Buffer.from(await (await fetch(url, { signal: AbortSignal.timeout(60_000) })).arrayBuffer());
+    assert.equal(sha256(bytes), '1a694899e406ce55d32334c47ac0b2efb6c06d7e878102d1840892ad44cd5239');
+    writeFileSync(rootfs, bytes);
+  }
+  vm(['create', name, ...flags]);
+  const folder = join(home, '.appliance', 'vm', name);
+  const file = join(folder, 'vm.json');
+  const spec = readFileSync(file, 'utf8');
+  const saved = spec
+    .replace(/"((?:appliance-runtime-)?alpine)-[\d.]+"/, '"$1-3.21.3"')
+    .replace(/v3\.\d+\/main/, 'v3.21/main');
+  assert.notEqual(saved, spec, 'a new VM is not on 3.21');
+  writeFileSync(file, saved);
+  mkdirSync(join(folder, 'wsl'), { recursive: true });
+  run('wsl.exe', ['--import', `appliance-vm-${name}`, join(folder, 'wsl'), rootfs, '--version', '2']);
+  // Twice: the second start finds what the first one installed.
+  for (const start of [1, 2]) {
+    up(name, ...flags);
+    assert.match(rootShell(name, 'cat /etc/alpine-release'), /^3\.21\./, `the release after start ${start}`);
+    test(start);
+    vm(['stop', name]);
+  }
+  assert.equal(readFileSync(file, 'utf8'), saved, 'the settings of the VM');
+  vm(['delete', name]);
+}
+
+function packagesOf321(name, start) {
+  const sources = rootShell(name, 'cat /etc/apk/repositories').trim().split('\n');
+  assert.deepEqual(
+    sources,
+    ['main', 'community'].map((part) => `https://dl-cdn.alpinelinux.org/alpine/v3.21/${part}`)
+  );
+  if (start === 1) rootShell(name, 'apk add --no-progress jq && echo kept > /persist/kept');
+  assert.equal(rootShell(name, 'echo "[1]" | jq ".[0]"; cat /persist/kept'), '1\nkept\n');
+}
+
+function appsOn321(name) {
+  assert.match(rootShell(name, 'apk info -e -v containerd; ctr version'), /^containerd-2\.0\.0-r5\n[^]*Server:/);
+}
+
 let name;
 try {
   const { capabilities } = JSON.parse(vm(['capabilities', '--json']).out);
@@ -213,6 +259,12 @@ try {
     assert.ok(!left.stdout.includes(`appliance-vm-${name}`), 'the distro is still registered');
     console.log(`round ${round} of ${ROUNDS} passed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
   }
+  const older = Date.now();
+  name = 'ci-older';
+  await madeOn321(name, [], (start) => packagesOf321(name, start));
+  name = 'ci-older-apps';
+  await madeOn321(name, ['--runtime'], () => appsOn321(name));
+  console.log(`two VMs made on Alpine 3.21 started and stayed on it in ${((Date.now() - older) / 1000).toFixed(1)}s`);
   name = 'ci-workspace';
   await workspace(name);
   vm(['stop', name]);

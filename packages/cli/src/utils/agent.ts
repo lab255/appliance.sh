@@ -259,7 +259,7 @@ export const claudeCodeAdapter: AgentAdapter = {
   // asserts `install.version == npm ls @anthropic-ai/claude-code` and fails
   // on drift (§2.2/§2.7). Bumping the pin is one coordinated commit with
   // AGENT_IMAGE_VERSION + the per-arch sha256 (images.rs). Node ≥22: the
-  // squashfs bakes Node ≥22, ahead of Alpine v3.21's apk `nodejs`.
+  // squashfs bakes Node ≥22, so it does not depend on Alpine's `nodejs`.
   install: { pkg: '@anthropic-ai/claude-code', version: '2.1.196', bin: 'claude', node: '>=22' },
   egressHosts: ['api.anthropic.com'],
   captureMode: 'json',

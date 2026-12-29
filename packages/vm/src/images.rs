@@ -1,3 +1,4 @@
+use crate::alpine::Release;
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -13,44 +14,30 @@ use std::path::{Path, PathBuf};
 /// enough to prove the VMM end-to-end (kernel boot → init → console).
 /// Phase 2 replaces the initramfs with our own (busybox + appliance
 /// init: DHCP, mount data disk, exec k3s, vsock agent).
-pub const DEFAULT_IMAGE: &str = "alpine-3.21.3";
+pub const DEFAULT_IMAGE: &str = "alpine-3.23.8";
 /// Runtime pool image-set identity. It currently reuses the same pinned
 /// Alpine kernel/initramfs bytes, but has a distinct name so Runtime
 /// release pins can move independently from dev/cluster boot artifacts.
-pub const RUNTIME_IMAGE: &str = "appliance-runtime-alpine-3.21.3";
+pub const RUNTIME_IMAGE: &str = "appliance-runtime-alpine-3.23.8";
 
-/// Runtime boots behind the fail-closed Netstack boundary. Alpine's stock
-/// netboot apk client does not send a classifiable SNI ClientHello, so its
-/// root filesystem must not depend on guest egress. These are signed Alpine
-/// repositories mirrored into the generated FAT media by the host. `apk`
-/// verifies the indexes/packages with the keys already pinned in the
-/// initramfs; the host bounds and sanitizes the mirror before embedding it.
-const RUNTIME_APK_BRANCH: &str = "v3.21";
-pub const RUNTIME_WORLD: &[&str] = &[
-    "alpine-base=3.21.10-r0",
-    "e2fsprogs=1.47.1-r1",
-    "ca-certificates=20261020-r0",
-    "busybox-extras=1.37.0-r15",
-    "socat=1.8.1.3-r0",
-    "sudo=1.9.17_p1-r0",
-    "tmux=3.5a-r0",
-    "libstdc++=14.2.0-r4",
-    "libgcc=14.2.0-r4",
-    "unzip=6.0-r15",
-    "containerd=2.0.0-r5",
-    "containerd-ctr=2.0.0-r5",
-    "runc=1.2.2-r5",
-    "iproute2=6.11.0-r0",
-    "nftables=1.1.1-r0",
-    "jq=1.8.2-r0",
-    // Alpine init adds openssl when verifying modloop, outside /etc/apk/world.
-    // Keep the CLI and both ABI libraries exact and identical: a newer socat
-    // against an older libssl/libcrypto relocates unsuccessfully at runtime.
-    "openssl=3.3.7-r2",
-    "libssl3=3.3.7-r2",
-    "libcrypto3=3.3.7-r2",
-];
+/// The binaries whose dependencies `validate_runtime_dependency_closure`
+/// follows again before media is built.
 const RUNTIME_CLOSURE_ROOTS: &[&str] = &["socat", "containerd", "containerd-ctr", "runc"];
+
+/// What a Runtime VM installs, without a network of its own. The Runtime boots
+/// behind the fail-closed Netstack boundary, and Alpine's stock netboot apk
+/// client does not send a classifiable SNI ClientHello, so its root filesystem
+/// must not depend on guest egress. The host copies signed Alpine repositories
+/// into the generated FAT media instead. `apk` verifies the indexes/packages
+/// with the keys already pinned in the initramfs; the host bounds and sanitizes
+/// the copy before embedding it.
+#[derive(Debug, Default)]
+pub struct RuntimePackages {
+    /// For `/etc/apk/world`. On macOS the overlay has it already.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub world: &'static [&'static str],
+    pub repositories: Vec<RuntimeApkRepository>,
+}
 
 #[derive(Debug)]
 pub struct RuntimeApkRepository {
@@ -89,33 +76,33 @@ struct ImageDef {
 // before use, every boot (cache-hit included). Bumping the Alpine pin is a
 // deliberate code change: new URLs + new digests, together.
 const IMAGES: &[ImageDef] = &[ImageDef {
-    name: "alpine-3.21.3",
+    name: DEFAULT_IMAGE,
     kernel_url_aarch64:
-        "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/netboot-3.21.3/vmlinuz-virt",
-    kernel_sha256_aarch64: "2a49ce5e4f525f3633295e7df03a80280bbc8f56a26ae8578d048f6e45d29efa",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/netboot-3.23.8/vmlinuz-virt",
+    kernel_sha256_aarch64: "4ac63d06e6cf5820905ffa7741292cfbe90fb0cf1edba4c42e871f6daf699437",
     initramfs_url_aarch64:
-        "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/netboot-3.21.3/initramfs-virt",
-    initramfs_sha256_aarch64: "c142c9c29d7e38bb1011fd87443410b91d08acfff21b6318ffb1ba6322854259",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/netboot-3.23.8/initramfs-virt",
+    initramfs_sha256_aarch64: "a497b544282f1e0558e03529ce99d515aabdf3cea06011fbbcc48604f482cacc",
     kernel_url_x86_64:
-        "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot-3.21.3/vmlinuz-virt",
-    kernel_sha256_x86_64: "e1d7a3cdae9a4a62ed629b90a9955754f676a339bc28176aa593f8f029c35e3c",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/netboot-3.23.8/vmlinuz-virt",
+    kernel_sha256_x86_64: "0c41150f2c75a1edf0456ffeb54880837fd9cba86cbf3a351c4a1c94b6ab7978",
     initramfs_url_x86_64:
-        "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot-3.21.3/initramfs-virt",
-    initramfs_sha256_x86_64: "54cfbeb11009f4002b568f4e505547477c8873d6af3ce19acdbfd3a95c5a6a05",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/netboot-3.23.8/initramfs-virt",
+    initramfs_sha256_x86_64: "187258620253cac1400bf48cb6b8f8b70c4af59c6f8c637d0a27b5a4e899d369",
 }, ImageDef {
     name: RUNTIME_IMAGE,
     kernel_url_aarch64:
-        "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/netboot-3.21.3/vmlinuz-virt",
-    kernel_sha256_aarch64: "2a49ce5e4f525f3633295e7df03a80280bbc8f56a26ae8578d048f6e45d29efa",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/netboot-3.23.8/vmlinuz-virt",
+    kernel_sha256_aarch64: "4ac63d06e6cf5820905ffa7741292cfbe90fb0cf1edba4c42e871f6daf699437",
     initramfs_url_aarch64:
-        "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/netboot-3.21.3/initramfs-virt",
-    initramfs_sha256_aarch64: "c142c9c29d7e38bb1011fd87443410b91d08acfff21b6318ffb1ba6322854259",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/netboot-3.23.8/initramfs-virt",
+    initramfs_sha256_aarch64: "a497b544282f1e0558e03529ce99d515aabdf3cea06011fbbcc48604f482cacc",
     kernel_url_x86_64:
-        "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot-3.21.3/vmlinuz-virt",
-    kernel_sha256_x86_64: "e1d7a3cdae9a4a62ed629b90a9955754f676a339bc28176aa593f8f029c35e3c",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/netboot-3.23.8/vmlinuz-virt",
+    kernel_sha256_x86_64: "0c41150f2c75a1edf0456ffeb54880837fd9cba86cbf3a351c4a1c94b6ab7978",
     initramfs_url_x86_64:
-        "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot-3.21.3/initramfs-virt",
-    initramfs_sha256_x86_64: "54cfbeb11009f4002b568f4e505547477c8873d6af3ce19acdbfd3a95c5a6a05",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/netboot-3.23.8/initramfs-virt",
+    initramfs_sha256_x86_64: "187258620253cac1400bf48cb6b8f8b70c4af59c6f8c637d0a27b5a4e899d369",
 }];
 
 /// Prebuilt agent image (docs/fast-spin-up.md §2): Node ≥22 + the three
@@ -218,6 +205,7 @@ fn cache_dir(image: &str) -> PathBuf {
 /// place — a killed download never leaves a truncated file at the
 /// canonical name.
 pub fn ensure_image(image: &str) -> Result<GuestImage> {
+    let image = crate::alpine::image(image);
     let def = IMAGES
         .iter()
         .find(|d| d.name == image)
@@ -417,16 +405,17 @@ fn provided_name(value: &str) -> &str {
 
 fn validate_runtime_world_pins(selected: &[ApkRecord], world: &[&str]) -> Result<()> {
     for requirement in world {
-        let Some((name, version)) = requirement.split_once('=') else {
-            bail!("Runtime world entry must be exactly pinned: {requirement}");
+        let Some((name, version)) = requirement.split_once(">=").or_else(|| requirement.split_once('=')) else {
+            bail!("Runtime world entry has no version: {requirement}");
         };
         let record = selected
             .iter()
             .find(|record| record.name == name)
             .with_context(|| format!("pinned Runtime package is missing: {requirement}"))?;
-        if record.version != version {
+        // A lowest version is for `apk` to compare.
+        if !requirement.contains(">=") && record.version != version {
             bail!(
-                "pinned Runtime package {name} requires {version}, signed {RUNTIME_APK_BRANCH} index provides {}",
+                "pinned Runtime package {name} requires {version}, signed index provides {}",
                 record.version
             );
         }
@@ -491,9 +480,25 @@ fn validate_runtime_dependency_closure(selected: &[ApkRecord], roots: &[&str]) -
     Ok(())
 }
 
-fn runtime_apk_cache_key(world: &[&str]) -> String {
-    let mut identity = format!("branch={RUNTIME_APK_BRANCH}\n");
-    for requirement in world {
+/// The version of Appliance, which every release changes. That of this crate
+/// stays the same.
+fn appliance_version() -> &'static str {
+    let package = include_str!("../../../package.json");
+    package
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("\"version\": \"")?.strip_suffix("\","))
+        .expect("the version in package.json")
+}
+
+/// Names the downloaded copy. `appliance` brings the fixes of the day with each
+/// release, also when nobody raised the list. The packages of a release that is
+/// named exactly do not change, so that copy stays.
+fn runtime_apk_cache_key(release: &Release, appliance: &str) -> String {
+    let mut identity = format!("branch={}\n", release.branch);
+    if release.runtime_world.iter().any(|entry| entry.contains(">=")) {
+        identity = format!("appliance={appliance}\n{identity}");
+    }
+    for requirement in release.runtime_world {
         identity.push_str(requirement);
         identity.push('\n');
     }
@@ -574,48 +579,68 @@ fn resolve_runtime_packages(records: &[ApkRecord], world: &[&str]) -> Result<Vec
 /// guest's architecture. The resulting directories are copied onto the FAT
 /// boot media and discovered by Alpine's `alpine_repo=auto`, avoiding
 /// all guest bootstrap egress while preserving apk signature verification.
-pub fn ensure_runtime_apk_repositories() -> Result<Vec<RuntimeApkRepository>> {
-    let arch = runtime_arch()?;
-    let cache_key = runtime_apk_cache_key(RUNTIME_WORLD);
+pub fn ensure_runtime_packages(release: &'static Release) -> Result<RuntimePackages> {
     let root = crate::store::vm_root()
         .join("images")
         .join("runtime-apks")
-        .join(RUNTIME_APK_BRANCH)
-        .join(cache_key)
-        .join(arch);
-    let repositories = ["main", "community"];
+        .join(release.branch)
+        .join(runtime_apk_cache_key(release, appliance_version()))
+        .join(runtime_arch()?);
+    let base = format!("https://dl-cdn.alpinelinux.org/alpine/{}", release.branch);
+    let had_index = REPOSITORIES.iter().any(|name| root.join(name).join(APK_INDEX).is_file());
+    let repositories = match mirror_repositories(&root, &base, release) {
+        // An index from an earlier try that was cut off may name packages that
+        // Alpine has replaced since.
+        Err(error) if had_index => {
+            eprintln!("starting again with a new Alpine package index: {error:#}");
+            for name in REPOSITORIES {
+                let index = root.join(name).join(APK_INDEX);
+                if index.is_file() {
+                    fs::remove_file(&index)?;
+                }
+            }
+            mirror_repositories(&root, &base, release)?
+        }
+        result => result?,
+    };
+    Ok(RuntimePackages {
+        world: release.runtime_world,
+        repositories,
+    })
+}
+
+const REPOSITORIES: [&str; 2] = ["main", "community"];
+const APK_INDEX: &str = "APKINDEX.tar.gz";
+
+fn mirror_repositories(root: &Path, base: &str, release: &Release) -> Result<Vec<RuntimeApkRepository>> {
+    let arch = runtime_arch()?;
     let mut indexes = Vec::new();
     let mut records = Vec::new();
-    for (repository, name) in repositories.iter().enumerate() {
-        let directory = root.join(name);
-        let index = directory.join("APKINDEX.tar.gz");
-        let url = format!(
-            "https://dl-cdn.alpinelinux.org/alpine/{RUNTIME_APK_BRANCH}/{name}/{arch}/APKINDEX.tar.gz"
-        );
+    for (repository, name) in REPOSITORIES.iter().enumerate() {
+        let index = root.join(name).join(APK_INDEX);
+        let url = format!("{base}/{name}/{arch}/{APK_INDEX}");
         download_signed_apk_material(&url, &index, 16 * 1024 * 1024)?;
         records.extend(parse_apkindex(&index, repository)?);
         indexes.push(index);
     }
 
-    let selected = resolve_runtime_packages(&records, RUNTIME_WORLD)?;
-    validate_runtime_world_pins(&selected, RUNTIME_WORLD)?;
+    let selected = resolve_runtime_packages(&records, release.runtime_world)?;
+    validate_runtime_world_pins(&selected, release.runtime_world)?;
     validate_runtime_dependency_closure(&selected, RUNTIME_CLOSURE_ROOTS)?;
-    let mut output: Vec<RuntimeApkRepository> = repositories
+    let mut output: Vec<RuntimeApkRepository> = REPOSITORIES
         .iter()
-        .enumerate()
-        .map(|(repository, name)| RuntimeApkRepository {
+        .zip(indexes)
+        .map(|(name, index)| RuntimeApkRepository {
             name: (*name).to_string(),
-            index: indexes[repository].clone(),
+            index,
             packages: Vec::new(),
         })
         .collect();
     for package in selected {
         let filename = format!("{}-{}.apk", package.name, package.version);
-        let destination = root.join(repositories[package.repository]).join(&filename);
-        let url = format!(
-            "https://dl-cdn.alpinelinux.org/alpine/{RUNTIME_APK_BRANCH}/{}/{arch}/{filename}",
-            repositories[package.repository]
-        );
+        let repository = REPOSITORIES[package.repository];
+        let destination = root.join(repository).join(&filename);
+        let url = format!("{base}/{repository}/{arch}/{filename}");
         download_signed_apk_material(&url, &destination, 512 * 1024 * 1024)?;
         output[package.repository].packages.push(destination);
     }
@@ -1027,22 +1052,21 @@ mod tests {
     }
 
     #[test]
-    fn runtime_world_exactly_pins_one_openssl_abi_and_keys_the_cache() {
-        assert!(RUNTIME_WORLD.iter().all(|requirement| requirement.contains('=')));
-        let pins: BTreeMap<&str, &str> = RUNTIME_WORLD
-            .iter()
-            .map(|requirement| requirement.split_once('=').unwrap())
-            .collect();
-        assert_eq!(pins["socat"], "1.8.1.3-r0");
-        assert_eq!(pins["openssl"], "3.3.7-r2");
-        assert_eq!(pins["libssl3"], pins["openssl"]);
-        assert_eq!(pins["libcrypto3"], pins["openssl"]);
+    fn the_downloaded_packages_belong_to_one_branch_list_and_version() {
+        use crate::alpine::{CURRENT, V3_21};
+        // The key 1.70 used, so that what it downloaded is found again.
+        assert_eq!(runtime_apk_cache_key(&V3_21, "1.71.0"), "16a17927a59afc3d3aee283c358a69071ed98dfdbf65b9fc8fe6cbbb0bc2ce85");
+        let changed = [
+            Release { branch: "v3.24", ..CURRENT },
+            Release { runtime_world: &CURRENT.runtime_world[1..], ..CURRENT },
+        ];
+        for other in [V3_21].into_iter().chain(changed) {
+            assert_ne!(runtime_apk_cache_key(&CURRENT, "1.71.0"), runtime_apk_cache_key(&other, "1.71.0"));
+        }
+        assert_ne!(runtime_apk_cache_key(&CURRENT, "1.71.0"), runtime_apk_cache_key(&CURRENT, "1.71.1"));
 
-        let key = runtime_apk_cache_key(RUNTIME_WORLD);
-        assert_eq!(key.len(), 64);
-        let mut changed = RUNTIME_WORLD.to_vec();
-        changed[0] = "alpine-base=changed-r0";
-        assert_ne!(key, runtime_apk_cache_key(&changed));
+        let parts: Vec<_> = appliance_version().split('.').collect();
+        assert!(parts.len() == 3 && parts[0].parse::<u32>().is_ok(), "{parts:?}");
     }
 
     #[test]
@@ -1057,6 +1081,10 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(pin_error.contains("requires 1.8.0.0-r0"));
+        validate_runtime_world_pins(&selected, &["socat>=1.8.0.0-r0"]).unwrap();
+        for wrong in ["socat", "jq>=1.8.2-r0"] {
+            assert!(validate_runtime_world_pins(&selected, &[wrong]).is_err());
+        }
 
         let closure_error = validate_runtime_dependency_closure(&selected, &["socat"])
             .unwrap_err()
