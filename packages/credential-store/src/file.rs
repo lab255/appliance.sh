@@ -1,8 +1,9 @@
-use crate::{CredentialStore, Presence, StoreError, StoreKey};
+use crate::{CredentialStore, Presence, ProfilesLock, StoreError, StoreKey};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
@@ -327,6 +328,29 @@ fn map_io_error(error: std::io::Error) -> StoreError {
     } else {
         StoreError::Internal(error.to_string())
     }
+}
+
+/// The lock around changes of the stored keys, for which the CLI does the same.
+/// `folder` is `~/.appliance`.
+pub fn lock_credential_store(folder: &Path, timeout: Duration) -> Result<ProfilesLock, StoreError> {
+    fs::create_dir_all(folder).map_err(map_io_error)?;
+    make_private(folder)?;
+    ProfilesLock::acquire(&folder.join("credential-store.lock"), timeout).map_err(|error| {
+        match error.kind() {
+            std::io::ErrorKind::WouldBlock => StoreError::Denied(error.to_string()),
+            _ => map_io_error(error),
+        }
+    })
+}
+
+/// Another user could put a lock there first, and stop every program with it.
+fn make_private(folder: &Path) -> Result<(), StoreError> {
+    // On Windows a change goes through all that is in the folder.
+    if cfg!(windows) && verify_restricted(folder).is_ok() {
+        return Ok(());
+    }
+    restrict_to_current_user(folder)?;
+    verify_restricted(folder)
 }
 
 #[cfg(unix)]
@@ -788,6 +812,72 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success());
+    }
+
+    #[test]
+    fn credential_lock_of_a_program_that_runs_is_kept_whatever_its_age() {
+        let root = test_root("lock-age");
+        let path = root.join("credential-store.lock");
+        let held = lock_credential_store(&root, Duration::ZERO).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+        drop(file);
+        let error = lock_credential_store(&root, Duration::ZERO).unwrap_err();
+        assert!(
+            matches!(error, StoreError::Denied(message) if message.contains("credential-store.lock"))
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        drop(held);
+        lock_credential_store(&root, Duration::ZERO).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Up to 1.70 it was a folder, which does not say who made it, and one that
+    /// was older than 30 seconds was removed.
+    #[test]
+    fn credential_lock_and_earlier_versions_leave_each_other_alone() {
+        let root = test_root("lock-versions");
+        let path = root.join("credential-store.lock");
+        fs::create_dir_all(&path).unwrap();
+        let error = lock_credential_store(&root, Duration::ZERO).unwrap_err();
+        assert!(
+            matches!(error, StoreError::Denied(message) if message.contains("credential-store.lock"))
+        );
+        assert!(path.is_dir());
+        fs::remove_dir(&path).unwrap();
+
+        let held = lock_credential_store(&root, Duration::ZERO).unwrap();
+        assert!(fs::create_dir(&path).is_err());
+        assert!(fs::remove_dir(&path).is_err());
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(modified.elapsed().is_err(), "it looks new to them");
+        drop(held);
+        assert!(!path.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn credential_lock_is_made_in_a_folder_that_is_private() {
+        let root = test_root("lock-folder");
+        fs::create_dir(&root).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        #[cfg(windows)]
+        assert!(verify_restricted(&root).is_err());
+        let _held = lock_credential_store(&root, Duration::ZERO).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&root).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        verify_restricted(&root).unwrap();
+        drop(_held);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   __testing,
   CREDENTIAL_STORE_SCHEMA,
@@ -12,6 +12,7 @@ import {
   probeProfileCredential,
   readCredentialMigrationConflicts,
 } from './credential-store.js';
+import { birthOf, computerId } from './process-identity.js';
 
 const temporaryDirectories: string[] = [];
 
@@ -150,6 +151,36 @@ describe('verified Windows cluster scrub migration', () => {
     expect(second.conflicts).toEqual([]);
     expect(backend.writes).toHaveLength(writes);
     expect(fs.statSync(paths.profilesFile).mtimeMs).toBe(oldTime.getTime());
+  });
+
+  it('changes nothing while another program has the lock, whatever its age', () => {
+    const paths = migrationFixture();
+    const prod = { apiUrl: 'https://prod.test', keyId: 'prod-key', secret: 'prod-secret' };
+    const before = JSON.stringify({ version: 1, activeProfile: 'prod', profiles: { prod } });
+    fs.writeFileSync(paths.profilesFile, before);
+    const lock = path.join(paths.home, 'credential-store.lock');
+    const held = `${process.ppid}\n${computerId()}\n${birthOf(process.ppid) ?? ''}\ntoken\n`;
+    fs.writeFileSync(lock, held);
+    fs.utimesSync(lock, 0, 0);
+    // It gives up at the second look at the clock.
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => (now += 5_000));
+    const backend = new MemoryBackend();
+    try {
+      expect(() => __testing.migrateWindowsCredentialFilesWithBackend(paths, backend)).toThrow(
+        `is running, remove ${lock}.`
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(fs.readFileSync(lock, 'utf8')).toBe(held);
+    expect(fs.readFileSync(paths.profilesFile, 'utf8')).toBe(before);
+    expect(backend.writes).toEqual([]);
+
+    fs.unlinkSync(lock);
+    __testing.migrateWindowsCredentialFilesWithBackend(paths, backend);
+    expect([...backend.values.keys()]).toEqual(['cluster:prod']);
+    expect(fs.existsSync(lock)).toBe(false);
   });
 
   it('leaves a login to another server in the legacy file', () => {

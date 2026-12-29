@@ -24,21 +24,30 @@ read-modify-write remains last-writer-wins, although writes are atomic.
 checks store/file coherence and [`profiles-lock.spec.ts`](../packages/cli/src/utils/profiles-lock.spec.ts)
 checks the atomic file behavior.
 
-## The profiles lock
+## The locks
 
 The CLI, the VM engine, the desktop app and the credential helper hold
 `~/.appliance/profiles.json.lock` while they change `profiles.json`. The file
 says which process holds it, on which computer, and when that process began.
+
+The CLI, the desktop app and the credential helper hold
+`~/.appliance/credential-store.lock` in the same way while they change certain
+stored keys.
 
 If a program crashes, the next one removes its lock. It does so only if the
 process is certainly gone, whatever the age of the lock: a program can be slow,
 or on a computer that slept. A lock that cannot be checked stays, and the message
 says which file to remove once no Appliance process is running. That happens with
 
-- a lock of Appliance 1.70 or earlier, which does not say who holds it,
+- a lock of Appliance 1.70 or earlier, which does not say who holds it (there
+  `credential-store.lock` is a folder),
 - a lock of another computer or container that shares the folder,
 - a lock of the CLI on Windows whose process number now belongs to another
   program, because the CLI can't see there when a process began.
+
+Computers that are copies of each other, such as cloned virtual machines, can
+have the same identity. They must not share one `~/.appliance` folder: each would
+take a lock of the other for one of its own.
 
 The rule is in [`profiles-lock.ts`](../packages/cli/src/utils/profiles-lock.ts)
 and [`profiles_lock.rs`](../packages/credential-store/src/profiles_lock.rs).
