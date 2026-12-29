@@ -67,7 +67,8 @@ function engine([group, step, , about, offset]) {
     serve(appId);
   }
   gate(step);
-  return say(step === 'start' ? { state: 'running' } : {});
+  // It finds the files of an app by their path, so none needs a restart.
+  return say(step === 'start' ? { state: 'running' } : { shareTransport: 'drvfs' });
 }
 
 // Bun also replaces what was imported above.

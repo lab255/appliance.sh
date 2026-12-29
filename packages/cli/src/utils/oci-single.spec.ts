@@ -212,11 +212,11 @@ describe('packaging', () => {
     const buildImage = async (_source: unknown, _platform: string, destination: string) =>
       fs.writeFileSync(destination, tar);
     await packageRunnableAppliance({ ...options, buildImage });
-    verifyBundle(options.outputPath);
-    const built = fs.readFileSync(options.outputPath);
+    // The digest is of the content: the file itself has the time in it, too.
+    const built = verifyBundle(options.outputPath).digest;
     fs.writeFileSync(path.join(options.projectDir, 'saved.tar'), tar);
     await packageRunnableAppliance({ ...options, images: ['saved.tar'] });
-    expect(fs.readFileSync(options.outputPath)).toEqual(built);
+    expect(verifyBundle(options.outputPath).digest).toBe(built);
     expect(fs.readFileSync(path.join(options.projectDir, 'saved.tar'))).toEqual(tar);
   });
 

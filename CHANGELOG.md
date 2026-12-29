@@ -1,9 +1,5 @@
 ## 1.71.0 (2026-12-29)
 
-### Features
-
-- make the new desktop an installable Mac app ([#245](https://github.com/lab255/appliance.sh/pull/245))
-
 ### Bug Fixes
 
 - start apps of one container that have a hyphen in their name ([#248](https://github.com/lab255/appliance.sh/pull/248))
