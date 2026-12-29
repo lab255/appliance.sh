@@ -89,6 +89,18 @@ export function fits(room: number): void {
   const tallest = Math.max(...pages.map((w) => w.frame[3]));
   assert.ok(tallest > 0 && tallest <= room, `scrolls in ${tallest}, with room for ${room}`);
 }
+/** The top and bottom, in the window, of what can be seen of this: no more than what it scrolls in shows. */
+export function seen(what: Widget): [number, number] {
+  const all = new Map(widgets().map((w) => [w.id, w]));
+  let [top, bottom] = [what.frame[1], what.frame[1] + what.frame[3]];
+  for (let { surface, scroll, split } = what.parent; ; ) {
+    const at = all.get((surface ?? scroll ?? split)!);
+    if (!at) return [top, bottom];
+    if (scroll !== undefined) [top, bottom] = [Math.max(top, 0), Math.min(bottom, at.frame[3])];
+    [top, bottom] = [top + at.frame[1], bottom + at.frame[1]];
+    ({ surface, scroll, split } = at.parent);
+  }
+}
 /** The top and bottom, in the window, of what holds the button called this. */
 export function around(label: string): [number, number] {
   const all = new Map(widgets().map((w) => [w.id, w]));

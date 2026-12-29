@@ -411,6 +411,15 @@ export function wordsFor(system: System) {
       comments: (board: string) => `Comments on ${board}`,
     },
 
+    /** The cards that every board can have. */
+    cards: {
+      about: 'The cards every board can have.',
+      command: { title: 'Command', hint: 'Run it, see if it passed' },
+      service: { title: 'Service', hint: 'Keep a server or log running' },
+      preview: { title: 'Preview', hint: 'Show your project, or any page' },
+      note: { title: 'Note', hint: 'Write something down' },
+    },
+
     customize: {
       title: 'Customize',
       toolbar: 'Toolbar',
@@ -427,6 +436,9 @@ export function wordsFor(system: System) {
       editButton: t('Edit button'),
       editCard: t('Edit card'),
       name: 'Title',
+      run: 'Command',
+      url: 'Address',
+      text: 'Text',
       ask: 'Ask before running',
       addressHelp:
         'http://localhost:5173 is a server inside this project. app:journal is an app installed on this computer.',

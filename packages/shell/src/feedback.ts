@@ -177,7 +177,7 @@ export function changes(before: Board, after: Board): string[] {
   const buttons = (board: Board) =>
     board.toolbar.map((a) => ({ ...a, does: `${a.run}${a.confirm ? ' (asks first)' : ''}` }));
   const blocks = (board: Board) =>
-    board.blocks.map((b) => ({ ...b, does: `${b.kind}, ${SOURCE[b.kind].field} ${b.source}` }));
+    board.blocks.map((b) => ({ ...b, does: `${b.kind}, ${SOURCE[b.kind]} ${b.source}` }));
   compare('button', buttons(before), buttons(after));
   compare('card', blocks(before), blocks(after));
   return lines;

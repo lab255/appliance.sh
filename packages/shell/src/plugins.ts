@@ -68,14 +68,14 @@ export interface Installed {
 /** Appliance's own building blocks, by the same rules as anyone's. */
 export const BUILT_IN: Plugin = {
   id: 'appliance',
-  name: 'Appliance',
-  about: 'The cards every board can have.',
+  name: words.product,
+  about: words.cards.about,
   buttons: [],
   blocks: [
-    { title: 'Command', hint: 'Run it, see if it passed', kind: 'command', source: '' },
-    { title: 'Service', hint: 'Keep a server or log running', kind: 'service', source: '' },
-    { title: 'Preview', hint: 'Show your project, or any page', kind: 'preview', source: '' },
-    { title: 'Note', hint: 'Write something down', kind: 'note', source: '' },
+    { ...words.cards.command, kind: 'command', source: '' },
+    { ...words.cards.service, kind: 'service', source: '' },
+    { ...words.cards.preview, kind: 'preview', source: '' },
+    { ...words.cards.note, kind: 'note', source: '' },
   ],
   agents: [],
 };
@@ -141,7 +141,7 @@ export function pluginJson({ id, name, about, buttons, blocks, agents }: Plugin)
     name,
     about: about || undefined,
     buttons: some(buttons),
-    blocks: some(blocks.map(({ title, hint, kind, source }) => ({ title, hint, kind, [SOURCE[kind].field]: source }))),
+    blocks: some(blocks.map(({ title, hint, kind, source }) => ({ title, hint, kind, [SOURCE[kind]]: source }))),
     agents: some(agents.map((agent) => ({ ...agent, about: agent.about || undefined }))),
   };
   return `${JSON.stringify(file, null, 2)}\n`;

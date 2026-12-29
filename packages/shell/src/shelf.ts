@@ -70,11 +70,13 @@ export interface Accepted {
 /**
  * What there is to get. `stale`: it was read a while ago, on the day it was `checked`, and can't be installed from.
  * `refused`: there was a newer one, but it could not be verified, so this is the one before it.
+ * `saved`: it did not come from the catalogue now, but is the one that was kept here.
  */
 export interface Browsed {
   listings: Listing[];
   stale: boolean;
   refused?: boolean;
+  saved?: boolean;
   checked?: Date;
 }
 
@@ -97,7 +99,7 @@ export interface Store {
 export class Shelf {
   readonly listings = signal<Listing[] | null>(null);
   readonly stale = signal(false);
-  /** What came last could not be verified, and was not used. */
+  /** What came last could not be verified, and was not used. Only a new list ends that, not the saved one. */
   readonly refused = signal(false);
   /** The day the catalogue was last checked, if that is known. */
   readonly checked = signal<Date | null>(null);
@@ -157,13 +159,15 @@ export class Shelf {
       this.looking.set(false);
       if (found) {
         this.listings.set(found.listings);
-        this.refused.set(!!found.refused);
-        this.stale.set(found.stale || !!found.refused);
+        const refused = !!found.refused || (!!found.saved && this.refused.peek());
+        this.refused.set(refused);
+        this.stale.set(found.stale || refused);
         this.checked.set(found.checked ?? null);
-      } else if (this.listings.peek()) {
-        this.refused.set(trouble.is === 'unverified');
-        this.stale.set(true);
-      } else this.trouble.set(trouble);
+        return;
+      }
+      if (trouble.is === 'unverified') this.refused.set(true);
+      if (this.listings.peek()) this.stale.set(true);
+      else this.trouble.set(trouble);
     });
   }
   /** Stop waiting for what there is to get. */

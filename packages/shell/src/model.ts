@@ -7,6 +7,8 @@
  * would otherwise delete what a newer version wrote.
  */
 
+import { words } from './words.ts';
+
 export const VERSION = 1;
 
 export interface Board {
@@ -67,12 +69,12 @@ export interface Block {
   source: string;
 }
 
-/** The name each kind gives its source, in the file and on screen. */
-export const SOURCE: Record<BlockKind, { field: 'run' | 'url' | 'text'; label: string }> = {
-  command: { field: 'run', label: 'Command' },
-  service: { field: 'run', label: 'Command' },
-  preview: { field: 'url', label: 'Address' },
-  note: { field: 'text', label: 'Text' },
+/** The name each kind gives its source in the file. On screen it has one in words.ts. */
+export const SOURCE: Record<BlockKind, 'run' | 'url' | 'text'> = {
+  command: 'run',
+  service: 'run',
+  preview: 'url',
+  note: 'text',
 };
 
 export const runs = (kind: BlockKind) => kind === 'command' || kind === 'service';
@@ -111,7 +113,7 @@ export function parseButton(item: unknown, more: string[]): { from: Fields; butt
 export function parseContent(item: unknown, more: string[]): { from: Fields; block: Omit<Block, 'id'> } {
   const kind = (item as Fields | null)?.kind;
   if (typeof kind !== 'string' || !Object.hasOwn(SOURCE, kind)) throw new Error(`unknown card “${String(kind)}”`);
-  const { field } = SOURCE[kind as BlockKind];
+  const field = SOURCE[kind as BlockKind];
   const from = fields(item, 'a card', [...more, 'title', 'kind', field]);
   const block = {
     title: text(from, 'title', 'a card'),
@@ -163,7 +165,7 @@ export function boardJson(board: Board): string {
     id,
     title,
     kind,
-    [SOURCE[kind].field]: source,
+    [SOURCE[kind]]: source,
   }));
   const { version, name, isolation, toolbar, notes } = board;
   const file = { version, name, isolation, toolbar, blocks, notes: notes.length ? notes : undefined };
@@ -237,7 +239,7 @@ export function isLocal(address: string): boolean {
 /** A short button title for a command: "npm run build" is "Build". */
 export function titleFor(command: string): string {
   // Getting to the folder is not what it is for.
-  const [first = 'Command', second, third] = command
+  const [first = words.customize.run, second, third] = command
     .trim()
     .replace(/^(cd\s[^&;|]*(&&|;)\s*)+/, '')
     .split(/\s+/);

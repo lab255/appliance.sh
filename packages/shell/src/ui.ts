@@ -561,8 +561,9 @@ function power(desk: Desk, live: Live) {
   const start = { id: 'power.start', run: () => void desk.start(live) };
   const forget = { title: words.project.forget, id: 'power.forget', run: () => void desk.forget(live) };
   const others = now === 'missing' ? [forget] : [];
+  const moves = now === 'starting' || now === 'stopping';
   const parts = (): Child[] => {
-    if (now === 'starting' || now === 'stopping') {
+    if (moves) {
       const starts = now === 'starting';
       return [
         Text(starts ? words.project.starting : words.project.stopping)
@@ -571,7 +572,6 @@ function power(desk: Desk, live: Live) {
         loading(starts ? words.project.startingBar(name) : words.project.stoppingBar(name), {
           ...(starts ? { slow: words.project.firstTime } : {}),
         }),
-        log(live.machine.setup, 2000, words.project.progress).grow(),
       ];
     }
     if (error) {
@@ -583,8 +583,6 @@ function power(desk: Desk, live: Live) {
           said: error,
           actions: [{ ...start, title: words.tryAgain }, ...others],
         }),
-        // What led to it.
-        log(live.machine.setup, 2000, words.project.progress).grow(),
       ];
     }
     return [
@@ -594,9 +592,26 @@ function power(desk: Desk, live: Live) {
       ways([{ ...start, title: now === 'missing' ? words.project.setUp : words.project.start }, ...others]),
     ];
   };
-  return Column(head, ...parts())
-    .padding(20)
-    .gap(12)
+  return Column(
+    // As tall as what is in it, and scrolling where that is too much: over the terminal of a small window.
+    Scroll(
+      Column(head, ...parts())
+        .gap(12)
+        .padding({ left: 20, top: 20, right: 20, bottom: 12 })
+        .align('stretch')
+    ).grow(0),
+    // What it does, or what led to the error, in the room that is left.
+    ...(moves || error
+      ? [
+          Column(log(live.machine.setup, 2000, words.project.progress).grow())
+            .padding({ left: 20, top: 0, right: 20, bottom: 20 })
+            .align('stretch')
+            .grow()
+            .height(0)
+            .minHeight(0),
+        ]
+      : [])
+  )
     .align('stretch')
     .grow();
 }
@@ -1239,8 +1254,8 @@ function items(desk: Desk, live: Live, name: string, all: { id: string; title: s
 /** The details of one button or block, saved together. */
 function editor(desk: Desk, live: Live, action?: Action, block?: Block) {
   const id = (action ?? block)!.id;
-  const field = block ? SOURCE[block.kind].field : 'run';
-  const label = block ? SOURCE[block.kind].label : words.terminal.command;
+  const field = block ? SOURCE[block.kind] : 'run';
+  const label = words.customize[field];
   const name = signal((action ?? block)!.title);
   const source = signal(action?.run ?? block!.source);
   const confirm = signal(!!action?.confirm);

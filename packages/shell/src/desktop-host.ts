@@ -73,7 +73,7 @@ export class DesktopHost implements Host {
     const home = options.home ?? homedir();
     this.home = join(home, '.appliance');
     this.user = home;
-    this.store = new DesktopStore(this.cli);
+    this.store = new DesktopStore(this.cli, join(this.home, 'shell-catalogue-refused'));
     this.helpers = new DesktopAgents(this.cli, home);
     const changeable = options.changeable ?? true;
     this.plugins = new DesktopPlugins(home, changeable);

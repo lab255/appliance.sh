@@ -24,9 +24,7 @@ const ELSEWHERE = [
   'desktop-plugins.ts',
   'desktop-self.ts',
   'feedback.ts',
-  'model.ts',
   'page-comments.ts',
-  'plugins.ts',
   'sample-plugin.ts',
   'self-files.ts',
   'session.ts',
@@ -36,6 +34,9 @@ const ELSEWHERE = [
   'tokens.ts',
   'tunnel.ts',
 ];
+
+/** These read files. Why one can't be read is said in the words of the file; all else of theirs is the window's. */
+const READS = ['model.ts', 'plugins.ts'];
 
 /** Names that Aluminium has for things, by where they are given to it. */
 const NAMED = ['behavior', 'group', 'presentation', 'role', 'style', 'icon', 'controlSize', 'Custom', 'token'];
@@ -78,7 +79,7 @@ const said = (source: string) =>
 
 test('no file of the window has words of its own', () => {
   for (const name of ELSEWHERE) assert.ok(files.includes(name), `${name} is gone, so take it off the list`);
-  const window = files.filter((name) => !ELSEWHERE.includes(name));
+  const window = files.filter((name) => !ELSEWHERE.includes(name) && !READS.includes(name));
   for (const name of [
     'ui.ts',
     'catalogue-ui.ts',
@@ -93,6 +94,15 @@ test('no file of the window has words of its own', () => {
     window.flatMap((name) => said(read(name)).map((text) => `${name}: ${text}`)),
     []
   );
+});
+
+test('nor has a file that reads files, but for why it can’t', () => {
+  /** With a capital, and not in what is thrown. What is thrown can be given the name of a part: “a card”. */
+  const names = (name: string) =>
+    said(read(name).replace(/new Error\((?:'[^']*'|`[^`]*`)\)/g, 'new Error()')).filter((text) =>
+      /^\p{Lu}/u.test(text)
+    );
+  for (const name of READS) assert.deepEqual(names(name), [], name);
 });
 
 test('what looks for them finds them', () => {

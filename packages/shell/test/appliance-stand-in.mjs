@@ -78,7 +78,9 @@ function runtime([command, id, ...rest]) {
       console.log(JSON.stringify({ error: { code: problem, reason: 'other' } }));
       refuse('it says why');
     }
-    return console.log(JSON.stringify({ entries: [LISTED], stale: false, verifiedAt: 'now', problem }));
+    const verifiedAt = new Date().toISOString();
+    const fetchedAt = process.env.CATALOGUE_FETCHED;
+    return console.log(JSON.stringify({ entries: [LISTED], stale: false, verifiedAt, fetchedAt, problem }));
   }
   if (command === 'list') {
     slowly('slow-list');

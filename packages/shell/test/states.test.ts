@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { button, click, finish, has, says, start, ui, until, widgets } from './driver.ts';
+import { button, click, finish, has, says, seen, start, ui, until, widgets } from './driver.ts';
 
 const go = new BroadcastChannel('shell-go');
 before(() => start(undefined, undefined, './states-app.ts'));
@@ -86,10 +86,22 @@ test('a list that can’t be verified is not used, and is no matter of the netwo
     assert.equal(button('Get')?.enabled, false);
     assert.equal(button('Open')?.enabled, true);
   }
+  // The saved list again, or none at all, is no new one.
+  for (const how of ['now=saved', 'now=unreached', 'now=saved']) {
+    tell(how);
+    await click('Try Again');
+    await ui.settle();
+    await until('that it was tried', () => button('Try Again')?.enabled === true);
+    assert.ok(has('The Catalogue couldn’t be verified') && listed(), how);
+    assert.equal(button('Get')?.enabled, false, how);
+  }
   tell('now=works');
   await click('Try Again');
   await until('a new list', () => !has('The Catalogue couldn’t be verified'));
   assert.equal(button('Get')?.enabled, true);
+  // Without a failed check, a saved list that is still good can be used.
+  tell('store=saved');
+  await until('the saved list', () => button('Get')?.enabled === true);
 });
 
 const recipes = () => widgets().find((w) => w.a11yLabel === 'Get: Recipe Box');
@@ -221,6 +233,24 @@ test('a project that did not start says so on its page and in the sidebar', asyn
   // Once by the title, and once in its row.
   assert.equal(widgets().filter((w) => w.text === 'Failed').length, 2);
   assert.match(tree(), /"Field Notes, failed"/);
+});
+
+test('why a project did not start scrolls where there is little room, and is not drawn over the terminal', async () => {
+  const terminal = () => widgets().find((w) => w.kind === 'TextInput')!;
+  // The line under the page, over the buttons of the project.
+  const end = () => seen(widgets().find((w) => w.kind === 'Divider' && w.parent.split !== undefined)!)[0];
+  for (const height of [620, 520]) {
+    await ui.act({ cmd: 'resize', window: 1, width: 380, height });
+    await until('the narrow window', () => terminal().frame[2] < 380 && end() < height - 220);
+    for (const text of ['Field Notes didn’t start', 'Hide Details', 'registry.example.org did not answer']) {
+      const [, bottom] = seen(widgets().find((w) => says(w.text, text))!);
+      assert.ok(bottom <= end(), `“${text}” is down to ${bottom}, and the page to ${end()}`);
+    }
+  }
+  await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
+  await until('all of it', () => end() > 400);
+  const [top, bottom] = seen(widgets().find((w) => w.text === 'registry.example.org did not answer')!);
+  assert.ok(bottom - top > 10);
 });
 
 test('a state is read with what is in it', async () => {

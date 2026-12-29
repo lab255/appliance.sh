@@ -1,6 +1,9 @@
 /** Appliances installed on this computer, through `appliance runtime`. */
 
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { Unavailable, Unreachable, Unverified } from './host.ts';
 import { spawnProblem } from './session.ts';
 import type { Accepted, Browsed, Consent, Listing, Need, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
@@ -117,8 +120,23 @@ function noCatalogue(error: unknown): unknown {
 
 export class DesktopStore implements Store {
   private readonly cli: string[];
-  constructor(cli: string[]) {
+  /** This file is there while the last list that came could not be verified. It only turns getting apps off. */
+  private readonly refusal: string;
+  private browsing = 0;
+  constructor(cli: string[], refusal: string) {
     this.cli = cli;
+    this.refusal = refusal;
+  }
+
+  /** So that it is still known when the app is opened again. If it can't be kept, it is known until then. */
+  private async keepRefusal(refused: boolean): Promise<void> {
+    try {
+      if (!refused) return await rm(this.refusal, { force: true });
+      await mkdir(dirname(this.refusal), { recursive: true });
+      await writeFile(this.refusal, '');
+    } catch {
+      // Then the window goes by what it saw itself.
+    }
   }
 
   private run(...args: string[]): Promise<string> {
@@ -142,13 +160,17 @@ export class DesktopStore implements Store {
   }
 
   async browse(): Promise<Browsed> {
-    const said = await this.run('search', '--json').catch((error) => {
-      throw noCatalogue(error);
+    const turn = ++this.browsing;
+    const said = await this.run('search', '--json').catch(async (error) => {
+      const why = noCatalogue(error);
+      if (why instanceof Unverified && turn === this.browsing) await this.keepRefusal(true);
+      throw why;
     });
-    const { entries, stale, verifiedAt, problem } = JSON.parse(said) as {
+    const { entries, stale, fetchedAt, problem } = JSON.parse(said) as {
       entries: Entry[];
       stale: boolean;
-      verifiedAt?: string;
+      /** When it came from the catalogue. Its signature is checked each time, so that says nothing. */
+      fetchedAt?: string;
       /** It is a saved list, as this was wrong with the one that should have come. */
       problem?: string;
     };
@@ -165,11 +187,14 @@ export class DesktopStore implements Store {
         source: e.bundle.url,
       })
     );
-    const checked = Date.parse(verifiedAt ?? '');
+    // An answer that was overtaken by a later one is not shown, and does not count here either.
+    if ((!problem || problem === 'unverified') && turn === this.browsing) await this.keepRefusal(!!problem);
+    const checked = Date.parse(fetchedAt ?? '');
     return {
       listings,
       stale,
-      refused: problem === 'unverified',
+      saved: !!problem,
+      refused: problem === 'unverified' || (!!problem && existsSync(this.refusal)),
       ...(Number.isNaN(checked) ? {} : { checked: new Date(checked) }),
     };
   }

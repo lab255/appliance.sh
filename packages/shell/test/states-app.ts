@@ -29,8 +29,10 @@ Object.assign(host.store, {
       return store === 'old'
         ? { listings, stale: true, checked: new Date(2026, 11, 1, 12) }
         : store === 'refused'
-          ? { listings, stale: false, refused: true }
-          : { listings: store === 'none' ? [] : listings, stale: false };
+          ? { listings, stale: false, refused: true, saved: true }
+          : store === 'saved'
+            ? { listings, stale: false, saved: true }
+            : { listings: store === 'none' ? [] : listings, stale: false };
     }),
   open: (id: string) => answer(() => open.call(host.store, id)),
   installed: () =>
