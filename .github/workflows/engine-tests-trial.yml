@@ -6,10 +6,6 @@ permissions:
   contents: read
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        ref: [64afeb56, c80cb2be8bfd416e7e01fe2198a7dcdbfa7f9f30]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -17,11 +13,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: git checkout -q ${{ matrix.ref }}
+      - run: git checkout -q 64afeb56
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: packages/vm
       - run: |
           cd packages/vm; cargo test --no-run
-          for i in $(seq 15); do cargo test 2>&1 | grep -E "FAILED$|test result: (F|ok. [1-9][0-9]+)" | tr '\n' ' '; echo; done
+          for i in 1 2 3; do cargo test an_app_start_starts_containerd_if_boot_could_not -- --nocapture 2>&1 | grep -B2 -A12 panicked || true; done
+          ls -l /bin/sh; command -v flock timeout setsid pgrep
