@@ -18,6 +18,26 @@ it.each(['missing', 'mismatch'])('retries a complete latest pair exactly once on
   expect(fetcher.mock.calls[0]).toEqual(fetcher.mock.calls[2]);
 });
 
+it('keeps a failed check as the answer when the second try gets none, or another one', async () => {
+  const refusal = new CatalogueTrustError('bad-signature', 'changed');
+  const down = async () => new Response('', { status: 503 });
+  const gone = async () => {
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'ENOTFOUND' }) });
+  };
+  for (const second of [down, gone, async () => new Response('{}')]) {
+    const fetcher = vi.fn(second).mockResolvedValueOnce(latest()).mockResolvedValueOnce(latest());
+    const verify = vi.fn().mockRejectedValue(refusal);
+    await expect(
+      fetchCataloguePair({ origin: 'https://example.test', role: 'index', fetch: fetcher, verify })
+    ).rejects.toBe(refusal);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  }
+  const verify = vi.fn().mockRejectedValueOnce(refusal).mockRejectedValue(new CatalogueTrustError('expired', 'old'));
+  await expect(
+    fetchCataloguePair({ origin: 'https://example.test', role: 'index', fetch: async () => latest(), verify })
+  ).rejects.toBe(refusal);
+});
+
 it('rejects untrusted snapshot links and malformed IDs without fetching them', async () => {
   for (const headers of [
     { 'X-Appliance-Catalogue-Snapshot': '../evil' },

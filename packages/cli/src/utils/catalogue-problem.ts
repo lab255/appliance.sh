@@ -23,8 +23,9 @@ const TRUST: Record<CatalogueTrustError['code'], CatalogueProblem['code']> = {
   'generation-below-floor': 'unverified',
   'wrong-catalogue': 'unverified',
   'succession-not-newer': 'unverified',
+  'invalid-validity': 'unverified',
   // These can be about the time on this computer, or how old Appliance is.
-  'invalid-validity': 'unknown',
+  'not-yet-valid': 'unknown',
   expired: 'unknown',
   'clock-rollback': 'unknown',
   'needs-newer-appliance': 'unknown',
@@ -36,9 +37,18 @@ const TRANSPORT: Record<CatalogueTransportError['code'], CatalogueProblem['code'
   'invalid-answer': 'unknown',
 };
 
+/** A code from another version of the SDK may have no place here. Then it is not known what it means. */
+const placed = <C extends CatalogueProblem['reason']>(
+  places: Partial<Record<C, CatalogueProblem['code']>>,
+  reason: C
+): CatalogueProblem => {
+  const code = Object.prototype.hasOwnProperty.call(places, reason) ? places[reason] : undefined;
+  return code ? { code, reason } : { code: 'unknown', reason: 'other' };
+};
+
 /** From the type of the error and its code, never from what it says. */
 export function catalogueProblem(error: unknown): CatalogueProblem {
-  if (error instanceof CatalogueTrustError) return { code: TRUST[error.code], reason: error.code };
-  if (error instanceof CatalogueTransportError) return { code: TRANSPORT[error.code], reason: error.code };
+  if (error instanceof CatalogueTrustError) return placed(TRUST, error.code);
+  if (error instanceof CatalogueTransportError) return placed(TRANSPORT, error.code);
   return { code: 'unknown', reason: 'other' };
 }

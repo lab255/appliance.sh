@@ -141,6 +141,13 @@ describe('catalogue trust', () => {
     const options = await pair(index({ issuedAt: '2026-08-01T00:00:00Z', expiresAt: '2026-08-20T00:00:01Z' }));
     await expect(verifyCatalogueIndexPair(options)).rejects.toMatchObject({ code: 'invalid-validity' });
   });
+
+  it('tells a list from later than this clock from one that may not be valid that long', async () => {
+    const options = await pair(index());
+    await expect(verifyCatalogueIndexPair({ ...options, now: new Date('2020-01-01T00:00:00Z') })).rejects.toMatchObject(
+      { code: 'not-yet-valid' }
+    );
+  });
 });
 
 it('rejects a valid RFC0001 fixture-signed pair in production defaults', async () => {

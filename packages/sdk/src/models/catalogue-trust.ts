@@ -65,6 +65,7 @@ export class CatalogueTrustError extends Error {
       | 'bad-signature'
       | 'generation-below-floor'
       | 'invalid-validity'
+      | 'not-yet-valid'
       | 'expired'
       | 'clock-rollback'
       | 'wrong-catalogue'
@@ -251,7 +252,7 @@ export function checkTrustValidity(
   ) {
     throw new CatalogueTrustError('invalid-validity', `${subject} validity window exceeds its RFC cap`);
   }
-  if (issuedAt > current) throw new CatalogueTrustError('invalid-validity', `${notBeforeSubject} is not valid yet`);
+  if (issuedAt > current) throw new CatalogueTrustError('not-yet-valid', `${notBeforeSubject} is not valid yet`);
   if (current > expiresAt && !allowExpired) throw new CatalogueTrustError('expired', `${notBeforeSubject} has expired`);
   return current > expiresAt;
 }

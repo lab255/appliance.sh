@@ -127,6 +127,8 @@ export async function fetchCataloguePair<T>(options: {
   };
   const payloadUrl = new URL(`/catalogue/${options.role}.json`, options.origin);
   const cap = options.role === 'index' ? CATALOGUE_INDEX_MAX_BYTES : CATALOGUE_BLACKLIST_MAX_BYTES;
+  // What failed its check stays the answer, unless a later pair passes.
+  let refused: CatalogueTrustError | undefined;
   for (let attempt = 0; ; attempt++) {
     try {
       const payload = await answered(() =>
@@ -166,8 +168,11 @@ export async function fetchCataloguePair<T>(options: {
       const verified = await options.verify(payloadBytes, envelopeBytes);
       return { payloadBytes, envelopeBytes, verified };
     } catch (error) {
-      if (attempt === 0 && error instanceof CatalogueTrustError && error.code === 'bad-signature') continue;
-      throw error;
+      if (attempt === 0 && error instanceof CatalogueTrustError && error.code === 'bad-signature') {
+        refused = error;
+        continue;
+      }
+      throw refused ?? error;
     }
   }
 }
