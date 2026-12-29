@@ -74,6 +74,8 @@ export interface Self {
 
 /** What was added to Appliance on this computer. */
 export interface Plugins {
+  /** One may have code. Without it a plugin only adds buttons, cards and agents. */
+  readonly code: boolean;
   /** Asked to open without their code. */
   readonly plain: boolean;
   list(): Promise<Installed[]>;

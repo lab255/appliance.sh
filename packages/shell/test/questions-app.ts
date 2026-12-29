@@ -21,8 +21,8 @@ const say = <T extends object>(on: T, ...names: (keyof T & string)[]) => {
 say(host as DemoHost, 'start', 'shutDown', 'shell', 'disconnect');
 say(host.plugins, 'remove');
 say(host.store, 'uninstall');
-say(host.self, 'restore', 'use');
-Object.assign(host.self, { edited: true });
+say(host.self!, 'restore', 'use');
+Object.assign(host.self!, { edited: true });
 Object.assign(host, { converts: async (name: string) => (name === 'made-running' ? 'running' : 'stopped') });
 
 const desk = app(host, { mac: true, drawToolbar: true });

@@ -1,7 +1,7 @@
 // A trial, not a part of the product: moves a Windows VM from Alpine 3.21 to
 // 3.23 and says what is left of its data and apps, also after a cut.
 //
-//   node windows-alpine-upgrade-trial.mjs <cluster|apps|cuts> <folder of 1.70.0> <engine> <cli> <server> <folder of build.mjs>
+//   node windows-alpine-upgrade-trial.mjs <cluster|apps|cuts|moves|packaging|update-cluster|update-apps> <folder of 1.70.0> <engine> <cli> <server> <folder of build.mjs>
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -231,8 +231,21 @@ function goBack(name, copy) {
   say('back to the copy', `${took.toFixed(1)}s, ${versions(distro)}`);
 }
 
+class Cut extends Error {}
+const rename = (from, to) =>
+  run('powershell.exe', [
+    '-NoProfile',
+    '-Command',
+    `$k = Get-ChildItem HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss | Where-Object { $_.GetValue('DistributionName') -eq '${from}' }; if (-not $k) { exit 3 }; Set-ItemProperty -Path $k.PSPath -Name DistributionName -Value '${to}'`,
+  ]);
+
 /** The other way: a new system beside the old one, and the data copied into it. */
-async function move(name, prepare = '') {
+async function move(name, cutAt = '') {
+  const cutHere = (point, how) => {
+    if (cutAt !== point) return;
+    say('cut', how === 'power' ? powerCut() : 'the program ends');
+    throw new Cut(point);
+  };
   const distro = distroOf(name);
   const next = `${distro}-next`;
   const started = Date.now();
@@ -244,6 +257,18 @@ async function move(name, prepare = '') {
     writeFileSync(rootfs, Buffer.from(await (await fetch(url)).arrayBuffer()));
   }
   wsl(['--terminate', distro], { code: 'any' });
+  // What an attempt before this one has left is of no use.
+  if (distros().includes(next)) wsl(['--unregister', next], { code: 'any' });
+  rmSync(join(folderOf(name), 'next'), { recursive: true, force: true });
+  if (cutAt === 'import') {
+    const importing = spawn('wsl.exe', ['--import', next, join(folderOf(name), 'next'), rootfs, '--version', '2'], {
+      stdio: 'ignore',
+      env,
+    });
+    await sleep(900);
+    say('the import', importing.exitCode === null ? 'was still running' : 'was ready already');
+    cutHere('import', 'power');
+  }
   wsl(['--import', next, join(folderOf(name), 'next'), rootfs, '--version', '2'], { seconds: 300 });
   // All distros are in one Linux, and share this folder. The old one stays as it is.
   const holder = spawn(
@@ -262,12 +287,21 @@ async function move(name, prepare = '') {
   );
   const script = `set -e
 for i in $(seq 30); do [ -d /mnt/wsl/trial/persist ] && break; sleep 1; done
-apk add -q --no-progress coreutils ${prepare}
+apk add -q --no-progress coreutils
 cd /mnt/wsl/trial
 cp -a --reflink=auto persist /persist
 [ ! -d var/lib/appliance-control-plane ] || cp -a var/lib/appliance-control-plane /var/lib/
 rm -rf /persist/apk-cache
 sync; du -sm /persist | cut -f1; cat etc/apk/world.before etc/apk/world 2>/dev/null | sort -u | tr '\\n' ' '`;
+  if (cutAt === 'copy') {
+    const copying = spawn('wsl.exe', ['-d', next, '--user', 'root', '--exec', '/bin/sh', '-s'], { env });
+    copying.stdin.end(script);
+    const size = () => Number(inside(next, 'du -sm /persist 2>/dev/null | cut -f1', { code: 'any' }).out) || 0;
+    for (const end = Date.now() + 60_000; size() < 30 && copying.exitCode === null && Date.now() < end; );
+    say('the copying', `${copying.exitCode === null ? 'was still running' : 'was ready already'}, ${size()} MB there`);
+    holder.kill();
+    cutHere('copy', 'power');
+  }
   const { out } = inside(next, script, { seconds: 900 });
   say(
     'new system with the data copied',
@@ -277,13 +311,9 @@ sync; du -sm /persist | cut -f1; cat etc/apk/world.before etc/apk/world 2>/dev/n
   holder.kill();
   for (const each of [distro, next]) wsl(['--terminate', each], { code: 'any' });
   // Two changes of a name: until the first, nothing has happened to the VM.
-  const rename = (from, to) =>
-    run('powershell.exe', [
-      '-NoProfile',
-      '-Command',
-      `$k = Get-ChildItem HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss | Where-Object { $_.GetValue('DistributionName') -eq '${from}' }; if (-not $k) { exit 3 }; Set-ItemProperty -Path $k.PSPath -Name DistributionName -Value '${to}'`,
-    ]);
+  cutHere('before the names');
   rename(distro, `${distro}-before`);
+  cutHere('between the names', 'power');
   rename(next, distro);
   say('the names are changed', distros().join(' '));
   say('the VM now has', versions(distro));
@@ -351,6 +381,23 @@ async function cluster() {
   const before = await facts(OLD);
   console.log(before);
   stop(OLD, name);
+  if (scenario.startsWith('update')) {
+    for (const what of ['first', 'second']) {
+      const { took, out } = run(cli, flags, { seconds: 400 });
+      say(`the ${what} start with this version`, `${took.toFixed(1)}s, ${versions(distroOf(name))}`);
+      console.log(
+        out
+          .split('\n')
+          .filter((line) => /ready|reachable|is up/.test(line))
+          .join('\n')
+      );
+      compare(`after the ${what} start with this version`, before, await facts(NEW));
+      deploy(NEW);
+      say('deployed again', await samplePage(name));
+      stop(NEW, name);
+    }
+    return;
+  }
   const copy = copyOf(name, factsIn(inside(distroOf(name), FILES).out));
 
   if (upgrade(distroOf(name))) {
@@ -563,6 +610,18 @@ async function apps() {
   const before = await facts(OLD);
   console.log(before);
   stop(OLD, name);
+  if (scenario.startsWith('update')) {
+    for (const what of ['first', 'second']) {
+      compare(`after the ${what} start with this version`, before, await facts(NEW));
+      say('it has', versions(distroOf(name)));
+      for (const app of all) {
+        const { code } = run(own, ['runtime', 'stop', app, '--target', 'local'], { code: 'any' });
+        say(`${app}: stopped (${code}), opened again`, await open(NEW, app));
+      }
+      stop(NEW, name);
+    }
+    return;
+  }
   const copy = copyOf(name, factsIn(inside(distroOf(name), FILES).out));
   if (upgrade(distroOf(name))) {
     health(distroOf(name));
@@ -740,9 +799,165 @@ async function cuts() {
   stop(OLD, name);
 }
 
+/** The other way, cut at each of its steps. The VM must be as before, and a second try must do. */
+async function moves() {
+  const name = 'trial-moves';
+  const distro = distroOf(name);
+  const facts = (engine) =>
+    factsIn(
+      run(
+        engine,
+        ['shell', name, '--root', '--', `echo ${Buffer.from(FILES + DOCKER).toString('base64')} | base64 -d | sh`],
+        { seconds: 300 }
+      ).out
+    );
+  run(OLD, ['create', name, '--dev', '--docker']);
+  up(OLD, name);
+  say('made by 1.70.0', versions(distro));
+  inside(distro, MAKE_FILES);
+  run(OLD, ['shell', name, '--root', '--', `echo ${Buffer.from(MAKE_DOCKER).toString('base64')} | base64 -d | sh`], {
+    seconds: 300,
+  });
+  const before = facts(OLD);
+  console.log(before);
+  stop(OLD, name);
+  const files = factsIn(inside(distro, FILES).out);
+  wsl(['--terminate', distro], { code: 'any' });
+  const attempt = async (at) => {
+    try {
+      await move(name, at);
+    } catch (error) {
+      if (!(error instanceof Cut)) throw error;
+      await sleep(3000);
+      say('distros after the cut', distros().join(' '));
+    }
+  };
+  for (const at of ['import', 'copy', 'before the names']) {
+    console.log(`\n=== cut: ${at}`);
+    await attempt(at);
+    up(OLD, name);
+    compare(`the VM with 1.70.0 after a cut (${at})`, before, facts(OLD));
+    stop(OLD, name);
+  }
+  console.log('\n=== cut: between the names');
+  await attempt('between the names');
+  // Now no distro has the name of the VM. What does each engine make of that?
+  for (const [engine, what] of [
+    [OLD, '1.70.0'],
+    [NEW, 'this version'],
+  ]) {
+    const { code, err } = run(engine, ['up', name, '--timeout', '200'], { seconds: 220, code: 'any' });
+    say(`started with ${what}`, `exit ${code}: ${err.trim().split('\n').slice(-2).join(' ')}`);
+    say('distros now', distros().join(' '));
+    say('files in the folder of the VM', readdirSync(join(folderOf(name), 'wsl')).join(' '));
+    if (code === 0) compare(`a VM without its name, started with ${what}`, before, facts(engine));
+    stop(engine, name);
+    if (distros().includes(distro)) wsl(['--unregister', distro]);
+    for (const other of ['before', 'next'])
+      compare(
+        `files of the ${other} one, after ${what}`,
+        files,
+        factsIn(inside(`${distro}-${other}`, FILES, { code: 'any' }).out)
+      );
+  }
+  rename(`${distro}-next`, distro);
+  up(NEW, name);
+  compare('the second name given afterwards', before, facts(NEW));
+  say('it has now', versions(distro));
+  stop(NEW, name);
+  console.log('\n=== and back to the old one, by its names');
+  rename(distro, `${distro}-new`);
+  rename(`${distro}-before`, distro);
+  up(OLD, name);
+  compare('the old one with 1.70.0', before, facts(OLD));
+  stop(OLD, name);
+}
+
+/** Packaging on Windows with a Docker of the computer: here it runs in a distro, and only the way to it is another. */
+async function packaging() {
+  const own = join(appFolder, 'appliance.exe');
+  const box = 'docker-here';
+  const rootfs = join(work, 'rootfs.tar.gz');
+  const url = 'https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/alpine-minirootfs-3.23.8-x86_64.tar.gz';
+  writeFileSync(rootfs, Buffer.from(await (await fetch(url)).arrayBuffer()));
+  wsl(['--import', box, join(work, box), rootfs, '--version', '2']);
+  const daemon = spawn(
+    'wsl.exe',
+    [
+      '-d',
+      box,
+      '--user',
+      'root',
+      '--exec',
+      '/bin/sh',
+      '-c',
+      'apk add -q --no-progress docker && exec dockerd -H tcp://0.0.0.0:2375 --tls=false >/tmp/log 2>&1',
+    ],
+    { stdio: 'ignore', env }
+  );
+  await sleep(5000);
+  const address = inside(box, "ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1").out.trim();
+  env.DOCKER_HOST = `tcp://${address}:2375`;
+  let answer;
+  for (const end = Date.now() + 120_000; Date.now() < end; await sleep(3000))
+    if ((answer = run('docker', ['version'], { code: 'any' })).code === 0) break;
+  say('docker', answer.out.match(/Version: .*|OS\/Arch: .*/g)?.join(' ') ?? answer.err);
+  answer = run('docker', ['buildx', 'version'], { code: 'any' });
+  if (answer.code !== 0) {
+    const plugins = join(home, '.docker', 'cli-plugins');
+    mkdirSync(plugins, { recursive: true });
+    const from = 'https://github.com/docker/buildx/releases/download/v0.30.1/buildx-v0.30.1.windows-amd64.exe';
+    writeFileSync(join(plugins, 'docker-buildx.exe'), Buffer.from(await (await fetch(from)).arrayBuffer()));
+    answer = run('docker', ['buildx', 'version']);
+  }
+  say('buildx', answer.out.trim());
+  const source = join(work, 'cibuilt');
+  mkdirSync(source);
+  copyFileSync(join(appFolder, 'page'), join(source, 'page'));
+  writeFileSync(
+    join(source, 'Dockerfile'),
+    'FROM scratch\nCOPY --chmod=755 page /page\nENTRYPOINT ["/page", "1.0.0"]\n'
+  );
+  writeFileSync(
+    join(source, 'appliance.json'),
+    JSON.stringify({
+      manifest: 'v2',
+      kind: 'runnable',
+      name: 'cibuilt',
+      version: '1.0.0',
+      license: 'MIT',
+      publisher: { name: 'CI' },
+      type: 'container',
+      ui: { type: 'web', port: 'web' },
+      ports: [{ name: 'web', guest: 8080, protocol: 'tcp', expose: 'host', primary: true }],
+      mounts: [{ name: 'data', source: 'volume', guest: '/data', readOnly: false }],
+      payload: { images: { 'linux/amd64': { path: 'payload/image.oci.tar' } } },
+    })
+  );
+  const file = join(work, 'cibuilt.appliance.zip');
+  // In the folder of the app, without --vm, as a person does it.
+  const made = run(own, ['package', '--out', file], { cwd: source, seconds: 300, code: 'any' });
+  say('appliance package', `exit ${made.code}, ${existsSync(file) ? megabytes(file) : 'no file'}`);
+  console.log(`${made.out}\n${made.err}`.slice(-2500));
+  if (made.code !== 0) throw new Error('it was not packaged');
+  run(own, ['runtime', 'install', file, '--target', 'local', '--accept-unknown-publisher', '--grant-all'], {
+    seconds: 300,
+  });
+  const { out } = run(
+    own,
+    ['runtime', 'open', 'cibuilt', '--target', 'local', '--accept-unknown-publisher', '--print'],
+    {
+      seconds: 400,
+    }
+  );
+  const text = await (await fetch(new URL('/write/hello', out.trim()), { signal: AbortSignal.timeout(8000) })).text();
+  say('the app answers', text);
+  daemon.kill();
+}
+
 try {
   say('the engine of 1.70.0', run(OLD, ['--version']).out.trim());
-  await { cluster, apps, cuts }[scenario]();
+  await { cluster, apps, cuts, moves, packaging, 'update-cluster': cluster, 'update-apps': apps }[scenario]();
 } catch (error) {
   console.error(error.stack.slice(0, 8000));
   const vms = join(home, '.appliance', 'vm');

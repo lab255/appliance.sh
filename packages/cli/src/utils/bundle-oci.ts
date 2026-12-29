@@ -1,23 +1,14 @@
 import { createHash } from 'node:crypto';
 
-interface TarEntry {
+export interface TarEntry {
   data: Buffer;
 }
 
 /** Validate an OCI image-layout tar and its config platform. */
 export function validateOciImageTar(data: Uint8Array, declaredPlatform: string): void {
-  const entries = parseTar(Buffer.from(data));
-  const layout = parseJson(required(entries, 'oci-layout'), 'OCI oci-layout');
-  if (!isRecord(layout) || layout.imageLayoutVersion !== '1.0.0') {
-    throw new Error('OCI tar has an invalid oci-layout version.');
-  }
-  const index = parseJson(required(entries, 'index.json'), 'OCI index.json');
-  if (!isRecord(index) || !Array.isArray(index.manifests) || index.manifests.length === 0) {
-    throw new Error('OCI tar index.json must contain image manifests.');
-  }
-
+  const { entries, manifests } = readLayout(Buffer.from(data));
   let sawImageManifest = false;
-  for (const descriptor of index.manifests) {
+  for (const descriptor of manifests) {
     if (!isRecord(descriptor) || typeof descriptor.digest !== 'string') continue;
     const manifestBytes = blobForDigest(entries, descriptor.digest);
     const imageManifest = parseJson(manifestBytes, 'OCI image manifest');
@@ -42,7 +33,21 @@ export function validateOciImageTar(data: Uint8Array, declaredPlatform: string):
 
 /** `v8` is what arm64 means when no variant is given, and official images
  *  spell it out. */
-const plainPlatform = (platform: string): string => platform.replace(/^linux\/arm64\/v8$/, 'linux/arm64');
+export const plainPlatform = (platform: string): string => platform.replace(/^linux\/arm64\/v8$/, 'linux/arm64');
+
+/** The files of an OCI image-layout tar, and what its index names. */
+export function readLayout(data: Buffer): { entries: Map<string, TarEntry>; manifests: unknown[] } {
+  const entries = parseTar(data);
+  const layout = parseJson(required(entries, 'oci-layout'), 'OCI oci-layout');
+  if (!isRecord(layout) || layout.imageLayoutVersion !== '1.0.0') {
+    throw new Error('OCI tar has an invalid oci-layout version.');
+  }
+  const index = parseJson(required(entries, 'index.json'), 'OCI index.json');
+  if (!isRecord(index) || !Array.isArray(index.manifests) || index.manifests.length === 0) {
+    throw new Error('OCI tar index.json must contain image manifests.');
+  }
+  return { entries, manifests: index.manifests };
+}
 
 function parseTar(data: Buffer): Map<string, TarEntry> {
   const entries = new Map<string, TarEntry>();
@@ -75,7 +80,7 @@ function parseTar(data: Buffer): Map<string, TarEntry> {
   throw new Error('OCI tar is missing its end marker.');
 }
 
-function blobForDigest(entries: Map<string, TarEntry>, digest: string): Buffer {
+export function blobForDigest(entries: Map<string, TarEntry>, digest: string): Buffer {
   if (!/^sha256:[0-9a-f]{64}$/.test(digest)) throw new Error(`OCI descriptor digest is malformed: ${digest}`);
   const hex = digest.slice('sha256:'.length);
   const bytes = required(entries, `blobs/sha256/${hex}`);
@@ -90,7 +95,7 @@ function required(entries: Map<string, TarEntry>, entryPath: string): Buffer {
   return entry.data;
 }
 
-function parseJson(data: Uint8Array, label: string): unknown {
+export function parseJson(data: Uint8Array, label: string): unknown {
   try {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data));
   } catch {
@@ -136,6 +141,6 @@ function validateTarPath(entryPath: string): void {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

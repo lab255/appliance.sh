@@ -1,10 +1,10 @@
-import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { z } from 'zod';
 import { printable } from './printable.js';
+import { birthOf } from './process-identity.js';
 
 export interface FileLock {
   file: string;
@@ -157,35 +157,6 @@ function isAbandoned(file: string): boolean {
   } catch {
     return false;
   }
-}
-
-let ownBirth: string | null | undefined;
-
-/** Undefined where the system does not say, and always on Windows. */
-function birthOf(pid: number): string | undefined {
-  if (pid === process.pid && ownBirth !== undefined) return ownBirth ?? undefined;
-  const birth = readBirth(pid);
-  if (pid === process.pid) ownBirth = birth ?? null;
-  return birth;
-}
-
-function readBirth(pid: number): string | undefined {
-  try {
-    if (process.platform === 'linux') {
-      // After the name, which can hold anything, the 20th field is the start in ticks since boot.
-      const fields = fs.readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\)/s, '').trim().split(' ');
-      const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-      return fields[19] && boot ? `${boot}/${fields[19]}` : undefined;
-    }
-    if (process.platform === 'darwin') {
-      const env = { LC_ALL: 'C', TZ: 'UTC' };
-      const { status, stdout } = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env });
-      return (status === 0 && stdout.trim()) || undefined;
-    }
-  } catch {
-    // Without it, the number alone decides.
-  }
-  return undefined;
 }
 
 /** Who has a lock and what they are doing, for messages. */

@@ -40,18 +40,18 @@ after(async () => {
 });
 
 test('its source goes in whole, and comes back unchanged', async () => {
-  await host.self.prepare(SELF);
+  await host.self!.prepare(SELF);
   assert.equal(await readFile(there('ui.ts'), 'utf8'), await readFile(join(package_, 'src/ui.ts'), 'utf8'));
   await stat(join(folder, 'aluminium/index.d.ts'));
-  assert.deepEqual(await host.self.changes(SELF), []);
+  assert.deepEqual(await host.self!.changes(SELF), []);
 });
 
 test('an agent’s edits come back as edits, and are kept until they are read', async () => {
   const ui = await readFile(there('ui.ts'), 'utf8');
   await writeFile(there('ui.ts'), ui.replace("title: 'Appliance'", "title: 'My Appliance'"));
   await writeFile(there('extra.ts'), 'export const extra = 1;\n');
-  await host.self.prepare(SELF);
-  const edits = await host.self.changes(SELF);
+  await host.self!.prepare(SELF);
+  const edits = await host.self!.changes(SELF);
   assert.deepEqual(
     edits.map((e) => [e.file, e.before === null]),
     [
@@ -73,15 +73,15 @@ test('an agent’s edits come back as edits, and are kept until they are read', 
 
 test('a file that can’t be one of its own is refused', async () => {
   await writeFile(there('Not It.mjs'), '');
-  await assert.rejects(host.self.changes(SELF), /“Not It.mjs” is not a name for one of its files/);
+  await assert.rejects(host.self!.changes(SELF), /“Not It.mjs” is not a name for one of its files/);
   await rm(there('Not It.mjs'));
 });
 
 test('edits are used as they were read, once they start', async () => {
-  const edits = await host.self.changes(SELF);
+  const edits = await host.self!.changes(SELF);
   // Changed after it was read: that has no effect.
   await writeFile(there('extra.ts'), 'throw 1;\n');
-  await host.self.use(edits);
+  await host.self!.use(edits);
   const copy = join(home, '.appliance/shell-desktop/src');
   assert.equal(await readFile(join(copy, 'extra.ts'), 'utf8'), 'export const extra = 1;\n');
   assert.deepEqual(edited(join(package_, 'src'), home), { folder: copy });
@@ -91,7 +91,7 @@ test('what does not start is not used, and what was in use stays', async () => {
   const copy = join(home, '.appliance/shell-desktop/src');
   const before = digest(readSource(copy));
   const desktop = await readFile(join(package_, 'src/desktop.ts'), 'utf8');
-  const use = (after: string) => host.self.use([{ file: 'desktop.ts', before: desktop, after }]);
+  const use = (after: string) => host.self!.use([{ file: 'desktop.ts', before: desktop, after }]);
   await assert.rejects(use('const = 1;\n'), /desktop\.ts is not valid/);
   await assert.rejects(use(`throw new Error('no such view');\n${desktop}`), /it does not start: .+/);
   assert.equal(digest(readSource(copy)), before);
@@ -109,8 +109,8 @@ test('edits are not used, or lost, when Appliance was updated under the open win
 });
 
 test('discarding puts the source back', async () => {
-  await host.self.discard(SELF);
-  assert.deepEqual(await host.self.changes(SELF), []);
+  await host.self!.discard(SELF);
+  assert.deepEqual(await host.self!.changes(SELF), []);
 });
 
 test('an agent is told where the window was pointed at', () => {
@@ -143,9 +143,10 @@ test('a difference keeps what did not change, and hides nothing', () => {
 /** The launcher, with a window that only says which source it was given. */
 async function launch(args: string[], copy?: { base?: string; code: number }): Promise<string[]> {
   const root = await mkdtemp(join(home, 'root-'));
-  await cp(join(package_, 'bin/appliance-shell.mjs'), join(root, 'bin/appliance-shell.mjs'));
+  for (const file of ['appliance-shell.mjs', 'parent.mjs'])
+    await cp(join(package_, 'bin', file), join(root, 'bin', file));
   await mkdir(join(root, 'src'));
-  for (const file of ['self-files.ts', 'applets.ts', 'windows.ts']) {
+  for (const file of ['build.ts', 'self-files.ts', 'applets.ts', 'windows.ts']) {
     await cp(join(package_, 'src', file), join(root, 'src', file));
   }
   await writeFile(join(root, 'src/desktop.ts'), '// 0\n');
@@ -164,13 +165,14 @@ if (process.env.REOPEN && !existsSync(once)) {
   );
   const own = join(root, 'home');
   await mkdir(join(own, '.appliance/shell-desktop/src'), { recursive: true });
+  if (args.includes('packaged')) await writeFile(join(root, 'build.json'), '{"changeable":false}');
   if (copy) {
     await writeFile(join(own, '.appliance/shell-desktop/src/desktop.ts'), `// ${copy.code}\n`);
     await writeFile(join(own, '.appliance/shell-desktop/base'), copy.base ?? digest(readSource(join(root, 'src'))));
   }
   const child = spawn(
     process.execPath,
-    [join(root, 'bin/appliance-shell.mjs'), ...args.filter((a) => a !== 'reopen')],
+    [join(root, 'bin/appliance-shell.mjs'), ...args.filter((a) => !['reopen', 'packaged'].includes(a))],
     {
       env: { ...process.env, HOME: own, USERPROFILE: own, ...(args.includes('reopen') ? { REOPEN: '1' } : {}) },
     }
@@ -198,6 +200,7 @@ test('the launcher uses the edited copy, and the original when that fails or is 
   assert.match(broken[1], /^original:Your edited Appliance did not start/);
   assert.match(old[0], /^original:Appliance was updated/);
   assert.deepEqual(told, ['original:']);
+  assert.deepEqual(await launch(['packaged'], { code: 0 }), ['original:'], 'a packaged app has no edited copy');
 });
 
 /** What is seen on Windows: the window that asks ends, badly, as an edit that does not start. */

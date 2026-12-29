@@ -48,6 +48,8 @@ one of another version, this package's typecheck, tests and web build are
 skipped, and `pnpm build` and `pnpm verify` say so at the end.
 `SHELL_REQUIRED=1` makes that an error.
 
+[`docs/shell-app.md`](../../docs/shell-app.md) says how to make a Mac app of it.
+
 ## How it fits together
 
 | Where                       | What                                                             |
@@ -71,6 +73,8 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | `src/terminal.ts`           | A terminal emulator; nothing uses it yet                         |
 | `src/terminal-input.ts`     | Keys, mouse and paste, as its program reads them                 |
 | `src/cell-widths.ts`        | How many cells a character takes                                 |
+| `src/build.ts`              | What a packaged app leaves out                                   |
+| `scripts/package.mjs`       | Making a Mac app                                                 |
 | `aluminium/aluminium.patch` | What we add to Aluminium's TypeScript package and core           |
 | `aluminium/web/`            | A browser backend for Aluminium                                  |
 
