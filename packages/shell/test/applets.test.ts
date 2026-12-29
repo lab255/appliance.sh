@@ -6,7 +6,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { appletOf, parsePrefs, windowsFor } from '../src/applets.ts';
@@ -190,7 +190,9 @@ test('what is installed is what was looked at, or nothing', async () => {
   } finally {
     await rm(join(home, 'next-release'));
   }
-  assert.equal(await store.install(source, { digest, needs }), null);
+  // Also with a command that is given from here, as the README does.
+  const near = new DesktopStore([cli[0], relative('.', cli[1])], refusal());
+  assert.equal(await near.install(source, { digest, needs }), null);
   assert.equal((await store.installed())[0].digest, digest);
   // Each time in an empty folder of its own, which is gone after it.
   const folders = (await readFile(join(home, 'folders'), 'utf8')).trim().split('\n');

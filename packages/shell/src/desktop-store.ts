@@ -2,10 +2,10 @@
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, readdirSync } from 'node:fs';
+import { lstatSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { Changed, Unavailable, Unreachable, Unverified } from './host.ts';
 import { spawnProblem } from './session.ts';
 import type {
@@ -212,8 +212,12 @@ export class DesktopStore implements Store {
   private browsing = 0;
   /** `checksDigests` found that it does. */
   private checks = false;
+  /** `cli`: how to run `appliance`, from this folder. */
   constructor(cli: string[], refusals: string) {
-    this.cli = cli;
+    this.cli = cli.map((part, n) => {
+      const isPath = n === 0 ? /[\\/]/.test(part) : statSync(part, { throwIfNoEntry: false })?.isFile();
+      return isPath ? resolve(part) : part;
+    });
     this.refusals = refusals;
   }
 
@@ -355,6 +359,8 @@ export class DesktopStore implements Store {
       ...(needs ? ['--grant-selection', ...needs.flatMap((id) => ['--grant-id', id])] : []),
     ];
     try {
+      // Another window may have been told since.
+      allowed();
       await this.tell('', ['install', ...only, source, '--json', '--desktop', ...agreed], cwd);
       return null;
     } catch (error) {

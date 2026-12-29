@@ -187,6 +187,38 @@ test('nor does one that is just about to end an earlier one', async () => {
   assert.equal((await new DesktopStore(cli, refusals).browse()).refused, true);
 });
 
+test('a yes gets nothing if another window is told just before the command starts', async () => {
+  const [one, other] = [1, 2].map(() => new DesktopStore(cli, refusals));
+  await rm(join(home, 'apps.json'), { force: true });
+  const { mkdtemp: make } = promises;
+  let [reach, resume] = [() => {}, () => {}];
+  const reached = new Promise<void>((done) => (reach = done));
+  const resumed = new Promise<void>((done) => (resume = done));
+  let made = '';
+  Object.assign(promises, {
+    mkdtemp: async (prefix: string) => {
+      reach();
+      await resumed;
+      return (made = await make(prefix));
+    },
+  });
+  syncBuiltinESMExports();
+  try {
+    says();
+    const answer = one.install(SOURCE, { digest: 'sha256:1', ...NEEDS });
+    await reached;
+    says('unverified');
+    await other.browse();
+    resume();
+    await assert.rejects(answer, Unverified);
+  } finally {
+    Object.assign(promises, { mkdtemp: make });
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await installed(), {});
+  assert.ok(made && !existsSync(made));
+});
+
 test('nor in another process, and all that are refused at once are kept', async () => {
   /** Another Appliance, which checks this often at once and says whether it is refused then. */
   const run = async (times: number) => {
