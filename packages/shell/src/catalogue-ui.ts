@@ -414,7 +414,7 @@ function row(desk: Desk, item: Owned, beside: boolean) {
   });
   const ways = [
     ...(item.opens ? [small(words.open, 'open', () => desk.go(PLAYER + item.id))] : []),
-    ...(item.running ? [small(words.stop, 'stop', () => void shelf.stop(item.id))] : []),
+    ...(item.running ? [small(words.stop, 'stop', () => void shelf.stop(item))] : []),
     small(words.installed.uninstall, 'uninstall', () => shelf.uninstall(item)),
   ];
   const facts = words.installed.facts(item.version, item.publisher, item.opens);

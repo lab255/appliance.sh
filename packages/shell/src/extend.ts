@@ -60,6 +60,8 @@ export type Start = (shell: Shell) => void | Promise<void>;
 /** What the shell does for plugins. */
 export type Reach = Pick<Shell, 'appliances' | 'current' | 'places' | 'open' | 'press' | 'run' | 'toast'> & {
   load(plugin: Plugin): Promise<Start>;
+  /** Something of a plugin's did not work, on the page that is shown. */
+  fail(title: string, why: string): void;
   read(id: string): Promise<string | null>;
   write(id: string, text: string): Promise<void>;
 };
@@ -166,7 +168,7 @@ export class Extensions {
 
   private shell(added: Added): Shell {
     const { plugin, scope } = added;
-    const { reach } = this;
+    const { fail, ...reach } = this.reach;
     const named = (id: string, taken: { id: string }[]) => {
       if (!NAME.test(id)) throw new Error(words.plugins.badId(id));
       if (taken.some((other) => other.id === id)) throw new Error(words.plugins.usedId(id));
@@ -190,7 +192,7 @@ export class Extensions {
             run();
           } catch (error) {
             this.problem(plugin.id, words.plugins.commandFailed(title, why(error)));
-            reach.toast(words.plugins.commandFailed(title, why(error)));
+            fail(words.plugins.commandDidNot(title), why(error));
           }
         };
         added.commands.push({ id: `${plugin.id}/${id}`, title, group, key, shift, run: safely });

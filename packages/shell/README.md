@@ -56,6 +56,7 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | --------------------------- | ---------------------------------------------------------------- |
 | `src/ui.ts`, `src/desk.ts`  | The views, and what is open and running                          |
 | `src/applets.ts`            | The two applets, and which windows they open in                  |
+| `src/failures.ts`           | What did not work, on the page where it was done                 |
 | `src/comments-ui.ts`        | The floating toolbar, the comment box and the list of comments   |
 | `src/catalogue-ui.ts`       | The Catalogue's pages and Settings; `shelf.ts` is their state    |
 | `src/app-ui.ts`             | The page about an app, and what it may do                        |

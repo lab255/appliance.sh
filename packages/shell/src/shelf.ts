@@ -1,6 +1,7 @@
 /** The appliances there are to get, and the ones that are installed. No views here. */
 
 import { batch, computed, signal, type Signal } from 'aluminium';
+import { Failures } from './failures.ts';
 import { CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
 import { ask, chooseFile, toast } from './parts.ts';
 import { words } from './words.ts';
@@ -205,9 +206,11 @@ export class Shelf {
   private listing = 0;
   private browsing = 0;
   private readonly store: Store;
+  private readonly failures: Failures;
 
-  constructor(store: Store) {
+  constructor(store: Store, failures = new Failures(() => '')) {
     this.store = store;
+    this.failures = failures;
   }
 
   readonly categories = computed(() => [...new Set((this.listings.get() ?? []).flatMap((l) => l.categories))].sort());
@@ -345,29 +348,33 @@ export class Shelf {
     }
   }
 
-  takeBack({ id, name }: Owned, permission: Permission): void {
+  takeBack(owned: Owned, permission: Permission): void {
+    const { id, name } = owned;
     ask(
       words.page.askTakeBack(permission.text),
       words.page.without[permission.without](name),
       { title: words.page.takeBack, destructive: true },
       () => {
-        void this.during(id, words.page.notTakenBack, async () => {
+        const work = async () => {
           await this.store.takeBack(id, permission.id);
           await this.list();
-        });
+        };
+        void this.during(id, words.page.notTakenBack, work, () => this.takeBack(owned, permission));
       }
     );
   }
 
-  /** One thing at a time. Says what went wrong, and returns whether nothing did. */
-  private async during(what: string, not: (why: string) => string, work: () => Promise<void>): Promise<boolean> {
+  /** One thing at a time. Says `not` if it went wrong, and returns whether it did not. `again` asks what was asked before. */
+  private async during(what: string, not: string, work: () => Promise<void>, again: () => void): Promise<boolean> {
     if (this.busy.peek()) return false;
+    const fail = this.failures.attempt();
+    this.stopped.set(null);
     this.busy.set(what);
     try {
       await work();
       return true;
     } catch (error) {
-      toast(not((error as Error).message));
+      fail(not, error, again);
       return false;
     } finally {
       this.busy.set(null);
@@ -380,10 +387,9 @@ export class Shelf {
   }
 
   async install(source: string, asked: Consent = {}): Promise<void> {
-    await this.during(source, words.installed.notInstalled, async () => {
-      this.stopped.set(null);
+    const listed = this.listings.peek()?.find((l) => l.source === source);
+    const work = async () => {
       this.heed();
-      const listed = this.listings.peek()?.find((l) => l.source === source);
       const consent = { ...asked, digest: asked.digest ?? listed?.digest };
       // From a file: whatever was typed since, this is the one it is about.
       if (!consent.digest) this.file.set(source);
@@ -410,7 +416,14 @@ export class Shelf {
       if (this.file.peek() === source) this.file.set('');
       await this.list();
       toast(words.installed.isInstalled);
-    });
+    };
+    const name = listed?.name ?? source.split(/[\\/]/).pop()!;
+    // Of what was agreed to, nothing is kept: only which file it is. Nothing is got from an old list, so that is first.
+    const again = async () => {
+      if (listed && this.stale.peek()) await this.browse();
+      return this.install(source, { digest: asked.digest });
+    };
+    await this.during(source, words.installed.notInstalled(name), work, () => void again());
     this.dropOld();
   }
 
@@ -418,7 +431,8 @@ export class Shelf {
   choose(): void {
     if (this.busy.peek()) return;
     chooseFile(words.installed.choose, 'zip', (path) => {
-      if (path === null) toast(words.installed.notInstalled(words.installed.unreadable));
+      if (path === null)
+        this.failures.attempt()(words.installed.noFile, words.installed.unreadable, () => this.choose());
       else void this.install(path);
     });
   }
@@ -464,23 +478,26 @@ export class Shelf {
     }
   }
 
-  stop(id: string): Promise<boolean> {
-    return this.during(id, words.installed.notStopped, async () => {
+  stop({ id, name }: Pick<Owned, 'id' | 'name'>): Promise<boolean> {
+    const work = async () => {
       await this.store.stop(id);
       await this.list();
-    });
+    };
+    return this.during(id, words.installed.notStopped(name), work, () => void this.stop({ id, name }));
   }
 
-  uninstall({ id, name }: Owned): void {
+  uninstall(owned: Owned): void {
+    const { id, name } = owned;
     ask(
       words.installed.askUninstall(name),
       words.installed.askUninstallHelp,
       { title: words.installed.doUninstall, destructive: true },
       () => {
-        void this.during(id, words.installed.notUninstalled, async () => {
+        const work = async () => {
           await this.store.uninstall(id);
           await this.list();
-        });
+        };
+        void this.during(id, words.installed.notUninstalled(name), work, () => this.uninstall(owned));
       }
     );
   }

@@ -85,8 +85,10 @@ test('a path that is no text is refused, as the nearest text can be another file
     answer(id, path);
     await settle();
     assert.equal(asked.length, 0);
-    const said = ops.findLast((op) => op.ShowToast)?.ShowToast.toast.message;
-    assert.match(said, /^Not installed: the name of the file, .* Rename it/);
+    assert.ok(!ops.some((op) => op.ShowToast));
+    const { title, why } = desk.failures.at(desk.place.peek())!;
+    assert.equal(title, 'The file wasn’t installed');
+    assert.match(why, /^The name of the file, .* Rename it/);
   }
   // Cancel, and then one that is text, work as before.
   answer(choose()[0].id);

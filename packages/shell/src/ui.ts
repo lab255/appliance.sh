@@ -71,7 +71,7 @@ import {
 } from './parts.ts';
 import { active, BUILT_IN, type Plugin } from './plugins.ts';
 import { pluginsPage } from './plugins-ui.ts';
-import { banner, empty, failed, loading, trouble, ways } from './states.ts';
+import { banner, details, empty, failed, loading, trouble, ways } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -409,8 +409,32 @@ function workspaceRows(desk: Desk) {
   };
 }
 
+/** What did not work on this page, above all of it, so that it is in view however far the rest is scrolled. */
+const failure = (desk: Desk) =>
+  Dyn(() => {
+    const place = desk.place.get();
+    const now = desk.failures.at(place);
+    if (!now) return Column();
+    const { title, why: message, said, again } = now;
+    // In line with what is below it.
+    const side = place.startsWith('appliance:') ? 16 : 20;
+    return Column(
+      banner('failed', {
+        id: 'failure',
+        title,
+        message,
+        actions: again ? [{ title: words.tryAgain, id: 'failure.again', run: again }] : [],
+        close: () => desk.failures.clear(place),
+      }),
+      ...(said ? [details('failure', said, (open) => ways([], false, [open]))] : [])
+    )
+      .gap(12)
+      .padding({ left: side, top: 16, right: side, bottom: 0 })
+      .align('stretch');
+  });
+
 function page(desk: Desk, width: () => number, small: () => boolean, mac: boolean, keys: boolean) {
-  return Dyn(() => {
+  const shown = Dyn(() => {
     if (!desk.prefs.get()) return Column();
     const place = desk.place.get();
     if (place === SETTINGS) return settingsPage(desk);
@@ -442,6 +466,7 @@ function page(desk: Desk, width: () => number, small: () => boolean, mac: boolea
       ).shrink(0)
     ).grow();
   }).grow();
+  return Column(failure(desk).shrink(0), shown).grow();
 }
 
 // ---------------------------------------------------------------------------
