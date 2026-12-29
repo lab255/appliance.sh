@@ -1,3 +1,20 @@
+## 1.73.0 (2026-12-29)
+
+### Features
+
+- move an existing VM on Windows to Alpine 3.23 ([#289](https://github.com/lab255/appliance.sh/pull/289))
+- an app name belongs to one publisher at a time ([#287](https://github.com/lab255/appliance.sh/pull/287))
+- **shell:** say what Appliance is to who opens it for the first time ([#285](https://github.com/lab255/appliance.sh/pull/285))
+- **shell:** show nothing of building in the Catalogue ([#286](https://github.com/lab255/appliance.sh/pull/286))
+
+### Bug Fixes
+
+- locks from before a restart, files left by a crash, and limits for Windows tools ([#282](https://github.com/lab255/appliance.sh/pull/282))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.72.0 (2026-12-29)
 
 ### Features
