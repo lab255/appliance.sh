@@ -93,7 +93,12 @@ async function download(url, file, sha256) {
   // One that is damaged is got again.
   if (existsSync(path) && (!sha256 || checksum(path) === sha256)) return path;
   console.log(`Getting ${url}`);
-  const answer = await fetch(url);
+  let answer = await fetch(url);
+  // The server's own trouble is often over soon.
+  for (let more = 3; answer.status >= 500 && more > 0; more--) {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    answer = await fetch(url);
+  }
   if (!answer.ok) fail(`${url}: ${answer.status}`);
   const part = `${path}.part`;
   writeFileSync(part, Buffer.from(await answer.arrayBuffer()));
