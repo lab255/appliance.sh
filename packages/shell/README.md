@@ -311,7 +311,6 @@ draft: marking it as ready runs it.
   another part of the window and say so.
 - On Windows, stopping a command may do nothing until it ends by itself. The tests
   show this over a stand-in; it was not tried with a real machine.
-- On Linux, Ctrl+Enter does not add a comment. Press the button.
 - On the web, changing Appliance itself is shown with sample data only.
 - Signing in with a Claude account needs a terminal:
   `appliance agent login --oauth`.
