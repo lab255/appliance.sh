@@ -13,6 +13,8 @@ import {
   runVm,
   runVmQuiet,
   runUp,
+  alsoDeleted,
+  deleteQuestion,
   deleteVmAndProfile,
   renderVmStatus,
   type EngineVmStatus,
@@ -187,6 +189,25 @@ program
   });
 
 program
+  .command('upgrade')
+  .description(
+    'move a stopped VM on Windows to the current Alpine, with its data; the old system stays until you delete it'
+  )
+  .option('--name <name>', 'VM name', DEFAULT_VM_NAME)
+  .option('-y, --yes', 'go on without the question', false)
+  .option('--without <package...>', 'go on without a package that you added and the new Alpine does not have')
+  .option('--back', 'use the system that the VM had before, with its data of then', false)
+  .option('--delete-old', 'delete the system that the VM does not use', false)
+  .action((opts: { name: string; yes: boolean; without?: string[]; back: boolean; deleteOld: boolean }) => {
+    const args = ['upgrade', opts.name];
+    if (opts.yes) args.push('--yes');
+    for (const name of opts.without ?? []) args.push(`--without=${name}`);
+    if (opts.back) args.push('--back');
+    if (opts.deleteOld) args.push('--delete-old');
+    process.exit(runVm(args));
+  });
+
+program
   .command('recover-key [name]')
   .description('save the key of a VM on this computer again, when the saved one is lost or no longer works')
   .option('--key <id>', 'which key to save, when the VM has more than one')
@@ -205,11 +226,14 @@ program
   .option('--name <name>', 'VM name', DEFAULT_VM_NAME)
   .option('-f, --force', 'skip the confirmation prompt', false)
   .action(async (opts: { name: string; force: boolean }) => {
+    const told = opts.force ? {} : alsoDeleted([opts.name]);
     if (!opts.force) {
       const ok = await confirm({
-        message:
+        message: deleteQuestion(
           `Reset VM '${opts.name}'? This deletes its deployed apps, cached images, and credential profile, ` +
-          'then boots a brand-new one.',
+            'then boots a brand-new one.',
+          told
+        ),
         default: false,
       });
       if (!ok) {
@@ -217,11 +241,14 @@ program
         return;
       }
     }
-    // Best-effort stop first so delete never trips over a running VM;
-    // a delete failure after that means "nothing to delete" — still a
-    // valid starting point for the fresh boot.
+    // Best-effort stop first so delete never trips over a running VM. To
+    // delete a VM that is not there works, so an error means that it still is.
     runVmQuiet(['stop', opts.name]);
-    deleteVmAndProfile(opts.name);
+    const code = deleteVmAndProfile(opts.name, told[opts.name]);
+    if (code !== 0) {
+      console.error(chalk.red(`The VM '${opts.name}' was not deleted, so it was not reset.`));
+      process.exit(code);
+    }
     try {
       await runUp(opts.name, undefined, 900, {});
     } catch (err) {
@@ -262,10 +289,14 @@ program
       console.log(chalk.dim('no stopped microVMs to prune'));
       return;
     }
+    const told = opts.force ? {} : alsoDeleted(stopped.map((e) => e.name));
     if (!opts.force) {
       const names = stopped.map((e) => e.name).join(', ');
       const ok = await confirm({
-        message: `Delete ${stopped.length} stopped microVM(s) (${names}) and their credential profiles?`,
+        message: deleteQuestion(
+          `Delete ${stopped.length} stopped microVM(s) (${names}) and their credential profiles?`,
+          told
+        ),
         default: false,
       });
       if (!ok) {
@@ -275,10 +306,11 @@ program
     }
     let deleted = 0;
     for (const e of stopped) {
-      if (deleteVmAndProfile(e.name) === 0) deleted++;
+      if (deleteVmAndProfile(e.name, told[e.name]) === 0) deleted++;
       else console.error(chalk.red(`failed to delete '${e.name}'`));
     }
     console.log(`pruned ${deleted}/${stopped.length} stopped microVM(s)`);
+    if (deleted < stopped.length) process.exit(1);
   });
 
 program

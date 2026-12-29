@@ -217,6 +217,59 @@ export interface EngineVmStatus {
   registryPort?: number;
   buildkitPort?: number;
   dev?: boolean;
+  /** Of a VM on Windows that was upgraded to a newer Alpine. */
+  systems?: { name: string; inUse: boolean; sizeBytes?: number; dataFrom?: string; usedSince?: string }[];
+  /** What deleting it takes along besides the system that it uses. */
+  alsoDeleted?: string;
+}
+
+/** What goes with a VM besides the system that it uses, in the engine's words.
+ *  Null: this engine is too old to say it. */
+export type Told = Record<string, string | null>;
+
+/** Asked anew, and not read from `status`, which fails for a VM with a damaged
+ *  definition. If the engine fails to answer, nobody is asked to agree. */
+export function alsoDeleted(vms: string[]): Told {
+  const bin = vmBinary();
+  return Object.fromEntries(
+    vms.map((vm) => {
+      const { status, stdout, stderr } = spawnSync(bin, ['delete', vm, '--what'], { encoding: 'utf8' });
+      if (status === 0) return [vm, stdout.trim()];
+      if (status === UNKNOWN_ARGUMENT) return [vm, null];
+      console.error(chalk.red(`Nothing was deleted: what goes with the VM '${vm}' cannot be read.`));
+      if (stderr) console.error(chalk.dim(stderr.trim()));
+      process.exit(1);
+    })
+  );
+}
+const UNKNOWN_ARGUMENT = 2;
+
+/** The question before VMs are deleted, with what goes with them. */
+export function deleteQuestion(question: string, told: Told): string {
+  const all = Object.entries(told);
+  const lines = all.flatMap(([vm, text]) => {
+    text ??=
+      process.platform === 'win32'
+        ? 'If it was moved to a newer Alpine, this also deletes the kept old system and the data in it.'
+        : '';
+    return text ? [all.length > 1 ? `'${vm}': ${text}` : text] : [];
+  });
+  return [question, ...lines].join('\n');
+}
+
+/** The system that an upgraded VM does not use any more. */
+function otherSystems(s: EngineVmStatus): string[] {
+  return (s.systems ?? [])
+    .filter(({ inUse }) => !inUse)
+    .map(({ name, sizeBytes, dataFrom, usedSince }) => {
+      const size = sizeBytes === undefined ? '' : ` (${(sizeBytes / 1e9).toFixed(1)} GB)`;
+      // Then it is no mere copy, and nobody is told to delete it.
+      if (usedSince) return chalk.yellow(`  Other system${size}: ${usedSince}`);
+      return (
+        `  Other system: '${name}'${size} has a copy of your data from ${dataFrom ?? 'before'}, and gets no security ` +
+        `fixes. Delete it when you no longer need it: appliance vm upgrade --name ${s.name} --delete-old`
+      );
+    });
 }
 
 /**
@@ -238,6 +291,8 @@ export function renderVmStatus(s: EngineVmStatus): string[] {
   if (!s.running) {
     lines.push(title(`${chalk.yellow('stopped')} (state preserved)`));
     if (s.dev) lines.push(`  Dev environment: yes`);
+    if (s.message && s.systems) lines.push(chalk.yellow(`  Warning: ${s.message.split('\n')[0]}`));
+    lines.push(...otherSystems(s));
     lines.push(`  ${chalk.dim('Next:')} appliance vm up — or just \`appliance dev\`, which boots it for you.`);
     return lines;
   }
@@ -249,6 +304,7 @@ export function renderVmStatus(s: EngineVmStatus): string[] {
     lines.push(`  ${chalk.dim('Next:')} appliance deploy — the cluster layer is provisioned lazily on first deploy.`);
     if (s.dev) lines.push(`  Dev environment: yes (\`appliance vm shell\` lands in the persistent workspace)`);
     if (s.message) lines.push(chalk.yellow(`  Warning: ${s.message.split('\n')[0]}`));
+    lines.push(...otherSystems(s));
     return lines;
   }
   if (!s.clusterReady) {
@@ -278,6 +334,7 @@ export function renderVmStatus(s: EngineVmStatus): string[] {
   if (s.message) {
     lines.push(chalk.yellow(`  Warning: ${s.message.split('\n')[0]}`));
   }
+  lines.push(...otherSystems(s));
   return lines;
 }
 
@@ -333,8 +390,9 @@ function engineGuaranteedPlatformReady(name: string): boolean {
  *  profile. The profile is only removed once the engine confirms the VM
  *  is gone (exit 0), so a failed delete never strips a usable profile.
  *  A login to another server with the same name stays; the engine has
- *  said so already. Returns the engine's exit code. */
-export function deleteVmAndProfile(name: string): number {
+ *  said so already. `told` is what the person has agreed to: the engine deletes
+ *  nothing if that is not all by now. Returns the engine's exit code. */
+export function deleteVmAndProfile(name: string, told?: string | null): number {
   let logins: VmLogins | undefined;
   let problem: unknown;
   try {
@@ -342,7 +400,7 @@ export function deleteVmAndProfile(name: string): number {
   } catch (cause) {
     problem = cause;
   }
-  const code = runVm(['delete', name]);
+  const code = runVm(['delete', name, ...(typeof told === 'string' ? [`--told=${told}`] : [])]);
   if (code !== 0) return code;
   // The VM is gone, whatever happens to its logins.
   try {

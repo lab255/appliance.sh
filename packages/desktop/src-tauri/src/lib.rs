@@ -4818,6 +4818,10 @@ struct MicroVmStatus {
     api_server_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    /// What deleting the VM takes along besides the system that it uses, in
+    /// words for the question before that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    also_deleted: Option<String>,
 }
 
 const MICROVM_NAME: &str = "appliance";
@@ -5015,6 +5019,7 @@ async fn microvm_status(app: AppHandle, name: Option<String>) -> MicroVmStatus {
                  `cargo build --release && ./scripts/sign-dev.sh --release` in packages/vm."
                     .into()
             }),
+            also_deleted: None,
         };
     };
     let bin = bin.to_string_lossy().to_string();
@@ -5036,6 +5041,7 @@ async fn microvm_status(app: AppHandle, name: Option<String>) -> MicroVmStatus {
                 dev_mount: None,
                 api_server_url,
                 message: Some(e),
+                also_deleted: None,
             }
         }
     };
@@ -5055,6 +5061,7 @@ async fn microvm_status(app: AppHandle, name: Option<String>) -> MicroVmStatus {
             dev_mount: None,
             api_server_url,
             message: Some(stderr.trim().to_string()),
+            also_deleted: None,
         };
     }
     let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_default();
@@ -5131,6 +5138,10 @@ async fn microvm_status(app: AppHandle, name: Option<String>) -> MicroVmStatus {
         api_server_url,
         message: parsed
             .get("message")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        also_deleted: parsed
+            .get("alsoDeleted")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
     }
@@ -5912,11 +5923,54 @@ async fn microvm_stop(name: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// On Windows an upgraded VM keeps its old system, with the data in it.
+const CAN_HAVE_TWO_SYSTEMS: bool = cfg!(windows);
+
+/// Fails if this engine is from before a VM could have two systems. It would
+/// delete both and name only one.
+async fn engine_can_tell(bin: &str, name: &str) -> Result<(), String> {
+    let (ok, _, stderr) = run_status_command(&[bin, "delete", name, "--what"]).await?;
+    match ok {
+        true => Ok(()),
+        false if is_too_old_to_tell(&stderr) => Err(TOO_OLD_TO_TELL.into()),
+        false => Err(format!("Nothing was deleted: {}", stderr.trim())),
+    }
+}
+
+/// Under its lock the engine compares what the person agreed to with what there
+/// is now. Without that, a VM is deleted only where it has just one system.
+async fn delete_told(bin: &str, name: &str, told: &str, can_have_two: bool) -> Result<(), String> {
+    let (mut ok, _, mut stderr) = run_status_command(&[bin, "delete", name, &format!("--told={told}")]).await?;
+    if !ok && is_too_old_to_tell(&stderr) {
+        if can_have_two {
+            return Err(TOO_OLD_TO_TELL.into());
+        }
+        (ok, _, stderr) = run_status_command(&[bin, "delete", name]).await?;
+    }
+    if !ok {
+        return Err(format!("appliance-vm delete failed: {}", stderr.trim()));
+    }
+    Ok(())
+}
+
+const TOO_OLD_TO_TELL: &str = "Nothing was deleted: the engine that runs this Sandbox is older than the app, and \
+    cannot say if a second system with your data would be deleted too. Start the Sandbox once, which updates the \
+    engine, and then delete it.";
+
+fn is_too_old_to_tell(stderr: &str) -> bool {
+    stderr.contains("unexpected argument '--told") || stderr.contains("unexpected argument '--what")
+}
+
 #[tauri::command]
-async fn microvm_delete(app: AppHandle, name: Option<String>) -> Result<(), String> {
+async fn microvm_delete(app: AppHandle, name: Option<String>, told: Option<String>) -> Result<(), String> {
     let name = vm_name(name);
     let bin = vm_binary().ok_or("appliance-vm is not installed")?;
     let bin = bin.to_string_lossy().to_string();
+    let told = told.unwrap_or_default();
+    if CAN_HAVE_TWO_SYSTEMS {
+        // Before anything is stopped. The engine compares again when it deletes.
+        engine_can_tell(&bin, &name).await?;
+    }
     // Stop first (delete refuses while running), tolerating "not running".
     let _ = run_status_command(&[&bin, "stop", &name]).await;
     // Give the host process a moment to exit before delete checks the pidfile.
@@ -5936,10 +5990,7 @@ async fn microvm_delete(app: AppHandle, name: Option<String>) -> Result<(), Stri
     }
     // While the VM still has its port.
     let logins = vm_logins_to_remove(&app, &name);
-    let (ok, _stdout, stderr) = run_status_command(&[&bin, "delete", &name]).await?;
-    if !ok {
-        return Err(format!("appliance-vm delete failed: {}", stderr.trim()));
-    }
+    delete_told(&bin, &name, &told, CAN_HAVE_TWO_SYSTEMS).await?;
     // The credentials lived in the VM's data disk — drop the now-dead
     // cluster registration (best-effort; the VM itself is gone).
     if let Err(e) = logins.and_then(|logins| unregister_microvm_cluster(&app, logins)) {
@@ -8245,6 +8296,39 @@ mod tests {
                 .collect();
             assert_eq!(serde_json::Value::Array(owners), login["of"], "{url}");
         }
+    }
+
+    /// An engine from before a VM could have two systems. It writes down what
+    /// it is asked, and deletes when asked in a way that it knows.
+    #[cfg(unix)]
+    #[test]
+    fn an_older_engine_does_not_delete_what_the_question_left_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let bin = dir.join("appliance-vm");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+echo "$*" >> "$0.log"
+case "$3" in --*) echo "error: unexpected argument '${3%%=*}' found" >&2; exit 2 ;; esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = bin.to_str().unwrap();
+        let asked = || std::fs::read_to_string(dir.join("appliance-vm.log")).unwrap_or_default();
+
+        let told = tauri::async_runtime::block_on(engine_can_tell(bin, "dev"));
+        assert_eq!(told, Err(TOO_OLD_TO_TELL.to_string()));
+        let two = tauri::async_runtime::block_on(delete_told(bin, "dev", "", true));
+        assert_eq!(two, Err(TOO_OLD_TO_TELL.to_string()));
+        assert_eq!(asked(), "delete dev --what\ndelete dev --told=\n");
+
+        let one = tauri::async_runtime::block_on(delete_told(bin, "dev", "", false));
+        assert_eq!(one, Ok(()));
+        assert!(asked().ends_with("\ndelete dev\n"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A credential store that can refuse to read one key, or to write one.
