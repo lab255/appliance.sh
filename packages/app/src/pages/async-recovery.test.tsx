@@ -142,7 +142,7 @@ describe('async read recovery', () => {
       expect(container.textContent).toContain('Could not read your account');
       await flush();
       await act(async () => resolveStatus({ signedIn: true, email: 'avery@example.com' }));
-      expect(container.textContent).toContain('Signed in with able as avery@example.com');
+      expect(container.textContent).toContain('Signed in to Appliance as avery@example.com');
       expect(container.textContent).not.toContain('Could not read your account');
     } finally {
       await act(async () => root.unmount());

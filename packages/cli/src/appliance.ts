@@ -46,7 +46,7 @@ interface SubcommandDef {
 
 const SUBCOMMANDS: Record<string, SubcommandDef> = {
   account: {
-    description: 'optional able account identity (login, logout, status)',
+    description: 'optional Appliance account (login, logout, status)',
     load: () => import('./appliance-account.js'),
   },
   agent: {
