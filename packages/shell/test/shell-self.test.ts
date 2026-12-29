@@ -47,7 +47,10 @@ test('point at the window, have it changed, read the change, use it', async () =
   // Its count is shown first, and closing the comment would close the list too.
   await until('it was kept', () => !has('Add Comment'));
   await click('All Comments (1)');
+  assert.ok(!has('Done'));
   await click('Send');
+  // One at a time: each starts programs for every file of the source, which takes Windows seconds.
+  await until('the agent is done', () => has('Done'));
   await until('the changes', () => has('Changes to Appliance'));
   assert.ok(widgets().some((w) => /^− .*Button\(words\.stop\)$/.test(w.text)));
   assert.ok(widgets().some((w) => /^\+ .*Button\('Halt'\)$/.test(w.text)));
