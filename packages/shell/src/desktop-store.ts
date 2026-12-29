@@ -2,7 +2,7 @@
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { lstatSync, readdirSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Unavailable, Unreachable, Unverified } from './host.ts';
@@ -122,6 +122,9 @@ function noCatalogue(error: unknown): unknown {
 /** What `appliance runtime install` downloads, and not a file. Only the Catalogue says what may come from there. */
 const DOWNLOADED = /^[a-z][a-z0-9+.-]*:\/\//i;
 
+/** What a refusal is called. Any other file beside them is not ours, so it says nothing and stays. */
+const REFUSAL = /^refused-[0-9a-f-]{36}$/;
+
 export class DesktopStore implements Store {
   private readonly cli: string[];
   /**
@@ -143,10 +146,11 @@ export class DesktopStore implements Store {
   refused(): boolean {
     return this.unkept || this.kept()?.length !== 0;
   }
-  /** Null if that can't be read, which counts as refused. */
+  /** Null if that can't be read or is no folder, which counts as refused. A link is none, wherever it leads. */
   private kept(): string[] | null {
     try {
-      return readdirSync(this.refusals);
+      if (!lstatSync(this.refusals).isDirectory()) return null;
+      return readdirSync(this.refusals).filter((name) => REFUSAL.test(name));
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null;
     }
@@ -154,8 +158,9 @@ export class DesktopStore implements Store {
 
   private async refuse(): Promise<void> {
     try {
+      if (!this.kept()) await rm(this.refusals, { force: true });
       await mkdir(this.refusals, { recursive: true, mode: 0o700 });
-      await writeFile(join(this.refusals, randomUUID()), '', { flag: 'wx' });
+      await writeFile(join(this.refusals, `refused-${randomUUID()}`), '', { flag: 'wx' });
     } catch {
       this.unkept = true;
     }
@@ -164,7 +169,7 @@ export class DesktopStore implements Store {
   /** A check has worked. `before`: what was kept when it began. What can't be removed stays refused. */
   private async accept(before: string[] | null): Promise<void> {
     this.unkept = false;
-    // Something else is in its place. This removes no folder, so nothing that was refused since.
+    // Or the link or file in its place. This removes no folder, so nothing that was refused since.
     const old = before ? before.map((name) => join(this.refusals, name)) : [this.refusals];
     await Promise.all(old.map((path) => rm(path, { force: true }).catch(() => undefined)));
   }

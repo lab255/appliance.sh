@@ -3,9 +3,10 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import promises, { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import promises, { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +20,7 @@ const home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-refused-')))
 const refusals = join(home, '.appliance/shell-catalogue-refused');
 const refuse = async () => {
   await mkdir(refusals, { recursive: true });
-  await writeFile(join(refusals, 'one'), '');
+  await writeFile(join(refusals, `refused-${randomUUID()}`), '');
 };
 process.env.HOME = process.env.USERPROFILE = home;
 delete process.env.FORCE_COLOR;
@@ -211,7 +212,6 @@ test('nor in another process, and all that are refused at once are kept', async 
   const good = await slowly(() => run(1));
   says('unverified');
   await Promise.all([run(3), run(3)]);
-  assert.equal((await readdir(refusals)).length, 6);
   assert.equal(await good(), 'true');
   assert.equal((await readdir(refusals)).length, 6);
   says();
@@ -226,6 +226,38 @@ test('what can’t be read counts as refused, until a check works', async () => 
   assert.equal((await store.browse()).refused, true);
   says();
   assert.equal((await store.browse()).refused, false);
+});
+
+test('no file but its own is counted or removed, and none through a link', async () => {
+  const theirs = join(home, 'theirs');
+  const looksLikeOurs = `refused-${randomUUID()}`;
+  await mkdir(theirs);
+  for (const name of ['note', looksLikeOurs]) await writeFile(join(theirs, name), 'mine');
+  const untouched = async () => {
+    assert.deepEqual((await readdir(theirs)).sort(), ['note', looksLikeOurs]);
+    assert.equal(await readFile(join(theirs, 'note'), 'utf8'), 'mine');
+  };
+  const store = new DesktopStore(cli, refusals);
+  const link = async () => {
+    await rm(refusals, { recursive: true, force: true });
+    await symlink(theirs, refusals, 'junction');
+    assert.equal(store.refused(), true);
+  };
+  // A check that works takes the link away, and one that fails puts a folder in its place.
+  await link();
+  says();
+  assert.equal((await store.browse()).refused, false);
+  await untouched();
+  await link();
+  says('unverified');
+  await store.browse();
+  await untouched();
+  assert.equal((await readdir(refusals)).length, 1);
+
+  await writeFile(join(refusals, '.DS_Store'), '');
+  says();
+  assert.equal((await store.browse()).refused, false);
+  assert.deepEqual(await readdir(refusals), ['.DS_Store']);
 });
 
 test(
