@@ -11,12 +11,22 @@ export interface WindowsAclOptions {
 /** A SID has at most 184 characters, a command line 32,767. */
 const ACCOUNTS_PER_CALL = 50;
 
+/** For one call, which takes much less than a second. Others can wait for a lock meanwhile. */
+const LIMIT_SECONDS = 30;
+
+function run(command: 'whoami' | 'icacls', args: string[], p: string) {
+  const options = { encoding: 'utf8', windowsHide: true, timeout: LIMIT_SECONDS * 1000 } as const;
+  const result = spawnSync(command, args, options);
+  if (result.error) {
+    const isLate = (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
+    const why = isLate ? `${command} did not answer within ${LIMIT_SECONDS} seconds` : result.error.message;
+    throw new Error(`cannot restrict ${p}: ${why}`);
+  }
+  return result;
+}
+
 function currentWindowsSid(p: string): string {
-  const result = spawnSync('whoami', ['/user', '/fo', 'csv', '/nh'], {
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  if (result.error) throw new Error(`cannot restrict ${p}: ${result.error.message}`);
+  const result = run('whoami', ['/user', '/fo', 'csv', '/nh'], p);
   if (result.status !== 0) {
     throw new Error(`cannot restrict ${p}: whoami failed: ${(result.stderr || result.stdout).trim()}`);
   }
@@ -48,11 +58,7 @@ function currentWindowsSid(p: string): string {
 }
 
 function runIcacls(p: string, args: string[], action: string): string {
-  const result = spawnSync('icacls', [p, ...args], {
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  if (result.error) throw new Error(`cannot restrict ${p}: ${result.error.message}`);
+  const result = run('icacls', [p, ...args], p);
   if (result.status !== 0) {
     throw new Error(`cannot restrict ${p}: ${action}: ${(result.stderr || result.stdout).trim()}`);
   }
