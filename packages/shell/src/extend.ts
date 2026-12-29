@@ -30,9 +30,9 @@ export interface Shell {
   readonly ui: typeof aluminium;
   /** A page of its own, in the sidebar of the Workspace or the Catalogue. */
   page(page: { id: string; title: string; icon?: string; in?: Applet; view: () => Child }): void;
-  /** An entry in the menus, with a shortcut if no other command has it. */
+  /** An entry in the menus of the Workspace, with a shortcut if no other command has it. */
   command(command: { id: string; title: string; key?: string; shift?: boolean; run: () => void }): void;
-  /** A line along the bottom of the window, on every page. */
+  /** A line along the bottom of the window, on every page of the Workspace. */
   strip(view: () => Child): void;
   /** Draw a part instead of Appliance, or around it: `original` draws what would have been there. */
   replace(part: Part, view: (original: () => Child) => Child): void;

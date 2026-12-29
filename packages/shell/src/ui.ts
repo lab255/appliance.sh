@@ -163,7 +163,8 @@ export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
         () => switcher(desk, true)
       ).shrink(0);
       const strips = Dyn(() => {
-        const all = desk.extensions.strips();
+        // What runs is about projects, and so is what a plugin says of it.
+        const all = desk.applet.get() === 'workspace' ? desk.extensions.strips() : [];
         return all.length
           ? Column(
               Divider(),
@@ -303,10 +304,12 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     const building = applet === 'workspace';
     const comment = workspace.filter((c) => c.id === 'comment' && builds === 'true');
     const file = !building && native ? [openFile] : [];
-    const own = [...(building ? workspace : comment), ...file, ...both, settings, plugins];
+    // Who only uses apps finds them in Settings.
+    const more = builds === 'true' ? [settings, plugins] : [settings];
+    const own = [...(building ? workspace : comment), ...file, ...both, ...more];
     // Appliance's own shortcuts stay as they are, whatever a plugin asks for.
     const taken = new Set(own.map((c) => `${c.key}${!!c.shift}`));
-    const added = desk.extensions.commands.get().map((command) => {
+    const added = (building ? desk.extensions.commands.get() : []).map((command) => {
       const key = `${command.key}${!!command.shift}`;
       if (!command.key || taken.has(key)) return { ...command, key: undefined };
       taken.add(key);
