@@ -254,10 +254,11 @@ test('no file but its own is counted or removed, and none through a link', async
   await untouched();
   assert.equal((await readdir(refusals)).length, 1);
 
-  await writeFile(join(refusals, '.DS_Store'), '');
+  const others = ['.DS_Store', `refused-${'a'.repeat(36)}`];
+  for (const name of others) await writeFile(join(refusals, name), '');
   says();
   assert.equal((await store.browse()).refused, false);
-  assert.deepEqual(await readdir(refusals), ['.DS_Store']);
+  assert.deepEqual((await readdir(refusals)).sort(), others);
 });
 
 test(

@@ -135,7 +135,7 @@ function noCatalogue(error: unknown): unknown {
 const DOWNLOADED = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 /** What a refusal is called. Any other file beside them is not ours, so it says nothing and stays. */
-const REFUSAL = /^refused-[0-9a-f-]{36}$/;
+const REFUSAL = /^refused-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export class DesktopStore implements Store {
   private readonly cli: string[];
