@@ -323,8 +323,17 @@ test(
       assert.ok(isThere(launcher));
       await wait(1000);
       run('screencapture', '-x', join(screens, 'ended.png'));
-      process.kill(launcher, 'SIGKILL');
-      await gone([launcher]);
+      const button = `button "Open Again" of window 1 of (first process whose unix id is ${launcher})`;
+      run('osascript', '-e', `tell application "System Events" to click ${button}`);
+      const [again] = (await until('a window again', (list) => list.some((each) => each.windows > 0))).filter(
+        (each) => each.inDock
+      );
+      assert.equal(parent(parent(again.pid)), launcher, 'by the same launcher');
+      assert.notEqual(parent(again.pid), keeps);
+      await wait(2000);
+      run('screencapture', '-x', join(screens, 'open-again.png'));
+      running('quit-launcher');
+      await gone([launcher, again.pid]);
     }
 
     assert.ok(!existsSync(loaded));
