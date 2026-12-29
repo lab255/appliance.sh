@@ -5,7 +5,7 @@ import { BROWSE, PLAYER } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { buttons, caption, card, heading, scroll, tile, title } from './parts.ts';
 import type { Listing, Owned, Permission, Tier } from './shelf.ts';
-import { empty, loading, trouble } from './states.ts';
+import { banner, empty, failed, loading, trouble, unavailable } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -85,7 +85,21 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
           actions: [{ title: words.installed.browse, id: 'app.browse', run: () => desk.go(BROWSE) }],
         });
       }
-      const what = Column(head(desk, item, have), facts(item, have), ...(item ? [about(item)] : []))
+      const what = Column(
+        Dyn(() => {
+          const stopped = shelf.stopped.get();
+          if (stopped?.id !== id) return Column();
+          if (!stopped.why) return banner('offline', { id: 'app.changed', message: words.page.changed });
+          const { broken: title, brokenHelp: message } = words.states;
+          const { unavailable: none, unavailableHelp: help } = words.browse;
+          return desk.host.packaged
+            ? failed({ id: 'app.stopped', title, message, said: stopped.why.why, actions: [] })
+            : unavailable({ id: 'app.stopped', title: none, message: help });
+        }),
+        head(desk, item, have),
+        facts(item, have),
+        ...(item ? [about(item)] : [])
+      )
         .gap(20)
         .align('stretch');
       const may = can(desk, item, have);
@@ -115,7 +129,7 @@ function head(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
           .role(() => (is() === 'open' ? 'default' : 'normal'))
           .testId('app.get')
           .enabled(may)
-          .onClick(() => (is() === 'open' ? open.run() : void shelf.install(item.source))),
+          .onClick(() => (is() === 'open' ? open.run() : void shelf.get(item))),
     });
   }
   if (have?.opens && have.version !== item?.version)
@@ -250,7 +264,7 @@ function can(desk: Desk, item: Listing | undefined, have: Owned | undefined) {
                     Button(words.page.again)
                       .testId('app.again')
                       .enabled(() => !shelf.busy.get() && !shelf.stale.get())
-                      .onClick(() => void shelf.install(again.source))
+                      .onClick(() => void shelf.get(again))
                   ),
                 ]
               : [])

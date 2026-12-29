@@ -61,6 +61,9 @@ const LISTED = {
   publisher: { name: 'Example', tier: 'known' },
   bundle: { url: 'https://example.org/journal.zip', digest: 'sha256:1' },
 };
+// What the Catalogue has once there is this file. It is at the same address.
+if (existsSync(join(process.env.HOME, 'next-release')))
+  Object.assign(LISTED, { version: '1.3.0', bundle: { ...LISTED.bundle, digest: 'sha256:2' } });
 const GRANTS = [
   { id: 'mount:data', control: 'mount', value: { name: 'data', source: 'volume', access: 'read-write' } },
   { id: 'egress:example.org', control: 'egress-host', value: { host: 'example.org' } },
@@ -104,9 +107,21 @@ function runtime([command, id, ...rest]) {
     return appendFileSync(join(process.env.HOME, 'listed'), 'x');
   }
   if (command === 'install') {
+    const old = process.env.OLD_COMMAND;
+    if (id === '--help') return console.log(`Usage: install <url>${old ? '' : ' [--expect-digest <digest>]'}`);
+    let only;
+    if (id === '--expect-digest') {
+      if (old) refuse(`ENOENT: no such file or directory, stat '${rest[0]}'`);
+      [only, id, ...rest] = rest;
+      appendFileSync(join(process.env.HOME, 'folders'), `${process.cwd()}\n`);
+    }
     const stranger = id !== LISTED.bundle.url;
     const app = stranger ? { ...LISTED, appId: 'org.example.own', name: 'Own' } : LISTED;
     if (stranger && !existsSync(id)) refuse(`no such file: ${id}`);
+    if (only && only !== app.bundle.digest) {
+      console.log(JSON.stringify({ error: { code: 'changed' } }));
+      refuse('Install refused: expected another one.');
+    }
     if (stranger && !rest.includes('--accept-unknown-publisher')) {
       refuse(`UNKNOWN_PUBLISHER:${JSON.stringify({ name: 'Own', publisher: 'Someone', signature: 'missing' })}`);
     }

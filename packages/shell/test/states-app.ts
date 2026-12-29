@@ -2,8 +2,8 @@
 // their time, fail, or have only an old list.
 import { BroadcastChannel } from 'node:worker_threads';
 import { DemoHost } from '../src/demo-host.ts';
-import { Unavailable, Unreachable, Unverified, type Sink } from '../src/host.ts';
-import type { Browsed } from '../src/shelf.ts';
+import { Changed, Unavailable, Unreachable, Unverified, type Sink } from '../src/host.ts';
+import type { Browsed, Consent, Listing } from '../src/shelf.ts';
 import { app } from '../src/ui.ts';
 
 // What is slow after ten seconds is slow after a half here.
@@ -11,11 +11,12 @@ const { setTimeout: wait } = globalThis;
 Object.assign(globalThis, { setTimeout: (run: () => void, ms?: number) => wait(run, ms === 10_000 ? 500 : ms) });
 
 const host = new DemoHost();
-const { browse, installed, open, permissions } = host.store;
+const { browse, install, installed, open, permissions } = host.store;
 const never = () => new Promise<never>(() => undefined);
 let store = 'works';
 /** Something was taken back from every app. */
 let less = false;
+const next = (item: Listing): Listing => ({ ...item, version: '1.3.0', digest: `${item.digest}-next` });
 const answer = async <T>(works: () => Promise<T>): Promise<T> => {
   if (store === 'waits') return never();
   if (store === 'fails') throw new Error('it did not say why');
@@ -34,10 +35,20 @@ Object.assign(host.store, {
           ? { listings, stale: false, refused: true, saved: true }
           : store === 'saved'
             ? { listings, stale: false, saved: true }
-            : store === 'replaced'
-              ? { listings: listings.map((each) => ({ ...each, digest: `${each.digest}-other` })), stale: false }
-              : { listings: store === 'none' ? [] : listings, stale: false };
+            : store === 'next'
+              ? { listings: listings.map(next), stale: false }
+              : store === 'replaced'
+                ? { listings: listings.map((each) => ({ ...each, digest: `${each.digest}-other` })), stale: false }
+                : { listings: store === 'none' ? [] : listings, stale: false };
     }),
+  // By the time of `next`, there is another release of everything, at the same address.
+  install: async (source: string, consent: Consent) => {
+    if (store === 'old command') throw new Unavailable('it is too old');
+    if (store !== 'next') return install.call(host.store, source, consent);
+    const item = (await browse.call(host.store)).listings.find((l) => l.source === source)!;
+    if (consent.digest !== next(item).digest) throw new Changed('it changed');
+    return install.call(host.store, source, { ...consent, digest: item.digest });
+  },
   open: (id: string) =>
     answer(async () => (less ? { lacks: 'Connect to weather.example.com' } : open.call(host.store, id))),
   permissions: async (id: string) => ({ ...(await permissions.call(host.store, id)), less }),

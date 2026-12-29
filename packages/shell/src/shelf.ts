@@ -1,7 +1,7 @@
 /** The appliances there are to get, and the ones that are installed. No views here. */
 
 import { batch, computed, signal } from 'aluminium';
-import { CANCELLED, troubleOf, type Trouble } from './host.ts';
+import { CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
 import { ask, toast } from './parts.ts';
 import { words } from './words.ts';
 
@@ -80,6 +80,8 @@ export interface Consent {
   unknown?: boolean;
   /** The ids of the needs that were agreed to. */
   needs?: string[];
+  /** Only the file with this digest, as in `Listing`. What is from the Catalogue always has one. */
+  digest?: string;
 }
 
 /** One that is to be opened, and that nobody vouches for now. `subject`: what exactly this is about. */
@@ -119,7 +121,10 @@ export interface Store {
   /** The last list could not be verified, whoever read it. Until a later one is, nothing from the Catalogue is installed. */
   refused(): boolean;
   installed(): Promise<Owned[]>;
-  /** Install it, or return what has to be agreed to first. Fails for what is `refused`. */
+  /**
+   * Install it, or return what has to be agreed to first. Fails for what is `refused`, with `Changed` if
+   * there is another file by now, and with `Unavailable` if that can't be checked.
+   */
   install(source: string, consent: Consent): Promise<Question | null>;
   /**
    * Start it if it is not running, and return where its page is. If nobody
@@ -166,6 +171,8 @@ export class Shelf {
   /** What the app may do whose page is shown, once it is known, or why it is not. */
   readonly permissions = signal<Permissions | null>(null);
   readonly permissionTrouble = signal<Trouble | null>(null);
+  /** Why this app was not installed, for its page. `why`: null if it changed since it was looked at. */
+  readonly stopped = signal<{ id: string; why: Trouble | null } | null>(null);
   private about: string | null = null;
   private asked = 0;
   private opening = 0;
@@ -267,6 +274,7 @@ export class Shelf {
   /** This app's page is shown, or none is. */
   look(id: string | null): void {
     this.about = id;
+    this.stopped.set(null);
     this.permissions.set(null);
     void this.readPermissions();
   }
@@ -319,15 +327,31 @@ export class Shelf {
     }
   }
 
-  async install(source: string, consent: Consent = {}): Promise<void> {
+  /** What is installed is the file that this is about, whatever the Catalogue has by the time of each answer. */
+  get({ source, digest }: Listing): Promise<void> {
+    return this.install(source, { digest });
+  }
+
+  async install(source: string, asked: Consent = {}): Promise<void> {
     await this.during(source, words.installed.notInstalled, async () => {
+      this.stopped.set(null);
       this.heed();
+      const listed = this.listings.peek()?.find((l) => l.source === source);
+      const consent = { ...asked, digest: asked.digest ?? listed?.digest };
       // Also if it was asked about while the list was still good.
-      if (this.stale.peek() && this.listings.peek()?.some((l) => l.source === source)) {
+      if (this.stale.peek() && listed) {
         this.asking.set(null);
         throw new Error(this.refused.peek() ? words.browse.unverified : words.browse.offline);
       }
-      const question = await this.store.install(source, consent);
+      const question = await this.store.install(source, consent).catch(async (error) => {
+        const changed = error instanceof Changed;
+        if (changed || error instanceof Unavailable) this.asking.set(null);
+        if (changed) await this.refresh();
+        if (!listed || listed.id !== this.about || !(changed || error instanceof Unavailable)) throw error;
+        this.stopped.set({ id: listed.id, why: changed ? null : troubleOf(error) });
+        return 'stopped' as const;
+      });
+      if (question === 'stopped') return;
       if (question) return this.asking.set({ source, consent, question });
       this.asking.set(null);
       await this.list();

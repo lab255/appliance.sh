@@ -460,7 +460,7 @@ function player(desk: Desk, id: string) {
                         id: 'player.install',
                         run: () => {
                           desk.go(ABOUT + id);
-                          void shelf.install(again.source);
+                          void shelf.get(again);
                         },
                       },
                     ]

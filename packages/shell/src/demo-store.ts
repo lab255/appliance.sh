@@ -10,6 +10,7 @@ import type {
   Tier,
   Unvouched,
 } from './shelf.ts';
+import { Changed } from './host.ts';
 import { words } from './words.ts';
 
 const listing = (name: string, about: string, publisher: string, tier: Tier, category: string): Listing => {
@@ -62,9 +63,10 @@ export class DemoStore implements Store {
   async installed(): Promise<Owned[]> {
     return [...this.have.values()].map((owned) => ({ ...owned }));
   }
-  async install(source: string, { unknown, needs }: Consent): Promise<Question | null> {
+  async install(source: string, { unknown, needs, digest }: Consent): Promise<Question | null> {
     const item = LISTINGS.find((l) => l.source === source);
     if (!item) throw new Error('this is sample data, so files can’t be read');
+    if (digest !== item.digest) throw new Changed(words.page.changed);
     const { name, publisher } = item;
     if (item.tier === 'unknown' && !unknown) return { about: 'publisher', name, publisher, signed: false };
     if (item.tier !== 'first-party' && !needs) {

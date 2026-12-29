@@ -111,6 +111,50 @@ test('another file with the same names is not offered as the same app', async ()
   tell('store=works');
 });
 
+for (const read of [false, true])
+  test(`one that changed while it was asked about is not installed${read ? ', also once the list says so' : ''}`, async () => {
+    tell('store=works');
+    tell('app:recipe-box');
+    await until('its page', () => has('1.2.0') && button('Get')?.enabled === true);
+    await click('Get');
+    await until('what it asks for', () => !!button('Allow and Install'));
+    tell('now=next');
+    if (read) {
+      // It is behind the question, so there is nothing to wait for.
+      tell('look');
+      await new Promise((r) => setTimeout(r, 300));
+      await ui.settle();
+    }
+    await click('Allow and Install');
+    await until('that it changed', () =>
+      has('This app changed while you were looking at it. Look again before you install it.')
+    );
+    assert.ok(has('Back') && has('1.3.0') && !has('1.2.0') && !button('Allow and Install'));
+    assert.ok(button('Get')?.enabled && !button('Open'));
+    // Not a word of it on another page, or once it is looked at again.
+    tell('app:journal');
+    await until(
+      'another page',
+      () => has('A private diary that stays on your computer.') && !starts('This app changed')
+    );
+    tell('app:recipe-box');
+    await until('its page again', () => has('1.3.0') && button('Get')?.enabled === true);
+    assert.ok(!starts('This app changed'));
+    tell('store=works');
+  });
+
+test('with a command that can’t check what it installs, nothing is installed', async () => {
+  tell('packaged=yes');
+  tell('app:feed-reader');
+  await until('its page', () => has('Back') && button('Get')?.enabled === true);
+  tell('now=old command');
+  await click('Get');
+  await until('that a part is missing', () => has('Appliance needs to be installed again'));
+  assert.ok(starts('Part of it is missing.') && !has('Allow and Install') && !button('Open'));
+  tell('packaged=no');
+  tell('store=works');
+});
+
 test('from an old list there is nothing to install, and the page says why', async () => {
   tell('less=yes');
   tell('store=old');

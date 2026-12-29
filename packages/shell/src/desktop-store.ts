@@ -3,9 +3,10 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { lstatSync, readdirSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Unavailable, Unreachable, Unverified } from './host.ts';
+import { Changed, Unavailable, Unreachable, Unverified } from './host.ts';
 import { spawnProblem } from './session.ts';
 import type {
   Accepted,
@@ -156,6 +157,15 @@ export function unvouchedIn(out: string): Unvouched | null {
   }
 }
 
+/** The code of an error, which with `--json` is all there is on standard output. */
+function codeIn(out: string): unknown {
+  try {
+    return JSON.parse(out).error.code;
+  } catch {
+    return null;
+  }
+}
+
 /** What it refused to open an app without, which is not for the text of an error to say either. */
 function lackingIn(out: string): Lacking | null {
   try {
@@ -200,6 +210,8 @@ export class DesktopStore implements Store {
   /** One could not be kept, so only this window knows. */
   private unkept = false;
   private browsing = 0;
+  /** `checksDigests` found that it does. */
+  private checks = false;
   constructor(cli: string[], refusals: string) {
     this.cli = cli;
     this.refusals = refusals;
@@ -238,14 +250,14 @@ export class DesktopStore implements Store {
   }
 
   private run(...args: string[]): Promise<string> {
-    return this.tell('', ...args);
+    return this.tell('', args);
   }
-  /** `input`: what it reads. */
-  private tell(input: string, ...args: string[]): Promise<string> {
+  /** `input`: what it reads. `cwd`: the folder it runs in, if not this one. */
+  private tell(input: string, args: string[], cwd?: string): Promise<string> {
     const [command, ...rest] = this.cli;
     // A stop waits up to 20 minutes for a start.
     const timeout = args[0] === 'stop' ? 1_260_000 : 600_000;
-    const options = { maxBuffer: 32 << 20, timeout, env: { ...process.env, NO_COLOR: '1' } };
+    const options = { maxBuffer: 32 << 20, timeout, env: { ...process.env, NO_COLOR: '1' }, cwd };
     return new Promise((resolve, reject) => {
       const child = execFile(command, [...rest, 'runtime', ...args], options, (error, out, err) => {
         if (!error) return resolve(out);
@@ -319,26 +331,41 @@ export class DesktopStore implements Store {
     }));
   }
 
-  async install(source: string, { unknown, needs }: Consent): Promise<Question | null> {
+  /** An older command knows no `--expect-digest`, and would install whatever is there. */
+  private async checksDigests(): Promise<void> {
+    this.checks ||= (await this.run('install', '--help')).includes('--expect-digest');
+    if (!this.checks) throw new Unavailable(words.states.oldCommand);
+  }
+
+  async install(source: string, { unknown, needs, digest }: Consent): Promise<Question | null> {
     if (source.startsWith('-')) throw new Error(words.app.notAFile);
     // Here, as everything that gets an app comes by: each window, and each answer to a question.
     const allowed = () => {
       if (DOWNLOADED.test(source) && this.refused()) throw new Unverified(words.browse.unverified);
     };
     allowed();
+    if (DOWNLOADED.test(source) && !digest) throw new Error(words.app.notAFile);
+    if (digest) await this.checksDigests();
+    // First, where a command that does not know it takes the digest for a file, and fails. It has a folder
+    // of its own, as there can't be such a file in it.
+    const only = digest ? ['--expect-digest', digest] : [];
+    const cwd = digest ? await mkdtemp(join(tmpdir(), 'appliance-install-')) : undefined;
     const agreed = [
       ...(unknown ? ['--accept-unknown-publisher'] : []),
       ...(needs ? ['--grant-selection', ...needs.flatMap((id) => ['--grant-id', id])] : []),
     ];
     try {
-      await this.run('install', source, '--json', '--desktop', ...agreed);
+      await this.tell('', ['install', ...only, source, '--json', '--desktop', ...agreed], cwd);
       return null;
     } catch (error) {
+      if (error instanceof CommandError && codeIn(error.out) === 'changed') throw new Changed(words.page.changed);
       const question = questionIn((error as Error).message);
       if (!question) throw error;
       // It may have been refused while this was being read.
       allowed();
       return question;
+    } finally {
+      if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 
@@ -348,7 +375,7 @@ export class DesktopStore implements Store {
       // Read only if it is written like this, with the subject as it came.
       const answer = accepted ? JSON.stringify({ subject: accepted.subject, remember: accepted.remember }) : '';
       const reads = accepted ? ['--answer-stdin'] : [];
-      said = await this.tell(answer, 'open', id, '--print', '--json-question', ...reads);
+      said = await this.tell(answer, ['open', id, '--print', '--json-question', ...reads]);
     } catch (error) {
       const instead = error instanceof CommandError ? (unvouchedIn(error.out) ?? lackingIn(error.out)) : null;
       if (instead) return instead;

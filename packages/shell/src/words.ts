@@ -98,6 +98,7 @@ export function wordsFor(system: System) {
       broken: 'Appliance needs to be installed again',
       brokenHelp: 'Part of it is missing. What you have saved is still there.',
       noCommand: 'The appliance command was not found on this computer.',
+      oldCommand: 'The appliance command on this computer is too old to check what it installs.',
     },
 
     window: {
@@ -224,6 +225,7 @@ export function wordsFor(system: System) {
         works: (name: string) =>
           `${name} works without this, from the next time it starts. To allow it again, install it again.`,
       },
+      changed: 'This app changed while you were looking at it. Look again before you install it.',
       notTakenBack: (why: string) => `Not taken back: ${why}`,
       again: t('Install again'),
       againHelp: 'To allow something you took back, install it again. What it has saved is kept.',

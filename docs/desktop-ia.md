@@ -62,6 +62,11 @@ phone app yet.
 - **Before installing** it asks about an unknown publisher, then lists what the
   app wants to reach. What it can do without starts unticked.
   Return alone never installs or allows anything.
+- **What was on the screen is what is installed**, for **Get**, **Update** and
+  **Install Again**. If the Catalogue has another file by then, nothing is
+  installed, and the page says so and shows what is there now. If the
+  `appliance` command is too old to check this, nothing is installed either, and
+  the page says that a part of Appliance is missing.
 - **Installed** opens, stops and uninstalls, and adds an app from a file.
 - **An app in use** fills the window with its own page.
 
