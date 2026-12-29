@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { z } from 'zod';
+import { isFromBeforeRestart } from './before-restart.js';
 import { printable } from './printable.js';
 import { birthOf } from './process-identity.js';
 
@@ -149,14 +149,8 @@ function isAbandoned(file: string): boolean {
   }
   // The number may belong to another process by now.
   const present = birth && birthOf(pid);
-  if (present) return present !== birth;
-  // Nothing else is known of it, but no process outlives a restart of the
-  // computer. The minute is for clocks that were set.
-  try {
-    return modified < Date.now() - os.uptime() * 1000 - 60_000;
-  } catch {
-    return false;
-  }
+  // Nothing else may be known of it, but no process outlives a restart.
+  return present ? present !== birth : isFromBeforeRestart(file, pid);
 }
 
 /** Who has a lock and what they are doing, for messages. */

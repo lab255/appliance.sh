@@ -7,7 +7,7 @@ import { daclAccounts, isOwnerOnlyDacl, restrictWindowsAcl, writeSecretFile } fr
 
 /** Lets a test see, or replace, the calls that the code under test makes. */
 const calls = vi.hoisted(() => ({
-  around: undefined as ((args: string[], run: () => unknown) => unknown) | undefined,
+  around: undefined as ((args: string[], run: () => unknown, options: { timeout?: number }) => unknown) | undefined,
   /** Folders with this start of their name cannot be removed. */
   keep: undefined as string | undefined,
 }));
@@ -21,9 +21,9 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
-  const spawnSync = (command: string, args: string[], options: object) => {
+  const spawnSync = (command: string, args: string[], options: { timeout?: number }) => {
     const run = () => original.spawnSync(command, args, options);
-    return calls.around && command === 'icacls' ? calls.around(args, run) : run();
+    return calls.around && command === 'icacls' ? calls.around(args, run, options) : run();
   };
   return { ...original, spawnSync };
 });
@@ -148,6 +148,15 @@ describe('writeSecretFile', () => {
 });
 
 describe.skipIf(process.platform !== 'win32')('restrictWindowsAcl', () => {
+  it('does not wait for ever for icacls', () => {
+    const file = secretFile();
+    calls.around = (_args, _run, options) => {
+      expect(options.timeout).toBe(30_000);
+      return { error: Object.assign(new Error('spawnSync icacls ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
+    };
+    expect(() => restrictWindowsAcl(file)).toThrow(`cannot restrict ${file}: icacls did not answer within 30 seconds`);
+  });
+
   const user =
     process.platform === 'win32' ? /S-1-5-21-[\d-]+/.exec(String(execFileSync('whoami', ['/user'])))![0] : '';
   const accounts = [user, 'S-1-5-18', 'S-1-5-32-544'];

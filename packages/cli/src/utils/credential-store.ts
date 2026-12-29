@@ -19,6 +19,8 @@ const SECURITY_BIN = '/usr/bin/security';
 const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const LOCK_TIMEOUT_MS = 5_000;
+/** For one call of the Windows helper, which asks nothing and takes much less than a second. */
+const HELPER_LIMIT_SECONDS = 30;
 
 export type CredentialErrorState = 'denied' | 'malformed' | 'invalid-identifier' | 'internal' | 'helper-missing';
 
@@ -192,6 +194,7 @@ class WindowsBackend implements CredentialBackend {
       shell: false,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: HELPER_LIMIT_SECONDS * 1000,
     });
     if (result.error) {
       const code = (result.error as NodeJS.ErrnoException).code;
@@ -199,6 +202,15 @@ class WindowsBackend implements CredentialBackend {
         throw new CredentialStoreError(
           'helper-missing',
           `Windows credential helper is missing at its required sibling path: ${helperPath}`,
+          { cause: result.error }
+        );
+      }
+      if (code === 'ETIMEDOUT') {
+        const said = `Windows credential helper did not answer within ${HELPER_LIMIT_SECONDS} seconds.`;
+        const changes = args[1] !== 'get' && args[1] !== 'probe';
+        throw new CredentialStoreError(
+          'internal',
+          changes ? `${said} The credential may or may not have been changed.` : said,
           { cause: result.error }
         );
       }
