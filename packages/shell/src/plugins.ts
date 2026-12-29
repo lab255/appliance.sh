@@ -80,8 +80,9 @@ export const BUILT_IN: Plugin = {
   agents: [],
 };
 
-/** Said of one with code where `Plugins.code` is off. */
+/** Said of one with code where `Plugins.code` is off, for good or until it is turned on. */
 export const HAS_CODE = 'it has code, which this version of Appliance does not run';
+export const CODE_OFF = 'it has code. To use it, turn on changes to Appliance itself in Settings';
 
 export const isPluginId = (id: string) => /^[a-z0-9][a-z0-9-]{0,63}$/.test(id);
 

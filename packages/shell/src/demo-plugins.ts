@@ -1,6 +1,6 @@
 import type { Start } from './extend.ts';
 import type { Plugins } from './host.ts';
-import type { Installed, Picks, Plugin } from './plugins.ts';
+import { CODE_OFF, type Installed, type Picks, type Plugin } from './plugins.ts';
 import { starter } from './sample-plugin.ts';
 
 const POSTGRES: Plugin = {
@@ -34,10 +34,12 @@ export class DemoPlugins implements Plugins {
   private readonly all: Map<string, Installed>;
   private readonly kept = new Map<string, string>();
   private picked: Picks = {};
-  constructor(code = true) {
+  /** `asked`: one with code is there, and waits for people to allow it. */
+  constructor(code = true, asked = false) {
     this.code = code;
     const samples = code ? [OVERVIEW, POSTGRES] : [POSTGRES];
     this.all = new Map(samples.map((plugin) => [plugin.id, { id: plugin.id, on: true, plugin }]));
+    if (asked && !code) this.all.set(OVERVIEW.id, { id: OVERVIEW.id, on: true, plugin: null, problem: CODE_OFF });
   }
   list = async (): Promise<Installed[]> => [...this.all.values()];
   async save(plugin: Plugin): Promise<void> {

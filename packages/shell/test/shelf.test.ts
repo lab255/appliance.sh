@@ -83,6 +83,14 @@ test('a question ends when the Catalogue has another file, and only then', async
   assert.equal(shelf.asking.peek(), null);
   assert.deepEqual(shelf.stopped.peek(), { id: 'journal', why: null });
 
+  // Also if that is at another address.
+  await answer(shelf.get(shelf.listings.peek()![0]));
+  shelf.stopped.set(null);
+  listing = { ...JOURNAL, source: 'https://example.org/journal-2.zip', digest: 'sha256:3' };
+  await shelf.browse();
+  assert.equal(shelf.asking.peek(), null);
+  assert.deepEqual(shelf.stopped.peek(), { id: 'journal', why: null });
+
   // The list is newer by the time that the command asks.
   const doing = shelf.get(shelf.listings.peek()![0]);
   listing = JOURNAL;

@@ -1,6 +1,6 @@
 /** The page about an app: what it is, who made it, what it may do, and getting it. */
 
-import { Button, Checkbox, Column, Composite, computed, Divider, Dyn, Row, Surface, Text, type Child } from 'aluminium';
+import { Button, Checkbox, Column, computed, Divider, Dyn, Row, Surface, Text, type Child } from 'aluminium';
 import { BROWSE, PLAYER } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { buttons, caption, card, heading, mark, scroll, tile, title } from './parts.ts';
@@ -24,7 +24,7 @@ export const byline = ({ publisher, tier }: Made) => {
 };
 export const vouched = (made: Made) => {
   return Row(
-    mark(made.tier !== 'unknown').margin({ top: 1 }),
+    mark(made.tier === 'unknown' ? 'warning' : 'good').margin({ top: 1 }),
     // All of it, on more lines if need be: its end is what counts.
     caption(byline(made)).wrap().grow().width(0).minWidth(0)
   )
@@ -296,7 +296,7 @@ function can(desk: Desk, item: Listing | undefined, have: Owned | undefined, ask
         ...(unused
           ? [
               Row(
-                Composite('Icon', { icon: 'clock', size: 12, color: colors.warning }).shrink(0),
+                mark('time'),
                 caption(unused.since ? words.page.unusedSince(day(unused.since)) : words.page.neverUsed).wrap()
               )
                 .gap(4)

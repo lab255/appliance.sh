@@ -16,6 +16,8 @@ const never = () => new Promise<never>(() => undefined);
 let store = 'works';
 /** Something was taken back from every app. */
 let less = false;
+/** The answer about `/slow.zip` may come. */
+let answered = () => {};
 const next = (item: Listing): Listing => ({ ...item, version: '1.3.0', digest: `${item.digest}-next` });
 const answer = async <T>(works: () => Promise<T>): Promise<T> => {
   if (store === 'waits') return never();
@@ -43,7 +45,8 @@ Object.assign(host.store, {
     }),
   // By the time of `next`, there is another release of everything, at the same address.
   install: async (source: string, consent: Consent) => {
-    if (source === '/own.zip') {
+    if (source === '/slow.zip') await new Promise<void>((answer) => (answered = answer));
+    if (['/own.zip', '/slow.zip'].includes(source)) {
       // It asks for what Recipe Box does.
       const box = (await browse.call(host.store)).listings.find(({ id }) => id === 'recipe-box')!;
       const question = await install.call(host.store, box.source, { ...consent, digest: box.digest });
@@ -89,6 +92,7 @@ go.onmessage = (event) => {
     store = how;
     go.postMessage('done');
   } else if (what === 'look') void desk.shelf.browse().then(() => go.postMessage('done'));
+  else if (what === 'slow') answered();
   else if (what === 'less') less = how === 'yes';
   else if (what === 'packaged') Object.assign(host, { packaged: how === 'yes' });
   else desk.go(data);

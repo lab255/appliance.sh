@@ -78,6 +78,8 @@ export type Question =
 /** `chosen`: what is allowed so far. What it can't do without is, from the start. */
 export interface Asking {
   source: string;
+  /** The app's, if it is from the Catalogue. */
+  id?: string;
   consent: Consent;
   name: string;
   needs: (Need & { chosen: Signal<boolean> })[];
@@ -256,8 +258,10 @@ export class Shelf {
   private dropOld(): void {
     const now = this.asking.peek();
     if (!now?.consent.digest || this.busy.peek() === now.source) return;
-    const listed = this.listings.peek()?.find(({ source }) => source === now.source);
-    if (listed?.digest === now.consent.digest) return;
+    const all = this.listings.peek() ?? [];
+    if (all.some(({ source, digest }) => source === now.source && digest === now.consent.digest)) return;
+    // Another file can have another address too.
+    const listed = all.find(({ id }) => id === now.id);
     batch(() => {
       this.asking.set(null);
       if (listed && listed.id === this.about) this.stopped.set({ id: listed.id, why: null });
@@ -386,7 +390,7 @@ export class Shelf {
       if (question?.about === 'publisher') return this.askAnyway(source, consent, question);
       if (question) {
         const needs = question.needs.map((need) => ({ ...need, chosen: signal(need.required) }));
-        return this.asking.set({ source, consent, name: question.name, needs });
+        return this.asking.set({ source, id: listed?.id, consent, name: question.name, needs });
       }
       if (this.file.peek().trim() === source) this.file.set('');
       await this.list();

@@ -77,23 +77,38 @@ export const mono = (says: Says) => Text(says).fontFamily('mono').fontSize(text.
 export const icon = (name: string) =>
   Composite('Icon', { icon: name, size: 14, color: { token: 'SecondaryLabel' } }).shrink(0);
 
+const SIGNS = {
+  good: colors.success,
+  bad: colors.danger,
+  warning: colors.warning,
+  info: colors.info,
+  /** For how long, or since when. */
+  time: colors.warning,
+};
 /**
  * A small sign beside words that say the same. It is full of its colour: of an
  * icon's outline a Mac draws less than half, which is under 3:1.
  */
-export function mark(good: boolean) {
-  const part = (height: number) => Surface().width(2).height(height).background(colors.controlBackground);
-  const sign = good
-    ? Composite('Icon', { icon: 'check', size: 10, color: colors.controlBackground })
-    : Column(part(5), part(2)).gap(1);
-  return Surface(sign)
-    .width(14)
-    .height(14)
+export function mark(of: keyof typeof SIGNS, size = 14) {
+  const part = (height: number, width = 2) =>
+    Surface().width(width).height(height).background(colors.controlBackground);
+  const icon = (name: string) => Composite('Icon', { icon: name, size: 10, color: colors.controlBackground });
+  const draw = {
+    good: () => icon('check'),
+    bad: () => icon('close'),
+    warning: () => Column(part(5), part(2)).gap(1),
+    info: () => Column(part(2), part(5)).gap(1),
+    // The hands of a clock, which meet in the middle.
+    time: () => Column(part(4), part(2, 5)).align('start').margin({ left: 3, bottom: 4 }),
+  };
+  return Surface(draw[of]())
+    .width(size)
+    .height(size)
     .shrink(0)
     .align('center')
     .justify('center')
-    .cornerRadius(7)
-    .background(good ? colors.success : colors.warning);
+    .cornerRadius(size / 2)
+    .background(SIGNS[of]);
 }
 
 /** Something with an edge of its own, on a page or in a grid. */

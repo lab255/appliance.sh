@@ -15,7 +15,7 @@ class Host extends DemoHost {
     return super.handOff(...args);
   }
 }
-const host = new Host(undefined, undefined, false);
+const host = new Host(undefined, undefined, 'never');
 await host.save(SELF, board);
 // What another window saved since.
 Object.assign(host, { changed: async (name: string) => (name === SELF ? board : null) });

@@ -11,9 +11,21 @@ export interface Prefs {
   workspace: boolean;
   /** Both in one window, or a window each. */
   together: boolean;
+  /** Change Appliance itself, and use plugins with code. It counts only where people are asked: see `mayChange`. */
+  changes: boolean;
 }
 
-export const PREFS: Prefs = { workspace: false, together: true };
+export const PREFS: Prefs = { workspace: false, together: true, changes: false };
+
+/**
+ * Whether people can change Appliance itself, and use plugins that have code.
+ * `asked`: only once they turned it on in Settings. Both run as part of
+ * Appliance, with all their access to this computer.
+ */
+export type Changeable = 'always' | 'asked' | 'never';
+
+export const mayChange = (changeable: Changeable, { changes }: Prefs): boolean =>
+  changeable === 'always' || (changeable === 'asked' && changes);
 
 /** Read saved choices. `builds`: what to take the Workspace for when nothing was chosen. */
 export function parsePrefs(json: string | null, builds = false): Prefs {
@@ -21,6 +33,7 @@ export function parsePrefs(json: string | null, builds = false): Prefs {
   return {
     workspace: typeof from?.workspace === 'boolean' ? from.workspace : builds,
     together: typeof from?.together === 'boolean' ? from.together : PREFS.together,
+    changes: from?.changes === true,
   };
 }
 

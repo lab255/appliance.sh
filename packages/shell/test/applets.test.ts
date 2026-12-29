@@ -4,12 +4,12 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { appletOf, parsePrefs, windowsFor } from '../src/applets.ts';
+import { appletOf, mayChange, parsePrefs, PREFS, windowsFor } from '../src/applets.ts';
 import { DesktopHost } from '../src/desktop-host.ts';
 import { DesktopStore, needText, questionIn, unvouchedIn } from '../src/desktop-store.ts';
 import { newBoard, addAction } from '../src/model.ts';
@@ -30,21 +30,55 @@ before(async () => {
 after(() => rm(home, { recursive: true, force: true }));
 
 test('who only uses appliances gets the Catalogue, and who has built gets both', async () => {
-  assert.deepEqual(readPrefs(home), { workspace: false, together: true });
+  assert.deepEqual(readPrefs(home), { workspace: false, together: true, changes: false });
   await mkdir(join(home, '.appliance/shell'), { recursive: true });
   await writeFile(join(home, '.appliance/shell/shop.json'), '{}');
-  assert.deepEqual(readPrefs(home), { workspace: true, together: true });
-  writePrefs({ workspace: false, together: false }, home);
-  assert.deepEqual(readPrefs(home), { workspace: false, together: false });
+  assert.deepEqual(readPrefs(home), { workspace: true, together: true, changes: false });
+  writePrefs({ ...PREFS, together: false }, home);
+  assert.deepEqual(readPrefs(home), { workspace: false, together: false, changes: false });
+  writePrefs({ ...PREFS, changes: true }, home);
+  assert.deepEqual(readPrefs(home), { ...PREFS, changes: true });
   await writeFile(join(home, '.appliance/shell-window.json'), 'not json');
-  assert.deepEqual(readPrefs(home), { workspace: true, together: true });
-  assert.deepEqual(parsePrefs('{"workspace":"yes"}'), { workspace: false, together: true });
+  assert.deepEqual(readPrefs(home), { workspace: true, together: true, changes: false });
+  assert.deepEqual(parsePrefs('{"workspace":"yes","changes":"yes"}'), {
+    workspace: false,
+    together: true,
+    changes: false,
+  });
+});
+
+test('only the switch itself changes whether Appliance can be changed', async () => {
+  const own = await mkdtemp(join(home, 'shared-'));
+  const [one, other] = [1, 2].map(() => new DesktopHost({ cli, home: own }));
+  try {
+    await one.savePrefs({ changes: true });
+    // What this window knows is from now on out of date.
+    assert.equal((await other.prefs()).changes, true);
+    await one.savePrefs({ changes: false });
+    await other.savePrefs({ workspace: true });
+    await other.savePrefs({ together: false });
+    assert.deepEqual(await one.prefs(), { workspace: true, together: false, changes: false });
+    await one.savePrefs({ changes: true });
+    await other.savePrefs({ workspace: false });
+    assert.deepEqual(await one.prefs(), { workspace: false, together: false, changes: true });
+    assert.deepEqual(await readdir(join(own, '.appliance')), ['shell-window.json']);
+  } finally {
+    one.close();
+    other.close();
+  }
+});
+
+test('Appliance itself is changed always, never, or once that is turned on', () => {
+  const may = (changes: boolean) =>
+    (['always', 'asked', 'never'] as const).map((c) => mayChange(c, { ...PREFS, changes }));
+  assert.deepEqual(may(false), [true, false, false]);
+  assert.deepEqual(may(true), [true, true, false]);
 });
 
 test('one window or two, and which applet a page is in', () => {
-  assert.deepEqual(windowsFor({ workspace: false, together: false }), [null]);
-  assert.deepEqual(windowsFor({ workspace: true, together: true }), [null]);
-  assert.deepEqual(windowsFor({ workspace: true, together: false }), ['catalogue', 'workspace']);
+  assert.deepEqual(windowsFor({ ...PREFS, workspace: false, together: false }), [null]);
+  assert.deepEqual(windowsFor({ ...PREFS, workspace: true, together: true }), [null]);
+  assert.deepEqual(windowsFor({ ...PREFS, workspace: true, together: false }), ['catalogue', 'workspace']);
   assert.deepEqual(
     ['browse', 'installed', 'build', 'open:x', 'app:x', 'settings', 'new', 'appliance:x'].map(appletOf),
     ['catalogue', 'catalogue', 'catalogue', 'catalogue', 'catalogue', null, 'workspace', 'workspace']
@@ -331,6 +365,7 @@ async function launch(
     join(root, 'bin/window.mjs'),
     `import { writeFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
+import { whenToEnd } from '../src/windows.ts';
 const applet = process.env.APPLIANCE_SHELL_APPLET;
 const note = process.env.APPLIANCE_SHELL_NOTE;
 const alone = () => new Worker(new URL('./keeper-gone.mjs', import.meta.url), { workerData: process.ppid });
@@ -340,6 +375,7 @@ const ask = (what) => {
 };
 process.on('SIGTERM', () => { console.log('closed ' + applet); process.exit(0); });
 const later = (run, ms) => setTimeout(run, ms);
+if (!process.env.DEAF) whenToEnd(() => console.log('let go of ' + applet));
 console.log('opened ' + (applet || 'both'));
 ${script}
 setTimeout(() => process.exit(0), 1500);`
@@ -398,7 +434,7 @@ test(
       [split, joined.sort(), twice.sort()],
       [
         ['opened both', 'opened catalogue', 'ended 0'],
-        ['closed workspace', 'ended 0', 'opened catalogue', 'opened workspace'],
+        ['closed workspace', 'ended 0', 'let go of workspace', 'opened catalogue', 'opened workspace'],
         ['ended 0', 'opened catalogue', 'opened workspace'],
       ]
     );
@@ -430,7 +466,42 @@ process.on('SIGTERM', () => { ask({ do: 'open', applet: 'workspace', self: 'cata
       setTimeout(() => child.kill('SIGTERM'), 200);
     }, 20);
   });
-  assert.deepEqual(lines, ['opened catalogue', 'ended 0']);
+  assert.deepEqual(lines, ['opened catalogue', 'let go of catalogue', 'ended 0']);
+});
+
+test('every window is opened again for one that asks for it', unix, async () => {
+  const script = `import { existsSync } from 'node:fs';
+const once = process.env.HOME + '/' + applet;
+if (existsSync(once)) process.exit(0);
+later(() => writeFileSync(once, ''), 300);
+if (applet === 'catalogue') later(() => ask({ do: 'reopen', self: applet, every: true }), 700);`;
+  assert.deepEqual((await launch([], apart, script)).sort(), [
+    'closed catalogue',
+    'closed workspace',
+    'ended 0',
+    'let go of catalogue',
+    'let go of workspace',
+    'opened catalogue',
+    'opened catalogue',
+    'opened workspace',
+    'opened workspace',
+  ]);
+});
+
+test('a window that does not listen is closed too', unix, async () => {
+  const script = `if (applet === 'catalogue') later(() => ask({ do: 'alone', self: null }), 700);
+if (applet === 'workspace') setInterval(() => {}, 1000), (globalThis.setTimeout = () => {});`;
+  process.env.DEAF = 'yes';
+  try {
+    assert.deepEqual((await launch([], apart, script)).sort(), [
+      'closed workspace',
+      'ended 0',
+      'opened catalogue',
+      'opened workspace',
+    ]);
+  } finally {
+    delete process.env.DEAF;
+  }
 });
 
 test('the windows close when what opened them is gone', unix, async () => {
@@ -448,6 +519,8 @@ test('the windows close when what opened them is gone', unix, async () => {
     'closed catalogue',
     'closed workspace',
     'ended null',
+    'let go of catalogue',
+    'let go of workspace',
     'opened catalogue',
     'opened workspace',
   ]);

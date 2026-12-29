@@ -51,7 +51,7 @@ before(async () => {
 });
 after(async () => {
   host.close();
-  await rm(home, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 test('what is not there says so', async () => {

@@ -256,8 +256,11 @@ function installed(desk: Desk) {
   const { shelf } = desk;
   const { file, adding } = shelf;
   const add = () => file.peek().trim() && !adding.peek() && void shelf.install(file.peek().trim());
-  /** Return is for the question then, whose first button says no. */
-  const asked = () => adding.get() && !!shelf.asking.get();
+  /** What the one at this path asks for. What one in the Catalogue does is on its page. */
+  const asked = () => {
+    const now = shelf.asking.get();
+    return now && now.source === file.get().trim() ? now : null;
+  };
   return scroll(
     title(words.installed.title),
     Dyn(() => {
@@ -280,7 +283,8 @@ function installed(desk: Desk) {
           title: words.installed.empty,
           message: words.installed.emptyHelp,
           actions: [{ title: words.installed.browse, id: 'installed.browse', run: () => desk.go(BROWSE) }],
-          calm: asked(),
+          // Return is for the question, whose first button says no.
+          calm: !!asked(),
         });
       }
       return Column(...all.map((item) => ownedCard(desk, item)))
@@ -309,9 +313,8 @@ function installed(desk: Desk) {
       ).gap(8),
       caption(words.installed.fileHelp).wrap(),
       Dyn(() => {
-        const now = shelf.asking.get();
-        // Under its path. What one in the Catalogue asks for is on its page.
-        if (!now || !adding.get()) return Column();
+        const now = asked();
+        if (!now) return Column();
         const have = shelf.owned.get()?.find(({ id }) => id === now.name);
         return Column(asks(desk, now, have?.name ?? now.name, !!have))
           .maxWidth(420)
@@ -542,7 +545,25 @@ export function settingsPage(desk: Desk): Child {
               .gap(8)
               .align('center'),
             caption(desk.host.plugins.code ? words.settings.plugins : words.plugins.aboutPlain).wrap()
-          )
+          ),
+          ...(desk.host.asksChanges
+            ? [
+                card(
+                  'settings.changes.card',
+                  Row(
+                    heading(words.settings.changes).grow(),
+                    Button(prefs.changes ? words.settings.doTurnOff : words.settings.doTurnOn)
+                      .controlSize('small')
+                      .accessibilityLabel(words.settings.turnChanges(prefs.changes))
+                      .testId('settings.changes')
+                      .onClick(() => void desk.askChanges())
+                  )
+                    .gap(8)
+                    .align('center'),
+                  caption(prefs.changes ? words.settings.changesOn : words.settings.changesOff).wrap()
+                ),
+              ]
+            : [])
         )
           .gap(16)
           .maxWidth(560)

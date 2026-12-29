@@ -109,10 +109,7 @@ export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
     },
     () => {
       onCleanup(hearShellEvents());
-      onCleanup(() => {
-        desk.extensions.close();
-        host.close();
-      });
+      onCleanup(() => desk.close());
       commands(desk, mac, !drawToolbar);
       // Commenting is building: without the Workspace a right click is the system's own.
       const building = computed(() => !!desk.prefs.get()?.workspace);
