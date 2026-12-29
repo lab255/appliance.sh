@@ -21,6 +21,7 @@ import {
 import { runVm, vmBinary, vmDir } from './utils/microvm-up.js';
 import { runVmCapture } from './utils/sandbox.js';
 import { computeBundleDigest } from './utils/bundle-digest.js';
+import { assertSamePublisher, keepsPermissions, replacedApp, type ReplacedApp } from './utils/app-publisher.js';
 import { readBundleManifest, unpackBundle, verifyBundle, type VerifyBundleResult } from './utils/bundle-read.js';
 import {
   controlsSummaryForManifest,
@@ -535,10 +536,9 @@ function checkBeforeOpening(
 ):
   | { question: OpenQuestion }
   | { opened: VerifiedRuntimeOpenCopy; copies: Copies; effectiveGrants: EntitlementGrant[] } {
+  // Also from an old list, as for an install: the id is a hash of the key.
   const publisherKeyFor = (keyId: string) =>
-    index && !index.stale
-      ? index.payload.entries.find((entry) => entry.publisher.keyId === keyId)?.publisher.publicKey
-      : undefined;
+    index?.payload.entries.find((entry) => entry.publisher.keyId === keyId)?.publisher.publicKey;
   let opened: VerifiedRuntimeOpenCopy;
   try {
     opened = stageAndVerifyRuntimeOpenCopy(source, request.copies?.installed?.digest, undefined, publisherKeyFor);
@@ -569,6 +569,10 @@ function checkBeforeOpening(
       console.error(chalk.yellow(`${why} ${stopped.said}`));
       copies.running = null;
     }
+    // The same rules as for an install.
+    const publisherRule = { root: runtimeRoot(), outcome: 'It was not started.', resolvePublicKey: publisherKeyFor };
+    if (!installed) assertSamePublisher(loaded, publisherRule);
+    const keeps = Boolean(installed) || keepsPermissions(loaded, publisherRule);
     if (needsPage && !runtimeUiPortName(loaded.manifest)) {
       throw new Error(
         `'${installed?.name ?? appId}' has no web UI. View its logs with: appliance runtime logs ${appId}`
@@ -604,6 +608,7 @@ function checkBeforeOpening(
         unknownPublisherWarningDue({ ...installed, publisher: { ...installed.publisher, tier: 'unknown' } }, now) ||
         installed.verification.signature !== signature);
     if (warningDue) {
+      const shared = installed || !keeps ? null : sharesDataOf(loaded, target);
       const subject: OpenSubject = {
         target,
         appId,
@@ -614,11 +619,13 @@ function checkBeforeOpening(
         publisherKeyId: publisher.keyId ?? null,
         signature,
         running: copies.running && (copies.running.digest ?? 'unknown'),
+        ...(shared && { sharesDataDigest: shared.digest }),
       };
       const shown = {
         license: loaded.manifest.license,
         source: installed?.source ?? 'file',
         controlsSummary: controlsSummaryForManifest(loaded.manifest),
+        ...(shared && { sharesDataOf: shared }),
       };
       // An answer is about what its question was about. The options are about
       // whatever was there when the command began.
@@ -640,12 +647,29 @@ function checkBeforeOpening(
     if (wslDecision.firstRunNotice && !readRuntimeRegistry().some((entry) => entry.appId === appId)) {
       console.error(chalk.yellow(wslDecision.firstRunNotice));
     }
-    const effectiveGrants = assertRuntimeRunEntitled(loaded.manifest);
+    let effectiveGrants: EntitlementGrant[];
+    try {
+      effectiveGrants = assertRuntimeRunEntitled(loaded.manifest, applianceHome(), keeps);
+    } catch (cause) {
+      if (!installed && cause instanceof UngrantedControlError)
+        cause.message += '\nInstall it first, which asks for what it needs: appliance runtime install <file>';
+      throw cause;
+    }
     isKept = true;
     return { opened, copies, effectiveGrants };
   } finally {
     if (!isKept) removeImmutableFile(opened.bundlePath);
   }
+}
+
+/**
+ * What an app may mount is kept under its name, so a file with that name finds
+ * the same. What was allowed is not looked up here: that needs the device key,
+ * and a problem with it must not take the place of the question.
+ */
+function sharesDataOf(loaded: VerifyBundleResult, target: string): ReplacedApp | null {
+  const usesData = requestedGrantsForManifest(loaded.manifest).some(({ control }) => control === 'mount');
+  return usesData ? replacedApp(loaded, target, runtimeRoot()) : null;
 }
 
 /** Not that they could not be read or copied now, for example because the disk is full. */
@@ -1569,9 +1593,14 @@ export function removeEffectiveRuntimePolicy(appId: string): void {
   }
 }
 
-export function assertRuntimeRunEntitled(manifest: ApplianceV2, home = applianceHome()): EntitlementGrant[] {
+/** `keeps`: what was allowed under this name was allowed to this app. */
+export function assertRuntimeRunEntitled(
+  manifest: ApplianceV2,
+  home = applianceHome(),
+  keeps = true
+): EntitlementGrant[] {
   const store = readEntitlementStore({ home });
-  return assertManifestEntitled(manifest, latestEntitlement(store.records, manifest.name));
+  return assertManifestEntitled(manifest, keeps ? latestEntitlement(store.records, manifest.name) : null);
 }
 
 export interface RevocationRewriteDependencies {

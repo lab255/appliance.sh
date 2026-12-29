@@ -25,6 +25,7 @@ import {
   parseUnknownPublisherError,
   parseEntitlementGrantError,
   promptForOpening,
+  yesTo,
   type UnknownPublisherPrompt,
 } from '@/lib/installed-apps';
 import { useHost } from '@/providers/host-provider';
@@ -33,9 +34,9 @@ import { UnknownPublisherDialog } from './unknown-publisher-dialog';
 import { GrantDialog } from './grant-dialog';
 
 type PendingWarning =
-  | { kind: 'publisher'; action: 'install'; source: string; prompt: UnknownPublisherPrompt }
+  | { kind: 'publisher'; action: 'install'; source: string; prompt: UnknownPublisherPrompt; changed: boolean }
   | { kind: 'publisher'; action: 'open'; app: InstalledRuntimeApp; question: RuntimeOpenQuestion; changed: boolean }
-  | { kind: 'grant'; source: string; prompt: EntitlementGrantPrompt; acceptedUnknownPublisher: boolean };
+  | { kind: 'grant'; source: string; prompt: EntitlementGrantPrompt; accepted: UnknownPublisherPrompt | null };
 
 export function InstalledAppCard({
   item,
@@ -303,12 +304,12 @@ export function InstalledAppsPage() {
     return () => window.clearInterval(timer);
   }, [apps, refresh]);
 
-  const installSource = async (source: string, accepted = false, grantIds?: string[]) => {
+  const installSource = async (source: string, accepted: UnknownPublisherPrompt | null = null, grantIds?: string[]) => {
     if (!host.installedApps) return;
     await paintPending(() => setBusy('install'));
     try {
       const installed = await host.installedApps.installBundle(source, target, {
-        acceptUnknownPublisher: accepted,
+        ...(accepted ? yesTo(accepted) : { acceptUnknownPublisher: false }),
         ...(grantIds ? { grantIds } : {}),
       });
       setPending(null);
@@ -320,9 +321,9 @@ export function InstalledAppsPage() {
     } catch (cause) {
       const prompt = parseUnknownPublisherError(cause);
       const grantPrompt = parseEntitlementGrantError(cause);
-      if (prompt && !accepted) setPending({ kind: 'publisher', action: 'install', source, prompt });
+      if (prompt) setPending({ kind: 'publisher', action: 'install', source, prompt, changed: Boolean(accepted) });
       else if (grantPrompt) {
-        setPending({ kind: 'grant', source, prompt: grantPrompt, acceptedUnknownPublisher: accepted });
+        setPending({ kind: 'grant', source, prompt: grantPrompt, accepted });
       } else {
         console.error('[installed-apps] install failed', cause);
         setError(errorMessage(cause, 'The bundle could not be installed.'));
@@ -412,7 +413,7 @@ export function InstalledAppsPage() {
   const agree = (remember: boolean) => {
     if (pending?.kind !== 'publisher') return;
     void (pending.action === 'install'
-      ? installSource(pending.source, true)
+      ? installSource(pending.source, pending.prompt)
       : openApp(pending.app, { subject: pending.question.subject, remember }));
   };
 
@@ -536,7 +537,7 @@ export function InstalledAppsPage() {
       <UnknownPublisherDialog
         prompt={publisherPrompt}
         action={pending?.kind === 'publisher' ? pending.action : 'install'}
-        changed={pending?.kind === 'publisher' && pending.action === 'open' && pending.changed}
+        changed={pending?.kind === 'publisher' && pending.changed}
         busy={busy !== null}
         onCancel={() => setPending(null)}
         onAccept={() => agree(false)}
@@ -549,7 +550,7 @@ export function InstalledAppsPage() {
         wslMode={runtimeWslMode}
         onCancel={() => setPending(null)}
         onGrant={(grantIds) =>
-          pending?.kind === 'grant' && void installSource(pending.source, pending.acceptedUnknownPublisher, grantIds)
+          pending?.kind === 'grant' && void installSource(pending.source, pending.accepted, grantIds)
         }
       />
     </PageShell>

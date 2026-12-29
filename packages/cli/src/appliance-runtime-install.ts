@@ -17,6 +17,13 @@ import {
   type InstalledApp,
   type VerifiedCatalogue,
 } from '@appliance.sh/sdk';
+import {
+  assertSamePublisher,
+  isSameBundle,
+  keepsPermissions,
+  replacedApp,
+  type ReplacedApp,
+} from './utils/app-publisher.js';
 import { verifyBundle } from './utils/bundle-read.js';
 import {
   controlsSummaryForManifest,
@@ -66,6 +73,8 @@ export interface UnknownPublisherDetails {
   signature: 'valid' | 'unsigned' | 'invalid';
   publisher: string;
   controlsSummary: InstalledApp['controlsSummary'];
+  /** An installed app of the same name, whose data it gets. */
+  replaces: ReplacedApp | null;
 }
 
 export class UnknownPublisherError extends Error {
@@ -107,6 +116,8 @@ export interface InstallBundleOptions {
   /** Install only the bundle with this digest, and only with approvals that are about it. */
   expectDigest?: string;
   acceptUnknownPublisher?: boolean;
+  /** The digest of what the question said that it replaces, or 'none'. Without this, the yes holds whatever that is. */
+  expectReplaced?: string;
   confirmUnknownPublisher?: (details: UnknownPublisherDetails) => Promise<boolean>;
   fetcher?: typeof fetch;
   catalogueOrigin?: string;
@@ -150,12 +161,11 @@ export async function installBundle(source: string, options: InstallBundleOption
     const expectedEntry = sourceUrl
       ? findCatalogueEntry(index, sourceUrl.toString())
       : findLocalEvidence(index, staging);
-    const verified = verifyBundle(staging, {
-      resolvePublicKey: (keyId) =>
-        expectedEntry?.entry.publisher.keyId === keyId
-          ? expectedEntry.entry.publisher.publicKey
-          : options.bundlePublicKeys?.[keyId],
-    });
+    // The id is a hash of the key, so it does not matter who names the key.
+    const resolvePublicKey = (keyId: string) =>
+      [expectedEntry?.entry, ...(index?.payload.entries ?? [])].find((entry) => entry?.publisher.keyId === keyId)
+        ?.publisher.publicKey ?? options.bundlePublicKeys?.[keyId];
+    const verified = verifyBundle(staging, { resolvePublicKey });
 
     if (options.expectDigest) {
       // This is the staged copy, which is the one that is installed. Nothing is downloaded after this.
@@ -191,6 +201,10 @@ export async function installBundle(source: string, options: InstallBundleOption
         verified.manifest.publisher.keyId
       );
 
+    const publisherRule = { root, outcome: 'Nothing was installed.', resolvePublicKey };
+    // Before any question, as no answer changes it.
+    assertSamePublisher(verified, publisherRule);
+
     const signature = verified.signature ? (verified.signature.valid ? 'valid' : 'invalid') : 'unsigned';
     const tier = expectedEntry && signature === 'valid' ? expectedEntry.entry.publisher.tier : 'unknown';
     const controlsSummary = controlsSummaryForManifest(verified.manifest);
@@ -204,77 +218,100 @@ export async function installBundle(source: string, options: InstallBundleOption
       signature,
       publisher: verified.manifest.publisher.name,
       controlsSummary,
+      replaces: null,
     };
-    if (tier === 'unknown' && !options.acceptUnknownPublisher) {
-      const accepted = await options.confirmUnknownPublisher?.(unknownDetails);
-      if (!accepted) throw new UnknownPublisherError(unknownDetails);
-    }
-
-    const grantPrompt = entitlementGrantPrompt(verified.manifest, { home: entitlementHome, now });
-    let approvedGrantIds: string[] = [];
-    if (grantPrompt) {
-      const approved = options.grantAll
-        ? grantPrompt.grants.map((grant) => grant.id)
-        : options.approvedGrantIds !== undefined
-          ? options.approvedGrantIds
-          : await options.confirmEntitlementGrants?.(grantPrompt);
-      if (!approved) throw new EntitlementGrantRequiredError(grantPrompt);
-      approvedGrantIds = approved;
-    }
-    if (options.expectDigest) {
-      const asked = requestedGrantsForManifest(verified.manifest).map((grant) => grant.id);
-      const unknown = options.approvedGrantIds?.find((id) => !asked.includes(id));
-      if (unknown) throw new Error(`Install refused: the app does not ask for '${unknown}'.`);
-      const missing = grantPrompt?.requiredGrantIds.find((id) => !approvedGrantIds.includes(id));
-      if (missing) throw new Error(`Install refused: '${missing}' is required and was not approved.`);
-    }
-
-    return await withInstallLock(entitlementHome, `installing ${verified.manifest.name}`, async () => {
-      const destination = immutableBundlePath(verified.digest, root);
-      fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
-      if (fs.existsSync(destination)) {
-        const existing = verifyBundle(destination);
-        if (existing.digest !== verified.digest)
-          throw new Error('Existing immutable bundle copy has the wrong digest.');
-      } else {
-        fs.renameSync(staging, destination);
-        keepStaging = true;
-        fs.chmodSync(destination, 0o400);
-      }
-      const immutable = verifyBundle(destination);
-      if (immutable.digest !== verified.digest) throw new Error('Immutable bundle copy changed during installation.');
-
-      const installed: InstalledApp = {
-        appId: verified.manifest.name,
-        version: verified.manifest.version,
-        name: expectedEntry?.entry.name ?? verified.manifest.name,
-        license: verified.manifest.license,
-        publisher: {
-          name: verified.manifest.publisher.name,
-          ...(verified.manifest.publisher.keyId ? { keyId: verified.manifest.publisher.keyId } : {}),
-          tier,
-        },
-        digest: verified.digest,
-        bundlePath: destination,
-        installedAt: now.toISOString(),
-        source: sourceUrl?.toString() ?? 'file',
-        verification: {
-          signature,
-          ...(expectedEntry ? { indexBound: { generation: expectedEntry.generation } } : {}),
-        },
-        controlsSummary,
-      };
-      grantManifestEntitlements(verified.manifest, options.installer ?? 'cli', approvedGrantIds, {
+    for (;;) {
+      const replaces = replacedApp(verified, target, root);
+      const details = { ...unknownDetails, replaces };
+      const expected = options.expectReplaced;
+      const isAgreed = options.acceptUnknownPublisher && (!expected || expected === digestOf(replaces));
+      if (tier === 'unknown' && !isAgreed && !(await options.confirmUnknownPublisher?.(details)))
+        throw new UnknownPublisherError(details);
+      // The yes was about this one, unless it was given for whatever there is.
+      const askedAbout = tier === 'unknown' && (expected || !isAgreed) ? JSON.stringify(replaces) : null;
+      const keeps = keepsPermissions(verified, publisherRule);
+      const grantPrompt = entitlementGrantPrompt(verified.manifest, {
         home: entitlementHome,
         now,
+        keepsPermissions: keeps,
       });
-      upsertInstalledApp(target, installed, root);
-      return installed;
-    });
+      let approvedGrantIds: string[] = [];
+      if (grantPrompt) {
+        const approved = options.grantAll
+          ? grantPrompt.grants.map((grant) => grant.id)
+          : options.approvedGrantIds !== undefined
+            ? options.approvedGrantIds
+            : await options.confirmEntitlementGrants?.(grantPrompt);
+        if (!approved) throw new EntitlementGrantRequiredError(grantPrompt);
+        approvedGrantIds = approved;
+      }
+      if (options.expectDigest) {
+        const asked = requestedGrantsForManifest(verified.manifest).map((grant) => grant.id);
+        const unknown = options.approvedGrantIds?.find((id) => !asked.includes(id));
+        if (unknown) throw new Error(`Install refused: the app does not ask for '${unknown}'.`);
+        const missing = grantPrompt?.requiredGrantIds.find((id) => !approvedGrantIds.includes(id));
+        if (missing) throw new Error(`Install refused: '${missing}' is required and was not approved.`);
+      }
+
+      const done = await withInstallLock(entitlementHome, `installing ${verified.manifest.name}`, async () => {
+        // Another one can have been installed during the questions.
+        assertSamePublisher(verified, publisherRule);
+        const isAsAsked =
+          (!askedAbout || askedAbout === JSON.stringify(replacedApp(verified, target, root))) &&
+          keeps === keepsPermissions(verified, publisherRule);
+        // Then the questions are asked again, about what is there now.
+        if (!isAsAsked) return null;
+        const destination = immutableBundlePath(verified.digest, root);
+        fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
+        const existing = fs.existsSync(destination) ? verifyBundle(destination) : null;
+        if (existing && existing.digest !== verified.digest)
+          throw new Error('Existing immutable bundle copy has the wrong digest.');
+        if (!existing || !isSameBundle(existing, verified)) {
+          // The same content with another signature or none. What is recorded below is about this file.
+          removeImmutableFile(destination);
+          fs.renameSync(staging, destination);
+          keepStaging = true;
+          fs.chmodSync(destination, 0o400);
+        }
+        const immutable = verifyBundle(destination);
+        if (!isSameBundle(immutable, verified)) throw new Error('Immutable bundle copy changed during installation.');
+
+        const installed: InstalledApp = {
+          appId: verified.manifest.name,
+          version: verified.manifest.version,
+          name: expectedEntry?.entry.name ?? verified.manifest.name,
+          license: verified.manifest.license,
+          publisher: {
+            name: verified.manifest.publisher.name,
+            ...(verified.manifest.publisher.keyId ? { keyId: verified.manifest.publisher.keyId } : {}),
+            tier,
+          },
+          digest: verified.digest,
+          bundlePath: destination,
+          installedAt: now.toISOString(),
+          source: sourceUrl?.toString() ?? 'file',
+          verification: {
+            signature,
+            ...(expectedEntry ? { indexBound: { generation: expectedEntry.generation } } : {}),
+          },
+          controlsSummary,
+        };
+        grantManifestEntitlements(verified.manifest, options.installer ?? 'cli', approvedGrantIds, {
+          home: entitlementHome,
+          now,
+          keepsPermissions: keeps,
+        });
+        upsertInstalledApp(target, installed, root);
+        return installed;
+      });
+      if (done) return done;
+    }
   } finally {
     if (!keepStaging) removeImmutableFile(staging);
   }
 }
+
+const digestOf = (replaced: ReplacedApp | null) => replaced?.digest ?? 'none';
 
 function parseSourceUrl(source: string): URL | null {
   if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(source)) return null;
@@ -690,8 +727,17 @@ export function markUnknownPublisherWarned(
   return true;
 }
 
+function replacesText({ name, version, workspace }: ReplacedApp): string {
+  return workspace
+    ? `'${name}' ${version} is installed in workspace '${workspace}'. This app gets the same data.`
+    : `This app replaces '${name}' ${version} and gets its data.`;
+}
+
+const sharesText = ({ name, version }: ReplacedApp) =>
+  `This file is not installed, but '${name}' ${version} is. The two share the data that you allowed that app to use.`;
+
 export async function promptForUnknownPublisher(
-  details: UnknownPublisherDetails,
+  details: Omit<UnknownPublisherDetails, 'replaces'> & { replaces?: ReplacedApp | null; sharesDataOf?: ReplacedApp },
   action: 'install' | 'open' = 'install'
 ): Promise<boolean> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
@@ -701,6 +747,8 @@ export async function promptForUnknownPublisher(
     `Signature: ${details.signature === 'valid' ? 'valid; publisher evidence unavailable' : details.signature}`
   );
   console.error('Publisher identity and code origin could not be verified. Requested controls are shown separately.');
+  if (details.sharesDataOf) console.error(chalk.yellow(sharesText(details.sharesDataOf)));
+  if (details.replaces) console.error(chalk.yellow(replacesText(details.replaces)));
   printControlsSummary(details.controlsSummary, console.error);
   if (action === 'open') {
     console.error(
@@ -723,10 +771,18 @@ export async function runRuntimeInstallCommand(args: string[]): Promise<void> {
     );
     console.log('With --expect-digest, nothing but the bundle with that digest is installed. With --json as well,');
     console.log('another one is {"error":{"code":"changed"}} on standard output, and exit code 1.');
+    console.log(
+      'For other programs: --expect-replaced <sha256:…|none>, after a question about an unknown publisher, says'
+    );
+    console.log('which app that question named. If it is another one by now, the question comes again.');
     return;
   }
   const expectDigest = expectedDigest(args);
   const source = sourceIn(args);
+  const expectReplaced = optionValue(args, '--expect-replaced');
+  const isWrong = expectReplaced !== undefined && !/^(none|sha256:[0-9a-f]{64})$/.test(expectReplaced);
+  if (isWrong || args.filter((argument) => argument === '--expect-replaced').length > 1)
+    throw new Error("--expect-replaced takes one digest, or 'none'.");
   if (!source) throw new Error('Usage: appliance runtime install <path|https-url>');
   const target = optionValue(args, '--target');
   let installed: InstalledApp;
@@ -734,6 +790,7 @@ export async function runRuntimeInstallCommand(args: string[]): Promise<void> {
     installed = await installBundle(source, {
       target,
       expectDigest,
+      expectReplaced,
       acceptUnknownPublisher: args.includes('--accept-unknown-publisher'),
       confirmUnknownPublisher: promptForUnknownPublisher,
       grantAll: args.includes('--grant-all'),
@@ -821,7 +878,7 @@ function optionValue(args: string[], option: string): string | undefined {
 }
 
 const INSTALL_FLAGS = ['--accept-unknown-publisher', '--grant-all', '--grant-selection', '--desktop', '--json'];
-const INSTALL_VALUES = ['--target', '--grant-id', '--expect-digest'];
+const INSTALL_VALUES = ['--target', '--grant-id', '--expect-digest', '--expect-replaced'];
 
 /** The one app to install. All else must be an option it knows, as one that is misspelled may be there to stop it. */
 function sourceIn(args: string[]): string | undefined {

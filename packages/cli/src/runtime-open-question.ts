@@ -2,6 +2,7 @@
 
 import type { EntitlementGrant, InstalledApp } from '@appliance.sh/sdk';
 import { z } from 'zod';
+import type { ReplacedApp } from './utils/app-publisher.js';
 import { DEFAULT_BUNDLE_LIMITS } from './utils/bundle-read.js';
 
 /** What the question is about. An answer repeats it, and counts for nothing else. */
@@ -16,17 +17,21 @@ export interface OpenSubject {
   signature: 'valid' | 'unsigned' | 'invalid';
   /** The digest of what runs of the app, which a yes can stop. Null: nothing does. */
   running: string | null;
+  /** Only for a file that is run without installing it: the digest of the app in `shown.sharesDataOf`, if there is one. */
+  sharesDataDigest?: string;
 }
 
-/** What else to show with it. All of it follows from the digest, except where it came from. */
+/** What else to show with it. What the digest does not decide is where it came from, and whose data it shares. */
 export interface OpenDetails {
   license: string;
   source: string;
   controlsSummary: InstalledApp['controlsSummary'];
+  /** Only for a file that is run without installing it: the installed app with which it shares the data that was allowed. */
+  sharesDataOf?: ReplacedApp;
 }
 
 export interface OpenAnswer {
-  subject: Record<keyof OpenSubject, string | null>;
+  subject: Record<Exclude<keyof OpenSubject, 'sharesDataDigest'>, string | null> & { sharesDataDigest?: string };
   /** For 30 days, or for this one time. */
   remember: boolean;
 }
@@ -42,6 +47,7 @@ const answerInput = z.object({
     publisherKeyId: z.string().nullable(),
     signature: z.string(),
     running: z.string().nullable(),
+    sharesDataDigest: z.string().optional(),
   }),
   remember: z.boolean(),
 });
@@ -70,8 +76,10 @@ function writeWhole(line: string): Promise<void> {
 
 /** The one way to write a subject: these fields, in this order. */
 function subjectJson(subject: OpenAnswer['subject']): string {
-  const { target, appId, name, version, digest, publisher, publisherKeyId, signature, running } = subject;
-  return JSON.stringify({ target, appId, name, version, digest, publisher, publisherKeyId, signature, running });
+  const { target, appId, name, version, digest, publisher, publisherKeyId, signature, running, sharesDataDigest } =
+    subject;
+  const all = { target, appId, name, version, digest, publisher, publisherKeyId, signature, running, sharesDataDigest };
+  return JSON.stringify(all);
 }
 
 /** There is one way to write an answer, too, so nothing in it can be read in two ways. */

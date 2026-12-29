@@ -490,6 +490,7 @@ struct RuntimeInstallBundleInput {
     target: String,
     #[serde(default)]
     accept_unknown_publisher: bool,
+    expect_replaced: Option<String>,
     grant_ids: Option<Vec<String>>,
 }
 
@@ -762,6 +763,10 @@ async fn runtime_install_bundle(
     ];
     if input.accept_unknown_publisher {
         args.push("--accept-unknown-publisher".into());
+        if let Some(expected) = input.expect_replaced {
+            args.push("--expect-replaced".into());
+            args.push(expected);
+        }
     }
     args.push("--desktop".into());
     if let Some(grant_ids) = input.grant_ids {
