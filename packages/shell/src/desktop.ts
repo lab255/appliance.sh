@@ -6,7 +6,8 @@ import { DesktopHost } from './desktop-host.ts';
 import { app } from './ui.ts';
 
 const { APPLIANCE_SHELL_DEMO: demo, APPLIANCE_CLI: cli } = process.env;
-const build = readBuild();
+// An edited copy lies elsewhere, and is part of the same Appliance.
+const build = readBuild(process.env.APPLIANCE_SHELL_ROOT);
 const host = demo
   ? new DemoHost(undefined, undefined, build.changeable)
   : new DesktopHost({ cli: cli ? (JSON.parse(cli) as string[]) : undefined, ...build });

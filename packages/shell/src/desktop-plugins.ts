@@ -51,8 +51,11 @@ export class DesktopPlugins {
   private readonly folder: string;
   private readonly marks = new Set<string>();
   readonly code: boolean;
-  constructor(home: string, code = true) {
+  /** Said of a plugin with code where it may have none. */
+  private readonly why: string;
+  constructor(home: string, code = true, why = HAS_CODE) {
     this.code = code;
+    this.why = why;
     this.folder = join(home, '.appliance', 'shell-plugins');
   }
 
@@ -106,7 +109,7 @@ export class DesktopPlugins {
   }
 
   private allowed(plugin: Plugin): Plugin {
-    if (!this.code && plugin.code !== undefined) throw new Error(HAS_CODE);
+    if (!this.code && plugin.code !== undefined) throw new Error(this.why);
     return plugin;
   }
 

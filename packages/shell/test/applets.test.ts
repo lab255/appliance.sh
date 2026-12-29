@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { appletOf, parsePrefs, windowsFor } from '../src/applets.ts';
+import { appletOf, mayChange, parsePrefs, PREFS, windowsFor } from '../src/applets.ts';
 import { DesktopHost } from '../src/desktop-host.ts';
 import { DesktopStore, needText, questionIn, unvouchedIn } from '../src/desktop-store.ts';
 import { newBoard, addAction } from '../src/model.ts';
@@ -30,21 +30,34 @@ before(async () => {
 after(() => rm(home, { recursive: true, force: true }));
 
 test('who only uses appliances gets the Catalogue, and who has built gets both', async () => {
-  assert.deepEqual(readPrefs(home), { workspace: false, together: true });
+  assert.deepEqual(readPrefs(home), { workspace: false, together: true, changes: false });
   await mkdir(join(home, '.appliance/shell'), { recursive: true });
   await writeFile(join(home, '.appliance/shell/shop.json'), '{}');
-  assert.deepEqual(readPrefs(home), { workspace: true, together: true });
-  writePrefs({ workspace: false, together: false }, home);
-  assert.deepEqual(readPrefs(home), { workspace: false, together: false });
+  assert.deepEqual(readPrefs(home), { workspace: true, together: true, changes: false });
+  writePrefs({ ...PREFS, together: false }, home);
+  assert.deepEqual(readPrefs(home), { workspace: false, together: false, changes: false });
+  writePrefs({ ...PREFS, changes: true }, home);
+  assert.deepEqual(readPrefs(home), { ...PREFS, changes: true });
   await writeFile(join(home, '.appliance/shell-window.json'), 'not json');
-  assert.deepEqual(readPrefs(home), { workspace: true, together: true });
-  assert.deepEqual(parsePrefs('{"workspace":"yes"}'), { workspace: false, together: true });
+  assert.deepEqual(readPrefs(home), { workspace: true, together: true, changes: false });
+  assert.deepEqual(parsePrefs('{"workspace":"yes","changes":"yes"}'), {
+    workspace: false,
+    together: true,
+    changes: false,
+  });
+});
+
+test('Appliance itself is changed always, never, or once that is turned on', () => {
+  const may = (changes: boolean) =>
+    (['always', 'asked', 'never'] as const).map((c) => mayChange(c, { ...PREFS, changes }));
+  assert.deepEqual(may(false), [true, false, false]);
+  assert.deepEqual(may(true), [true, true, false]);
 });
 
 test('one window or two, and which applet a page is in', () => {
-  assert.deepEqual(windowsFor({ workspace: false, together: false }), [null]);
-  assert.deepEqual(windowsFor({ workspace: true, together: true }), [null]);
-  assert.deepEqual(windowsFor({ workspace: true, together: false }), ['catalogue', 'workspace']);
+  assert.deepEqual(windowsFor({ ...PREFS, workspace: false, together: false }), [null]);
+  assert.deepEqual(windowsFor({ ...PREFS, workspace: true, together: true }), [null]);
+  assert.deepEqual(windowsFor({ ...PREFS, workspace: true, together: false }), ['catalogue', 'workspace']);
   assert.deepEqual(
     ['browse', 'installed', 'build', 'open:x', 'app:x', 'settings', 'new', 'appliance:x'].map(appletOf),
     ['catalogue', 'catalogue', 'catalogue', 'catalogue', 'catalogue', null, 'workspace', 'workspace']
@@ -423,6 +436,23 @@ process.on('SIGTERM', () => { ask({ do: 'open', applet: 'workspace', self: 'cata
     }, 20);
   });
   assert.deepEqual(lines, ['opened catalogue', 'ended 0']);
+});
+
+test('every window is opened again for one that asks for it', unix, async () => {
+  const script = `import { existsSync } from 'node:fs';
+const once = process.env.HOME + '/' + applet;
+if (existsSync(once)) process.exit(0);
+later(() => writeFileSync(once, ''), 300);
+if (applet === 'catalogue') later(() => ask({ do: 'reopen', self: applet, every: true }), 700);`;
+  assert.deepEqual((await launch([], apart, script)).sort(), [
+    'closed catalogue',
+    'closed workspace',
+    'ended 0',
+    'opened catalogue',
+    'opened catalogue',
+    'opened workspace',
+    'opened workspace',
+  ]);
 });
 
 test('the windows close when what opened them is gone', unix, async () => {

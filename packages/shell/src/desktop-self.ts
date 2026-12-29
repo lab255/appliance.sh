@@ -5,12 +5,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
-import type { Applet } from './applets.ts';
 import type { Edit } from './diff.ts';
 import type { Self } from './host.ts';
 import { checked, copyIn, digest, readSource, type Source } from './self-files.ts';
 import { quoted } from './session.ts';
-import { request } from './windows.ts';
 
 type Ask = (name: string, command: string) => Promise<{ code: number; text: string }>;
 
@@ -166,10 +164,5 @@ export class DesktopSelf implements Self {
 
   async restore(): Promise<void> {
     await rm(copyIn(this.home), { recursive: true, force: true });
-  }
-
-  reopen(applet: Applet | null): boolean {
-    // Not at once: what runs in the appliances is still being told to stop.
-    return request({ do: 'reopen', self: applet }, 300);
   }
 }

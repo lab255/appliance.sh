@@ -56,7 +56,7 @@ test('point at the window, have it changed, read the change, use it', async () =
   await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 520 });
   fits(300);
   await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
-  await click('Use and Reopen');
+  await click('Use and Restart');
   await until('it is used', () => has('Build This Board'));
   assert.match(await readFile(copy, 'utf8'), /Button\('Halt'\)/);
   assert.equal((await board()).notes, undefined);

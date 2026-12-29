@@ -81,7 +81,9 @@ test('edits are used as they were read, once they start', async () => {
   const edits = await host.self!.changes(SELF);
   // Changed after it was read: that has no effect.
   await writeFile(there('extra.ts'), 'throw 1;\n');
+  assert.equal(host.hasEdits(), false);
   await host.self!.use(edits);
+  assert.equal(host.hasEdits(), true);
   const copy = join(home, '.appliance/shell-desktop/src');
   assert.equal(await readFile(join(copy, 'extra.ts'), 'utf8'), 'export const extra = 1;\n');
   assert.deepEqual(edited(join(package_, 'src'), home), { folder: copy });
@@ -140,6 +142,11 @@ test('a difference keeps what did not change, and hides nothing', () => {
   assert.equal(plainly('a\u202eb\tc\u200b'), 'a\\u{202e}b\tc\\u{200b}');
 });
 
+const PACKAGED: Record<string, string> = {
+  never: '{"changeable":false}',
+  off: '{"changeable":true}',
+  on: '{"changeable":true}',
+};
 /** The launcher, with a window that only says which source it was given. */
 async function launch(args: string[], copy?: { base?: string; code: number }): Promise<string[]> {
   const root = await mkdtemp(join(home, 'root-'));
@@ -165,14 +172,17 @@ if (process.env.REOPEN && !existsSync(once)) {
   );
   const own = join(root, 'home');
   await mkdir(join(own, '.appliance/shell-desktop/src'), { recursive: true });
-  if (args.includes('packaged')) await writeFile(join(root, 'build.json'), '{"changeable":false}');
+  // An app that can't be changed, and one that asks, whether that was turned on or not.
+  const [packaged] = args.filter((arg) => arg in PACKAGED);
+  if (packaged) await writeFile(join(root, 'build.json'), PACKAGED[packaged]);
+  await writeFile(join(own, '.appliance/shell-window.json'), JSON.stringify({ changes: packaged !== 'off' }));
   if (copy) {
     await writeFile(join(own, '.appliance/shell-desktop/src/desktop.ts'), `// ${copy.code}\n`);
     await writeFile(join(own, '.appliance/shell-desktop/base'), copy.base ?? digest(readSource(join(root, 'src'))));
   }
   const child = spawn(
     process.execPath,
-    [join(root, 'bin/appliance-shell.mjs'), ...args.filter((a) => !['reopen', 'packaged'].includes(a))],
+    [join(root, 'bin/appliance-shell.mjs'), ...args.filter((a) => a !== 'reopen' && !(a in PACKAGED))],
     {
       env: { ...process.env, HOME: own, USERPROFILE: own, ...(args.includes('reopen') ? { REOPEN: '1' } : {}) },
     }
@@ -200,7 +210,9 @@ test('the launcher uses the edited copy, and the original when that fails or is 
   assert.match(broken[1], /^original:Your edited Appliance did not start/);
   assert.match(old[0], /^original:Appliance was updated/);
   assert.deepEqual(told, ['original:']);
-  assert.deepEqual(await launch(['packaged'], { code: 0 }), ['original:'], 'a packaged app has no edited copy');
+  const [never, off, on] = await Promise.all(['never', 'off', 'on'].map((how) => launch([how], { code: 0 })));
+  assert.deepEqual([never, off], [['original:'], ['original:']], 'an installed app has no edited copy');
+  assert.deepEqual(on, ['copy:'], 'but once that is turned on in Settings');
 });
 
 /** What is seen on Windows: the window that asks ends, badly, as an edit that does not start. */

@@ -102,8 +102,6 @@ export interface Self {
   use(edits: Edit[]): Promise<void>;
   /** Run the original from the next start on. */
   restore(): Promise<void>;
-  /** Start again now. Returns whether it can. */
-  reopen(applet: Applet | null): boolean;
 }
 
 /** What was added to Appliance on this computer. */
@@ -152,6 +150,12 @@ export interface Host {
   show(applet: Applet, self: Applet): boolean;
   /** Close the other windows, as this one has both applets now. */
   alone(): void;
+  /** Start this window again now, which is for `self`, or `every` window. Returns whether it can. */
+  reopen(self: Applet | null, every?: boolean): boolean;
+  /** People choose in Settings whether Appliance itself can be changed. */
+  readonly asksChanges?: boolean;
+  /** An edited copy of Appliance is there, which runs once that is allowed. */
+  hasEdits?(): boolean;
   /** Gets and runs finished appliances. */
   readonly store: Store;
   list(): Promise<Appliance[]>;

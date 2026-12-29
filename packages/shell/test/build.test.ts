@@ -7,9 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { BroadcastChannel } from 'node:worker_threads';
+import { PREFS, type Changeable } from '../src/applets.ts';
 import { readBuild } from '../src/build.ts';
 import { DesktopHost } from '../src/desktop-host.ts';
 import { DesktopPlugins } from '../src/desktop-plugins.ts';
+import { writePrefs } from '../src/windows.ts';
 import { finish, has, start, until } from './driver.ts';
 
 let folder: string;
@@ -21,18 +23,18 @@ after(async () => {
   await rm(folder, { recursive: true, force: true });
 });
 
-test('a checkout can be changed, and a packaged app only if it says so', async () => {
-  assert.deepEqual(readBuild(), { packaged: false, changeable: true });
+test('a checkout can be changed, and a packaged app asks first if it says so', async () => {
+  assert.deepEqual(readBuild(), { packaged: false, changeable: 'always' });
   const says = async (json: string) => {
     await writeFile(join(folder, 'build.json'), json);
     const { packaged, changeable } = readBuild(folder);
     assert.ok(packaged);
     return changeable;
   };
-  assert.equal(await says('{"changeable":true}'), true);
-  assert.equal(await says('{"changeable":false}'), false);
-  assert.equal(await says('{}'), false);
-  assert.equal(await says('{"changeable":"yes"}'), false);
+  assert.equal(await says('{"changeable":true}'), 'asked');
+  assert.equal(await says('{"changeable":false}'), 'never');
+  assert.equal(await says('{}'), 'never');
+  assert.equal(await says('{"changeable":"yes"}'), 'never');
   await assert.rejects(says('{'));
   // An app without it is damaged, not a checkout.
   for (const name of ['Some.app', 'Some.APP'])
@@ -59,11 +61,30 @@ test('a plugin with code is listed, not run, and left as it is for an Appliance 
   await assert.rejects(ours.open(ours.where('coded')), /has code/);
   assert.equal((await theirs.list())[0].plugin?.code, '1');
 
-  assert.equal(new DesktopHost({ home: folder, changeable: false }).self, undefined);
+  // Where it is asked, the choice in Settings decides, and where it is not, that has no say.
+  const parts = (changeable: Changeable) => {
+    const { self, plugins, asksChanges } = new DesktopHost({ home: folder, packaged: true, changeable });
+    return [!!self, plugins.code, asksChanges];
+  };
+  assert.deepEqual(
+    [parts('asked'), parts('never')],
+    [
+      [false, false, true],
+      [false, false, false],
+    ]
+  );
+  writePrefs({ ...PREFS, changes: true }, folder);
+  assert.deepEqual(
+    [parts('asked'), parts('never')],
+    [
+      [true, true, true],
+      [false, false, false],
+    ]
+  );
 });
 
 test('only a packaged app says that what is missing comes back by installing it again', () => {
-  assert.equal(new DesktopHost({ home: folder, packaged: true, changeable: false }).packaged, true);
+  assert.equal(new DesktopHost({ home: folder, packaged: true, changeable: 'never' }).packaged, true);
   assert.equal(new DesktopHost({ home: folder }).packaged, false);
 });
 
@@ -82,8 +103,11 @@ test('its window offers neither', async () => {
   await until('it looked', () => said !== '');
   assert.equal(said, 'nothing was sent');
   assert.ok(!changing());
-  go.close();
   assert.ok(!has('Overview'));
   assert.ok(!has('Make…'));
   assert.ok(!has('Change Appliance itself: add pages, commands and a status line, or replace the sidebar and boards.'));
+  go.postMessage('settings');
+  await until('settings', () => has('Open Plugins'));
+  assert.ok(!has('Change Appliance Itself'));
+  go.close();
 });

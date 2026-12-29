@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { DEFAULTS, parseSettings, type AgentId, type AgentSettings, type AgentState } from './agents.ts';
-import type { Applet, Prefs } from './applets.ts';
+import { mayChange, type Applet, type Changeable, type Prefs } from './applets.ts';
 import { DesktopAgents } from './desktop-agents.ts';
 import { direct, Page, published, type Upstream } from './desktop-pages.ts';
 import { DesktopPlugins } from './desktop-plugins.ts';
@@ -25,6 +25,8 @@ import {
 } from './host.ts';
 import { boardJson, installedApp, isLocal, newBoard, parseBoard, type Board } from './model.ts';
 import { Plain } from './output.ts';
+import { CODE_OFF, HAS_CODE } from './plugins.ts';
+import { edited } from './self-files.ts';
 import { quoted, Session, spawnCli, spawnProblem } from './session.ts';
 import { Tunnel } from './tunnel.ts';
 import { readPrefs, request, writePrefs } from './windows.ts';
@@ -65,9 +67,10 @@ export class DesktopHost implements Host {
   readonly notice = process.env.APPLIANCE_SHELL_NOTE || undefined;
 
   readonly packaged: boolean;
+  readonly asksChanges: boolean;
 
   /** `packaged` and `changeable`: see build.ts. */
-  constructor(options: { cli?: string[]; home?: string; packaged?: boolean; changeable?: boolean } = {}) {
+  constructor(options: { cli?: string[]; home?: string; packaged?: boolean; changeable?: Changeable } = {}) {
     this.packaged = options.packaged ?? false;
     this.cli = options.cli ?? ['appliance'];
     const home = options.home ?? homedir();
@@ -75,9 +78,11 @@ export class DesktopHost implements Host {
     this.user = home;
     this.store = new DesktopStore(this.cli, join(this.home, 'shell-catalogue-refused'));
     this.helpers = new DesktopAgents(this.cli, home);
-    const changeable = options.changeable ?? true;
-    this.plugins = new DesktopPlugins(home, changeable);
-    if (changeable) this.self = new DesktopSelf((name, command) => this.ask(name, command), home);
+    const { changeable = 'always' } = options;
+    this.asksChanges = changeable === 'asked';
+    const may = mayChange(changeable, readPrefs(home));
+    this.plugins = new DesktopPlugins(home, may, this.asksChanges ? CODE_OFF : HAS_CODE);
+    if (may) this.self = new DesktopSelf((name, command) => this.ask(name, command), home);
   }
 
   private file(name: string): string {
@@ -96,6 +101,15 @@ export class DesktopHost implements Host {
   }
   alone(): void {
     request({ do: 'alone', self: null });
+  }
+  hasEdits(): boolean {
+    const root = process.env.APPLIANCE_SHELL_ROOT ?? join(import.meta.dirname, '..');
+    const copy = edited(join(root, 'src'), this.user);
+    return copy !== null && copy !== 'outdated';
+  }
+  reopen(self: Applet | null, every = false): boolean {
+    // Not at once: what runs in the appliances is still being told to stop.
+    return request({ do: 'reopen', self, every }, 300);
   }
 
   private async vms(): Promise<{ name: string; running: boolean }[]> {

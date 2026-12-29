@@ -302,7 +302,37 @@ export function wordsFor(system: System) {
       apartHelp: 'A window each. Changing back to one closes the other window, and what runs in it stops.',
       apartLater: 'Each has its own window the next time Appliance opens.',
       openPlugins: 'Open Plugins',
-      plugins: 'Change Appliance itself: add pages, commands and more.',
+      plugins: 'Add pages, commands and more to Appliance.',
+      /** Asked about in an installed app, and off until then. */
+      changes: t('Change Appliance itself'),
+      doTurnOn: t('Turn on…'),
+      doTurnOff: t('Turn off…'),
+      turnChanges: (on: boolean) => `${on ? 'Turn off' : 'Turn on'} changes to Appliance itself`,
+      changesOff:
+        'For changing how Appliance looks and works, and for plugins with code. You don’t need it to use apps or build projects.',
+      changesOn:
+        'You can change how Appliance looks and works, and use plugins with code. That code can do anything on this computer that you can. Turning this off deletes nothing.',
+      askChanges: {
+        title: 'Turn on changes to Appliance itself?',
+        /** `plugins` and `edited`: what is here already, and starts with a yes. */
+        help: (plugins: string[], edited: boolean) => {
+          const some = plugins.slice(0, 5).join(', ') + (plugins.length > 5 ? ' and others' : '');
+          const here = [
+            ...(edited ? ['your changes to Appliance'] : []),
+            ...(plugins.length ? [`${counted(plugins.length, 'plugin')} with code (${some})`] : []),
+          ].join(', and ');
+          return [
+            'Your changes and the code in plugins then run as part of Appliance. That code can do anything on this computer that you can, such as read your files and use your saved keys. Nobody checks it for you, so only add code from people you trust.',
+            ...(here ? [`Changes and plugins with code that are already here will be used too: ${here}.`] : []),
+            'Appliance restarts, and commands running in terminals and cards stop.',
+          ].join('\n\n');
+        },
+      },
+      askNoChanges: {
+        title: 'Turn off changes to Appliance itself?',
+        help: 'The original Appliance is used, and plugins with code stop. Your changes and plugins are kept. Appliance restarts, and commands running in terminals and cards stop.',
+      },
+      changesLater: 'Appliance can be changed the next time it opens.',
     },
 
     /** Making a project, and starting and stopping it. */
@@ -405,9 +435,9 @@ export function wordsFor(system: System) {
       noteText:
         'A copy of Appliance’s source, for an agent to change. Right-click any part of the window to say what should be different, then send your comments from here. You see every change before it is used.',
       title: t('Changes to Appliance'),
-      read: 'Read them first. Appliance has full access to your computer, and so will this code. When you use it, Appliance opens again, and commands running in terminals and cards stop.',
+      read: 'Read them first. Appliance has full access to your computer, and so will this code. When you use it, Appliance restarts, and commands running in terminals and cards stop.',
       checking: t('Checking that it starts…'),
-      use: t('Use and reopen'),
+      use: t('Use and restart'),
       later: t('Not now'),
       file: (name: string, is: 'new' | 'removed' | 'changed') => (is === 'changed' ? name : `${name} (${is})`),
       line: (n: number) => `Line ${n}`,
@@ -422,7 +452,7 @@ export function wordsFor(system: System) {
       originalNextTime: 'The original is used the next time Appliance opens.',
       askOriginal: 'Go back to the original Appliance?',
       askOriginalHelp:
-        'Every change you made to Appliance itself is undone. Your apps, projects and boards stay. Appliance opens again, and commands running in terminals and cards stop.',
+        'Every change you made to Appliance itself is undone. Your apps, projects and boards stay. Appliance restarts, and commands running in terminals and cards stop.',
       doOriginal: t('Use original'),
     },
 
@@ -606,6 +636,9 @@ export function wordsFor(system: System) {
       folderExample: '/path/to/plugin',
       reviewFolder: t('Review folder…'),
       paste: 'Or paste a plugin.json. One without code only adds buttons, cards and agents.',
+      openSettings: 'Open Settings',
+      waits: 'It has code, so it isn’t used. To use it, turn on changes to Appliance itself in Settings.',
+      codeOff: 'To use plugins with code, turn on changes to Appliance itself in Settings.',
       pastePlain: (also: boolean) => `${also ? 'Or paste' : 'Paste'} a plugin.json.`,
       fromBoard: 'Start from a board',
       fromBoardPick: 'Start from a board…',

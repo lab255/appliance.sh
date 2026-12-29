@@ -52,7 +52,7 @@ import {
 } from './model.ts';
 import { Transcript } from './output.ts';
 import { ask, toast, watchClears } from './parts.ts';
-import { active, agentsOf, commandFor, type Installed, type Part, type Plugin } from './plugins.ts';
+import { active, agentsOf, CODE_OFF, commandFor, type Installed, type Part, type Plugin } from './plugins.ts';
 import { Shelf } from './shelf.ts';
 import { words } from './words.ts';
 
@@ -255,6 +255,30 @@ export class Desk {
         this.applet.set('workspace');
       });
     } else toast(words.settings.apartLater);
+  }
+
+  /** Let Appliance itself be changed, or not any more. Every window opens again, as each has it or not from the start. */
+  async askChanges(): Promise<void> {
+    const on = !this.prefs.peek()!.changes;
+    const { askChanges, askNoChanges } = words.settings;
+    // As they are now: what starts with a yes is no surprise then.
+    if (on) await this.findPlugins();
+    const waiting = this.plugins.peek()?.filter((each) => each.on && each.problem === CODE_OFF) ?? [];
+    const help = on
+      ? askChanges.help(
+          waiting.map(({ id }) => id),
+          this.host.hasEdits?.() ?? false
+        )
+      : askNoChanges.help;
+    ask(
+      on ? askChanges.title : askNoChanges.title,
+      help,
+      { title: on ? words.settings.turnOn : words.settings.turnOff, destructive: on },
+      async () => {
+        if (!(await this.keep({ ...this.prefs.peek()!, changes: on }))) return;
+        this.reopen(on ? words.settings.changesLater : words.self.originalNextTime, true);
+      }
+    );
   }
 
   async load(): Promise<void> {
@@ -994,9 +1018,9 @@ export class Desk {
     );
   }
 
-  private reopen(otherwise: string): void {
+  private reopen(otherwise: string, every = false): void {
     // Whatever runs in the appliances is ended first, as this window goes.
-    if (this.host.self!.reopen(this.only.peek())) this.host.close();
+    if (this.host.reopen(this.only.peek(), every)) this.host.close();
     else toast(otherwise);
   }
 

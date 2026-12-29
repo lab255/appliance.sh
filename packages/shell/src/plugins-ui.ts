@@ -16,11 +16,13 @@ import {
   type Child,
   type Signal,
 } from 'aluminium';
+import { SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { plainly } from './diff.ts';
 import { caption, heading, message, mono, scroll, title } from './parts.ts';
 import {
   contents,
+  CODE_OFF,
   parsePlugin,
   PARTS,
   pluginFrom,
@@ -173,9 +175,12 @@ function pluginCard(desk: Desk, { id, on, plugin, problem }: Installed, edit: (p
     ...(plugin
       ? [...(plugin.about ? [Text(plainly(plugin.about)).wrap()] : []), caption(summary(plugin))]
       : [
-          caption(words.plugins.cantUse(problem ?? ''))
-            .color(colors.danger)
-            .wrap(),
+          // Nothing is wrong with one that only waits for a choice in Settings.
+          problem === CODE_OFF
+            ? caption(words.plugins.waits).wrap()
+            : caption(words.plugins.cantUse(problem ?? ''))
+                .color(colors.danger)
+                .wrap(),
         ]),
     Dyn(() => {
       const why = desk.extensions.problems.get()[id];
@@ -201,7 +206,15 @@ function pluginCard(desk: Desk, { id, on, plugin, problem }: Installed, edit: (p
               : small(words.plugins.reload, 'reload', () => void desk.findPlugins(id)),
           ]
         : []),
-      small(words.remove, 'remove', () => desk.removePlugin(id, name))
+      small(words.remove, 'remove', () => desk.removePlugin(id, name)),
+      ...(problem === CODE_OFF
+        ? [
+            Button(words.plugins.openSettings)
+              .controlSize('small')
+              .testId(`plugins.${id}.settings`)
+              .onClick(() => desk.go(SETTINGS)),
+          ]
+        : [])
     ).gap(8)
   ).testId(`plugins.${id}`);
 }
@@ -267,6 +280,7 @@ function adding(desk: Desk, { draft, name, folder, error }: Fields, read: Read, 
         ? [unavailable({ id: 'plugins.no-folder', message: words.plugins.noFolder })]
         : []),
     caption(plugins.code ? words.plugins.paste : words.plugins.pastePlain(!!plugins.open)).wrap(),
+    ...(!plugins.code && desk.host.asksChanges ? [caption(words.plugins.codeOff).wrap()] : []),
     ...(boards.length
       ? [
           Row(

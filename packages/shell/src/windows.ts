@@ -39,6 +39,8 @@ export interface Request {
   applet?: Applet;
   /** What this window is for from now on: one applet, or null for both. */
   self: Applet | null;
+  /** Start the other windows again too. */
+  every?: boolean;
 }
 
 /** Ask it. Returns whether anyone is there to hear. */
