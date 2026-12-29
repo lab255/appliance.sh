@@ -2,6 +2,7 @@ import type {
   Accepted,
   Consent,
   Listing,
+  Need,
   Owned,
   Permission,
   Permissions,
@@ -69,27 +70,19 @@ export class DemoStore implements Store {
     if (digest !== item.digest) throw new Changed(words.page.changed);
     const { name, publisher } = item;
     if (item.tier === 'unknown' && !unknown) return { about: 'publisher', name, publisher, signed: false };
-    if (item.tier !== 'first-party' && !needs) {
-      return {
-        about: 'needs',
-        name,
-        needs: [
-          { id: 'net', text: words.asks.connect(`${item.id}.example.com`), required: true },
-          { id: 'files', text: words.asks.folder('Pictures', true), required: false, notYet: true },
-        ],
-      };
-    }
+    const all: (Need & Permission)[] = [
+      { id: 'net', text: words.asks.connect(`${item.id}.example.com`), required: true, without: 'closed' },
+      { id: 'mount:data', text: words.asks.ownFiles('data'), required: false, without: 'forgets' },
+      { id: 'files', text: words.asks.folder('Pictures', true), required: false, without: 'works', notYet: true },
+    ];
+    if (item.tier !== 'first-party' && !needs) return { about: 'needs', name, needs: all };
     await new Promise((resolve) => setTimeout(resolve, 600));
     this.add(item);
     this.less.delete(item.id);
     if (needs)
       this.may.set(
         item.id,
-        needs.map((need) =>
-          need === 'net'
-            ? { id: need, text: words.asks.connect(`${item.id}.example.com`), without: 'closed' }
-            : { id: need, text: words.asks.folder('Pictures', true), without: 'works', notYet: true }
-        )
+        all.filter(({ id }) => needs.includes(id))
       );
     return null;
   }

@@ -63,7 +63,8 @@ phone app yet.
   sight. If nobody vouches for the publisher, a warning says so before **Get**, and
   a question after it, which Return and Escape answer with no. Then the page lists
   what the app wants to reach, in place of **Get**. What it needs is ticked and
-  stays so. What it can do without starts unticked. The keyboard starts on
+  stays so. What it can do without starts unticked, and what
+  doesn’t work yet can’t be ticked. The keyboard starts on
   **Cancel**, and Return alone never installs or allows anything. An app from a
   file is asked about on **Installed**, where it was added.
 - **What was on the screen is what is installed**, for **Get**, **Update** and

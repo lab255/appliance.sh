@@ -251,6 +251,8 @@ export function wordsFor(system: System) {
       notYet: 'Doesn’t work yet',
       nothingElse: 'It can do nothing else outside its own machine.',
       allow: t('Allow and install'),
+      /** It is there already, in another version. */
+      update: t('Allow and update'),
       installing,
       open: (name: string) => `Open ${name} from an unknown publisher?`,
       changed: 'It changed after you were asked, so this is a new question.',
@@ -265,7 +267,8 @@ export function wordsFor(system: System) {
       reached: (name: string) => `Be reached from this computer (${name})`,
       upTo: (parts: string[]) => `Use up to ${parts.join(', ')}`,
       processors: (n: number) => counted(n, 'processor'),
-      memory: (mb: number) => `${mb} MB of memory`,
+      /** Whole and half gigabytes are easier to read as such. */
+      memory: (mb: number) => `${mb >= 1024 && mb % 512 === 0 ? `${mb / 1024} GB` : `${mb} MB`} of memory`,
       disk: (gb: number) => `${gb} GB of disk`,
       unclear: (id: string) => `Something this version can’t explain: ${id}`,
     },

@@ -56,7 +56,11 @@ const box = (what: string) => {
   const found = widgets().find((w) => w.kind === 'Checkbox' && w.a11yLabel?.startsWith(what));
   return found && [found.checked, found.enabled];
 };
-const [NET, FOLDER] = ['Connect to recipe-box.example.com', 'Read a folder on this computer (Pictures)'];
+const NET = 'Connect to recipe-box.example.com';
+const [OWN, FOLDER] = ['Keep files of its own (data)', 'Read a folder on this computer (Pictures)'];
+/** A press on the words beside a box. */
+const pressWords = (what: string) =>
+  ui.act({ cmd: 'clickId', id: widgets().find((w) => w.text === what)!.parent.surface });
 
 test('what it asks for is on its page, and only what it can do without is up to you', async () => {
   tell('app:recipe-box');
@@ -65,22 +69,27 @@ test('what it asks for is on its page, and only what it can do without is up to 
   await until('what it asks for', () => has('Recipe Box asks to'));
   assert.ok(has('1.2.0') && has('Plum & Rye · Known publisher') && !button('Get'));
   assert.deepEqual(
-    [box(NET), box(FOLDER)],
+    [box(NET), box(OWN), box(FOLDER)],
     [
       [true, false],
       [false, true],
+      [false, false],
     ]
   );
   assert.equal(focused(), 'consent.cancel');
   // A press on its words does the same as one on the box, and what has to be stays.
-  await ui.act({ cmd: 'clickId', id: widgets().find((w) => w.text === FOLDER)!.parent.surface });
-  assert.deepEqual(box(FOLDER), [true, true]);
+  await pressWords(OWN);
+  assert.deepEqual(box(OWN), [true, true]);
+  // What does nothing yet can't be allowed, and its box says why.
+  assert.ok(widgets().some((w) => w.kind === 'Checkbox' && w.a11yLabel === `${FOLDER}. Doesn’t work yet.`));
+  await pressWords(FOLDER).catch(() => undefined);
+  assert.deepEqual(box(FOLDER), [false, false]);
   // Leaving the page answers nothing.
   await click('Back');
   await until('the list', () => !!card('Journal'));
   tell('app:recipe-box');
   await until('the same question', () => has('Recipe Box asks to'));
-  assert.deepEqual(box(FOLDER), [true, true]);
+  assert.deepEqual(box(OWN), [true, true]);
   await click('Cancel');
   await until('no question', () => !!button('Get') && !has('Recipe Box asks to'));
 });
@@ -237,8 +246,11 @@ test('one that is there already says what it asks for besides', async () => {
   await until('its page', () => has('Keep recipes, scale them, and print a shopping list.') && !!button('Get'));
   await click('Get');
   await until('what it asks for', () => has('Recipe Box asks to'));
+  await pressWords(OWN);
   await click('Allow and Install');
   await until('that it is there', () => has('Recipe Box can') && button('Open')?.enabled === true);
+  // What was agreed to is allowed, and nothing else.
+  assert.ok(has(NET) && has(OWN) && !has(FOLDER));
   tell('less=yes');
   tell('app:journal');
   await until('another page', () => has('Journal can'));
@@ -250,13 +262,24 @@ test('one that is there already says what it asks for besides', async () => {
   await click('Install Again');
   await until('what it asks for', () => has('Recipe Box also asks to'));
   // What it may do now stays in sight.
-  assert.ok(has('Recipe Box can'));
+  assert.ok(has('Recipe Box can') && !!button('Allow and Install'));
   await click('Cancel');
   await until('no question', () => !has('Recipe Box also asks to'));
+  // The same for another version is an update.
+  tell('less=no');
+  tell('store=next');
+  await until('that it can be updated', () => button('Update')?.enabled === true);
+  await click('Update');
+  await until('what it asks for', () => has('Recipe Box also asks to'));
+  assert.ok(!!button('Allow and Update') && !button('Allow and Install'));
+  await click('Cancel');
+  tell('store=works');
+  await until('no question', () => !has('Recipe Box also asks to') && !button('Update'));
 });
 
 test('all of it fits in a narrow window', async () => {
   await ui.act({ cmd: 'resize', window: 1, width: 380, height: 760 });
+  tell('less=yes');
   tell('browse');
   // That nobody vouches for a publisher is the end of the line, so none of that is cut off.
   await until('the list', () => has('R. Someone · Unknown publisher'));

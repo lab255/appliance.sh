@@ -1,22 +1,9 @@
 /** The page about an app: what it is, who made it, what it may do, and getting it. */
 
-import {
-  Button,
-  Checkbox,
-  Column,
-  Composite,
-  computed,
-  Divider,
-  Dyn,
-  Row,
-  Surface,
-  Text,
-  type Child,
-  type Color,
-} from 'aluminium';
+import { Button, Checkbox, Column, Composite, computed, Divider, Dyn, Row, Surface, Text, type Child } from 'aluminium';
 import { BROWSE, PLAYER } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { buttons, caption, card, heading, scroll, tile, title } from './parts.ts';
+import { buttons, caption, card, heading, mark, scroll, tile, title } from './parts.ts';
 import type { Asking, Listing, Owned, Permission, Tier } from './shelf.ts';
 import { banner, empty, failed, loading, trouble, unavailable } from './states.ts';
 import { colors } from './tokens.ts';
@@ -24,21 +11,20 @@ import { words } from './words.ts';
 
 export const day = (when: Date) => when.toLocaleDateString(undefined, { dateStyle: 'long' });
 
-/** What a publisher's name is worth, as an icon and in words. */
-const VOUCHED: Record<Tier, { icon: string; color: Color; says?: string }> = {
-  'first-party': { icon: 'success', color: colors.success },
-  known: { icon: 'success', color: colors.success, says: words.browse.known },
-  unknown: { icon: 'warning', color: colors.warning, says: words.browse.unknown },
+/** What a publisher's name is worth, in words. */
+const VOUCHED: Record<Tier, string | null> = {
+  'first-party': null,
+  known: words.browse.known,
+  unknown: words.browse.unknown,
 };
 type Made = Pick<Listing, 'publisher' | 'tier'>;
 export const byline = ({ publisher, tier }: Made) => {
-  const { says } = VOUCHED[tier];
+  const says = VOUCHED[tier];
   return says ? words.browse.by(publisher, says) : words.browse.firstParty;
 };
 export const vouched = (made: Made) => {
-  const { icon, color } = VOUCHED[made.tier];
   return Row(
-    Composite('Icon', { icon, size: 12, color }).shrink(0),
+    mark(made.tier !== 'unknown').margin({ top: 1 }),
     // All of it, on more lines if need be: its end is what counts.
     caption(byline(made)).wrap().grow().width(0).minWidth(0)
   )
@@ -107,8 +93,9 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
         .gap(20)
         .align('stretch');
       const more = [facts(item, have), ...(item ? [about(item)] : [])];
+      const updates = !!have && !!item && have.version !== item.version;
       const beside = Column(
-        ...(now ? [asks(desk, now, (have ?? item!).name, !!have)] : []),
+        ...(now ? [asks(desk, now, (have ?? item!).name, !!have, updates)] : []),
         ...(have || !now ? [can(desk, item, have)] : [])
       )
         .gap(20)
@@ -213,10 +200,12 @@ function head(desk: Desk, item: Listing | undefined, have: Owned | undefined, as
 
 /**
  * What it asks for, before it is installed. What it can't do without is ticked
- * and stays so. `more`: it is there already, and this is what is new.
+ * and stays so. What does nothing yet can't be allowed. `more`: it is there
+ * already, and this is what is new. `updates`: to another version.
  */
-export function asks({ shelf }: Desk, { needs }: Asking, name: string, more: boolean): Child {
+export function asks({ shelf }: Desk, { needs }: Asking, name: string, more: boolean, updates = false): Child {
   const row = ({ id, text, required, notYet, chosen }: Asking['needs'][number]) => {
+    const open = !required && !notYet;
     // Beside the box and not in it, as there they would not go on in a second line.
     const says = Surface(Text(text).wrap(), ...(notYet ? [caption(words.asks.notYet).wrap()] : []))
       .gap(4)
@@ -229,11 +218,11 @@ export function asks({ shelf }: Desk, { needs }: Asking, name: string, more: boo
     return Row(
       Checkbox('')
         .bind(chosen)
-        .enabled(() => !required)
+        .enabled(() => open)
         .accessibilityLabel(notYet ? `${text}. ${words.asks.notYet}.` : text)
         .testId(`consent.${id}`)
         .shrink(0),
-      required ? says : says.onClick(() => chosen.update((is) => !is)).focusable(false)
+      open ? says.onClick(() => chosen.update((is) => !is)).focusable(false) : says
     )
       .gap(8)
       .align('start');
@@ -256,7 +245,7 @@ export function asks({ shelf }: Desk, { needs }: Asking, name: string, more: boo
         // The button that led here is gone.
         .autofocus()
         .onClick(() => shelf.asking.set(null)),
-      Button(() => (shelf.busy.get() ? words.asks.installing : words.asks.allow))
+      Button(() => (shelf.busy.get() ? words.asks.installing : updates ? words.asks.update : words.asks.allow))
         .testId('consent.agree')
         .enabled(() => !shelf.busy.get())
         .onClick(() => shelf.agree())
