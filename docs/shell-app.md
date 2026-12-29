@@ -63,6 +63,8 @@ is not used. A `bb` in another place can be named when the app is opened:
 open "Appliance Preview.app" --args --bb <path of bb> --bb-server <its address>
 ```
 
+The path has to be a full one, and the address on this computer or with `https`. Anything else is left out.
+
 ## Rights
 
 Everything has the hardened runtime. Node is signed as `<identifier>.node`, not as the app, because it runs any script it

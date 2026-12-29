@@ -138,5 +138,9 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 // A packaged app's launcher. Not for what is started from a window.
 const launcher = Number(process.env.APPLIANCE_SHELL_LAUNCHER);
 delete process.env.APPLIANCE_SHELL_LAUNCHER;
-if (launcher && process.ppid === launcher) whenGone(launcher, leave);
+if (launcher) {
+  // It ended before this one began.
+  if (process.ppid !== launcher) leave();
+  whenGone(launcher, leave);
+}
 for (const applet of wanted.length ? wanted : windowsFor(readPrefs())) open(applet);

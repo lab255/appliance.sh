@@ -35,7 +35,8 @@ test('a checkout can be changed, and a packaged app only if it says so', async (
   assert.equal(await says('{"changeable":"yes"}'), false);
   await assert.rejects(says('{'));
   // An app without it is damaged, not a checkout.
-  assert.throws(() => readBuild(join(folder, 'Some.app/Contents/Resources/shell')), { code: 'ENOENT' });
+  for (const name of ['Some.app', 'Some.APP'])
+    assert.throws(() => readBuild(join(folder, name, 'Contents/Resources/shell')), { code: 'ENOENT' });
 });
 
 test('a plugin with code is listed, not run, and left as it is for an Appliance that runs it', async () => {
