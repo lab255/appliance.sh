@@ -39,10 +39,12 @@ function readBirth(pid: number): string | undefined {
 }
 
 /**
- * The time when a process began, on Windows only: elsewhere `birthOf` is better.
- * It takes a second or so. Undefined if the system does not say.
+ * The time when a process began. To tell two processes apart `birthOf` is better.
+ * On Windows it takes a second or so. Undefined if the system does not say, and
+ * always on Linux.
  */
 export function beganAt(pid: number): number | undefined {
+  if (process.platform === 'darwin') return Date.parse(`${birthOf(pid)} UTC`) || undefined;
   if (process.platform !== 'win32') return undefined;
   const powershell = `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
   // Get-Process does not say it of the processes of others.

@@ -4,9 +4,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { acquireLock, releaseLock } from './entitlement-lock';
+import * as identity from './process-identity.js';
 
 vi.mock('node:fs', async (original) => ({ ...(await original<typeof fs>()) }));
 vi.mock('node:os', async (original) => ({ ...(await original<typeof os>()) }));
+vi.mock('./process-identity.js', async (original) => ({ ...(await original<typeof identity>()) }));
 
 const roots: string[] = [];
 afterEach(() => {
@@ -248,17 +250,26 @@ describe('an abandoned lock', () => {
     releaseLock(acquireLock(file, 0));
   });
 
-  it('is removed after a restart of the computer, and not before', () => {
+  it('is removed after a restart of the computer if another process has the number, and not before', () => {
     const file = lockPath();
-    const uptime = vi.spyOn(os, 'uptime').mockReturnValue(3_600);
     const mine = { pid: process.pid, token: 'gone' };
+    const hour = 3_600;
+    // The lock is of now: the computer started an hour ago, or will in an hour.
+    const uptime = vi.spyOn(os, 'uptime').mockReturnValue(hour);
+    const began = vi.spyOn(identity, 'beganAt').mockReturnValue(Date.now() + 2 * hour * 1000);
     leave(file, mine);
+    age(file, 2 * hour);
     expect(() => acquireLock(file, 0)).toThrow('No mutation was attempted unlocked');
-    age(file, 7_200);
+    uptime.mockReturnValue(-hour);
+    // Its own process, when a clock was set or a virtual machine was paused.
+    began.mockReturnValue(Date.now() - 1000);
+    expect(() => acquireLock(file, 0)).toThrow('No mutation was attempted unlocked');
+    began.mockReturnValue(undefined);
+    expect(() => acquireLock(file, 0)).toThrow('No mutation was attempted unlocked');
+    began.mockReturnValue(Date.now() + 2 * hour * 1000);
     releaseLock(acquireLock(file, 0));
     // Without knowing when that was, it stays.
     leave(file, mine);
-    age(file, 7_200);
     uptime.mockImplementation(() => {
       throw new Error('not permitted');
     });

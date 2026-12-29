@@ -1,13 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { isFromBeforeRestart } from './before-restart.js';
 import { ensurePrivateDirectory } from './fs-acl.js';
-import { beganAt, birthOf, computerId } from './process-identity.js';
+import { birthOf, computerId } from './process-identity.js';
 
 const LOCK_TIMEOUT_MS = 20_000;
 const TEN_YEARS_MS = 10 * 365 * 86_400_000;
-const MINUTE_MS = 60_000;
 /** The name that `create` gives a file first, here or in Rust, after that of the lock. */
 const WRITTEN = /^(\.r)*\.[\da-f]+(-[\da-f]+){3,4}$/;
 const heldLocks = new Set<string>();
@@ -174,26 +173,6 @@ function isLeftover(file: string): boolean {
   // The number can belong to another process by now.
   const present = owner.birth && birthOf(owner.pid);
   return present ? present !== owner.birth : isFromBeforeRestart(file, owner.pid);
-}
-
-/**
- * True if the computer was restarted since, and another process has the number.
- * Only known on Windows, where the locks of the CLI do not say when it began.
- *
- * Either time alone could be wrong: clocks are set, and a virtual machine that
- * was paused finds that hours went by. So the process also has to be younger than
- * its lock. Both must be by a minute.
- */
-function isFromBeforeRestart(file: string, pid: number): boolean {
-  try {
-    // In a shared folder it is the time of another computer.
-    if (fs.realpathSync.native(file).startsWith('\\\\')) return false;
-    // Not when it was modified, which is years ahead.
-    const made = fs.statSync(file).ctimeMs + MINUTE_MS;
-    return made < Date.now() - os.uptime() * 1000 && made < (beganAt(pid) ?? 0);
-  } catch {
-    return false;
-  }
 }
 
 function ownerOf(file: string): { pid: number; computer: string; birth: string } | undefined {

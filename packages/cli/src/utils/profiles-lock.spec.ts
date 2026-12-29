@@ -167,13 +167,13 @@ describe('profiles lock', () => {
     expect(real).toHaveBeenCalled();
   });
 
-  it('knows when a process began, on Windows', () => {
+  it('knows when a process began, on Windows and macOS', () => {
     const before = Date.now();
     const began = beganAt(start().pid!);
-    if (process.platform !== 'win32') return expect(began).toBeUndefined();
+    if (process.platform === 'linux') return expect(began).toBeUndefined();
     expect(Math.abs(began! - before)).toBeLessThan(10_000);
     // Of the system, which runs as another user.
-    expect(beganAt(4)).toBeLessThan(before);
+    expect(beganAt(process.platform === 'win32' ? 4 : 1)).toBeLessThan(before);
     expect(beganAt(ended())).toBeUndefined();
   }, 60_000);
 
