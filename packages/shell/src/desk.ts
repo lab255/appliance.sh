@@ -1,6 +1,6 @@
 /** What is open and what it has run. No views here. */
 
-import { batch, computed, inspectPresses, signal, type Signal } from 'aluminium';
+import { batch, computed, effect, inspectPresses, signal, type Signal } from 'aluminium';
 import { AGENTS, DEFAULTS, type AgentId, type AgentKind, type AgentSettings, type AgentState } from './agents.ts';
 import {
   ABOUT,
@@ -132,8 +132,17 @@ export class Desk {
   /** Where each applet was left. */
   private readonly left: Record<Applet, string> = { catalogue: BROWSE, workspace: NEW };
   readonly shelf: Shelf;
-  /** Say what this is, to who opens it for the first time. */
+  /** It says what this is, until that is closed. */
   readonly welcome = signal(false);
+  /** Who this is for has nothing here yet, no app and no project, and there is a Catalogue to look at. */
+  private readonly isNew = computed(
+    () => !this.prefs.get()?.workspace && this.shelf.fresh.get() && this.shelf.owned.get()?.length === 0
+  );
+  readonly welcomes = computed(() => this.welcome.get() && this.isNew.get());
+  /** It would be seen now, and all that it depends on is known. */
+  private readonly greets = computed(() => this.isNew.get() && this.shelf.listed.get() && this.place.get() === BROWSE);
+  private greeted = false;
+  private stopGreeting = () => {};
   readonly loaded = signal(false);
   readonly problem = signal<Trouble | null>(null);
   private loads = 0;
@@ -183,15 +192,21 @@ export class Desk {
       this.applet.set(applet);
       this.place.set(this.left[applet]);
     });
-    await Promise.all([
-      this.startPlugins(),
-      this.shelf.refresh().then(() => this.greet(prefs)),
-      prefs.workspace ? this.load() : undefined,
-    ]);
+    this.stopGreeting = effect(() => {
+      if (this.greets.get()) void this.greet();
+    });
+    await Promise.all([this.startPlugins(), this.shelf.refresh(), prefs.workspace ? this.load() : undefined]);
   }
-  /** Once, with a Catalogue to look at, and only who has nothing here yet: no app, and no project. */
-  private async greet({ welcomed, workspace }: Prefs): Promise<void> {
-    if (welcomed || workspace || this.shelf.owned.peek()?.length !== 0 || !this.shelf.fresh.peek()) return;
+  /** Show the welcome, unless a window did before, and keep that it was shown. */
+  private async greet(): Promise<void> {
+    if (this.greeted) return;
+    this.greeted = true;
+    const { welcomed, workspace } = await this.host.prefs().catch(() => PREFS);
+    if (welcomed || workspace) return;
+    if (!this.greets.peek()) {
+      this.greeted = false;
+      return;
+    }
     this.welcome.set(true);
     // If that can't be kept, it is shown again the next time.
     await this.host.savePrefs({ welcomed: true }).catch(() => undefined);
@@ -239,6 +254,7 @@ export class Desk {
   async setWorkspace(on: boolean): Promise<void> {
     if (!(await this.keep({ workspace: on }))) return;
     if (on) {
+      this.welcome.set(false);
       this.only.set(null);
       if (!this.prefs.peek()!.together) await this.setTogether(true);
       this.go(NEW);
@@ -1038,6 +1054,7 @@ export class Desk {
 
   /** What it started ends with the window. */
   close(): void {
+    this.stopGreeting();
     this.extensions.close();
     this.host.close();
   }

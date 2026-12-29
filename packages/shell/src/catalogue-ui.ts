@@ -53,7 +53,7 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
     Column(
       Show(
         // Not above another note, which says more now.
-        () => desk.welcome.get() && shelf.fresh.get() && !shelf.owned.get()?.length,
+        () => desk.welcomes.get(),
         () =>
           Column(
             banner('note', {

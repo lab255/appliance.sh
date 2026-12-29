@@ -158,11 +158,17 @@ export class Shelf {
   readonly refused = signal(false);
   /** The day the catalogue was last checked, if that is known. */
   readonly checked = signal<Date | null>(null);
+  /** The list is the one that was kept here, as the catalogue could not be read. It may still be good. */
+  readonly saved = signal(false);
   /** The list that is shown came from the catalogue, and nothing was wrong with it. */
-  readonly fresh = computed(() => !!this.listings.get() && !this.stale.get() && !this.trouble.get());
+  readonly fresh = computed(
+    () => !!this.listings.get() && !this.stale.get() && !this.saved.get() && !this.trouble.get()
+  );
   /** The catalogue is being read. */
   readonly looking = signal(false);
   readonly owned = signal<Owned[] | null>(null);
+  /** That is how it is now: it was read, and is not being read again. */
+  readonly listed = signal(false);
   /** Why the catalogue, or what is installed, can't be shown. */
   readonly trouble = signal<Trouble | null>(null);
   readonly ownTrouble = signal<Trouble | null>(null);
@@ -247,6 +253,7 @@ export class Shelf {
         const refused = !!found.refused || (!!found.saved && this.refused.peek());
         this.refused.set(refused);
         this.stale.set(found.stale || refused);
+        this.saved.set(!!found.saved);
         this.checked.set(found.checked ?? null);
         return;
       }
@@ -294,11 +301,17 @@ export class Shelf {
   async list(): Promise<void> {
     // Whatever an earlier one says, late or not, is no longer so.
     const turn = ++this.listing;
-    this.ownTrouble.set(null);
+    batch(() => {
+      this.ownTrouble.set(null);
+      this.listed.set(false);
+    });
     try {
       const owned = await this.store.installed();
       if (turn !== this.listing) return;
-      this.owned.set(owned);
+      batch(() => {
+        this.owned.set(owned);
+        this.listed.set(true);
+      });
       void this.readPermissions();
     } catch (error) {
       if (turn === this.listing) this.ownTrouble.set(troubleOf(error as Error));

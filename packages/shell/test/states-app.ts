@@ -102,8 +102,11 @@ go.onmessage = (event) => {
     store = how;
     go.postMessage('done');
   } else if (what === 'look') void desk.shelf.browse().then(() => go.postMessage('done'));
-  else if (what === 'welcome') desk.welcome.set((first = how === 'yes'));
-  else if (what === 'slow') answered();
+  else if (what === 'welcome') {
+    first = how === 'yes';
+    desk.prefs.set({ ...desk.prefs.peek()!, workspace: !first });
+    desk.welcome.set(first);
+  } else if (what === 'slow') answered();
   else if (what === 'less') less = how === 'yes';
   else if (what === 'packaged') Object.assign(host, { packaged: how === 'yes' });
   else desk.go(data);
