@@ -110,8 +110,10 @@ go.onmessage = (event) => {
     desk.prefs.set({ ...desk.prefs.peek()!, workspace: !first });
     desk.welcome.set(first);
   } else if (what === 'slow') answered();
-  else if (what === 'file') file = how;
-  else if (what === 'less') less = how === 'yes';
+  else if (what === 'file') {
+    file = how;
+    go.postMessage('done');
+  } else if (what === 'less') less = how === 'yes';
   else if (what === 'packaged') Object.assign(host, { packaged: how === 'yes' });
   else desk.go(data);
 };
