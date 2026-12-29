@@ -42,6 +42,10 @@ What it is called is in `app/preview.json`. A later app is made in the same way 
 It is 305 MB installed and 88 MB as a disk image, about as large to download as the released app. The command line
 tool is 182 MB of it and Node 98 MB.
 
+Right after a release its Mac app is not there yet, and then this stops with a 404. For tests there is `--or-older`: it
+takes the newest release before it that has one, checks it in the same way, and says so. It is refused with `--identity`
+and `--dmg`, so an app for other people never has the programs of an older release.
+
 The launcher (`app/launcher.swift`) is what macOS starts. It starts Node with `bin/appliance-shell.mjs`, passes on
 what macOS asks of the app, and has no icon in the Dock. A window's own process has that. If one of these programs
 ends without the others, they end too, so no window stays behind that nothing looks after.

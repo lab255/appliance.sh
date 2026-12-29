@@ -2,7 +2,7 @@
 // Makes a Mac app of this package that needs nothing else installed:
 //
 //   node scripts/package.mjs [--build app/preview.json] [--app <Appliance.app>]
-//                            [--identity <Developer ID>] [--dmg]
+//                            [--identity <Developer ID>] [--dmg] [--or-older]
 //
 // `--build`     its name, identifier, icon and update address, and whether
 //               people can change Appliance itself in it
@@ -11,6 +11,8 @@
 //               Without it, it is downloaded
 // `--identity`  what to sign with. Without it the app runs on this computer
 //               only. It is never looked up, so no key is used by accident
+// `--or-older`  for tests only: right after a release its app is not there yet,
+//               and the newest one that is there goes in instead
 //
 // The app is left in .package/. See docs/shell-app.md.
 
@@ -49,6 +51,7 @@ const RELEASED =
 const TAKEN = ['sh.appliance.desktop'];
 /** The licence of Aluminium at REV. */
 const ALUMINIUM_LICENSE = 'e4298983195a9d433cf879cece6fedb026893a265dfa4743af48a99620d0220d';
+const RELEASES = 'https://github.com/lab255/appliance.sh/releases';
 const PROGRAMS = ['MacOS/appliance', 'MacOS/appliance-credhelper', 'Resources/vm-bin/appliance-vm'];
 const LAUNCHER = 'appliance-app';
 
@@ -67,6 +70,7 @@ const { values: options } = parseArgs({
     app: { type: 'string' },
     identity: { type: 'string' },
     dmg: { type: 'boolean', default: false },
+    'or-older': { type: 'boolean', default: false },
   },
 });
 const { version } = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
@@ -79,6 +83,10 @@ if (readFileSync(join(here, '../../.nvmrc'), 'utf8').trim() !== NODE.version) fa
 if (!/^[A-Za-z0-9][A-Za-z0-9 ]*$/.test(name)) fail(`“${name}” is not a name for it`);
 if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(identifier)) fail(`“${identifier}” is not an identifier`);
 if (TAKEN.includes(identifier)) fail(`${identifier} is the released app’s`);
+// An empty variable, for example. It is neither a real identity nor none.
+if (options.identity !== undefined && !options.identity.trim()) fail('--identity is empty');
+if (options['or-older'] && (options.identity || options.dmg))
+  fail('--or-older is for tests: not with --identity or --dmg');
 if (updates) fail('it has no updater yet, so there is nothing to give an address');
 
 const place = join(here, '.package');
@@ -87,7 +95,8 @@ const bundle = join(place, `${name}.app`);
 const inside = (...path) => join(bundle, 'Contents', ...path);
 mkdirSync(cache, { recursive: true });
 
-async function download(url, file, sha256) {
+/** Into the cache. With `optional`, nothing if it is not there. */
+async function download(url, file, { sha256, optional = false } = {}) {
   const path = join(cache, file);
   const checksum = (of) => createHash('sha256').update(readFileSync(of)).digest('hex');
   // One that is damaged is got again.
@@ -99,6 +108,7 @@ async function download(url, file, sha256) {
     await new Promise((resolve) => setTimeout(resolve, 5000));
     answer = await fetch(url);
   }
+  if (optional && answer.status === 404) return undefined;
   if (!answer.ok) fail(`${url}: ${answer.status}`);
   const part = `${path}.part`;
   writeFileSync(part, Buffer.from(await answer.arrayBuffer()));
@@ -108,8 +118,18 @@ async function download(url, file, sha256) {
   return path;
 }
 
-/** The released app of this version, once it is known to be that. */
+/** The last releases before this version, the newest first. */
+async function olderReleases() {
+  const answer = await fetch(`${RELEASES}.atom`);
+  if (!answer.ok) fail(`${RELEASES}.atom: ${answer.status}`);
+  const order = (a, b) => a.localeCompare(b, 'en', { numeric: true });
+  const found = [...(await answer.text()).matchAll(/\/releases\/tag\/v(\d+\.\d+\.\d+)"/g)].map((match) => match[1]);
+  return found.filter((each) => order(each, version) < 0).sort((a, b) => order(b, a));
+}
+
+/** The released app of this version, once it is known to be that, and its version. */
 async function released() {
+  let wanted = version;
   let app = options.app && resolve(options.app);
   let archive;
   // One that is no good is got again the next time.
@@ -118,10 +138,15 @@ async function released() {
     fail(why);
   };
   if (!app) {
-    const base = `https://github.com/lab255/appliance.sh/releases/download/v${version}`;
     const file = 'Appliance_aarch64.app.tar.gz';
-    archive = await download(`${base}/${file}`, `v${version}-${file}`);
-    const folder = join(cache, `v${version}`);
+    const get = (of, optional) => download(`${RELEASES}/download/v${of}/${file}`, `v${of}-${file}`, { optional });
+    archive = await get(version, options['or-older']);
+    if (!archive) {
+      for (wanted of await olderReleases()) if ((archive = await get(wanted, true))) break;
+      if (!archive) fail(`neither ${version} nor a release before it has a Mac app`);
+      console.log(`FOR TESTS ONLY: ${version} has no Mac app yet, so the programs of ${wanted} go in.`);
+    }
+    const folder = join(cache, `v${wanted}`);
     rmSync(folder, { recursive: true, force: true });
     mkdirSync(folder);
     if (spawnSync('tar', ['-xzf', archive, '-C', folder]).status !== 0) refuse(`${archive} can’t be unpacked`);
@@ -133,22 +158,20 @@ async function released() {
     refuse(`${app} is not a released Appliance`);
   }
   const is = run('plutil', '-extract', 'CFBundleShortVersionString', 'raw', join(app, 'Contents/Info.plist')).trim();
-  if (is !== version) refuse(`${app} is version ${is}, not ${version}`);
+  if (is !== wanted) refuse(`${app} is version ${is}, not ${wanted}`);
   // There is one for Intel too, of the same version and signed in the same way.
   for (const program of PROGRAMS) {
     const { status } = spawnSync('lipo', [join(app, 'Contents', program), '-verify_arch', 'arm64']);
     if (status !== 0) refuse(`${program} in ${app} is not for Apple silicon`);
   }
-  return app;
+  return { app, programs: wanted };
 }
 
 async function node() {
   const file = `node-v${NODE.version}-darwin-arm64`;
-  const archive = await download(
-    `https://nodejs.org/dist/v${NODE.version}/${file}.tar.gz`,
-    `${file}.tar.gz`,
-    NODE.sha256
-  );
+  const archive = await download(`https://nodejs.org/dist/v${NODE.version}/${file}.tar.gz`, `${file}.tar.gz`, {
+    sha256: NODE.sha256,
+  });
   run('tar', '-xzf', archive, '-C', cache, `${file}/bin/node`, `${file}/LICENSE`);
   return join(cache, file);
 }
@@ -170,13 +193,13 @@ const plist = (path, value) => {
   run('plutil', '-convert', 'xml1', path);
 };
 
-const from = await released();
+const { app: from, programs } = await released();
 const runtime = await node();
 // Not from .aluminium: what CI keeps of that is only what is needed to run it.
 const license = await download(
   `https://raw.githubusercontent.com/lab255/aluminium/${REV}/LICENSE`,
   `aluminium-${REV.slice(0, 12)}-LICENSE`,
-  ALUMINIUM_LICENSE
+  { sha256: ALUMINIUM_LICENSE }
 );
 rmSync(bundle, { recursive: true, force: true });
 for (const folder of ['MacOS', 'Resources/licenses', 'Resources/vm-bin'])
@@ -292,6 +315,8 @@ const check = spawnSync(
   }
 );
 rmSync(home, { recursive: true, force: true });
+// For app/package.test.mjs.
+writeFileSync(join(place, 'programs.json'), json({ version: programs }));
 if (check.status !== 0) fail('its first window can’t be built');
 
 const size = (path) =>
