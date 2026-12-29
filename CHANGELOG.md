@@ -1,3 +1,21 @@
+## 1.74.0 (2026-12-29)
+
+### Features
+
+- name the file in each question of an install ([#293](https://github.com/lab255/appliance.sh/pull/293))
+- **shell:** say what did not work on its page, and not in a toast ([#288](https://github.com/lab255/appliance.sh/pull/288))
+
+### Bug Fixes
+
+- **cli:** say what is missing and what to do next in the first steps ([#291](https://github.com/lab255/appliance.sh/pull/291))
+- **cli:** say that a project runs or is stopped only after a look ([#290](https://github.com/lab255/appliance.sh/pull/290))
+- **vm:** keep the ports of Appliance itself from every VM ([#292](https://github.com/lab255/appliance.sh/pull/292))
+- **vm:** name lookup for apps on macOS ([#295](https://github.com/lab255/appliance.sh/pull/295))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.73.0 (2026-12-29)
 
 ### Features
