@@ -60,7 +60,8 @@ export function banner(
   const { sign, says, color, background } = KINDS[kind];
   return Surface(
     Row(
-      mark(sign, 16).margin({ top: 1 }).accessibilityRole('image').accessibilityLabel(says),
+      // What is drawn is silent, so what it says is around it.
+      Surface(mark(sign, 16)).shrink(0).margin({ top: 1 }).accessibilityRole('image').accessibilityLabel(says),
       Column(
         Column(...(title ? [heading(title).wrap()] : []), Text(message).wrap()).gap(4),
         ...(actions.length ? [ways(actions, false)] : [])
