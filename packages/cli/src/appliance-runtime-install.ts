@@ -479,6 +479,9 @@ export async function loadBlacklist(options: {
     });
     return verified;
   } catch (networkError) {
+    // The saved list is for when no new one comes, not for when one came that can't be trusted. What is
+    // installed already still opens with the saved one.
+    if (options.networkInstall && catalogueProblem(networkError).code === 'unverified') throw networkError;
     // Another process may have advanced the role floor during this request.
     const fallback = await readCachedBlacklist(cacheFile, blacklistPolicy(cacheFile, policy, options.now), options.now);
     if (fallback) {

@@ -48,6 +48,25 @@ are labelled. Set `APPLIANCE_CATALOGUE_URL` to override the default
 runtime checks the current blacklist before installation. Existing colliding
 top-level commands remain unchanged.
 
+To install from a URL, the runtime asks for a new index. It asks for a new
+blacklist if the saved one has expired or was verified six or more hours ago. If
+what arrives is `unverified`, the installation stops: its signature, key or form
+is wrong, it is valid for too long, or it is older than one already verified. If
+none arrives (`unreachable`), or it is not known what is wrong (`unknown`, such as
+a list from later than this computer's clock), the saved one is used if the rules
+below allow it. The runtime does not remember a failed check for the next
+installation. What protects each one is:
+
+- **Expiry.** A saved index that has expired is not used to install. A saved
+  blacklist is used for up to seven days after it expires.
+- **Generation.** A list older than one this computer has already verified is
+  refused, and so is one below the lowest generation that the runtime accepts.
+- **The bundle itself.** Its digest must be the one in the index, and its
+  signature is checked on its own.
+
+Opening an app that is already installed, and installing from a file, still use
+the saved lists after a failed check.
+
 ## `install` versus `deploy`
 
 - `appliance deploy` keeps the existing target selection: it uses `--profile`, `APPLIANCE_PROFILE`, or the active cluster (usually a cloud cluster), falling back to the local cluster when none is selected.

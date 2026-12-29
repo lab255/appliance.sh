@@ -7,6 +7,7 @@ import { canonicaliseJson, CatalogueTransportError, CatalogueTrustError } from '
 import { installBundle } from '../appliance-runtime-install';
 import { searchCatalogue } from '../appliance-runtime-search';
 import { catalogueProblem } from './catalogue-problem';
+import { loadBlacklist } from '../appliance-runtime-install';
 
 function signer() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -21,18 +22,18 @@ const now = new Date('2026-10-03T00:00:00Z');
 /** Answers with a list, as it is signed, and as `change` leaves it. */
 function publishes(
   generation: number,
-  { by = ours, change = (json: string) => json, issuedAt = '2026-10-01T00:00:00Z' } = {}
+  { by = ours, change = (json: string) => json, issuedAt = '2026-10-01T00:00:00Z', role = 'index' } = {}
 ): typeof fetch {
   const payload = {
-    schema: 'appliance.catalogue-index/v1',
+    schema: role === 'index' ? 'appliance.catalogue-index/v1' : `appliance.${role}/v1`,
     generation,
     issuedAt,
     expiresAt: '2026-10-08T00:00:00Z',
     entries: [],
   };
   const digest = createHash('sha256').update(canonicaliseJson(payload)).digest();
-  const sig = sign(null, Buffer.concat([Buffer.from('appliance/index\0'), digest]), by.privateKey);
-  const envelope = { alg: 'ed25519', keyId: by.keyId, role: 'index', sig: sig.toString('base64url') };
+  const sig = sign(null, Buffer.concat([Buffer.from(`appliance/${role}\0`), digest]), by.privateKey);
+  const envelope = { alg: 'ed25519', keyId: by.keyId, role, sig: sig.toString('base64url') };
   return async (url) =>
     String(url).includes('.sig?')
       ? new Response(JSON.stringify(envelope))
@@ -133,6 +134,42 @@ describe('what is wrong with the catalogue', () => {
   it('an older list than one already seen is not used', async () => {
     await search(publishes(8));
     expect(await search(publishes(7))).toMatchObject({ problem: 'unverified' });
+  });
+
+  const blocks = { role: 'blacklist' };
+  const altered = publishes(9, { ...blocks, change: (json) => json.replace('9', '10') });
+  it.each<[string, typeof fetch, string, string]>([
+    ['changed', altered, 'unverified', 'bad-signature'],
+    ['changed, and then a server in trouble', then(altered, 2, answers(503)), 'unverified', 'bad-signature'],
+    ['signed by someone else', publishes(9, { ...blocks, by: other }), 'unverified', 'unknown-key'],
+    ['older than one may be', publishes(1, blocks), 'unverified', 'generation-below-floor'],
+    ['older than the saved one', publishes(7, blocks), 'unverified', 'generation-below-floor'],
+    ['from later than this clock', publishes(9, { ...blocks, issuedAt: '2026-10-05T00:00:00Z' }), 'unknown', ''],
+    ['a server in trouble', answers(503), 'unreachable', ''],
+    ['no network', breaks('ENOTFOUND'), 'unreachable', ''],
+    ['refused by the server', answers(403), 'unknown', ''],
+  ])('a block list that was refused stops an install, and nothing else: %s', async (_, fetcher, code, reason) => {
+    const load = (fetcher: typeof fetch, at: Date, use: { networkInstall: boolean; preOpen?: boolean }) =>
+      loadBlacklist({
+        root: path.join(directory, 'runtime'),
+        catalogueOrigin: 'https://example.test',
+        fetcher,
+        policy,
+        now: at,
+        ...use,
+      });
+    const later = new Date('2026-10-03T07:00:00Z');
+    await load(publishes(8, blocks), now, { networkInstall: true });
+    const saved = path.join(directory, 'catalogue', 'verified-blacklist.json');
+    const before = fs.readFileSync(saved, 'utf8');
+    const kept = { payload: { generation: 8 } };
+    const install = load(fetcher, later, { networkInstall: true });
+    if (code === 'unverified') expect(catalogueProblem(await install.catch((e) => e))).toEqual({ code, reason });
+    else expect(await install).toMatchObject(kept);
+    // To open what is installed, or install from a file, the saved one still does.
+    expect(await load(fetcher, later, { networkInstall: false, preOpen: true })).toMatchObject(kept);
+    expect(await load(fetcher, later, { networkInstall: false })).toMatchObject(kept);
+    expect(fs.readFileSync(saved, 'utf8')).toBe(before);
   });
 
   it('is not guessed from what an error says', () => {
