@@ -90,7 +90,7 @@ fn create(path: &Path, text: &str) -> io::Result<()> {
     }
     let mut file = options.open(path)?;
     let written = file.write_all(text.as_bytes());
-    // Up to 1.70 `credential-store.lock` counted as left over 30 seconds after its
+    // Up to 1.71 `credential-store.lock` counted as left over 30 seconds after its
     // time. Such a program cannot remove a file there, and the CLI would try
     // without a pause. No version looks at the time of the other locks.
     let _ = file.set_modified(SystemTime::now() + TEN_YEARS);

@@ -139,7 +139,7 @@ describe('profiles lock', () => {
     withProfilesLock(lock, () => expect(fs.statSync(lock).mtimeMs).toBeGreaterThan(Date.now() + 86_400_000));
   });
 
-  // Up to 1.70 the lock of the stored keys was a folder.
+  // Up to 1.71 the lock of the stored keys was a folder.
   it('is kept if it is a folder', () => {
     fs.mkdirSync(lock);
     fs.utimesSync(lock, 0, 0);

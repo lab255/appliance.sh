@@ -39,8 +39,8 @@ process is certainly gone, whatever the age of the lock: a program can be slow,
 or on a computer that slept. A lock that cannot be checked stays, and the message
 says which file to remove once no Appliance process is running. That happens with
 
-- a lock of Appliance 1.70 or earlier, which does not say who holds it (there
-  `credential-store.lock` is a folder),
+- `profiles.json.lock` of Appliance 1.70 or earlier, and `credential-store.lock`
+  of 1.71 or earlier, which is a folder: they do not say who holds them,
 - a lock of another computer or container that shares the folder,
 - a lock of the CLI on Windows whose process number now belongs to another
   program, because the CLI can't see there when a process began.

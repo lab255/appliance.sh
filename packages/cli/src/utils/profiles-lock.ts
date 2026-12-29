@@ -74,7 +74,7 @@ function create(file: string, text: string): void {
   try {
     fs.writeFileSync(fd, text);
     try {
-      // Up to 1.70 credential-store.lock counted as left over 30 seconds after its
+      // Up to 1.71 credential-store.lock counted as left over 30 seconds after its
       // time. Such a program cannot remove a file there, and the CLI would try
       // without a pause. No version looks at the time of the other locks.
       fs.futimesSync(fd, new Date(), new Date(Date.now() + TEN_YEARS_MS));

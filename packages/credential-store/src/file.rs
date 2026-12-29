@@ -833,7 +833,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// Up to 1.70 it was a folder, which does not say who made it, and one that
+    /// Up to 1.71 it was a folder, which does not say who made it, and one that
     /// was older than 30 seconds was removed.
     #[test]
     fn credential_lock_and_earlier_versions_leave_each_other_alone() {
