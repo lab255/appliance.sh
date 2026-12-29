@@ -101,6 +101,38 @@ export class OtherBundleError extends Error {
   }
 }
 
+/** The file itself is why it can't be installed, so another try with it says the same. */
+export class BundleFileError extends Error {
+  constructor(
+    readonly code: 'no-file' | 'not-an-app' | 'too-large',
+    message: string
+  ) {
+    super(message);
+    this.name = 'BundleFileError';
+  }
+}
+
+/** Why nothing was installed, for programs. From the type of the error and its code, never from what it says. */
+export function installProblem(cause: unknown): string | undefined {
+  if (cause instanceof OtherBundleError) return 'changed';
+  if (cause instanceof BlacklistedBundleError) return 'blocked';
+  if (cause instanceof BundleFileError) return cause.code;
+  switch ((cause as NodeJS.ErrnoException | null)?.code) {
+    case 'ENOSPC':
+    case 'EDQUOT':
+      return 'disk-full';
+    case 'EACCES':
+    case 'EPERM':
+    case 'EROFS':
+      return 'not-allowed';
+    default:
+      return undefined;
+  }
+}
+
+/** What the system said about reading or writing, which is not about what is in the file. */
+const isSystemError = (cause: unknown) => typeof (cause as NodeJS.ErrnoException | null)?.syscall === 'string';
+
 export interface InstallBundleOptions {
   target?: string;
   root?: string;
@@ -150,12 +182,11 @@ export async function installBundle(source: string, options: InstallBundleOption
     const expectedEntry = sourceUrl
       ? findCatalogueEntry(index, sourceUrl.toString())
       : findLocalEvidence(index, staging);
-    const verified = verifyBundle(staging, {
-      resolvePublicKey: (keyId) =>
-        expectedEntry?.entry.publisher.keyId === keyId
-          ? expectedEntry.entry.publisher.publicKey
-          : options.bundlePublicKeys?.[keyId],
-    });
+    const verified = verifyStaged(staging, (keyId) =>
+      expectedEntry?.entry.publisher.keyId === keyId
+        ? expectedEntry.entry.publisher.publicKey
+        : options.bundlePublicKeys?.[keyId]
+    );
 
     if (options.expectDigest) {
       // This is the staged copy, which is the one that is installed. Nothing is downloaded after this.
@@ -284,6 +315,25 @@ function parseSourceUrl(source: string): URL | null {
   return url;
 }
 
+function verifyStaged(staging: string, resolvePublicKey: (keyId: string) => string | undefined) {
+  try {
+    return verifyBundle(staging, { resolvePublicKey });
+  } catch (cause) {
+    if (isSystemError(cause)) throw cause;
+    throw new BundleFileError('not-an-app', (cause as Error).message);
+  }
+}
+
+function statOf(local: string): fs.Stats {
+  try {
+    return fs.statSync(local);
+  } catch (cause) {
+    const { code, message } = cause as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR') throw new BundleFileError('no-file', message);
+    throw cause;
+  }
+}
+
 async function stageSource(
   source: string,
   sourceUrl: URL | null,
@@ -298,9 +348,10 @@ async function stageSource(
   );
   if (!sourceUrl) {
     const local = path.resolve(source);
-    const stat = fs.statSync(local);
-    if (!stat.isFile()) throw new Error(`Bundle is not a regular file: ${local}`);
-    if (stat.size > MAX_BUNDLE_BYTES) throw new Error('Bundle exceeds the compressed size limit.');
+    const stat = statOf(local);
+    if (!stat.isFile()) throw new BundleFileError('not-an-app', `Bundle is not a regular file: ${local}`);
+    if (stat.size > MAX_BUNDLE_BYTES)
+      throw new BundleFileError('too-large', 'Bundle exceeds the compressed size limit.');
     fs.copyFileSync(local, staging, fs.constants.COPYFILE_EXCL);
     fs.chmodSync(staging, 0o600);
     return staging;
@@ -721,8 +772,9 @@ export async function runRuntimeInstallCommand(args: string[]): Promise<void> {
     console.log(
       'Usage: appliance runtime install [--expect-digest <sha256:…>] <path|https-url> [--accept-unknown-publisher] [--grant-all] [--json]'
     );
-    console.log('With --expect-digest, nothing but the bundle with that digest is installed. With --json as well,');
-    console.log('another one is {"error":{"code":"changed"}} on standard output, and exit code 1.');
+    console.log('With --expect-digest, nothing but the bundle with that digest is installed.');
+    console.log('With --json, a failure that has one of these codes is {"error":{"code":"…"}} on standard output,');
+    console.log('and exit code 1: changed, blocked, no-file, not-an-app, too-large, disk-full, not-allowed.');
     return;
   }
   const expectDigest = expectedDigest(args);
@@ -745,8 +797,8 @@ export async function runRuntimeInstallCommand(args: string[]): Promise<void> {
       installer: args.includes('--desktop') ? 'desktop' : 'cli',
     });
   } catch (cause) {
-    if (cause instanceof OtherBundleError && args.includes('--json'))
-      console.log(JSON.stringify({ error: { code: 'changed' } }));
+    const code = installProblem(cause);
+    if (code && args.includes('--json')) console.log(JSON.stringify({ error: { code } }));
     if (cause instanceof UnknownPublisherError) throw new Error(cause.serialise());
     if (cause instanceof EntitlementGrantRequiredError) throw new Error(cause.serialise());
     throw cause;

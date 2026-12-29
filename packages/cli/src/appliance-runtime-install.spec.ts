@@ -12,6 +12,7 @@ import {
 import {
   BlacklistedBundleError,
   OtherBundleError,
+  installProblem,
   UnknownPublisherError,
   assertBlacklistStaleness,
   blacklistRefreshDue,
@@ -586,6 +587,35 @@ describe('runtime install --expect-digest', () => {
       await expect(runRuntimeInstallCommand([...args, '--json'])).rejects.toBeInstanceOf(OtherBundleError);
       expect(log.mock.calls).toEqual([['{"error":{"code":"changed"}}']]);
     }
+  });
+
+  it('says in a code why a file can’t be installed', async () => {
+    for (const home of ['HOME', 'USERPROFILE']) vi.stubEnv(home, directory);
+    expect(os.homedir()).toBe(directory);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const text = path.join(directory, 'text.appliance.zip');
+    fs.writeFileSync(text, 'This is no archive.');
+    for (const [file, code] of [
+      [path.join(directory, 'missing.appliance.zip'), 'no-file'],
+      [path.join(text, 'below.appliance.zip'), 'no-file'],
+      [text, 'not-an-app'],
+      [directory, 'not-an-app'],
+    ]) {
+      log.mockClear();
+      await expect(runRuntimeInstallCommand([file])).rejects.toMatchObject({ code });
+      expect(log).not.toHaveBeenCalled();
+      await expect(runRuntimeInstallCommand([file, '--json'])).rejects.toMatchObject({ code });
+      expect(log.mock.calls).toEqual([[JSON.stringify({ error: { code } })]]);
+    }
+  });
+
+  it('has a code only for what it knows', () => {
+    const system = (code: string) => Object.assign(new Error(code), { code, syscall: 'write' });
+    expect(installProblem(system('ENOSPC'))).toBe('disk-full');
+    expect(installProblem(system('EACCES'))).toBe('not-allowed');
+    expect(installProblem(new BlacklistedBundleError('org.example.app', 'malware', '2026-12-01'))).toBe('blocked');
+    for (const other of [system('EIO'), new Error('ENOSPC'), 'disk-full', null, undefined])
+      expect(installProblem(other)).toBeUndefined();
   });
 });
 

@@ -207,6 +207,11 @@ test('what an app may do is listed, and taken back', async () => {
   assert.deepEqual(await store.permissions(id), nothing);
 });
 
+test('why a file can’t be installed comes as the command’s code', async () => {
+  const store = new DesktopStore(cli, refusal());
+  await assert.rejects(store.install(join(home, 'none.zip'), {}), { code: 'no-file', message: /^no such file: / });
+});
+
 test('what is installed is what was looked at, or nothing', async () => {
   const store = new DesktopStore(cli, refusal());
   const [{ source, id, digest }] = (await store.browse()).listings;

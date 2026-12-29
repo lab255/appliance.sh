@@ -106,3 +106,16 @@ test('without the plugin the board still works, and no other agent takes over', 
   await click('Send');
   await until('why not', () => has('The agent you chose came with a plugin that is off or gone. Choose another.'));
 });
+
+test('one that ended Appliance says so for as long as it is off', async () => {
+  const ended = () => widgets().some((w) => w.text.startsWith('Appliance turned this off, as it closed'));
+  await writeFile(join(home, '.appliance/shell-plugins/state.json'), '{"off":["tools"],"ended":["tools"]}');
+  go('plugins');
+  await until('the page', () => has('1 button, 1 card, 1 agent'));
+  // Adding another reads them all again.
+  await paste(JSON.stringify({ ...PLUGIN, id: 'more', name: 'More Tools' }));
+  await click('Review…');
+  await until('its commands', () => has('Add'));
+  await click('Add');
+  await until('why it is off', ended);
+});

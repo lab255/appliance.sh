@@ -117,7 +117,10 @@ function runtime([command, id, ...rest]) {
     }
     const stranger = id !== LISTED.bundle.url;
     const app = stranger ? { ...LISTED, appId: 'org.example.own', name: 'Own' } : LISTED;
-    if (stranger && !existsSync(id)) refuse(`no such file: ${id}`);
+    if (stranger && !existsSync(id)) {
+      console.log(JSON.stringify({ error: { code: 'no-file' } }));
+      refuse(`no such file: ${id}`);
+    }
     if (only && only !== app.bundle.digest) {
       console.log(JSON.stringify({ error: { code: 'changed' } }));
       refuse('Install refused: expected another one.');

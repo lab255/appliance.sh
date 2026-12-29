@@ -63,6 +63,8 @@ export interface Installed {
   on: boolean;
   plugin: Plugin | null;
   problem?: string;
+  /** Appliance turned it off, as it closed while this was starting. */
+  ended?: true;
 }
 
 /** Appliance's own building blocks, by the same rules as anyone's. */

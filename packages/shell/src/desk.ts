@@ -16,7 +16,7 @@ import {
 } from './applets.ts';
 import type { Edit } from './diff.ts';
 import { Extensions, type Reach, type View } from './extend.ts';
-import { Failures } from './failures.ts';
+import { Failures, type Ways } from './failures.ts';
 import { brief, FEEDBACK, partAt, PROPOSAL, selfBrief, spotAt, TASK } from './feedback.ts';
 import {
   APPS,
@@ -133,7 +133,7 @@ export class Desk {
   /** Where each applet was left. */
   private readonly left: Record<Applet, string> = { catalogue: BROWSE, workspace: NEW };
   readonly shelf: Shelf;
-  readonly failures = new Failures(() => this.place.peek());
+  readonly failures: Failures;
   /** It says what this is, until that is closed. */
   readonly welcome = signal(false);
   /** Who this is for has nothing here yet, no app and no project, as is known now, and there is a Catalogue to look at. */
@@ -184,6 +184,7 @@ export class Desk {
 
   constructor(host: Host) {
     this.host = host;
+    this.failures = new Failures(() => this.place.peek(), host.packaged);
     this.shelf = new Shelf(host.store, this.failures);
     this.extensions = new Extensions(this.reach());
   }
@@ -551,7 +552,7 @@ export class Desk {
     try {
       await this.host.forget(live.name);
     } catch (error) {
-      return fail(words.project.notRemoved(live.board.peek().name), error, () => void this.forget(live));
+      return fail(words.project.notRemoved(live.board.peek().name), error, { again: () => void this.forget(live) });
     }
     batch(() => {
       this.all.update((all) => all.filter((l) => l !== live));
@@ -840,7 +841,7 @@ export class Desk {
       found = await plugins.list();
       this.extensions.picks.set(await plugins.picks());
     } catch (error) {
-      fail(words.plugins.cantRead, error, () => void this.findPlugins());
+      fail(words.plugins.cantRead, error, { again: () => void this.findPlugins() });
     }
     this.plugins.set(found);
     if (!plugins.plain) await this.extensions.follow(found, again);
@@ -927,7 +928,7 @@ export class Desk {
       await this.host.saveAgentSettings(next);
       this.settings.set(next);
     } catch (error) {
-      fail(words.window.notSaved, error, () => void this.saveSettings(change));
+      fail(words.window.notSaved, error, { again: () => void this.saveSettings(change) });
     }
   }
 
@@ -953,7 +954,7 @@ export class Desk {
         this.host
           .disconnect(id)
           .then(() => this.findAgents())
-          .catch((error: Error) => fail(words.agents.notRemoved(name), error, () => this.disconnect(id)));
+          .catch((error: Error) => fail(words.agents.notRemoved(name), error, { again: () => this.disconnect(id) }));
       }
     );
   }
@@ -966,17 +967,19 @@ export class Desk {
     // It would go to the agent as any project, and nobody would be shown the change.
     if (live.name === SELF && !this.host.self) return;
     const fail = this.failures.attempt(`appliance:${live.name}`);
-    const trouble = (why: string, title = words.agents.notSent, error: unknown = why) => {
+    const again = () => void this.send(live);
+    const instead = { title: words.comments.agents, run: () => this.go(AGENTS_PAGE) };
+    const trouble = (why: string, ways: Ways, title = words.agents.notSent, error: unknown = why) => {
       live.trouble.set(why);
       // The list shows it, if it is still open.
-      if (this.now() !== live || !this.listing.peek()) fail(title, error);
+      if (this.now() !== live || !this.listing.peek()) fail(title, error, ways);
     };
     const kind = this.kinds.peek().find((a) => a.id === use);
     // Never another one in its place: they differ in what they may do.
-    if (!kind) return trouble(words.agents.gone);
+    if (!kind) return trouble(words.agents.gone, { instead });
     const { name, inside, pick, run } = kind;
-    if (inside && live.status.peek().is === 'running') return trouble(words.agents.busy);
-    if (pick && !picks[use]) return trouble(words.agents.pickFirst(pick, name));
+    if (inside && live.status.peek().is === 'running') return trouble(words.agents.busy, { again });
+    if (pick && !picks[use]) return trouble(words.agents.pickFirst(pick, name), { instead });
     live.trouble.set(null);
     live.asked.set(name);
     const own = live.name === SELF ? this.host.self : undefined;
@@ -1001,8 +1004,13 @@ export class Desk {
       live.edits.set(null);
       await done;
     } catch (error) {
+      const all = await this.host.agents().catch(() => []);
       live.asked.set(null);
-      return trouble(words.agents.unfinished(name, (error as Error).message), words.agents.notDone(name), error);
+      // Until it is connected, it would say the same again.
+      const ways = all.some(({ id, ready }) => id === use && !ready)
+        ? { instead, next: words.agents.connectFirst }
+        : { again };
+      return trouble(words.agents.unfinished(name, (error as Error).message), ways, words.agents.notDone(name), error);
     }
     live.asked.set(null);
     await this.checkProposal(live);
@@ -1023,7 +1031,7 @@ export class Desk {
         this.listing.set(true);
       } else toast(words.comments.newBoard(live.board.peek().name));
     } catch (error) {
-      fail(words.comments.badBoard, error);
+      fail(words.comments.badBoard, error, { next: words.comments.badBoardNext });
     }
   }
 
@@ -1038,7 +1046,7 @@ export class Desk {
         this.customizing.set(false);
       } else toast(words.self.toRead, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
     } catch (error) {
-      fail(words.self.cantRead, error);
+      fail(words.self.cantRead, error, { again: () => void this.checkEdits(live) });
     }
   }
 
@@ -1060,7 +1068,9 @@ export class Desk {
   async dropEdits(live: Live): Promise<void> {
     const fail = this.failures.attempt();
     live.edits.set(null);
-    await this.host.self!.discard(live.name).catch((error: Error) => fail(words.self.notDiscarded, error));
+    await this.host
+      .self!.discard(live.name)
+      .catch((error: Error) => fail(words.self.notDiscarded, error, { again: () => void this.dropEdits(live) }));
   }
 
   restoreSelf(): void {
@@ -1069,7 +1079,7 @@ export class Desk {
       void this.host
         .self!.restore()
         .then(() => this.reopen(words.self.originalNextTime))
-        .catch((error: Error) => fail(words.self.notUndone, error, () => this.restoreSelf()));
+        .catch((error: Error) => fail(words.self.notUndone, error, { again: () => this.restoreSelf() }));
     });
   }
 

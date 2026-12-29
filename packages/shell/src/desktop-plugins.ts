@@ -26,6 +26,8 @@ const SETTLED = 3000;
 
 interface State {
   off: string[];
+  /** Those of them that ended Appliance, until someone turns them on or off. */
+  ended: string[];
   picks: Picks;
 }
 
@@ -72,7 +74,8 @@ export class DesktopPlugins {
       const pick = from.picks?.[part];
       if (typeof pick === 'string') picks[part] = pick;
     }
-    return { off: Array.isArray(from.off) ? from.off.filter((id) => typeof id === 'string') : [], picks };
+    const ids = (all: unknown): string[] => (Array.isArray(all) ? all.filter((id) => typeof id === 'string') : []);
+    return { off: ids(from.off), ended: ids(from.ended), picks };
   }
   private async keep(change: Partial<State>): Promise<void> {
     await mkdir(this.folder, { recursive: true });
@@ -86,7 +89,7 @@ export class DesktopPlugins {
       if (absent(error)) return [];
       throw error;
     });
-    const { off } = await this.state();
+    const { off, ended } = await this.state();
     const ids = found.filter((each) => each.isDirectory() && isPluginId(each.name)).map((each) => each.name);
     return Promise.all(
       ids.sort().map(async (id) => {
@@ -94,7 +97,7 @@ export class DesktopPlugins {
         try {
           const plugin = await this.open(this.where(id));
           if (plugin.id !== id) throw new Error(`its folder has to be called ${plugin.id}`);
-          return { id, on, plugin };
+          return { id, on, plugin, ...(!on && ended.includes(id) && { ended: true }) };
         } catch (error) {
           return { id, on, plugin: null, problem: (error as Error).message };
         }
@@ -135,9 +138,11 @@ export class DesktopPlugins {
     await this.put(join(folder, 'plugin.json'), pluginJson(plugin));
   }
 
-  async turn(id: string, on: boolean): Promise<void> {
-    const off = (await this.state()).off.filter((other) => other !== id);
-    await this.keep({ off: on ? off : [...off, id] });
+  turn = (id: string, on: boolean): Promise<void> => this.set(id, on);
+  private async set(id: string, on: boolean, ends = false): Promise<void> {
+    const { off, ended } = await this.state();
+    const but = (all: string[]) => all.filter((other) => other !== id);
+    await this.keep({ off: on ? but(off) : [...but(off), id], ended: ends ? [...but(ended), id] : but(ended) });
   }
 
   /** What it keeps goes with it. */
@@ -167,7 +172,7 @@ export class DesktopPlugins {
       if (alive(Number(pid))) continue;
       rmSync(join(this.folder, name), { force: true });
       if (!isPluginId(id)) continue;
-      await this.turn(id, false);
+      await this.set(id, false, true);
       found.push(id);
     }
     return found;

@@ -97,8 +97,20 @@ export function wordsFor(system: System) {
       /** In a packaged app, which has the command inside. What people save is not in the app. */
       broken: 'Appliance needs to be installed again',
       brokenHelp: 'Part of it is missing. What you have saved is still there.',
-      noCommand: 'The appliance command was not found on this computer.',
-      oldCommand: 'The appliance command on this computer is too old to check what it installs.',
+      noCommand: 'The appliance command was not found on this computer. Install it, then try again.',
+      oldCommand:
+        'The appliance command on this computer is too old to check what it installs. Update it, then try again.',
+    },
+
+    /** Why something did not work, and what to do next. */
+    causes: {
+      full: 'The disk is full. Free some space, then try again.',
+      notAllowed:
+        'Appliance isn’t allowed to use a file or folder it needs. The details say which. Change its permissions, then try again.',
+      noFile: 'The file isn’t there any more. Look for where it is now, or choose another.',
+      notAnApp: 'The file is damaged or isn’t an app. Get a new copy, or choose another file.',
+      tooLarge: 'The file is too large to be installed. Choose another.',
+      blocked: 'It’s on the list of unsafe apps, so Appliance doesn’t install it.',
     },
 
     window: {
@@ -200,6 +212,7 @@ export function wordsFor(system: System) {
       isInstalled: 'Installed',
       notInstalled: (name: string) => `${name} wasn’t installed`,
       noFile: 'The file wasn’t installed',
+      another: t('Choose another file…'),
       unreadable:
         'the name of the file, or of a folder it is in, has characters that can’t be read. Rename it, then choose the file again.',
       notStopped: (name: string) => `${name} wasn’t stopped`,
@@ -416,7 +429,7 @@ export function wordsFor(system: System) {
     board: {
       problem: 'This board can’t be read',
       problemHelp: 'Fix the file and restart. Nothing in it has been changed.',
-      problemSave: 'This board’s file can’t be read.',
+      problemSave: 'This board’s file can’t be read. Fix the file, then restart Appliance.',
       edited: 'You’re using Appliance with your changes',
       editedHelp: 'To undo every change, go back to the original.',
       original: t('Use original…'),
@@ -502,12 +515,13 @@ export function wordsFor(system: System) {
       notSent: 'Your comments weren’t sent',
       notDone: (name: string) => `${name} didn’t finish`,
       settings: 'Your agent settings can’t be read',
-      settingsHelp: 'The usual ones are used.',
+      settingsHelp: 'The usual ones are used until you choose an agent again.',
       gone: 'The agent you chose came with a plugin that is off or gone. Choose another.',
       busy: 'The terminal is busy. Stop its command first.',
       pickFirst: (what: string, name: string) =>
         `Choose the ${what.toLowerCase()} ${name} should use first, in Agents.`,
       has: (name: string) => `${name} has your comments`,
+      connectFirst: 'Connect it in Agents, then send your comments again.',
       notStarted: 'it did not start',
       terminalSays: 'the terminal says why',
       unfinished: (name: string, why: string) => `${name} did not finish: ${why}`,
@@ -592,6 +606,7 @@ export function wordsFor(system: System) {
       noBoard: 'No new board. Agents edit code directly.',
       newBoard: (name: string) => `There is a new board for “${name}” to look at.`,
       badBoard: 'The new board can’t be used',
+      badBoardNext: 'Send your comments again to get another.',
       inUse: 'The new board is in use',
       /** What a comment is on. */
       parts: {
@@ -678,6 +693,7 @@ export function wordsFor(system: System) {
         'Read the code. It runs as part of Appliance, with all your access to this computer. Add it only if you trust the author.',
       again: ' This takes the place of the one you have. Boards that use it stay as they are.',
       cantRead: 'Your plugins can’t be read',
+      ended: 'Appliance turned this off, as it closed while this was starting. Turn it on to try it again.',
       turnedOff: (names: string[]) => `Turned off, as Appliance closed while it was starting: ${names.join(', ')}`,
       askRemove: (name: string) => `Remove “${name}”?`,
       askRemoveHelp:

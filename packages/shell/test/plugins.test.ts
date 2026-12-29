@@ -133,7 +133,12 @@ test('code runs only as it was read, and what ends Appliance is off the next tim
     await writeFile(join(folder, `starting.coded.${gone}`), '');
     assert.deepEqual(await plugins.suspects(), ['coded']);
     assert.deepEqual(await plugins.suspects(), []);
-    assert.equal((await plugins.list())[0].on, false);
+    const [now] = await plugins.list();
+    assert.deepEqual([now.on, now.ended], [false, true]);
+    // It is said until someone decides.
+    await plugins.turn('coded', true);
+    await plugins.turn('coded', false);
+    assert.equal((await plugins.list())[0].ended, undefined);
 
     // Once it is closed it starts none, and leaves no mark.
     const closed = new DesktopPlugins(home);

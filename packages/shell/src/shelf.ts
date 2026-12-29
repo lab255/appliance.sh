@@ -1,7 +1,7 @@
 /** The appliances there are to get, and the ones that are installed. No views here. */
 
 import { batch, computed, signal, type Signal } from 'aluminium';
-import { Failures } from './failures.ts';
+import { Failures, type Ways } from './failures.ts';
 import { CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
 import { ask, chooseFile, toast } from './parts.ts';
 import { words } from './words.ts';
@@ -207,6 +207,8 @@ export class Shelf {
   private browsing = 0;
   private readonly store: Store;
   private readonly failures: Failures;
+  /** There is a dialog for files. A browser has none. */
+  picks = false;
 
   constructor(store: Store, failures = new Failures(() => '')) {
     this.store = store;
@@ -359,13 +361,13 @@ export class Shelf {
           await this.store.takeBack(id, permission.id);
           await this.list();
         };
-        void this.during(id, words.page.notTakenBack, work, () => this.takeBack(owned, permission));
+        void this.during(id, words.page.notTakenBack, work, { again: () => this.takeBack(owned, permission) });
       }
     );
   }
 
-  /** One thing at a time. Says `not` if it went wrong, and returns whether it did not. `again` asks what was asked before. */
-  private async during(what: string, not: string, work: () => Promise<void>, again: () => void): Promise<boolean> {
+  /** One thing at a time. Says `not` if it went wrong, and returns whether it did not. `ways`: trying again asks what was asked before. */
+  private async during(what: string, not: string, work: () => Promise<void>, ways: Ways): Promise<boolean> {
     if (this.busy.peek()) return false;
     const fail = this.failures.attempt();
     this.stopped.set(null);
@@ -374,7 +376,7 @@ export class Shelf {
       await work();
       return true;
     } catch (error) {
-      fail(not, error, again);
+      fail(not, error, ways);
       return false;
     } finally {
       this.busy.set(null);
@@ -423,16 +425,20 @@ export class Shelf {
       if (listed && this.stale.peek()) await this.browse();
       return this.install(source, { digest: asked.digest });
     };
-    await this.during(source, words.installed.notInstalled(name), work, () => void again());
+    await this.during(source, words.installed.notInstalled(name), work, {
+      again: () => void again(),
+      ...(!listed && this.picks && { instead: this.another }),
+    });
     this.dropOld();
   }
 
+  private readonly another = { title: words.installed.another, run: () => this.choose() };
   /** Let an app's file be chosen, and install it. */
   choose(): void {
     if (this.busy.peek()) return;
     chooseFile(words.installed.choose, 'zip', (path) => {
       if (path === null)
-        this.failures.attempt()(words.installed.noFile, words.installed.unreadable, () => this.choose());
+        this.failures.attempt()(words.installed.noFile, words.installed.unreadable, { instead: this.another });
       else void this.install(path);
     });
   }
@@ -483,7 +489,7 @@ export class Shelf {
       await this.store.stop(id);
       await this.list();
     };
-    return this.during(id, words.installed.notStopped(name), work, () => void this.stop({ id, name }));
+    return this.during(id, words.installed.notStopped(name), work, { again: () => void this.stop({ id, name }) });
   }
 
   uninstall(owned: Owned): void {
@@ -497,7 +503,7 @@ export class Shelf {
           await this.store.uninstall(id);
           await this.list();
         };
-        void this.during(id, words.installed.notUninstalled(name), work, () => this.uninstall(owned));
+        void this.during(id, words.installed.notUninstalled(name), work, { again: () => this.uninstall(owned) });
       }
     );
   }

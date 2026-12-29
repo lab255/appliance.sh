@@ -52,7 +52,10 @@ const KINDS = {
   note: { sign: 'info', says: words.states.note, color: colors.info, background: colors.infoBackground },
 } as const;
 
-/** Something about all that is below it. It stays as long as it is so, or until it is closed where it can be. */
+/**
+ * Something about all that is below it. It stays as long as it is so, or until it is closed where it can be.
+ * `said`: the program's own words, folded.
+ */
 export function banner(
   kind: keyof typeof KINDS,
   {
@@ -60,8 +63,9 @@ export function banner(
     title,
     message,
     actions = [],
+    said,
     close,
-  }: { id: string; title?: string; message: string; actions?: Way[]; close?: () => void }
+  }: { id: string; title?: string; message: string; actions?: Way[]; said?: string; close?: () => void }
 ): Child {
   const { sign, says, color, background } = KINDS[kind];
   return Surface(
@@ -70,7 +74,11 @@ export function banner(
       Surface(mark(sign, 16)).shrink(0).margin({ top: 1 }).accessibilityRole('image').accessibilityLabel(says),
       Column(
         Column(...(title ? [heading(title).wrap()] : []), Text(message).wrap()).gap(4),
-        ...(actions.length ? [ways(actions, false)] : [])
+        ...(said
+          ? [details(id, said, (open) => ways(actions, false, [open]))]
+          : actions.length
+            ? [ways(actions, false)]
+            : [])
       )
         .gap(8)
         .grow()

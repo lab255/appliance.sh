@@ -133,12 +133,14 @@ export function questionIn(said: string): Question | null {
  */
 const isFolder = (grant: Grant) => grant.control === 'mount' && grant.value.source === 'host';
 
-/** `out`: what it wrote besides its error, to standard output. */
+/** `out`: what it wrote besides its error, to standard output. `code`: the one in there, if there is one. */
 class CommandError extends Error {
   readonly out: string;
+  readonly code: unknown;
   constructor(message: string, out: string) {
     super(message);
     this.out = out;
+    this.code = codeIn(out);
   }
 }
 
@@ -364,7 +366,7 @@ export class DesktopStore implements Store {
       await this.tell('', ['install', ...only, source, '--json', '--desktop', ...agreed], cwd);
       return null;
     } catch (error) {
-      if (error instanceof CommandError && codeIn(error.out) === 'changed') throw new Changed(words.page.changed);
+      if (error instanceof CommandError && error.code === 'changed') throw new Changed(words.page.changed);
       const question = questionIn((error as Error).message);
       if (!question) throw error;
       // It may have been refused while this was being read.
