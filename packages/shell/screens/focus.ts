@@ -415,18 +415,18 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
   await go('Corner Shop');
   // In a narrow window these are in two lines, one mark below the other.
   for (const on of ['Dev', 'Test', 'Undo All Changes…']) await comment(on, on);
-  const pins = await page.run<{ name: string; box: [number, number, number, number] }[]>(
+  const pins = await page.run<{ id: string; name: string; box: [number, number, number, number] }[]>(
     `[...document.querySelectorAll('[data-testid$=".pin"]')].map((e) => {
       const { left, top, right, bottom } = e.getBoundingClientRect();
-      return { name: e.getAttribute('aria-label'), box: [left, top, right, bottom] }; })`
+      return { id: e.dataset.testid, name: e.getAttribute('aria-label'), box: [left, top, right, bottom] }; })`
   );
-  if (pins.length < 5) faults.push(`${when}: there are ${pins.length} marks, not 5`);
+  const over = pins.filter(({ id }) => id.startsWith('run.')).length;
+  if (over !== 3) faults.push(`${when}: there are ${over} marks over the terminal, not 3`);
   for (const [n, { name, box: a }] of pins.entries())
     for (const { name: other, box: b } of pins.slice(n + 1))
       if (a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3])
         faults.push(`${when}: a press can be on both “${name}” and “${other}”`);
-  // On a Mac the ring of a button there touches the mark beside it. That is still to do.
-  if (system !== 'mac') await check('the marks of the toolbar');
+  await check('the marks of the toolbar');
   await page.close();
 
   page = await open('shop.html', system, size, more);
