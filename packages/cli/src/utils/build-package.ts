@@ -31,6 +31,7 @@ import type { ApplianceFullInput, ApplianceV2, ApplianceV2Service } from '@appli
 import { verifyBundle } from './bundle-read.js';
 import { writeArchive, writeBundle, type BundleFileInput, type WriteBundleResult } from './bundle-write.js';
 import { imageBuilder, type BuildImage, type ImageSource } from './image-build.js';
+import { writeSingleImage } from './oci-single.js';
 import { environmentPython } from './python-deps.js';
 import { fileBehind, TEMP_PREFIX, withTempFolder } from './temp-folder.js';
 
@@ -200,6 +201,7 @@ async function writeRunnableAppliance(options: RunnablePackageOptions, stagingDi
   const imageLeaves = collectImageLeaves(options.manifest);
   const selectedImages = resolveSelections('--image', options.images ?? [], imageLeaves);
   const selectedBuilds = resolveSelections('--build', options.builds ?? [], imageLeaves);
+  const prebuilt: string[] = [];
   let buildImage = options.buildImage;
 
   options.onStage?.('Staging runnable payloads…');
@@ -212,7 +214,10 @@ async function writeRunnableAppliance(options: RunnablePackageOptions, stagingDi
       if (!fs.existsSync(localPath)) throw new Error(`image tar not found: ${image}`);
       const stat = fs.lstatSync(localPath);
       if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`--image tar must be a regular file: ${image}`);
-      files.push({ path: leaf.path, sourcePath: localPath });
+      prebuilt.push(localPath);
+      const staged = path.join(stagingDir, `${files.length}.oci.tar`);
+      writeSingleImage(localPath, leaf.platform, staged);
+      files.push({ path: leaf.path, sourcePath: staged });
       continue;
     }
     if (!image && !build && options.manifest.type === 'compound') {
@@ -224,6 +229,7 @@ async function writeRunnableAppliance(options: RunnablePackageOptions, stagingDi
     const staged = path.join(stagingDir, `${files.length}.oci.tar`);
     buildImage ??= hostContexts(projectDir, imageBuilder(projectDir));
     await buildImage(image ? { ref: image } : buildSource(build ?? '.'), leaf.platform, staged);
+    writeSingleImage(staged, leaf.platform, staged);
     files.push({ path: leaf.path, sourcePath: staged });
   }
 
@@ -232,6 +238,7 @@ async function writeRunnableAppliance(options: RunnablePackageOptions, stagingDi
   const target = fileBehind(options.outputPath);
   const isTarget = sameFileAs(target);
   const isOutput = (file: string) => path.resolve(file) === path.resolve(options.outputPath) || !!isTarget?.(file);
+  if (prebuilt.some(isOutput)) throw new Error('The output would replace the file given with --image.');
   options.onStage?.(options.signingKeyPath ? 'Writing and signing hand-off file…' : 'Writing unsigned hand-off file…');
   const written = await writeBundle({
     outputPath: target,

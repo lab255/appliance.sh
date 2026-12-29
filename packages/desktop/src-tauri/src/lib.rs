@@ -61,7 +61,6 @@ mod cluster_gc;
 // ---- Inspection (W3): host-only baseline and read-only snapshot API ----
 mod inspection;
 mod new_key;
-mod profiles_lock;
 mod terminal;
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -69,7 +68,7 @@ use appliance_credential_store::AclFileStore;
 #[cfg(any(windows, target_os = "macos"))]
 use appliance_credential_store::KeyringStore;
 use appliance_credential_store::{
-    encode_identifier, write_secret_file, CredentialStore, StoreError, StoreKey,
+    encode_identifier, write_secret_file, CredentialStore, ProfilesLock, StoreError, StoreKey,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -292,6 +291,8 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, HostError> {
 // ============================================================
 
 const SHARED_PROFILES_DIR: &str = ".appliance";
+/// The same as LOCK_TIMEOUT_MS in the CLI's profiles-lock.ts.
+const PROFILES_LOCK_TIMEOUT: Duration = Duration::from_secs(20);
 const SHARED_PROFILES_FILE: &str = "profiles.json";
 const CATALOGUE_DIR: &str = "catalogue";
 const CATALOGUE_CACHE_FILE: &str = "verified-pair.json";
@@ -2213,7 +2214,10 @@ fn read_host_config(app: &AppHandle) -> Result<HostConfig, HostError> {
     let home = home_dir().ok_or_else(|| std::io::Error::other("home unavailable"))?;
     // Lock before re-reading either registry. Hold through GC decisions,
     // shared-file replacement, mirroring and keychain cleanup.
-    let _profiles_guard = profiles_lock::ProfilesLock::acquire(&home)?;
+    let directory = home.join(SHARED_PROFILES_DIR);
+    std::fs::create_dir_all(&directory)?;
+    let _profiles_guard =
+        ProfilesLock::acquire(&directory.join("profiles.json.lock"), PROFILES_LOCK_TIMEOUT)?;
     let mut persisted = read_persisted_config(app)?;
     migrate_legacy(app, &mut persisted)?;
 

@@ -24,6 +24,7 @@ use std::fmt;
 mod file;
 #[cfg(feature = "keyring")]
 mod keyring_store;
+mod profiles_lock;
 
 #[cfg(all(feature = "file", windows))]
 pub use file::secure_owned_account_path;
@@ -31,6 +32,7 @@ pub use file::secure_owned_account_path;
 pub use file::{restrict_to_current_user, write_secret_file, AclFileStore};
 #[cfg(feature = "keyring")]
 pub use keyring_store::KeyringStore;
+pub use profiles_lock::ProfilesLock;
 
 pub const MAX_IDENTIFIER_LEN: usize = 64;
 const HASH_SUFFIX_HEX_LEN: usize = 12;

@@ -21,6 +21,7 @@
 //! (`stateBackendUrl`, `lastBootstrapInput`, `name`, …) that a typed
 //! round-trip here would silently strip from entries we don't touch.
 
+use appliance_credential_store::ProfilesLock;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -93,7 +94,7 @@ fn upsert_vm_credentials_in(
 ) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
 
-    let _lock = ProfilesLock::acquire(dir, timeout)?;
+    let _lock = lock(dir, timeout)?;
 
     let path = dir.join("profiles.json");
     let mut file = read_profiles(dir)?;
@@ -230,7 +231,7 @@ fn check_can_be_saved_in(
     timeout: Duration,
 ) -> Result<serde_json::Value, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let _lock = ProfilesLock::acquire(dir, timeout)?;
+    let _lock = lock(dir, timeout)?;
     let file = read_profiles(dir)?;
     check_logins(&file, vm_name, ports, has_stored_key)?;
     let mut names = vec!["profiles.json"];
@@ -624,7 +625,7 @@ fn remove_vm_logins_in(
     let path = dir.join("profiles.json");
     // Lock BEFORE the read: this is a read-modify-write, and reading
     // outside the lock could drop a concurrent writer's update.
-    let _lock = ProfilesLock::acquire(dir, REMOVE_TIMEOUT)?;
+    let _lock = lock(dir, REMOVE_TIMEOUT)?;
     let mut file = read_profiles(dir)?;
     let replaces_old_login = is_old_login_in_profiles(dir, &file);
     let mut logins = Vec::new();
@@ -788,48 +789,13 @@ fn epoch_to_iso8601(secs: u64) -> String {
     format!("{y:04}-{mth:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
-/// Cross-process lock via an O_EXCL lockfile, as withProfilesLock in
-/// packages/cli/src/utils/profiles-lock.ts: nothing is written without it, and
-/// it is never taken from another program, which can still be at work.
-#[derive(Debug)]
-struct ProfilesLock {
-    path: PathBuf,
-}
-
-impl ProfilesLock {
-    fn acquire(dir: &std::path::Path, timeout: Duration) -> Result<Self, String> {
-        let path = dir.join("profiles.json.lock");
-        let deadline = std::time::Instant::now() + timeout;
-        loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(_) => return Ok(Self { path }),
-                // Windows says the second while the last lock is being deleted.
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::AlreadyExists
-                        || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied) =>
-                {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(format!(
-                            "the saved logins are busy, so nothing was changed. If no Appliance process is running, remove {}",
-                            path.display()
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(e) => return Err(format!("lock {}: {e}", path.display())),
-            }
-        }
-    }
-}
-
-impl Drop for ProfilesLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
+/// Nothing is written without the lock that the CLI and the desktop app use too.
+fn lock(dir: &std::path::Path, timeout: Duration) -> Result<ProfilesLock, String> {
+    let path = dir.join("profiles.json.lock");
+    ProfilesLock::acquire(&path, timeout).map_err(|e| match e.kind() {
+        std::io::ErrorKind::WouldBlock => e.to_string(),
+        _ => format!("lock {}: {e}", path.display()),
+    })
 }
 
 #[cfg(test)]

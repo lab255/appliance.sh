@@ -45,7 +45,7 @@ export function tinyOciTar(platform = 'linux/amd64', includeDirectories = false)
   ]);
 }
 
-function makeTar(entries: Array<[string, Buffer, boolean?]>): Buffer {
+export function makeTar(entries: Array<[string, Buffer, boolean?]>): Buffer {
   const chunks: Buffer[] = [];
   for (const [entryPath, data, directory = false] of entries) {
     const header = Buffer.alloc(512);
@@ -77,6 +77,6 @@ function writeOctal(buffer: Buffer, offset: number, length: number, value: numbe
   buffer[offset + length - 1] = 0;
 }
 
-function sha256(data: Uint8Array): string {
+export function sha256(data: Uint8Array): string {
   return createHash('sha256').update(data).digest('hex');
 }

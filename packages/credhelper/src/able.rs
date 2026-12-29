@@ -1,5 +1,6 @@
 //! Optional host identity. Never supplies grants or runtime authorization.
 //! Both native ports execute this code and share the same OS lock and generation.
+use appliance_credential_store::ProfilesLock;
 use fs2::FileExt;
 use openidconnect::core::{
     CoreAuthenticationFlow, CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata,
@@ -93,14 +94,10 @@ impl Credential {
 pub struct Account {
     directory: PathBuf,
 }
+/// Let go in this order.
 struct AccountLock {
+    _profiles: ProfilesLock,
     _os: File,
-    profile_path: PathBuf,
-}
-impl Drop for AccountLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.profile_path);
-    }
 }
 
 impl Account {
@@ -161,35 +158,14 @@ impl Account {
             std::thread::sleep(Duration::from_millis(25));
         }
         let profile_path = self.directory.join("profiles.json.lock");
-        loop {
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(&profile_path) {
-                Ok(profile_file) => {
-                    if let Err(error) = initialize_created_path(&profile_path) {
-                        drop(profile_file);
-                        let _ = fs::remove_file(&profile_path);
-                        return Err(error);
-                    }
-                    return Ok(AccountLock {
-                        _os: file,
-                        profile_path,
-                    })
-                }
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::AlreadyExists
-                        && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(25))
-                }
-                Err(_) => return Err("Profile credentials are busy; retry. If no Appliance process is running, remove ~/.appliance/profiles.json.lock."),
-            }
-        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let profiles = ProfilesLock::acquire(&profile_path, left)
+            .map_err(|_| "Profile credentials are busy; retry. If no Appliance process is running, remove ~/.appliance/profiles.json.lock.")?;
+        initialize_created_path(&profile_path)?;
+        Ok(AccountLock {
+            _profiles: profiles,
+            _os: file,
+        })
     }
     fn read(&self) -> Result<Value> {
         let path = self.directory.join("credentials.json");
