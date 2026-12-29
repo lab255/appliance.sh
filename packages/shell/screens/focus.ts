@@ -122,18 +122,21 @@ function look(rest: boolean): Look | null {
   const field = at.matches('input:not([type=checkbox]), textarea, select');
   let on = at;
   let line: Look['line'] = null;
-  const own = getComputedStyle(at);
-  if (!rest && own.outlineStyle === 'solid' && parseFloat(own.outlineWidth) > 0) {
-    const width = parseFloat(own.outlineWidth);
-    line = { out: parseFloat(own.outlineOffset) + width / 2, least: 2, color: rgb(own.outlineColor) as Rgb };
+  const outlined = (style: CSSStyleDeclaration) => style.outlineStyle === 'solid' && parseFloat(style.outlineWidth) > 0;
+  // A field without an edge is in a box, which has the edge, and with the focus a ring too.
+  const has = (style: CSSStyleDeclaration) =>
+    rest ? parseFloat(style.borderTopWidth) > 0 : outlined(style) || parseFloat(style.borderTopWidth) >= 2;
+  if (field) while (on.parentElement && !has(getComputedStyle(on))) on = on.parentElement;
+  const style = getComputedStyle(on);
+  if (!rest && outlined(style)) {
+    const width = parseFloat(style.outlineWidth);
+    line = { out: parseFloat(style.outlineOffset) + width / 2, least: 2, color: rgb(style.outlineColor) as Rgb };
   } else if (field) {
-    // Its edge, or that of the box it is in.
-    while (on.parentElement && !parseFloat(getComputedStyle(on).borderTopWidth)) on = on.parentElement;
-    const style = getComputedStyle(on);
     const [r, g, b, a = 1] = rgb(style.borderTopColor);
     const under = rgb(style.backgroundColor);
     const color = [r, g, b].map((v, n) => v * a + under[n] * (1 - a)) as Rgb;
-    if (parseFloat(style.borderTopWidth)) line = { out: -0.5, least: rest ? 1 : 2, color };
+    if (parseFloat(style.borderTopWidth))
+      line = { out: -parseFloat(style.borderTopWidth) / 2, least: rest ? 1 : 2, color };
   }
   const { left, top, right, bottom } = on.getBoundingClientRect();
   const label = at.closest('label') ?? at;

@@ -312,7 +312,7 @@ function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boo
     if (!(await add())) busy.set(false);
   };
   const keys = words.comments.addKeys;
-  return Surface(
+  const box = Surface(
     TextArea()
       .bind(desk.words)
       .borderless()
@@ -346,13 +346,21 @@ function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boo
       .align('center')
   )
     .background(colors.controlBackground)
-    .borderColor(() => (focused.get() ? colors.mark : colors.fieldBorder))
-    .borderWidth(() => (focused.get() ? 2 : 1))
+    .borderColor(colors.fieldBorder)
+    .borderWidth(1)
     .cornerRadius(10)
     .padding(6)
     .gap(4)
     .align('stretch')
     .testId('comments.composer');
+  // Its ring, with a gap, as every other has. The room for it is there without it too.
+  return Surface(box)
+    .borderColor(() => (focused.get() ? colors.focusRing : colors.clear))
+    .borderWidth(2)
+    .cornerRadius(14)
+    .padding(4)
+    .margin(-4)
+    .align('stretch');
 }
 
 function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
