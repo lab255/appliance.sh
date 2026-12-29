@@ -6,7 +6,7 @@ import { registerHooks } from 'node:module';
 import { beforeEach, test } from 'node:test';
 import { DemoHost } from '../src/demo-host.ts';
 import { Changed, Unavailable, type Sink, type Status } from '../src/host.ts';
-import type { Owned, Store } from '../src/shelf.ts';
+import type { Owned, Question, Store } from '../src/shelf.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- what Aluminium is sent, of which each test looks at a part
 type Op = Record<string, any>;
@@ -79,14 +79,32 @@ test('what failed is said with its reason, also once the person is on another pa
 
 test('an app is installed by its name, in a toast, which is said by itself', async () => {
   const own = { ...(await store.installed())[0], id: 'own', name: 'Own App', digest: 'sha256:own' };
-  store.install = async () => null;
+  const toasts = async () => {
+    await pause();
+    return ops.splice(0).flatMap(({ ShowToast, Announce }) => {
+      assert.ok(!Announce);
+      return ShowToast ? [ShowToast.toast.message] : [];
+    });
+  };
+  const asks: Question = { about: 'needs', name: own.name, digest: own.digest, needs: [] };
   store.installed = async () => [own];
-  await desk.shelf.install('/tmp/own.zip', { digest: own.digest });
+  store.install = async (_source, { digest }) => (digest ? null : asks);
+  await desk.shelf.install('/tmp/own.zip');
+  desk.shelf.agree();
+  assert.deepEqual(await toasts(), ['Own App is installed']);
+  store.install = async () => null;
   await desk.shelf.install('/tmp/other.zip');
-  await pause();
-  const toasts = ops.flatMap(({ ShowToast }) => (ShowToast ? [ShowToast.toast.message] : []));
-  assert.deepEqual(toasts, ['Own App is installed', '“other.zip” is installed']);
-  assert.deepEqual(await heard(), []);
+  assert.deepEqual(await toasts(), ['“other.zip” is installed'], 'nothing said what is in it');
+
+  // Agreed to for that one, but there is another file at its path by then, which has no questions.
+  store.install = async () => asks;
+  await desk.shelf.install('/tmp/own.zip');
+  store.install = async (_source, { digest }) => {
+    if (digest) throw new Changed('it changed');
+    return null;
+  };
+  desk.shelf.agree();
+  assert.deepEqual(await toasts(), ['“own.zip” is installed']);
 });
 
 test('why the page of an app installs nothing is said there', async () => {
@@ -123,6 +141,9 @@ test('projects that can’t be listed are said where they would be', async () =>
   host.list = breaks('it did not say why');
   await desk.load();
   assert.deepEqual(await heard(), [], 'no page about them is shown');
+  desk.go('ext:workspace:plugin/page');
+  await desk.load();
+  assert.deepEqual(await heard(), [], 'nor on the page of a plugin');
   desk.go(NEW);
   await desk.load();
   assert.deepEqual(await heard(), [`${words.project.failed}. ${words.project.failedHelp}`]);
@@ -208,6 +229,18 @@ test('a card says how it ended, unless the person ended it or its project did', 
   assert.deepEqual(await said('command', { is: 'done', code: -1 }), []);
   assert.deepEqual(await said('service', { is: 'done', code: 0 }), []);
   assert.deepEqual(await said('service', { is: 'done', code: 1 }), ['It, failed · exit 1']);
+  // Stopped before its terminal was there, which that calls a failure.
+  const tests = cards.find((each) => each.kind === 'command')!;
+  let status: Sink['status'] = () => {};
+  host.run = (_name, _id, _command, sink) => (status = sink.status);
+  desk.startBlock(live, tests);
+  const first = status;
+  desk.stopBlock(live, tests.id);
+  desk.startBlock(live, tests);
+  first({ is: 'failed', why: 'The terminal did not start.' });
+  assert.deepEqual(await heard(), []);
+  status({ is: 'failed', why: 'The terminal did not start.' });
+  assert.deepEqual(await heard(), [`${tests.title}, failed`], 'nobody stopped this one');
   let end = () => {};
   host.run = (_name, _id, _command, sink) => (end = () => sink.status({ is: 'done', code: 143 }));
   desk.startBlock(live, cards.find((each) => each.kind === 'service')!);

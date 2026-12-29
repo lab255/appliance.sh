@@ -452,7 +452,8 @@ function page(desk: Desk, width: () => number, small: () => boolean, mac: boolea
   tells(() => {
     const why = desk.problem.get();
     const place = desk.place.peek();
-    const shown = appletOf(place) === 'workspace' && ![SETTINGS, PLUGINS].includes(place);
+    const itself = [SETTINGS, PLUGINS].includes(place) || place.startsWith('ext:');
+    const shown = appletOf(place) === 'workspace' && !itself;
     return why && shown ? troubleSays(why, words.project, desk.host.packaged).join('. ') : '';
   });
   const shown = Dyn(() => {

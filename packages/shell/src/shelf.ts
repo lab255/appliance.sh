@@ -492,9 +492,10 @@ export class Shelf {
       }
       if (this.file.peek() === source) this.file.set('');
       await this.list();
-      // A file has a name of its own, which says less than that of the app in it.
-      const now = this.owned.peek()?.find((o) => o.digest === consent.digest);
-      toast(words.installed.isInstalled(now?.name ?? name));
+      // A file has a name of its own, which says less than that of the app in it. What another
+      // file at its path has in it is not known, as nothing was asked about that one.
+      const now = !isOther && this.owned.peek()?.find((o) => o.digest === consent.digest);
+      toast(words.installed.isInstalled(now ? now.name : name));
     };
     const ways = {
       // Of what was agreed to, nothing is kept: only which file it is.

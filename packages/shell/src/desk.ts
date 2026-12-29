@@ -62,6 +62,8 @@ export interface Run {
   out: Transcript;
   status: Signal<Status>;
   page: Signal<string | null>;
+  /** Its last command. `stopped`: by a person, whatever it says of its end. */
+  last: { stopped: boolean };
 }
 
 /** A machine appliances run on: one of their own, or one they share. */
@@ -617,8 +619,8 @@ export class Desk {
   private stopChanged(live: Live, next: Board): void {
     for (const block of live.board.peek().blocks) {
       if (next.blocks.some((b) => b.id === block.id && b.kind === block.kind && b.source === block.source)) continue;
-      this.host.stop(live.name, block.id);
       live.runs.get(block.id)?.page.set(null);
+      this.endBlock(live, block.id);
     }
   }
 
@@ -692,11 +694,12 @@ export class Desk {
     if (!runs(block.kind) || !source) return this.customize(block.id);
     if (live.machine.power.peek() !== 'running') return;
     run.out.clear();
+    const mine = (run.last = { stopped: false });
     this.host.run(live.name, block.id, source, {
       write: (text) => run.out.write(text),
       status: (status) => {
         run.status.set(status);
-        this.tellEnd(live, block, status);
+        if (!mine.stopped) this.tellEnd(live, block, status);
       },
     });
   }
@@ -745,6 +748,11 @@ export class Desk {
   stopBlock(live: Live, id: string): void {
     live.runs.get(id)?.page.set(null);
     if (this.enlarged.peek() === id) this.enlarged.set(null);
+    this.endBlock(live, id);
+  }
+  private endBlock(live: Live, id: string): void {
+    const run = live.runs.get(id);
+    if (run) run.last.stopped = true;
     this.host.stop(live.name, id);
   }
 
@@ -1177,7 +1185,12 @@ export class Desk {
 function runOf(live: Live, id: string): Run {
   let run = live.runs.get(id);
   if (!run) {
-    run = { out: watchClears(new Transcript()), status: idle(), page: signal<string | null>(null) };
+    run = {
+      out: watchClears(new Transcript()),
+      status: idle(),
+      page: signal<string | null>(null),
+      last: { stopped: false },
+    };
     live.runs.set(id, run);
   }
   return run;
