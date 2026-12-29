@@ -19,6 +19,7 @@ const { home, os } = await vi.hoisted(async () => {
   const os = {
     store: new Map<string, string>(),
     answers: {} as Record<string, unknown>,
+    engine: undefined as undefined | ((args: string[]) => object),
     /** The entry that the store does not take, and the one that it does not give. */
     refused: '',
     unreadable: '',
@@ -57,6 +58,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
         : { status: 0, stdout: Buffer.from(value ?? ''), stderr: '' };
     }
     if (program !== 'engine') return { status: 1, stdout: '', stderr: '' };
+    if (os.engine) return os.engine(args);
     const answer = os.answers[args[0]!];
     if (typeof answer === 'function') answer();
     return { status: 0, stdout: JSON.stringify(answer ?? {}), stderr: '' };
@@ -85,7 +87,7 @@ const { keepProfileCredential, persistProfileCredential, resolveProfileSecret, s
   './credential-store.js'
 );
 const { runRuntimeDoctor } = await import('./runtime-doctor.js');
-const { deleteVmAndProfile, runUp } = await import('./microvm-up.js');
+const { alsoDeleted, deleteQuestion, deleteVmAndProfile, runUp } = await import('./microvm-up.js');
 const { checkVmLogins, isOwnLogin } = await import('./vm-login.js');
 const { activeProfileName } = await import('./credentials.js');
 
@@ -121,6 +123,7 @@ let onSigned: () => void;
 let onRefusal: string;
 
 beforeEach(() => {
+  os.engine = undefined;
   fs.rmSync(path.join(home, '.appliance'), { recursive: true, force: true });
   for (const [vm, hostPort] of Object.entries({ appliance: 18081, dev: 18082 })) {
     fs.mkdirSync(vmFolder(vm), { recursive: true });
@@ -803,6 +806,62 @@ it('leaves a login that only credentials.json has', () => {
   fs.writeFileSync(LEGACY_CREDENTIALS_FILE, JSON.stringify(login(VM_URL, 'a')));
   saveVmLogins('appliance', VM_URL, both, readVmLogins('appliance'), { outcome });
   expect(JSON.parse(fs.readFileSync(LEGACY_CREDENTIALS_FILE, 'utf8'))).toMatchObject({ keyId: 'new' });
+});
+
+describe('what else is deleted with a VM', () => {
+  const old = "This also deletes the kept old system 'appliance-vm-a' and the data in it.";
+  let asked: string[][];
+  const engine = (what: { status: number; stdout?: string; stderr?: string }) => {
+    asked = [];
+    os.engine = (args) => {
+      asked.push(args);
+      return args.includes('--what') ? { stdout: '', stderr: '', ...what } : { status: 0, stdout: '', stderr: '' };
+    };
+  };
+  const ask = (...vms: string[]) => deleteQuestion('Delete it?', alsoDeleted(vms));
+
+  it('is named in the question', () => {
+    setPlatform('win32');
+    engine({ status: 0 });
+    expect(ask('appliance')).toBe('Delete it?');
+    engine({ status: 0, stdout: `${old}\n` });
+    expect(ask('appliance')).toBe(`Delete it?\n${old}`);
+    expect(ask('a', 'b')).toBe(`Delete it?\n'a': ${old}\n'b': ${old}`);
+  });
+
+  it('is not kept back when an old engine cannot say it', () => {
+    engine({ status: 2, stderr: "error: unexpected argument '--what' found" });
+    setPlatform('win32');
+    expect(ask('appliance')).toMatch(/If it was moved to a newer Alpine, this also deletes the kept old system/);
+    setPlatform('darwin');
+    expect(ask('appliance')).toBe('Delete it?');
+  });
+
+  it('stops the command when it cannot be read', () => {
+    engine({ status: 1, stderr: 'the disk does not answer' });
+    const print = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit ${code}`);
+    });
+    expect(() => ask('appliance')).toThrow('exit 1');
+    expect(print.mock.calls.join()).toMatch(/Nothing was deleted.*the disk does not answer/);
+    exit.mockRestore();
+    print.mockRestore();
+  });
+
+  it('is given to the engine, that deletes nothing else', () => {
+    engine({ status: 0, stdout: `${old}\n` });
+    deleteVmAndProfile('appliance', alsoDeleted(['appliance']).appliance);
+    expect(asked.at(-1)).toEqual(['delete', 'appliance', `--told=${old}`]);
+    engine({ status: 0 });
+    deleteVmAndProfile('appliance', alsoDeleted(['appliance']).appliance);
+    expect(asked.at(-1)).toEqual(['delete', 'appliance', '--told=']);
+    // Nobody was asked, or the engine does not know it.
+    for (const told of [undefined, null]) {
+      deleteVmAndProfile('appliance', told);
+      expect(asked.at(-1)).toEqual(['delete', 'appliance']);
+    }
+  });
 });
 
 describe.each(['darwin', 'win32', 'linux'])('deleting a VM on %s', (os_) => {

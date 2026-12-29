@@ -4,7 +4,7 @@ import { confirm } from '@inquirer/prompts';
 import chalk from 'chalk';
 import { PROFILES_FILE, readProfiles, removeProfile, setActiveProfile } from './utils/profile-store.js';
 import { findCluster, listClusters, localVmStates, planRemoval } from './utils/cluster-registry.js';
-import { DEFAULT_VM_NAME, deleteVmAndProfile } from './utils/microvm-up.js';
+import { DEFAULT_VM_NAME, alsoDeleted, deleteQuestion, deleteVmAndProfile } from './utils/microvm-up.js';
 
 // `appliance cluster` — the user-facing view of the credential registry
 // in ~/.appliance/profiles.json, framed as clusters to match the desktop
@@ -161,10 +161,14 @@ program
       process.exit(1);
     }
 
+    const told = plan.kind === 'delete-vm' && !opts.yes ? alsoDeleted([plan.vmName]) : {};
     if (!opts.yes) {
       const message =
         plan.kind === 'delete-vm'
-          ? `Delete microVM '${plan.vmName}' (its state + data) and forget cluster '${name}'? This cannot be undone.`
+          ? deleteQuestion(
+              `Delete microVM '${plan.vmName}' (its state + data) and forget cluster '${name}'? This cannot be undone.`,
+              told
+            )
           : `Forget cluster '${name}' from this device? Infrastructure is left untouched.`;
       const ok = await confirm({ message, default: false });
       if (!ok) {
@@ -174,7 +178,7 @@ program
     }
 
     if (plan.kind === 'delete-vm') {
-      const code = deleteVmAndProfile(plan.vmName);
+      const code = deleteVmAndProfile(plan.vmName, told[plan.vmName]);
       if (code !== 0) {
         console.error(chalk.red(`Failed to delete microVM '${plan.vmName}'.`));
         process.exit(code);

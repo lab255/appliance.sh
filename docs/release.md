@@ -128,6 +128,16 @@ each version of Appliance, but only the list keeps out an older copy that Alpine
 signed. Test a start on a Mac after each change. The list of 3.21 is for Windows
 VMs that were made with it; leave it as it is.
 
+**When the Alpine version changes, add it to `UPGRADED` in `wsl_system.rs`** and
+keep the earlier entries: Windows VMs that were upgraded to them still use those
+systems. Compare `/etc/apk/world` in the new root filesystem with `ROOT` in
+`wsl_upgrade.rs`.
+
+**When you change the packages that a VM installs**, a test names the list in
+`wsl_upgrade.rs` that has to change too. What is not in it is taken for a package
+that a person added. For the VM for apps, add the replaced versions to
+`RUNTIME_BEFORE`.
+
 **When the Alpine version changes, check its signatures.** The hashes of the boot
 files and of the Windows root filesystem are in `images.rs`, `guest.rs` and
 `backend/wsl.rs`. A `.sha256` file from the same server proves nothing about them.

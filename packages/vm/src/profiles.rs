@@ -772,7 +772,7 @@ fn now_iso8601() -> String {
 
 /// Civil-from-days (Howard Hinnant) conversion, mirroring the approach
 /// the vz clock-sync already uses — no dependency for one timestamp.
-fn epoch_to_iso8601(secs: u64) -> String {
+pub(crate) fn epoch_to_iso8601(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);

@@ -312,14 +312,171 @@ pub fn write_pidfile(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Not the pidfile of another process, which has taken the VM over.
 pub fn clear_pidfile(name: &str) {
-    let paths = VmPaths::for_name(name);
-    let _ = fs::remove_file(paths.pidfile());
+    let pidfile = VmPaths::for_name(name).pidfile();
+    if fs::read_to_string(&pidfile).is_ok_and(|pid| pid.trim() == std::process::id().to_string()) {
+        let _ = fs::remove_file(pidfile);
+    }
+}
+
+/// Keeps others from upgrading or deleting a VM, or all others away from it,
+/// until it is dropped or this program ends.
+#[derive(Debug)]
+pub struct Held(#[allow(dead_code)] fs::File);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum Hold {
+    /// To upgrade or delete the VM.
+    Alone,
+    /// To start or change it, or to use the system that it has.
+    Shared,
+}
+
+/// How long a command waits for another one to end, before it refuses.
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
+
+/// For every command that writes a VM's settings or files. It takes this before
+/// it writes the first one, and keeps it until it has written the last.
+///
+/// Only Windows VMs are upgraded, so elsewhere there is nothing to wait for.
+pub fn keep(name: &str) -> Result<Option<Held>> {
+    if !cfg!(any(windows, test)) {
+        return Ok(None);
+    }
+    #[cfg(any(windows, test))]
+    if std::env::var_os(crate::wsl_system::TRIED).is_some() {
+        // Started by an upgrade, which holds the VM alone.
+        if !is_held_alone(name)? {
+            anyhow::bail!("the upgrade of the VM '{name}' has ended, so its new system is not tried any more");
+        }
+        return Ok(None);
+    }
+    hold(name, Hold::Shared).map(Some)
+}
+
+/// Whether an upgrade or a delete of the VM goes on right now.
+#[cfg(any(windows, test))]
+pub fn is_held_alone(name: &str) -> Result<bool> {
+    let (file, path) = lock_file(name)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(error)) => Err(error).with_context(|| format!("lock {}", path.display())),
+    }
+}
+
+fn lock_file(name: &str) -> Result<(fs::File, PathBuf)> {
+    // Not in the VM's folder, which a delete removes.
+    let path = vm_root().join(".locks").join(format!("{name}.lock"));
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).with_context(|| format!("create {}", folder.display()))?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    Ok((file, path))
+}
+
+/// Waits a moment for others, and then refuses.
+pub fn hold(name: &str, how: Hold) -> Result<Held> {
+    let (file, path) = lock_file(name)?;
+    let deadline = std::time::Instant::now() + PATIENCE;
+    loop {
+        let result = match how {
+            Hold::Alone => file.try_lock(),
+            Hold::Shared => file.try_lock_shared(),
+        };
+        match result {
+            Ok(()) => return Ok(Held(file)),
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(fs::TryLockError::WouldBlock) => anyhow::bail!(
+                "{}so nothing was done. Try again when that has ended.",
+                match how {
+                    Hold::Shared => format!("the VM '{name}' is being upgraded or deleted, "),
+                    Hold::Alone => format!("another command uses the VM '{name}', or it is being upgraded or deleted, "),
+                }
+            ),
+            Err(fs::TryLockError::Error(error)) => return Err(error).with_context(|| format!("lock {}", path.display())),
+        }
+    }
+}
+
+/// Keeps the VM until its host process has taken it over: the others see then
+/// that it runs. Also ends when that process has ended, or after a minute. It
+/// takes the lock itself, and reads the settings only then.
+pub fn hand_over(held: Option<Held>, name: &str, child: &mut std::process::Child) {
+    if held.is_none() {
+        return;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline
+        && read_live_pid(name) != i32::try_from(child.id()).ok()
+        && matches!(child.try_wait(), Ok(None))
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vm_that_is_upgraded_is_not_used_by_others() {
+        let shared = [hold("held", Hold::Shared).unwrap(), hold("held", Hold::Shared).unwrap()];
+        assert!(hold("held", Hold::Alone).is_err());
+        drop(shared);
+        let alone = hold("held", Hold::Alone).unwrap();
+        for how in [Hold::Alone, Hold::Shared] {
+            let error = hold("held", how).err().unwrap().to_string();
+            assert!(error.contains("being upgraded or deleted, so nothing was done"), "{error}");
+        }
+        hold("held.not", Hold::Alone).unwrap();
+        drop(alone);
+        hold("held", Hold::Alone).unwrap();
+        // It is not taken for a VM.
+        assert!(list_specs().iter().all(|spec| spec.name != ".locks"));
+    }
+
+    /// An upgrade can start only when others see that the VM runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_keeps_the_vm_until_its_process_has_taken_it_over() {
+        let name = "handed-over";
+        let sleeper = || std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let start = |mut child: std::process::Child| {
+            let held = keep(name).unwrap();
+            assert!(held.is_some());
+            std::thread::spawn(move || {
+                hand_over(held, name, &mut child);
+                child
+            })
+        };
+        let child = sleeper();
+        let pid = child.id();
+        let start_of = start(child);
+        assert!(hold(name, Hold::Alone).is_err());
+        fs::create_dir_all(VmPaths::for_name(name).dir).unwrap();
+        fs::write(VmPaths::for_name(name).pidfile(), pid.to_string()).unwrap();
+        let mut child = start_of.join().unwrap();
+        hold(name, Hold::Alone).unwrap();
+        // Not the pidfile of this process.
+        clear_pidfile(name);
+        assert_eq!(read_live_pid(name), Some(pid as i32));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // One that ends without having started the VM.
+        start(child).join().unwrap();
+        hold(name, Hold::Alone).unwrap();
+        fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
 
     /// `cargo test` must never write to the real `~/.appliance`.
     #[test]

@@ -432,8 +432,8 @@ export const tauriHost: Omit<ConsoleHost, 'platform'> = {
         stop() {
           return invoke('microvm_stop', { name: vm });
         },
-        remove() {
-          return invoke('microvm_delete', { name: vm });
+        remove(told?: string) {
+          return invoke('microvm_delete', { name: vm, told: told ?? null });
         },
         egress: {
           get() {

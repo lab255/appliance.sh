@@ -126,6 +126,38 @@ describe('renderVmStatus', () => {
     expect(out).toContain('appliance vm up');
   });
 
+  it('names a system that is not in use, and how to delete it', () => {
+    const systems = [
+      { name: 'appliance-system-appliance-3.23', inUse: true, sizeBytes: 3e9 },
+      { name: 'appliance-vm-appliance', inUse: false, sizeBytes: 2.5e9, dataFrom: '2026-12-29' },
+    ];
+    for (const state of [{}, { running: false }, { cluster: false, coreReady: true }]) {
+      const out = text({ ...base, ...state, systems });
+      expect(out).toContain("'appliance-vm-appliance' (2.5 GB) has a copy of your data from 2026-12-29");
+      expect(out).toContain('no security fixes');
+      expect(out).toContain('appliance vm upgrade --name appliance --delete-old');
+      expect(out).not.toContain('appliance-system-appliance-3.23');
+    }
+    expect(text(base)).not.toContain('Other system');
+  });
+
+  it('does not tell to delete a system that was used after the change', () => {
+    const usedSince = "'appliance-vm-appliance' was used after the VM had changed. What was done there is only there.";
+    const systems = [
+      { name: 'appliance-vm-appliance', inUse: false, sizeBytes: 2.5e9, dataFrom: '2026-12-29', usedSince },
+    ];
+    for (const state of [{}, { running: false }]) {
+      const out = text({ ...base, ...state, systems });
+      expect(out).toContain(`Other system (2.5 GB): ${usedSince}`);
+      expect(out).not.toContain('--delete-old');
+    }
+  });
+
+  it('warns of a stopped VM when nobody knows which system it uses', () => {
+    const message = 'the VM has two systems, but the file that says which one it uses is missing';
+    expect(text({ ...base, running: false, message, systems: [] })).toContain(`Warning: ${message}`);
+  });
+
   it('a not-yet-created VM points at init', () => {
     const out = text({ ...base, exists: false, running: false, clusterReady: false });
     expect(out).toContain('not created yet');
