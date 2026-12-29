@@ -165,7 +165,13 @@ test('a board changed by the other window is found, once', async () => {
 async function launch(args: string[], prefs: object, script: string): Promise<string[]> {
   const root = await mkdtemp(join(home, 'root-'));
   const source = fileURLToPath(new URL('..', import.meta.url));
-  for (const file of ['bin/appliance-shell.mjs', 'src/self-files.ts', 'src/applets.ts', 'src/windows.ts']) {
+  for (const file of [
+    'bin/appliance-shell.mjs',
+    'src/build.ts',
+    'src/self-files.ts',
+    'src/applets.ts',
+    'src/windows.ts',
+  ]) {
     await cp(join(source, file), join(root, file));
   }
   await writeFile(join(root, 'src/desktop.ts'), '');

@@ -1,0 +1,69 @@
+// A packaged Appliance leaves out what runs other people's code as part of it.
+
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { BroadcastChannel } from 'node:worker_threads';
+import { readBuild } from '../src/build.ts';
+import { DesktopHost } from '../src/desktop-host.ts';
+import { DesktopPlugins } from '../src/desktop-plugins.ts';
+import { finish, has, start, until } from './driver.ts';
+
+let folder: string;
+before(async () => {
+  folder = await mkdtemp(join(tmpdir(), 'appliance-build-'));
+});
+after(async () => {
+  await finish();
+  await rm(folder, { recursive: true, force: true });
+});
+
+test('a checkout can be changed, and a packaged app only if it says so', async () => {
+  assert.equal(readBuild().changeable, true);
+  const says = async (json: string) => {
+    await writeFile(join(folder, 'build.json'), json);
+    return readBuild(folder).changeable;
+  };
+  assert.equal(await says('{"changeable":true}'), true);
+  assert.equal(await says('{"changeable":false}'), false);
+  assert.equal(await says('{}'), false);
+  assert.equal(await says('{"changeable":"yes"}'), false);
+  await assert.rejects(says('{'));
+});
+
+test('a plugin with code is listed, not run, and left as it is for an Appliance that runs it', async () => {
+  const plugin = (id: string) => ({ id, name: id, about: '', buttons: [], blocks: [], agents: [], code: '1' });
+  const theirs = new DesktopPlugins(folder);
+  const ours = new DesktopPlugins(folder, false);
+  await theirs.save(plugin('coded'));
+  await theirs.save({ ...plugin('plain'), code: undefined, buttons: [{ title: 'Test', run: 'make test' }] });
+  const mark = join(folder, '.appliance/shell-plugins/starting.coded.99999999');
+  await writeFile(mark, '');
+
+  assert.deepEqual(await ours.suspects(), []);
+  assert.ok(existsSync(mark));
+  const [coded, plain] = await ours.list();
+  assert.match(coded.problem!, /has code/);
+  assert.equal(coded.plugin, null);
+  assert.equal(plain.plugin?.id, 'plain');
+  await assert.rejects(ours.load(plugin('coded')), /has code/);
+  await assert.rejects(ours.save(plugin('more')), /has code/);
+  await assert.rejects(ours.open(ours.where('coded')), /has code/);
+  assert.equal((await theirs.list())[0].plugin?.code, '1');
+
+  assert.equal(new DesktopHost({ home: folder, changeable: false }).self, undefined);
+});
+
+test('its window offers neither', async () => {
+  await start(undefined, null, './fixed-app.ts');
+  const go = new BroadcastChannel('shell-go');
+  go.postMessage('plugins');
+  await until('the plugins', () => has('Add a Plugin') && has('Postgres'));
+  go.close();
+  assert.ok(!has('Overview'));
+  assert.ok(!has('Make…'));
+  assert.ok(!has('Change Appliance itself: add pages, commands and a status line, or replace the sidebar and boards.'));
+});

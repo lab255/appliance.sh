@@ -664,7 +664,7 @@ export class Desk {
     // The one that is open is being written in.
     if (this.thread.peek() && path.includes('comments.panel')) return false;
     const live = this.now();
-    const self = live?.name === SELF;
+    const self = live?.name === SELF && !!this.host.self;
     const part = live && !self && !live.problem.peek() ? partAt(path) : null;
     const place = this.place.peek().replace(/^appliance:.*/, this.customizing.peek() ? 'customize' : 'board');
     const spot = this.host.self ? spotAt(path, place) : null;
@@ -897,7 +897,7 @@ export class Desk {
   /** See whether an agent left a new board. */
   async checkProposal(live: Live): Promise<void> {
     if (live.machine.power.peek() !== 'running') return toast('Start the project first.');
-    if (live.name === SELF) return this.checkEdits(live);
+    if (live.name === SELF && this.host.self) return this.checkEdits(live);
     try {
       const text = await this.host.read(live.name, PROPOSAL);
       if (text === null) return toast('No new board. Agents edit code directly.');

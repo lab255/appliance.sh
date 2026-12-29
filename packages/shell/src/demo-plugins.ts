@@ -30,11 +30,15 @@ const OVERVIEW: Plugin = {
 /** Two samples: one that changes the window, and one that only adds commands. */
 export class DemoPlugins implements Plugins {
   readonly plain = false;
-  private readonly all = new Map<string, Installed>(
-    [OVERVIEW, POSTGRES].map((plugin) => [plugin.id, { id: plugin.id, on: true, plugin }])
-  );
+  readonly code: boolean;
+  private readonly all: Map<string, Installed>;
   private readonly kept = new Map<string, string>();
   private picked: Picks = {};
+  constructor(code = true) {
+    this.code = code;
+    const samples = code ? [OVERVIEW, POSTGRES] : [POSTGRES];
+    this.all = new Map(samples.map((plugin) => [plugin.id, { id: plugin.id, on: true, plugin }]));
+  }
   list = async (): Promise<Installed[]> => [...this.all.values()];
   async save(plugin: Plugin): Promise<void> {
     this.all.set(plugin.id, { id: plugin.id, on: this.all.get(plugin.id)?.on ?? true, plugin });
