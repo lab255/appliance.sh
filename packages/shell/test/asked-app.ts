@@ -15,7 +15,12 @@ const { app } = await import('../src/ui.ts');
 const did = new BroadcastChannel('shell-did');
 did.unref();
 const cli = JSON.parse(process.env.APPLIANCE_CLI!) as string[];
-const host = new DesktopHost({ cli, packaged: true, changeable: 'asked' });
+const host = new DesktopHost({
+  cli,
+  packaged: true,
+  changeable: 'asked',
+  release: { name: 'Appliance Preview', version: '1.2.3' },
+});
 // Nothing opened this window that could open it again.
 const { reopen } = DesktopHost.prototype;
 host.reopen = (...how) => (did.postMessage(how), reopen.apply(host, how));

@@ -344,6 +344,7 @@ export function wordsFor(system: System) {
       apartHelp: 'A window each. Changing back to one closes the other window, and what runs in it stops.',
       apartLater: 'Each has its own window the next time Appliance opens.',
       openPlugins: 'Open Plugins',
+      version: (is: string) => `Version ${is}`,
       plugins: 'Add pages, commands and more to Appliance.',
       /** Asked about in an installed app, and off until then. */
       changes: t('Change Appliance itself'),

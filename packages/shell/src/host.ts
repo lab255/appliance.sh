@@ -137,6 +137,12 @@ export interface Plugins {
   where?(id: string): string;
 }
 
+/** An Appliance that was installed: what it is called, and which it is. */
+export interface Release {
+  name: string;
+  version: string;
+}
+
 /**
  * What the shell can reach. The desktop and the web differ only here.
  *
@@ -155,6 +161,8 @@ export interface Host {
    * browser may have done. An app opens in a tab of its own.
    */
   readonly remote?: Connection;
+  /** For Settings to say. There is none for a checkout, or sample data. */
+  readonly release?: Release;
   /** This window is for one applet only. */
   readonly only: Applet | null;
   prefs(): Promise<Prefs>;

@@ -9,12 +9,15 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Changeable } from './applets.ts';
+import type { Release } from './host.ts';
 
 export interface Build {
   /** It is an app that was installed, with all its programs in it, and no checkout. */
   packaged: boolean;
   /** A checkout is changed anyway. An app asks in Settings, or can't be changed. */
   changeable: Changeable;
+  /** What the installed app is called, and its version. */
+  release?: Release;
 }
 
 export function readBuild(folder = join(import.meta.dirname, '..')): Build {
@@ -27,6 +30,10 @@ export function readBuild(folder = join(import.meta.dirname, '..')): Build {
       return { packaged: false, changeable: 'always' };
     throw error;
   }
-  const { changeable } = JSON.parse(json) as { changeable?: unknown };
-  return { packaged: true, changeable: changeable === true ? 'asked' : 'never' };
+  const { changeable, name, version } = JSON.parse(json) as Record<string, unknown>;
+  return {
+    packaged: true,
+    changeable: changeable === true ? 'asked' : 'never',
+    ...(typeof name === 'string' && typeof version === 'string' ? { release: { name, version } } : {}),
+  };
 }

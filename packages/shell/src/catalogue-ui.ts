@@ -608,6 +608,7 @@ function build(desk: Desk) {
 }
 
 export function settingsPage(desk: Desk): Child {
+  const { release } = desk.host;
   return own(
     'settings',
     Dyn(() => {
@@ -683,6 +684,16 @@ export function settingsPage(desk: Desk): Child {
                     .gap(8)
                     .align('center'),
                   caption(prefs.changes ? words.settings.changesOn : words.settings.changesOff).wrap()
+                ),
+              ]
+            : []),
+          ...(release
+            ? [
+                card(
+                  'settings.about.card',
+                  heading(release.name),
+                  // To be copied when asking for help.
+                  caption(words.settings.version(release.version)).selectable().testId('settings.version')
                 ),
               ]
             : [])

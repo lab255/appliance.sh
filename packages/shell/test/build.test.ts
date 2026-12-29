@@ -12,7 +12,7 @@ import { readBuild } from '../src/build.ts';
 import { DesktopHost } from '../src/desktop-host.ts';
 import { DesktopPlugins } from '../src/desktop-plugins.ts';
 import { writePrefs } from '../src/windows.ts';
-import { finish, has, start, until } from './driver.ts';
+import { finish, has, start, until, widgets } from './driver.ts';
 
 let folder: string;
 before(async () => {
@@ -36,6 +36,11 @@ test('a checkout can be changed, and a packaged app asks first if it says so', a
   assert.equal(await says('{}'), 'never');
   assert.equal(await says('{"changeable":"yes"}'), 'never');
   await assert.rejects(says('{'));
+  // What Settings says of it, and nothing where it isn't whole.
+  await writeFile(join(folder, 'build.json'), '{"name":"Some App","version":"1.2.3"}');
+  assert.deepEqual(readBuild(folder).release, { name: 'Some App', version: '1.2.3' });
+  await writeFile(join(folder, 'build.json'), '{"name":"Some App"}');
+  assert.equal(readBuild(folder).release, undefined);
   // An app without it is damaged, not a checkout.
   for (const name of ['Some.app', 'Some.APP'])
     assert.throws(() => readBuild(join(folder, name, 'Contents/Resources/shell')), { code: 'ENOENT' });
@@ -109,5 +114,7 @@ test('its window offers neither', async () => {
   go.postMessage('settings');
   await until('settings', () => has('Open Plugins'));
   assert.ok(!has('Change Appliance Itself'));
+  // Sample data is of no version.
+  assert.ok(!widgets().some((w) => w.text?.startsWith('Version ')));
   go.close();
 });
