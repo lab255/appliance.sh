@@ -967,6 +967,9 @@ APPLIANCE_RUNTIME_CLEAN_UP
 cat > /usr/local/bin/runtime-volumes <<'APPLIANCE_RUNTIME_VOLUMES'
 __RUNTIME_VOLUMES__
 APPLIANCE_RUNTIME_VOLUMES
+cat > /usr/local/bin/runtime-image <<'APPLIANCE_RUNTIME_IMAGE'
+__RUNTIME_IMAGE__
+APPLIANCE_RUNTIME_IMAGE
 cat > /usr/local/bin/runtime-share-mount <<'APPLIANCE_RUNTIME_SHARE_MOUNT'
 __RUNTIME_SHARE_MOUNT__
 APPLIANCE_RUNTIME_SHARE_MOUNT
@@ -987,6 +990,7 @@ chmod 0755 \
   /usr/local/bin/appliance-runtime-compound-supervisor \
   /usr/local/bin/appliance-runtime-clean-up \
   /usr/local/bin/runtime-volumes \
+  /usr/local/bin/runtime-image \
   /usr/local/bin/runtime-share-mount \
   /usr/local/bin/runtime-share-unmount \
   /usr/local/bin/runtime-principal-snat
@@ -1391,6 +1395,7 @@ fn build_bootstrap_with_inputs(spec: &VmSpec, inputs: BootstrapInputs<'_>) -> Re
             crate::guest::RUNTIME_COMPOUND_SUPERVISOR,
         )
         .replace("__RUNTIME_VOLUMES__", crate::guest::RUNTIME_VOLUMES)
+        .replace("__RUNTIME_IMAGE__", crate::guest::RUNTIME_IMAGE)
         .replace(
             "__RUNTIME_SHARE_MOUNT__",
             &runtime_share_mount,
@@ -1866,6 +1871,7 @@ mod tests {
             "__RUNTIME_SUPERVISOR__",
             "__RUNTIME_COMPOUND_SUPERVISOR__",
             "__RUNTIME_VOLUMES__",
+            "__RUNTIME_IMAGE__",
             "__RUNTIME_SHARE_MOUNT__",
             "__RUNTIME_SHARE_UNMOUNT__",
             "__RUNTIME_PRINCIPAL_SNAT__",
@@ -2016,6 +2022,7 @@ mod tests {
         }
         assert!(script.contains(crate::guest::RUNTIME_SUPERVISOR));
         assert!(script.contains(crate::guest::RUNTIME_COMPOUND_SUPERVISOR));
+        assert!(script.contains(crate::guest::RUNTIME_IMAGE));
         assert!(script.contains("runtime-share-mount"));
         assert!(script.contains(
             "mount -t drvfs \"$HOST_PATH\" \"$SHARE\" -o ro,uid=1000,gid=1000,metadata"

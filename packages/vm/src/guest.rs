@@ -2539,33 +2539,13 @@ if [ "$(cat "$STATE/images-of" 2>/dev/null || true)" != "$VERSION" ]; then
 fi
 IMAGE=
 if [ "$KIND" = container ]; then
-  # Without --local the output has a space for each hyphen of the name, and an
-  # image that was built in a VM, under a name of its own, is refused.
-  set +e
-  IMPORT_OUTPUT=$(ctr -n "$CTR_NS" images import --local --base-name "appliance.local/$APP" "$SHARE/$IMAGE_PATH" 2>&1)
-  IMPORT_CODE=$?
-  set -e
-  printf '%s\n' "$IMPORT_OUTPUT" >> "$STATE/current.log"
-  [ "$IMPORT_CODE" -eq 0 ] || { echo '{"state":"failed","message":"container image import failed"}'; cleanup_resources; exit 2; }
-  sync
-  printf '%s\n' "$VERSION" > "$STATE/images-of"
-  # The image with the app's name, or else the only one there is: a file can
-  # hold more than one, and the first may be another's.
-  IMAGE=$(printf '%s\n' "$IMPORT_OUTPUT" | awk -v own="appliance.local/$APP" '
-    $1 != "unpacking" { next }
-    index($2, own) == 1 && substr($2, length(own) + 1) ~ /^($|[:@\/])/ { found = 1; print $2; exit }
-    !($3 in seen) { seen[$3] = 1; other = $2; others++ }
-    END { if (!found && others == 1) print other; if (!found && others > 1) print "?" }')
-  if [ "$IMAGE" = '?' ]; then
-    echo '{"state":"failed","message":"the container image file has more than one image, and none with the name of the app"}'
-    cleanup_resources
-    exit 2
-  fi
-  [ -n "$IMAGE" ] || {
-    echo '{"state":"failed","message":"container image import produced no image"}'
+  IMAGE=$(/usr/local/bin/runtime-image "$CTR_NS" "appliance.local/$APP" "$SHARE/$IMAGE_PATH" "$STATE/current.log") || {
+    jq -cn --arg message "$IMAGE" '{state:"failed",message:$message}'
     cleanup_resources
     exit 2
   }
+  sync
+  printf '%s\n' "$VERSION" > "$STATE/images-of"
 fi
 
 # Root-namespace relays are unique per app. Host listeners terminate at
@@ -2764,6 +2744,56 @@ printf '%s\n' "$LIST" | while IFS="$TAB" read -r NAME GUEST ACCESS; do
   chmod 0700 "$DIR"
   printf 'type=bind,src=%s,dst=%s,options=rbind:%s:nosuid:nodev\n' "$DIR" "$GUEST" "$ACCESS"
 done
+"#;
+
+/// Unpacks an app's image file for containerd and prints the image to start,
+/// or else, with exit code 2, why there is none. A file can hold more than
+/// one image, and the first may be another's: it is the one with the app's
+/// name, or else the only one there is. An older Appliance wrote files with
+/// one image and no name; that one gets its own digest as its name.
+pub(crate) const RUNTIME_IMAGE: &str = r#"#!/bin/sh
+set -eu
+umask 077
+CTR_NS=$1
+OWN=$2
+FILE=$3
+LOG=$4
+shift 4
+unpack() {
+  CODE=0
+  # Without --local the output has a space for each hyphen of the name, and an
+  # image that was built in a VM, under a name of its own, is refused.
+  OUTPUT=$(ctr -n "$CTR_NS" images import --local "$@" --base-name "$OWN" "$FILE" 2>&1) || CODE=$?
+  printf '%s\n' "$OUTPUT" >> "$LOG"
+  [ "$CODE" -eq 0 ] || {
+    printf 'its image could not be unpacked: %s\n' "$(printf '%s\n' "$OUTPUT" | tail -n 1 | sed 's/.*: //')"
+    exit 2
+  }
+}
+unpack "$@"
+IMAGE=$(printf '%s\n' "$OUTPUT" | awk -v own="$OWN" '
+  $1 != "unpacking" { next }
+  index($2, own) == 1 && substr($2, length(own) + 1) ~ /^($|[:@\/])/ { found = 1; print $2; exit }
+  !($3 in seen) { seen[$3] = 1; other = $2; others++ }
+  END { if (!found && others == 1) print other; if (!found && others > 1) print "?" }')
+if [ -z "$IMAGE" ]; then
+  # Only names that containerd made from the content, as it prints it beside.
+  unpack --digests "$@"
+  IMAGE=$(printf '%s\n' "$OUTPUT" | awk -v own="$OWN" '
+    $1 != "unpacking" { next }
+    {
+      digest = substr($3, 2, 71)
+      if (length(digest) != 71 || digest !~ /^sha256:[0-9a-f]+$/ || index($3, "(" digest ")") != 1 || $2 != own "@" digest) wrong = 1
+      if (!(digest in seen)) { seen[digest] = 1; image = $2; images++ }
+    }
+    END { if (wrong || images > 1) print "?"; else if (images == 1) print image }')
+  case "$IMAGE" in ''|'?') ;; *) echo 'named by digest: made by an older Appliance' >> "$LOG";; esac
+fi
+case "$IMAGE" in
+  '') echo 'container image import produced no image'; exit 2;;
+  '?') echo 'the container image file has more than one image, and none with the name of the app'; exit 2;;
+esac
+printf '%s\n' "$IMAGE"
 "#;
 
 /// Compound-only Runtime lifecycle path. It reuses one app principal,
@@ -3088,19 +3118,11 @@ start_service() {
       x86_64|amd64) OCI_PLATFORM=linux/amd64;;
       *) echo failed > "$SERVICE/state"; return 1;;
     esac
-    set +e
-    IMPORT_OUTPUT=$(ctr -n "$CTR_NS" images import --local --platform "$OCI_PLATFORM" \
-      --base-name "appliance.local/$APP/$SVC" "$SHARE/$IMAGE_PATH" 2>&1)
-    IMPORT_CODE=$?
-    set -e
-    printf '%s\n' "$IMPORT_OUTPUT" >> "$SERVICE/current.log"
-    [ "$IMPORT_CODE" -eq 0 ] || {
-      printf 'its image could not be unpacked: %s\n' "$(printf '%s\n' "$IMPORT_OUTPUT" | tail -n 1 | sed 's/.*: //')" > "$SERVICE/reason"
+    IMAGE=$(/usr/local/bin/runtime-image "$CTR_NS" "appliance.local/$APP/$SVC" "$SHARE/$IMAGE_PATH" \
+      "$SERVICE/current.log" --platform "$OCI_PLATFORM") || {
+      printf '%s\n' "$IMAGE" > "$SERVICE/reason"
       echo failed > "$SERVICE/state"; return 1
     }
-    IMAGE=$(printf '%s\n' "$IMPORT_OUTPUT" | awk '$NF == "saved" { print $1; exit }')
-    [ -n "$IMAGE" ] || IMAGE=$(printf '%s\n' "$IMPORT_OUTPUT" | awk '$1 == "unpacking" { print $2; exit }')
-    [ -n "$IMAGE" ] || { echo failed > "$SERVICE/state"; return 1; }
     echo "$IMAGE" > "$SERVICE/image"
     jq -r '.env | to_entries[] | [.key,(.value|@base64)] | @tsv' "$SERVICE/plan.json" > "$SERVICE/env.tsv"
     chmod 0600 "$SERVICE/env.tsv"
@@ -3785,6 +3807,7 @@ fn build_apkovl_for_readiness(
         runtime_clean_up(RuntimeGuestBackend::VirtioFs).as_bytes(),
     )?;
     file("usr/local/bin/runtime-volumes", 0o755, RUNTIME_VOLUMES.as_bytes())?;
+    file("usr/local/bin/runtime-image", 0o755, RUNTIME_IMAGE.as_bytes())?;
     file(
         "usr/local/bin/runtime-share-mount",
         0o755,
@@ -5988,61 +6011,118 @@ mod tests {
         assert!(supervisor.contains("proxy environment values must not contain newlines"));
     }
 
-    /// Runs the import of an app with one container, with `ctr`'s own output,
-    /// and gives the image it starts, or what it says when it starts none.
-    /// Without `--local` that output has a space for each hyphen of a name.
+    /// What `runtime-image` prints for a file with these images, by `ctr`'s own
+    /// output. The images of `unnamed` are only listed with `--digests`; `None`
+    /// is an import that fails. Also gives the options of each import.
     #[cfg(unix)]
-    fn image_of_app(app: &str, images: &[(&str, &str)]) -> String {
-        let start = RUNTIME_SUPERVISOR.find("  IMPORT_OUTPUT=$(ctr ").unwrap();
-        let end = start + RUNTIME_SUPERVISOR[start..].find("\nfi\n").unwrap();
-        let import = &RUNTIME_SUPERVISOR[start..end];
-        let lines = |line: &dyn Fn(&str, &str) -> String| images.iter().map(|(name, id)| line(name, id)).collect::<String>();
-        let state = std::env::temp_dir().join(format!("appliance-app-image-{app}-{}", std::process::id()));
-        fs::create_dir_all(&state).unwrap();
+    fn image_to_start(own: &str, named: &[(&str, &str)], unnamed: Option<&[(&str, &str)]>) -> (String, Vec<String>) {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("appliance-runtime-image-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(&dir).unwrap();
+        let lines = |images: &[(&str, &str)]| images.iter().map(|(name, id)| format!("unpacking {name} (sha256:{id})...done\n")).collect::<String>();
+        // Without `--local` that output has a space for each hyphen of a name.
+        let ctr = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$CALLS"
+case " $* " in
+  *" --digests "*) printf %s "$DIGESTS"; [ "$DIGESTS" != 'ctr: unexpected EOF' ];;
+  *" --local "*) printf %s "$NAMED";;
+  *) printf %s "$NAMED" | tr - ' ';;
+esac
+"#;
+        fs::write(dir.join("ctr"), ctr).unwrap();
+        fs::set_permissions(dir.join("ctr"), fs::Permissions::from_mode(0o755)).unwrap();
         let output = std::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                &format!(
-                    r#"cleanup_resources() {{ :; }}
-ctr() {{ case " $* " in *" --local "*) printf %s "$LOCAL" ;; *) printf %s "$PLAIN" ;; esac; }}
-{import}
-printf %s "$IMAGE""#
-                ),
-            ])
-            .env("LOCAL", lines(&|name, id| format!("unpacking {name} (sha256:{id})...done\n")))
-            .env("PLAIN", lines(&|name, _| format!("{} \tsaved\t\n", name.replace('-', " "))))
-            .envs([("CTR_NS", "n"), ("APP", app), ("SHARE", "/share"), ("IMAGE_PATH", "i.tar"), ("VERSION", "1")])
-            .env("STATE", &state)
+            .args(["-c", RUNTIME_IMAGE, "runtime-image", "space", own, "/share/i.tar"])
+            .arg(dir.join("log"))
+            .args(["--platform", "linux/arm64"])
+            .env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()))
+            .env("CALLS", dir.join("calls"))
+            .env("NAMED", lines(named))
+            .env("DIGESTS", unnamed.map_or("ctr: unexpected EOF".into(), lines))
             .output()
             .unwrap();
-        let _ = fs::remove_dir_all(&state);
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_app_with_a_hyphen_in_its_name_finds_its_image() {
-        let own = "appliance.local/my-test-app:1";
-        assert_eq!(image_of_app("my-test-app", &[(own, "6ac3")]), own);
+        let calls = fs::read_to_string(dir.join("calls")).unwrap().lines().map(String::from).collect();
+        let log = fs::read_to_string(dir.join("log")).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let image = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+        // A reason always comes with a failure, and an image never does.
+        assert_eq!(output.status.code(), Some(if image.contains(' ') { 2 } else { 0 }), "{image}");
+        assert_eq!(log.contains("made by an older Appliance"), image.contains("@sha256:") && named.is_empty(), "{log}");
+        (image, calls)
     }
 
     #[cfg(unix)]
     #[test]
     fn an_app_starts_its_own_image_or_the_only_one() {
+        let image_of = |own: &str, images: &[(&str, &str)]| {
+            let (image, calls) = image_to_start(own, images, Some(&[]));
+            assert!(images.is_empty() || calls.len() == 1, "a named image is not unpacked again: {calls:?}");
+            image
+        };
+        let hyphens = "appliance.local/my-test-app:1";
+        assert_eq!(image_of("appliance.local/my-test-app", &[(hyphens, "6ac3")]), hyphens);
         let helper = ("docker.io/example/helper:1", "11");
-        for own in ["appliance.local/demo:1", "appliance.local/demo", "appliance.local/demo@sha256:22", "appliance.local/demo/web:1"] {
-            assert_eq!(image_of_app("demo", &[helper, (own, "22")]), own);
-            assert_eq!(image_of_app("demo", &[(own, "22"), helper]), own);
+        // One container, and a service of an app with several.
+        for name in ["appliance.local/demo", "appliance.local/demo/web"] {
+            for end in [":1", "", "@sha256:22", "/sub:1"] {
+                let own = format!("{name}{end}");
+                assert_eq!(image_of(name, &[helper, (&own, "22")]), own);
+                assert_eq!(image_of(name, &[(&own, "22"), helper]), own);
+            }
+            // Built in a VM, under a name of its own; also with two names.
+            let built = ("docker.io/library/package-1:latest", "33");
+            assert_eq!(image_of(name, &[built]), built.0);
+            assert!(image_of(name, &[built, ("docker.io/library/other:1", "33")]).starts_with("docker.io/library/"));
+            // Not the app's name, only one that starts the same.
+            for other in ["-two:1", "2:1"] {
+                assert!(image_of(name, &[helper, (&format!("{name}{other}"), "44")]).contains("more than one image"), "{other}");
+            }
+            assert!(image_of(name, &[]).contains("produced no image"));
         }
-        // Built in a VM, under a name of its own; also with two names.
-        let built = ("docker.io/library/package-1:latest", "33");
-        assert_eq!(image_of_app("demo", &[built]), built.0);
-        assert!(image_of_app("demo", &[built, ("docker.io/library/other:1", "33")]).starts_with("docker.io/library/"));
-        // Not the app's name, only one that starts the same.
-        for other in ["appliance.local/demo-two:1", "appliance.local/demo2:1"] {
-            assert!(image_of_app("demo", &[helper, (other, "44")]).contains("more than one image"), "{other}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_only_image_of_a_file_without_names_starts_by_its_digest() {
+        let (one, two) = ("a1".repeat(32), "b2".repeat(32));
+        for own in ["appliance.local/my-app", "appliance.local/my-app/web"] {
+            let by_digest = |digest: &str| format!("{own}@sha256:{digest}");
+            let image_of = |images: &[(&str, &str)]| image_to_start(own, &[], Some(images)).0;
+            let (image, calls) = image_to_start(own, &[], Some(&[(&by_digest(&one), &one)]));
+            assert_eq!(image, by_digest(&one));
+            let import = |digests: &str| format!("-n space images import --local {digests}--platform linux/arm64 --base-name {own} /share/i.tar");
+            assert_eq!(calls, [import(""), import("--digests ")]);
+            assert_eq!(image_of(&[(&by_digest(&one), &one), (&by_digest(&one), &one)]), by_digest(&one));
+
+            assert!(image_of(&[(&by_digest(&one), &one), (&by_digest(&two), &two)]).contains("more than one image"));
+            assert!(image_of(&[]).contains("produced no image"));
+            assert!(image_to_start(own, &[], None).0.contains("could not be unpacked: unexpected EOF"));
+            // Only the name that containerd makes from the content, and nothing beside it.
+            for (name, digest) in [
+                (by_digest(&two), one.clone()),
+                (by_digest("a1"), "a1".into()),
+                (by_digest(&one.to_uppercase()), one.to_uppercase()),
+                (by_digest(&format!("{one}0")), format!("{one}0")),
+                (format!("{own}:1"), one.clone()),
+                (format!("{own}-x@sha256:{one}"), one.clone()),
+                (format!("docker.io/library/x@sha256:{one}"), one.clone()),
+            ] {
+                assert!(image_of(&[(&name, &digest)]).contains("more than one image"), "{name}");
+                assert!(image_of(&[(&by_digest(&one), &one), (&name, &digest)]).contains("more than one image"), "{name}");
+            }
         }
-        assert!(image_of_app("demo", &[]).contains("produced no image"));
+    }
+
+    #[test]
+    fn both_supervisors_take_the_image_from_the_shared_script() {
+        for (supervisor, own) in [(RUNTIME_SUPERVISOR, "$APP"), (RUNTIME_COMPOUND_SUPERVISOR, "$APP/$SVC")] {
+            assert!(!supervisor.contains("images import"));
+            assert!(supervisor.contains(&format!("IMAGE=$(/usr/local/bin/runtime-image \"$CTR_NS\" \"appliance.local/{own}\" \"$SHARE/$IMAGE_PATH\"")));
+        }
     }
 
     // These launcher probes execute /bin/sh and therefore only run on Unix hosts.
@@ -7099,7 +7179,7 @@ esac
         assert!(supervisor.contains(".plan.services | reverse | .[].name"));
         assert!(supervisor.contains("--cgroup \"appliance/$APP/$SVC\""));
         assert!(supervisor.contains("--with-ns \"network:/var/run/netns/$NS\""));
-        assert!(supervisor.contains("images import --local --platform \"$OCI_PLATFORM\""));
+        assert!(supervisor.contains("\"$SERVICE/current.log\" --platform \"$OCI_PLATFORM\")"));
         assert!(supervisor.contains("tasks list 2>/dev/null | grep \"^$CID \""));
         assert!(supervisor.contains("wget -q -T \"$TIMEOUT\" --spider"));
         assert!(supervisor.contains("--exec-id \"health-$$-$(date +%s%N)\""));
