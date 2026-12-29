@@ -74,6 +74,8 @@ export async function loadCatalogueIndex(options: {
   policy: CatalogueTrustPolicy;
   now: Date;
   allowExpired?: boolean;
+  /** Told why the saved index is what this returns. */
+  onSaved?: (why: unknown) => void;
 }) {
   const { directory, file, values } = caches(options.root);
   const policy = policyFor(values, options.policy, options.now);
@@ -105,7 +107,10 @@ export async function loadCatalogueIndex(options: {
     return pair.verified;
   } catch (error) {
     const cached = await cachedCatalogueIndex(options.root, policy, options.now);
-    if (cached && (!cached.stale || options.allowExpired)) return cached;
+    if (cached && (!cached.stale || options.allowExpired)) {
+      options.onSaved?.(error);
+      return cached;
+    }
     throw error;
   }
 }

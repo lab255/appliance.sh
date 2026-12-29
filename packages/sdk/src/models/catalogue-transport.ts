@@ -1,8 +1,59 @@
 import { CATALOGUE_INDEX_MAX_BYTES, CATALOGUE_BLACKLIST_MAX_BYTES, CatalogueTrustError } from './catalogue-trust';
 
+/** Why no catalogue came. What was wrong with one that did come is a CatalogueTrustError. */
+export class CatalogueTransportError extends Error {
+  constructor(
+    readonly code: 'no-answer' | 'server-error' | 'request-refused' | 'invalid-answer',
+    message: string,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
+    this.name = 'CatalogueTransportError';
+  }
+}
+
+/** What systems, Node and Bun call it when nobody answers, or an answer breaks off. */
+const NO_ANSWER = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'EHOSTDOWN',
+  'ENETUNREACH',
+  'ENETDOWN',
+  'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'ConnectionRefused',
+  'ConnectionClosed',
+  'FailedToOpenSocket',
+  'Timeout',
+]);
+
+/** Only a code that is known counts. Anything else, such as a bad certificate or a redirect, stays as it is. */
+function noAnswer(error: unknown): unknown {
+  if (!(error instanceof Error)) return error;
+  const codes = [error, error.cause].map((e) => (e as { code?: unknown } | undefined)?.code);
+  return codes.some((code) => typeof code === 'string' && NO_ANSWER.has(code))
+    ? new CatalogueTransportError('no-answer', error.message, { cause: error.cause ?? error })
+    : error;
+}
+
+function requestFailed(status: number): CatalogueTransportError {
+  return new CatalogueTransportError(
+    status >= 500 ? 'server-error' : 'request-refused',
+    `catalogue request failed (${status})`
+  );
+}
+
 /** Bound actual streamed bytes before JSON parsing, including both trailing newlines. */
 async function readBounded(response: Response, remaining: number): Promise<Uint8Array> {
-  if (!response.ok) throw new Error(`catalogue request failed (${response.status})`);
+  if (!response.ok) throw requestFailed(response.status);
   const reader = response.body?.getReader();
   if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = [];
@@ -66,15 +117,25 @@ export async function fetchCataloguePair<T>(options: {
   fetch?: typeof fetch;
   verify: (payloadBytes: Uint8Array, envelopeBytes: Uint8Array) => Promise<T>;
 }): Promise<{ payloadBytes: Uint8Array; envelopeBytes: Uint8Array; verified: T }> {
-  const fetcher = options.fetch ?? fetch;
+  const request = options.fetch ?? fetch;
+  const answered = async <R>(work: () => Promise<R>): Promise<R> => {
+    try {
+      return await work();
+    } catch (error) {
+      throw noAnswer(error);
+    }
+  };
   const payloadUrl = new URL(`/catalogue/${options.role}.json`, options.origin);
   const cap = options.role === 'index' ? CATALOGUE_INDEX_MAX_BYTES : CATALOGUE_BLACKLIST_MAX_BYTES;
   for (let attempt = 0; ; attempt++) {
     try {
-      const payload = await fetcher(payloadUrl.href, { headers: { Accept: 'application/json' }, redirect: 'error' });
-      if (!payload.ok) throw new Error(`catalogue request failed (${payload.status})`);
+      const payload = await answered(() =>
+        request(payloadUrl.href, { headers: { Accept: 'application/json' }, redirect: 'error' })
+      );
+      if (!payload.ok) throw requestFailed(payload.status);
       const snapshot = payload.headers.get('X-Appliance-Catalogue-Snapshot');
-      if (!snapshot || !/^[0-9a-f]{64}$/.test(snapshot)) throw new Error('Invalid catalogue snapshot identifier');
+      if (!snapshot || !/^[0-9a-f]{64}$/.test(snapshot))
+        throw new CatalogueTransportError('invalid-answer', 'Invalid catalogue snapshot identifier');
       const signatureUrl = new URL(`${payloadUrl.pathname}.sig`, payloadUrl);
       signatureUrl.searchParams.set('snapshot', snapshot);
       // Never follow an arbitrary Link target, even if a server supplies one.
@@ -90,18 +151,18 @@ export async function fetchCataloguePair<T>(options: {
         // Platforms may append unrelated preload/early-hint links. Only the
         // canonical signature path makes a claim about this snapshot's pair.
         if (linkedUrl.pathname !== signatureUrl.pathname) continue;
-        if (linkedUrl.href !== signatureUrl.href) throw new Error('Invalid catalogue signature link');
+        if (linkedUrl.href !== signatureUrl.href)
+          throw new CatalogueTransportError('invalid-answer', 'Invalid catalogue signature link');
       }
-      const payloadBytes = await readBounded(payload, cap);
-      const signature = await fetcher(signatureUrl.href, {
-        headers: { Accept: 'application/json' },
-        redirect: 'error',
-      });
+      const payloadBytes = await answered(() => readBounded(payload, cap));
+      const signature = await answered(() =>
+        request(signatureUrl.href, { headers: { Accept: 'application/json' }, redirect: 'error' })
+      );
       if (signature.status === 404 && attempt === 0) {
         await signature.body?.cancel();
         continue;
       }
-      const envelopeBytes = await readBounded(signature, cap - payloadBytes.byteLength);
+      const envelopeBytes = await answered(() => readBounded(signature, cap - payloadBytes.byteLength));
       const verified = await options.verify(payloadBytes, envelopeBytes);
       return { payloadBytes, envelopeBytes, verified };
     } catch (error) {
