@@ -29,7 +29,7 @@ import {
 import { appletOf, BROWSE, INSTALLED, PLUGINS, SETTINGS, type Applet } from './applets.ts';
 import type { AgentKind, AgentState } from './agents.ts';
 import { floating, notesOn, pin, popover } from './comments-ui.ts';
-import { cataloguePage, catalogueRows, settingsPage, switcher } from './catalogue-ui.ts';
+import { cataloguePage, catalogueRows, settingsPage, settingsRow, switcher } from './catalogue-ui.ts';
 import { AGENTS_PAGE, Desk, NEW, type Live } from './desk.ts';
 import { hunks, plainly, type Edit, type Run } from './diff.ts';
 import { SELF, type Host } from './host.ts';
@@ -431,7 +431,7 @@ function workspaceRows(desk: Desk): Rows {
       { key: NEW, title: words.window.newProject, icon: 'add' },
       { key: AGENTS_PAGE, title: words.window.agents, icon: 'user' },
       { key: PLUGINS, title: words.window.plugins, icon: 'attachment' },
-      { key: SETTINGS, title: words.window.settings, icon: 'settings' },
+      settingsRow(desk),
     ],
   };
 }

@@ -399,6 +399,14 @@ export const log = (transcript: Transcript, maxLines: number) =>
 /** Far from those that Aluminium gives what is made with its own functions, as a plugin may. */
 let nextId = 2 ** 32;
 const answers = new Map<number, (yes: boolean) => void>();
+/** Since when each question that is on the screen can be read. */
+const readable = new Map<number, number>();
+/** So long after that a press counts, in milliseconds: before, it was meant for something else. */
+export const READ = 1000;
+/** Counts how often Appliance came to the front. */
+export const fronted = signal(0);
+/** Told whether the system could open an address. */
+const opening = new Map<number, (opened: boolean) => void>();
 /** The dialog for a file that is open. There is one at a time, and each is answered once. */
 let choosing: { id: number; then: (path: string | null) => void } | null = null;
 const toastActions = new Map<number, () => void>();
@@ -409,9 +417,20 @@ let searched: (text: string) => void = () => undefined;
 /** Hear the answers. Call it once, while building the window. */
 export function hearShellEvents(): () => void {
   return onAppEvent((event) => {
-    if (event.Alert) {
-      answers.get(event.Alert.id)?.(event.Alert.button === 0);
-      answers.delete(event.Alert.id);
+    // The one that has nothing to say but its name.
+    if (typeof event === 'string') {
+      for (const id of readable.keys()) readable.set(id, performance.now());
+      fronted.update((n) => n + 1);
+    } else if (event.AlertShown) readable.set(event.AlertShown.id, performance.now());
+    else if (event.UrlOpened) {
+      const { id, opened } = event.UrlOpened;
+      opening.get(id)?.(opened);
+      opening.delete(id);
+    } else if (event.Alert) {
+      const { id, button } = event.Alert;
+      answers.get(id)?.(button === 0);
+      answers.delete(id);
+      readable.delete(id);
     } else if (event.FileDialog) {
       const { id, paths } = event.FileDialog;
       if (!choosing || id !== choosing.id) return;
@@ -439,8 +458,31 @@ export function ask(
   action: { title: string; destructive: boolean },
   then: () => void
 ): void {
+  show(question, message, buttonsOf(action), (yes) => yes && then());
+}
+
+// A button has one role. Escape closes an alert that has no Cancel role
+// without choosing anything, which is not a yes either.
+const buttonsOf = ({ title, destructive }: { title: string; destructive: boolean }) =>
+  destructive
+    ? [
+        { title, role: 'Destructive' },
+        { title: words.cancel, role: 'Default' },
+      ]
+    : [
+        { title, role: 'Default' },
+        { title: words.cancel, role: 'Cancel' },
+      ];
+
+/** `then` is told whether it was the first button. */
+function show(
+  question: string,
+  message: string,
+  buttons: { title: string; role: string }[],
+  then: (first: boolean) => void
+): number {
   const id = nextId++;
-  answers.set(id, (yes) => yes && then());
+  answers.set(id, then);
   sendOp({
     ShowAlert: {
       id,
@@ -449,24 +491,61 @@ export function ask(
         style: 'Informational',
         title: question,
         message,
-        // A button has one role. Escape closes an alert that has no Cancel
-        // role without choosing anything, which is not a yes either.
-        buttons: action.destructive
-          ? [
-              { title: action.title, role: 'Destructive' },
-              { title: words.cancel, role: 'Default' },
-            ]
-          : [
-              { title: action.title, role: 'Default' },
-              { title: words.cancel, role: 'Cancel' },
-            ],
+        buttons,
         behavior: 'Block',
         presentation: 'Auto',
         suppression: null,
       },
     },
   });
+  return id;
 }
+
+/** Whoever is asked may be looking at something else, so the window comes to them. */
+const come = () => sendOp({ FocusWindow: { window: 1 } });
+
+/**
+ * Ask whether something may be that did not begin here. It comes by itself, so a yes counts only once it can have been
+ * read. `over`: the answer counts no more, and the question goes.
+ */
+export function askWhether(
+  question: string,
+  message: string,
+  yes: string,
+  over: AbortSignal
+): Promise<boolean | 'early'> {
+  return new Promise((done) => {
+    if (over.aborted) return done(false);
+    const close = () => sendOp({ CloseAlert: { id } });
+    come();
+    const id = show(question, message, buttonsOf({ title: yes, destructive: true }), (is) => {
+      over.removeEventListener('abort', close);
+      const since = readable.get(id);
+      done(is && (since === undefined || performance.now() - since < READ) ? 'early' : is);
+    });
+    over.addEventListener('abort', close);
+  });
+}
+
+/** Say something that has to be seen. Nothing but the person ends it. Returns whether they chose `action`. */
+export function notify(title: string, message: string, action?: string): Promise<boolean> {
+  return new Promise((done) => {
+    come();
+    const ok = { title: words.done, role: 'Default' };
+    if (action) show(title, message, [{ title: action, role: 'Normal' }, ok], done);
+    else show(title, message, [ok], () => done(false));
+  });
+}
+
+/** Open it in the person’s browser. Nothing of it is written down. Returns whether the system could. */
+export function openAddress(url: string): Promise<boolean> {
+  return new Promise((done) => {
+    const id = nextId++;
+    opening.set(id, done);
+    sendOp({ OpenUrl: { id, url } });
+  });
+}
+export const copy = (text: string) => sendOp({ SetClipboardText: { text } });
 
 /**
  * A path as it is given to a command, which takes only text. It comes in the system's own units

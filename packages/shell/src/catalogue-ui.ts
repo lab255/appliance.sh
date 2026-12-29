@@ -19,6 +19,7 @@ import {
 } from 'aluminium';
 import { appPage, asks, byline, day, sameAs, vouched, wayTo } from './app-ui.ts';
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
+import { browsersCard } from './browsers-ui.ts';
 import type { Desk } from './desk.ts';
 import {
   buttons,
@@ -733,6 +734,7 @@ export function settingsPage(desk: Desk): Child {
               .align('center'),
             caption(desk.host.plugins.code ? words.settings.plugins : words.plugins.aboutPlain).wrap()
           ),
+          ...(desk.browsers ? [browsersCard(desk.browsers)] : []),
           ...(desk.host.asksChanges
             ? [
                 card(
@@ -790,6 +792,16 @@ export function switcher(desk: Desk, thumb = false): Child {
   ).shrink(0);
 }
 
+/** It says so for as long as a browser is let in. */
+export const settingsRow = ({ browsers }: Desk) => {
+  const guests = browsers?.now.get()?.guests.length;
+  return {
+    key: SETTINGS,
+    title: guests ? words.browsers.inUse(guests) : words.window.settings,
+    icon: 'settings' as const,
+  };
+};
+
 export const catalogueRows = (desk: Desk): Rows => ({
   items: [
     { key: BROWSE, title: words.browse.row, icon: 'search', section: words.catalogue },
@@ -802,6 +814,6 @@ export const catalogueRows = (desk: Desk): Rows => ({
     ...(desk.prefs.get()?.workspace || desk.host.remote
       ? []
       : [{ key: BUILD, title: words.build.title, icon: 'add' as const }]),
-    { key: SETTINGS, title: words.window.settings, icon: 'settings' },
+    settingsRow(desk),
   ],
 });
