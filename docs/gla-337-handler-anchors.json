@@ -1182,7 +1182,7 @@
   {
     "file": "packages/app/src/pages/workbench/index.tsx",
     "component": "WorkbenchPage",
-    "handler": "onClick={async () => { await paintPending(() => { setBusy(true); setPickingParent(true); setError(''); }); try { const value = await host.local?.pickDirectory(); if (value) setParent(value); } catch (e) { setError(workbenchErrorMessage(e)); } finally { setBusy(false); setPickingParent(false); } }}"
+    "handler": "onClick={async () => { await paintPending(() => { setWorking('parent'); setError(''); }); try { const value = await host.local?.pickDirectory(); if (value) setParent(value); } catch (e) { setError(workbenchErrorMessage(e)); } finally { setWorking(null); } }}"
   },
   {
     "file": "packages/app/src/pages/workbench/index.tsx",
@@ -1248,5 +1248,30 @@
     "file": "packages/app/src/pages/workbench/workspace-inspector.tsx",
     "component": "Inspector",
     "handler": "onClick={() => void refresh()}"
+  },
+  {
+    "file": "packages/app/src/pages/workbench/index.tsx",
+    "component": "WorkbenchPage",
+    "handler": "onClick={existing}"
+  },
+  {
+    "file": "packages/app/src/pages/workbench/index.tsx",
+    "component": "WorkbenchPage",
+    "handler": "onSubmit={create}"
+  },
+  {
+    "file": "packages/app/src/pages/workbench/index.tsx",
+    "component": "WorkbenchPage",
+    "handler": "onClick={() => { setOpen(true); void existing(); }}"
+  },
+  {
+    "file": "packages/app/src/pages/workbench/index.tsx",
+    "component": "WorkbenchPage",
+    "handler": "onClick={async () => { await paintPending(() => { setRemoving(workspace.directory); setRemoveError(''); }); try { await host.workbench!.forget(workspace.directory); await query.refetch(); } catch (e) { setRemoveError(workbenchErrorMessage(e)); } finally { setRemoving(null); } }}"
+  },
+  {
+    "file": "packages/app/src/pages/invite.tsx",
+    "component": "InvitePage",
+    "handler": "onClick={async () => { await paintPending(() => setPhase('redeeming')); await save(notSaved.signIn!); }}"
   }
 ]

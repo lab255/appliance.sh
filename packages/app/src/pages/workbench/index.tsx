@@ -23,8 +23,8 @@ export function WorkbenchPage() {
   const [name, setName] = React.useState('');
   const [parent, setParent] = React.useState('');
   const [error, setError] = React.useState('');
-  const [busy, setBusy] = React.useState(false);
-  const [pickingParent, setPickingParent] = React.useState(false);
+  const [working, setWorking] = React.useState<'open' | 'create' | 'parent' | null>(null);
+  const busy = working !== null;
   const [removing, setRemoving] = React.useState<string | null>(null);
   const [removeError, setRemoveError] = React.useState('');
   const query = useQuery({
@@ -34,8 +34,10 @@ export function WorkbenchPage() {
     retry: (failureCount, error) => !isUnreadableWorkbenchFile(error) && failureCount < 3,
   });
   async function existing() {
-    setError('');
-    setBusy(true);
+    await paintPending(() => {
+      setWorking('open');
+      setError('');
+    });
     try {
       const directory = await host.local?.pickDirectory();
       if (directory) {
@@ -45,20 +47,22 @@ export function WorkbenchPage() {
     } catch (e) {
       setError(workbenchErrorMessage(e));
     } finally {
-      setBusy(false);
+      setWorking(null);
     }
   }
   async function create(event: React.FormEvent) {
     event.preventDefault();
-    setError('');
-    setBusy(true);
+    await paintPending(() => {
+      setWorking('create');
+      setError('');
+    });
     try {
       const workspace = await host.workbench!.create(parent, name);
       navigate(workspaceUrl(workspace.directory), { state: { workspace } });
     } catch (e) {
       setError(workbenchErrorMessage(e));
     } finally {
-      setBusy(false);
+      setWorking(null);
     }
   }
   return (
@@ -91,7 +95,7 @@ export function WorkbenchPage() {
           {!blank ? (
             <div className="flex flex-wrap gap-3">
               <Button onClick={existing} disabled={busy}>
-                Open existing project
+                {working === 'open' ? 'Opening folder…' : 'Open existing project'}
               </Button>
               <Button variant="outline" onClick={() => setBlank(true)}>
                 Create blank workspace
@@ -113,8 +117,7 @@ export function WorkbenchPage() {
                 disabled={busy}
                 onClick={async () => {
                   await paintPending(() => {
-                    setBusy(true);
-                    setPickingParent(true);
+                    setWorking('parent');
                     setError('');
                   });
                   try {
@@ -123,12 +126,11 @@ export function WorkbenchPage() {
                   } catch (e) {
                     setError(workbenchErrorMessage(e));
                   } finally {
-                    setBusy(false);
-                    setPickingParent(false);
+                    setWorking(null);
                   }
                 }}
               >
-                {pickingParent ? 'Opening folder…' : 'Choose parent directory'}
+                {working === 'parent' ? 'Opening folder…' : 'Choose parent directory'}
               </Button>
               <p className="break-all font-mono text-sm">
                 {parent
@@ -140,7 +142,7 @@ export function WorkbenchPage() {
               </p>
               <div className="flex gap-3">
                 <Button type="submit" disabled={busy || !name || !parent}>
-                  {busy && !pickingParent ? 'Creating…' : 'Create blank workspace'}
+                  {working === 'create' ? 'Creating…' : 'Create blank workspace'}
                 </Button>
                 <Button type="button" variant="outline" disabled={busy} onClick={() => setOpen(false)}>
                   Cancel
@@ -178,12 +180,13 @@ export function WorkbenchPage() {
               <div className="flex flex-wrap gap-3">
                 <Button
                   variant="outline"
+                  disabled={busy}
                   onClick={() => {
                     setOpen(true);
                     void existing();
                   }}
                 >
-                  Open existing project
+                  {working === 'open' ? 'Opening folder…' : 'Open existing project'}
                 </Button>
                 <Button
                   variant="outline"
@@ -241,8 +244,10 @@ export function WorkbenchPage() {
                       variant="outline"
                       disabled={removing !== null}
                       onClick={async () => {
-                        setRemoving(workspace.directory);
-                        setRemoveError('');
+                        await paintPending(() => {
+                          setRemoving(workspace.directory);
+                          setRemoveError('');
+                        });
                         try {
                           await host.workbench!.forget(workspace.directory);
                           await query.refetch();

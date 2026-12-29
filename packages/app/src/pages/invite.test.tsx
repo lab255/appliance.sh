@@ -53,7 +53,11 @@ it('keeps a sign-in that could not be saved for another try', async () => {
   await open({ checkCanAddCluster: async () => undefined, addCluster });
   expect(container.textContent).toContain('the storage is full');
   expect(container.textContent).not.toContain('s3cret');
+  // The page shows that it saves before it starts.
   await act(async () => button('Try again')!.click());
+  expect(container.textContent).toContain('Joining your team…');
+  expect(addCluster).toHaveBeenCalledTimes(1);
+  await act(() => vi.waitFor(() => expect(addCluster).toHaveBeenCalledTimes(2)));
   expect(server).toHaveBeenCalledTimes(1);
   expect(addCluster).toHaveBeenLastCalledWith(expect.objectContaining({ apiKey: { id: 'k', secret: 's3cret' } }));
   expect(container.textContent).toContain("You're in");
