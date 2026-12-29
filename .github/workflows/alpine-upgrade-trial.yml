@@ -1,0 +1,70 @@
+name: Alpine upgrade trial
+# Only for the branch of the trial. It is not to be merged.
+on:
+  push:
+    branches: [trial/alpine-upgrade]
+permissions:
+  contents: read
+concurrency:
+  group: alpine-upgrade-trial
+  cancel-in-progress: true
+jobs:
+  trial:
+    name: ${{ matrix.scenario }}
+    runs-on: windows-2025
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [cluster, apps, cuts]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            packages/vm
+            packages/credhelper
+      - run: cargo build --locked --manifest-path packages/vm/Cargo.toml --bins
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - uses: ./.github/actions/bun
+        with:
+          runtimes: linux-x64-musl
+      - name: Build the CLI and the server
+        run: |
+          pnpm install --frozen-lockfile --filter '@appliance.sh/cli...' --filter '@appliance.sh/api-server...'
+          pnpm --filter '@appliance.sh/cli^...' --filter '@appliance.sh/api-server^...' run build
+          pnpm --filter '@appliance.sh/cli' run build
+          pnpm --filter '@appliance.sh/api-server' run compile:guest-x64
+      - run: |
+          cargo build --locked --manifest-path packages/credhelper/Cargo.toml
+          copy packages/credhelper/target/debug/appliance-credhelper.exe packages/cli/dist/
+      - name: Build the CLI with names of its own
+        run: bun packages/vm/scripts/windows-open-app/build.mjs ${{ runner.temp }}/open-app
+      - name: Get the engine of 1.70.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.70.0 -p Appliance_x86_64-setup.exe -D ${{ runner.temp }}
+          7z x -y "-o${{ runner.temp }}/released" ${{ runner.temp }}/Appliance_x86_64-setup.exe | Select-Object -Last 3
+          Get-ChildItem -Recurse -File ${{ runner.temp }}/released | Select-Object -First 40 -ExpandProperty FullName
+      - run: wsl.exe --version
+        env:
+          WSL_UTF8: '1'
+      - name: Try it
+        timeout-minutes: 55
+        run: >-
+          node packages/vm/scripts/windows-alpine-upgrade-trial.mjs ${{ matrix.scenario }}
+          ${{ runner.temp }}/released
+          packages/vm/target/debug/appliance-vm.exe
+          packages/cli/dist/appliance.exe
+          packages/api-server/dist/guest/appliance-api-server-linux-x64
+          ${{ runner.temp }}/open-app
