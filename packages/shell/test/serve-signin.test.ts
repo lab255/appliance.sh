@@ -45,7 +45,7 @@ test('a browser signs in as the account of this computer', async (t) => {
     redirect_uri: 'http://localhost:43105/signin/return',
     // No name, no mail address, and nothing that lasts.
     scope: 'openid',
-    max_age: '43200',
+    max_age: '42900',
     code_challenge_method: 'S256',
   });
   for (const random of [state, nonce, code_challenge]) assert.match(random, /^[\w-]{43}$/);
@@ -88,7 +88,7 @@ test('a token that is not made for this sign-in, by the site, is not good', asyn
   assert.equal(await claiming({}), 'good');
   assert.equal(await claiming({ aud: [CLIENT], azp: CLIENT }), 'good');
   assert.equal(await claiming({ auth_time: seconds() - 12 * HOUR + 60 }), 'good');
-  assert.equal(await claiming({}, { typ: 'JWT' }), 'good');
+  for (const typ of ['JWT', 'jwt']) assert.equal(await claiming({}, { typ }), 'good');
   const wrong: [string, Claims, Claims?][] = [
     ['for the app itself', { aud: 'appliance-desktop' }],
     ['for others, too', { aud: [CLIENT, 'appliance-desktop'] }],
@@ -109,6 +109,7 @@ test('a token that is not made for this sign-in, by the site, is not good', asyn
     ['about no name', { sub: '' }],
     ['about many', { sub: ['person-1'] }],
     ['an access token', {}, { typ: 'at+jwt' }],
+    ['of many kinds', {}, { typ: ['JWT'] }],
     ['something else', {}, { typ: 'logout+jwt' }],
     ['with more to know', {}, { crit: ['more'], more: true }],
     ['by a key that is not there', {}, { kid: 'two' }],
@@ -234,7 +235,10 @@ test('a sign-in takes five minutes at most', async (t) => {
     [WITHIN - 1, 'good'],
     [WITHIN, 'not good'],
   ] as const) {
-    const { code, state } = site.visit((await signIn.begin(BROWSER))!.url);
+    const { url } = (await signIn.begin(BROWSER))!;
+    // The oldest one that the site lets through without asking who it is.
+    const at = seconds() - Number(new URL(url).searchParams.get('max_age'));
+    const { code, state } = site.visit(url, is === 'good' ? { at } : {});
     t.mock.timers.tick(time);
     assert.equal(await signIn.finish(BROWSER, { code, state }), is);
   }
@@ -255,6 +259,19 @@ test('five are at it at most, each browser once', async (t) => {
   assert.equal(await signIn.begin('key-7'), null);
   t.mock.timers.tick(WITHIN);
   assert.ok(await signIn.begin('key-7'));
+});
+
+test('for a browser that has no place the site is not asked', async (t) => {
+  const { site, signIn } = await start(t);
+  // One that the site did not answer has no place, either.
+  site.instead = { '/.well-known/openid-configuration': { status: 500 } };
+  for (let n = 0; n < MOST_WAITING; n++) await assert.rejects(signIn.begin(`other-${n}`));
+  site.instead = {};
+  site.asked.length = 0;
+  // All at once, too.
+  const begun = await Promise.all(Array.from({ length: MOST_WAITING + 3 }, (_, n) => signIn.begin(`key-${n}`)));
+  assert.equal(begun.filter((one) => one).length, MOST_WAITING);
+  assert.equal(site.asked.length, MOST_WAITING);
 });
 
 test('only the account site is asked, whatever anyone says', async (t) => {
