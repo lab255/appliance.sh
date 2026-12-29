@@ -4,7 +4,7 @@ Tauri 2 shell for the Appliance desktop app. Frontend is `@appliance.sh/app`; th
 
 ## Prerequisites
 
-- Node.js 22+ and `pnpm`
+- Node.js 24, at least the version in [`.nvmrc`](../../.nvmrc), and `pnpm`
 - Rust toolchain (`rustup` + stable `cargo`)
 - Platform build deps per https://v2.tauri.app/start/prerequisites/
 

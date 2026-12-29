@@ -801,6 +801,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+
       # release-cli-binaries.yml owns publishing shared credential-helper assets.
       - name: Download desktop arch artifacts
         uses: actions/download-artifact@v4
