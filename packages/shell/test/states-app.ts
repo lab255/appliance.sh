@@ -43,6 +43,12 @@ Object.assign(host.store, {
     }),
   // By the time of `next`, there is another release of everything, at the same address.
   install: async (source: string, consent: Consent) => {
+    if (source === '/own.zip') {
+      // It asks for what Recipe Box does.
+      const box = (await browse.call(host.store)).listings.find(({ id }) => id === 'recipe-box')!;
+      const question = await install.call(host.store, box.source, { ...consent, digest: box.digest });
+      return question && { ...question, name: 'own' };
+    }
     if (store === 'old command') throw new Unavailable('it is too old');
     if (store !== 'next') return install.call(host.store, source, consent);
     const item = (await browse.call(host.store)).listings.find((l) => l.source === source)!;

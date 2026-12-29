@@ -60,6 +60,14 @@ test('what an appliance asks for is said in plain words', () => {
     needText({ id: 'r', control: 'resources', value: { cpus: 1, memoryMib: 512 } }),
     'Use up to 1 processor, 512 MB of memory'
   );
+  const memory = (memoryMib: number) => needText({ id: 'r', control: 'resources', value: { memoryMib } });
+  assert.deepEqual([1024, 1536, 2048, 2000, 1025].map(memory), [
+    'Use up to 1 GB of memory',
+    'Use up to 1.5 GB of memory',
+    'Use up to 2 GB of memory',
+    'Use up to 2000 MB of memory',
+    'Use up to 1025 MB of memory',
+  ]);
   assert.match(needText({ id: 'camera:front', control: 'camera' } as never), /can’t explain: camera:front/);
   assert.equal(questionIn('no space left'), null);
 });

@@ -59,9 +59,15 @@ phone app yet.
   allowed. **Install Again** shows once something was taken back. What was not
   used for 30 days is marked, and so is what doesn’t work yet: a folder on this
   computer.
-- **Before installing** it asks about an unknown publisher, then lists what the
-  app wants to reach. What it can do without starts unticked.
-  Return alone never installs or allows anything.
+- **Before installing**, the app's page asks. Who made it and its version stay in
+  sight. If nobody vouches for the publisher, a warning says so before **Get**, and
+  a question after it, which Return and Escape answer with no. Then the page lists
+  what the app wants to reach, in place of **Get**. What it needs is ticked and
+  stays so. What it can do without starts unticked, and what
+  doesn’t work yet can’t be ticked. The keyboard starts on
+  **Cancel**, and Return alone never installs or allows anything. An app from a
+  file is asked about on **Installed**, under its path, which can’t be changed until
+  there is an answer. If the Catalogue has another file by then, the question ends.
 - **What was on the screen is what is installed**, for **Get**, **Update** and
   **Install Again**. If the Catalogue has another file by then, nothing is
   installed, and the page says so and shows what is there now. If the

@@ -25,6 +25,7 @@ const DESTRUCTIVE = [
   ['appliance:made-running', 'Set Up', 'Use your existing machine for building too?', 'Add Tools and Restart', 'start'],
   ['agents', 'Remove Key…', 'Remove the key for Claude Code?', 'Remove', 'disconnect'],
   ['plugins', 'Remove Overview', 'Remove “Overview”?', 'Remove', 'remove'],
+  ['app:photo-sorter', 'Get', 'Install Photo Sorter from an unknown publisher?', 'Install Anyway', 'install'],
   ['installed', 'Uninstall Journal', 'Uninstall Journal?', 'Uninstall', 'uninstall'],
   [
     'app:journal',

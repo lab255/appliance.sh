@@ -2,7 +2,6 @@
 
 import {
   Button,
-  Checkbox,
   Column,
   Composite,
   computed,
@@ -15,30 +14,21 @@ import {
   TextInput,
   type Child,
 } from 'aluminium';
-import { appPage, byline, day, sameAs, vouched, wayTo } from './app-ui.ts';
+import { appPage, asks, byline, day, sameAs, vouched, wayTo } from './app-ui.ts';
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { buttons, caption, card, chip, dealRows, fill, heading, own, scroll, tile, title } from './parts.ts';
-import type { Listing, Need, Owned, Question } from './shelf.ts';
+import type { Listing, Owned } from './shelf.ts';
 import { details, empty, failed, loading, offline, trouble } from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
 /** The page at `place`, if it is one of the Catalogue's. `drawn`: the window has no toolbar for the search field. */
 export function cataloguePage(desk: Desk, place: string, width: () => number, drawn: boolean): Child {
-  const asks = () => {
-    const asking = desk.shelf.asking.get();
-    return asking && own('consent', consent(desk, asking.question));
-  };
   if (place.startsWith(PLAYER)) return player(desk, place.slice(PLAYER.length));
-  if (place.startsWith(ABOUT))
-    return Dyn(() => asks() ?? own('app', appPage(desk, place.slice(ABOUT.length), width))).grow();
+  if (place.startsWith(ABOUT)) return own('app', appPage(desk, place.slice(ABOUT.length), width));
   if (place === BUILD) return own('build', build(desk));
-  return Dyn(() => {
-    const asked = asks();
-    if (asked) return asked;
-    return place === INSTALLED ? own('installed', installed(desk)) : own('browse', browse(desk, width, drawn));
-  }).grow();
+  return place === INSTALLED ? own('installed', installed(desk)) : own('browse', browse(desk, width, drawn));
 }
 
 /** What a card needs to be read, with the space beside it. */
@@ -258,8 +248,10 @@ function listing(desk: Desk, item: Listing) {
 
 function installed(desk: Desk) {
   const { shelf } = desk;
-  const file = signal('');
-  const add = () => file.peek().trim() && void shelf.install(file.peek().trim());
+  const { file, adding } = shelf;
+  const add = () => file.peek().trim() && !adding.peek() && void shelf.install(file.peek().trim());
+  /** Return is for the question then, whose first button says no. */
+  const asked = () => adding.get() && !!shelf.asking.get();
   return scroll(
     title(words.installed.title),
     Dyn(() => {
@@ -270,7 +262,8 @@ function installed(desk: Desk) {
           why,
           { ...words.installed, unavailable: words.browse.unavailable, unavailableHelp: words.browse.unavailableHelp },
           () => void shelf.list(),
-          desk.host.packaged
+          desk.host.packaged,
+          !asked()
         );
       const all = shelf.owned.get();
       if (!all) return loading(words.installed.loading, { cancel: () => shelf.stopListing() });
@@ -281,6 +274,7 @@ function installed(desk: Desk) {
           title: words.installed.empty,
           message: words.installed.emptyHelp,
           actions: [{ title: words.installed.browse, id: 'installed.browse', run: () => desk.go(BROWSE) }],
+          calm: asked(),
         });
       }
       return Column(...all.map((item) => ownedCard(desk, item)))
@@ -295,6 +289,7 @@ function installed(desk: Desk) {
           .placeholder(words.installed.fileExample)
           .accessibilityLabel(words.installed.file)
           .testId('installed.file')
+          .enabled(() => !adding.get())
           .onSubmit(add)
           .grow(),
         Button(() =>
@@ -303,10 +298,19 @@ function installed(desk: Desk) {
             : words.installed.install
         )
           .testId('installed.add')
-          .enabled(() => file.get().trim() !== '' && !shelf.busy.get())
+          .enabled(() => file.get().trim() !== '' && !adding.get() && !shelf.busy.get())
           .onClick(add)
       ).gap(8),
-      caption(words.installed.fileHelp).wrap()
+      caption(words.installed.fileHelp).wrap(),
+      Dyn(() => {
+        const now = shelf.asking.get();
+        // Under its path. What one in the Catalogue asks for is on its page.
+        if (!now || !adding.get()) return Column();
+        const have = shelf.owned.get()?.find(({ id }) => id === now.name);
+        return Column(asks(desk, now, have?.name ?? now.name, !!have))
+          .maxWidth(420)
+          .align('stretch');
+      })
     )
       .gap(8)
       .align('stretch')
@@ -348,62 +352,6 @@ function ownedCard(desk: Desk, item: Owned) {
     exit
       ? details(`installed.${item.id}`, words.app.exit(exit), (more) => buttons([...ways, more], true), item.name)
       : buttons(ways, true)
-  );
-}
-
-/** What has to be known and agreed to, before anything is installed. */
-function consent(desk: Desk, question: Question) {
-  const { shelf } = desk;
-  const cancel = Button(words.cancel)
-    .role('cancel')
-    .testId('consent.cancel')
-    .onClick(() => shelf.asking.set(null));
-  const agree = (label: string, run: () => void) =>
-    Button(() => (shelf.busy.get() ? words.asks.installing : label))
-      .testId('consent.agree')
-      .enabled(() => !shelf.busy.get())
-      .onClick(run);
-  if (question.about === 'publisher') {
-    return scroll(
-      title(words.asks.unknown(question.name)),
-      Text(words.asks.unknownHelp(question.publisher, question.signed)).wrap(),
-      Row(
-        cancel,
-        agree(words.asks.anyway, () => shelf.agree())
-      ).gap(8)
-    );
-  }
-  const chosen = new Map(question.needs.map((need) => [need.id, signal(need.required)]));
-  const list = (needs: Question & { about: 'needs' }, required: boolean) =>
-    needs.needs.filter((need) => need.required === required);
-  const must = list(question, true);
-  const may = list(question, false);
-  /** `left`: where the words above it begin. */
-  const later = ({ notYet }: Need, left = 0) => (notYet ? [caption(words.asks.notYet).wrap().margin({ left })] : []);
-  return scroll(
-    title(words.asks.needs(question.name)),
-    ...(must.length
-      ? [Column(...must.flatMap((need) => [Text(words.asks.need(need.text)).wrap(), ...later(need)])).gap(6)]
-      : []),
-    ...(may.length
-      ? [
-          Column(
-            caption(words.asks.without),
-            ...may.flatMap((need) => [
-              Checkbox(need.text).bind(chosen.get(need.id)!).testId(`consent.${need.id}`),
-              ...later(need, 22),
-            ])
-          ).gap(6),
-        ]
-      : []),
-    caption(words.asks.nothingElse).wrap(),
-    // Not the default: a key that is still down from before may not agree to anything.
-    Row(
-      cancel,
-      agree(words.asks.allow, () =>
-        shelf.agree(question.needs.filter((need) => chosen.get(need.id)!.peek()).map((need) => need.id))
-      )
-    ).gap(8)
   );
 }
 

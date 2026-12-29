@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { alert, button, click, finish, has, press, start, ui, until, widgets } from './driver.ts';
+import { alert, button, click, finish, focused, has, input, press, start, ui, until, widgets } from './driver.ts';
 
 const go = new BroadcastChannel('shell-go');
 before(() => start(undefined, undefined, './states-app.ts'));
@@ -49,6 +49,93 @@ test('Return alone installs nothing and agrees to nothing', async () => {
   assert.ok(button('Allow and Install')?.enabled);
   await click('Cancel');
   await until('its page again', () => has('Back') && !!button('Get'));
+});
+
+/** The box beside what it asks for: whether it is ticked, and can be changed. */
+const box = (what: string) => {
+  const found = widgets().find((w) => w.kind === 'Checkbox' && w.a11yLabel?.startsWith(what));
+  return found && [found.checked, found.enabled];
+};
+const NET = 'Connect to recipe-box.example.com';
+const [OWN, FOLDER] = ['Keep files of its own (data)', 'Read a folder on this computer (Pictures)'];
+/** A press on the words beside a box. */
+const pressWords = (what: string) =>
+  ui.act({ cmd: 'clickId', id: widgets().find((w) => w.text === what)!.parent.surface });
+
+test('what it asks for is on its page, and only what it can do without is up to you', async () => {
+  tell('app:recipe-box');
+  await until('its page', () => has('Back') && !!button('Get'));
+  await click('Get');
+  await until('what it asks for', () => has('Recipe Box asks to'));
+  assert.ok(has('1.2.0') && has('Plum & Rye · Known publisher') && !button('Get'));
+  assert.deepEqual(
+    [box(NET), box(OWN), box(FOLDER)],
+    [
+      [true, false],
+      [false, true],
+      [false, false],
+    ]
+  );
+  assert.equal(focused(), 'consent.cancel');
+  // A press on its words does the same as one on the box, and what has to be stays.
+  await pressWords(OWN);
+  assert.deepEqual(box(OWN), [true, true]);
+  // What does nothing yet can't be allowed, and its box says why.
+  assert.ok(widgets().some((w) => w.kind === 'Checkbox' && w.a11yLabel === `${FOLDER}. Doesn’t work yet.`));
+  await pressWords(FOLDER).catch(() => undefined);
+  assert.deepEqual(box(FOLDER), [false, false]);
+  // Leaving the page answers nothing.
+  await click('Back');
+  await until('the list', () => !!card('Journal'));
+  tell('app:recipe-box');
+  await until('the same question', () => has('Recipe Box asks to'));
+  assert.deepEqual(box(OWN), [true, true]);
+  await click('Cancel');
+  await until('no question', () => !!button('Get') && !has('Recipe Box asks to'));
+});
+
+test('one that nobody vouches for says so before and after Get', async () => {
+  tell('app:photo-sorter');
+  await until('its page', () => has('Back') && starts('Nobody vouches for R. Someone.'));
+  await click('Get');
+  await until('the question', () => alert()?.title === 'Install Photo Sorter from an unknown publisher?');
+  assert.ok(!has('Allow and Install'));
+  await press('Escape');
+  await until('no question', () => !alert() && button('Get')?.enabled === true);
+  assert.ok(!has('Photo Sorter asks to'));
+});
+
+test('one from a file is asked about where it was added', async () => {
+  tell('installed');
+  await until('a place for its path', () => widgets().some((w) => w.kind === 'TextInput'));
+  await ui.act({ cmd: 'type', id: widgets().find((w) => w.kind === 'TextInput')!.id, text: '/own.zip' });
+  await click('Install');
+  await until('what it asks for', () => has('own asks to'));
+  assert.deepEqual(box(NET), [true, false]);
+  // Its path is above the question, and can't become another's.
+  const path = () => [input().text, input().enabled, button('Install')?.enabled];
+  assert.deepEqual(path(), ['/own.zip', false, false]);
+  tell('app:recipe-box');
+  await until('another page, without that', () => has('Back') && !!button('Get') && !has('own asks to'));
+  tell('installed');
+  await until('the question', () => has('own asks to'));
+  assert.deepEqual(path(), ['/own.zip', false, false]);
+  await click('Cancel');
+  await until('no question', () => !has('own asks to'));
+  assert.deepEqual(path(), ['/own.zip', true, true]);
+});
+
+test('Return leaves a question about a file where it is, also with nothing installed', async () => {
+  tell('store=empty');
+  tell('installed');
+  await until('that there is nothing', () => !!button('Browse the Catalogue') && button('Install')?.enabled === true);
+  await click('Install');
+  await until('what it asks for', () => has('own asks to'));
+  await press('Enter');
+  await ui.settle();
+  assert.ok(button('Browse the Catalogue') && !button('Back') && !card('Journal'));
+  if (has('own asks to')) await click('Cancel');
+  tell('store=works');
 });
 
 test('what an installed app may do is on its page, and is taken back after a question', async () => {
@@ -125,9 +212,9 @@ for (const read of [false, true])
     await click('Get');
     await until('what it asks for', () => !!button('Allow and Install'));
     await told('now=next');
-    // It is behind the question, so none of it can be seen.
+    // What was asked is not about what the page shows by then, so it is asked no more.
     if (read) await told('look');
-    await click('Allow and Install');
+    else await click('Allow and Install');
     await until('that it changed', () =>
       has('This app changed while you were looking at it. Look again before you install it.')
     );
@@ -172,15 +259,68 @@ test('from an old list there is nothing to install, and the page says why', asyn
   tell('store=works');
 });
 
+test('one that is there already says what it asks for besides', async () => {
+  tell('app:recipe-box');
+  await until('its page', () => has('Keep recipes, scale them, and print a shopping list.') && !!button('Get'));
+  await click('Get');
+  await until('what it asks for', () => has('Recipe Box asks to'));
+  await pressWords(OWN);
+  await click('Allow and Install');
+  await until('that it is there', () => has('Recipe Box can') && button('Open')?.enabled === true);
+  // What was agreed to is allowed, and nothing else.
+  assert.ok(has(NET) && has(OWN) && !has(FOLDER));
+  tell('less=yes');
+  tell('app:journal');
+  await until('another page', () => has('Journal can'));
+  tell('app:recipe-box');
+  await until(
+    'that it can be installed again',
+    () => has('Recipe Box can') && button('Install Again')?.enabled === true
+  );
+  await click('Install Again');
+  await until('what it asks for', () => has('Recipe Box also asks to'));
+  // What it may do now stays in sight.
+  assert.ok(has('Recipe Box can') && !!button('Allow and Install'));
+  await click('Cancel');
+  await until('no question', () => !has('Recipe Box also asks to'));
+  // The same for another version is an update.
+  tell('less=no');
+  tell('store=next');
+  await until('that it can be updated', () => button('Update')?.enabled === true);
+  await click('Update');
+  await until('what it asks for', () => has('Recipe Box also asks to'));
+  assert.ok(!!button('Allow and Update') && !button('Allow and Install'));
+  await click('Cancel');
+  tell('store=works');
+  await until('no question', () => !has('Recipe Box also asks to') && !button('Update'));
+});
+
 test('all of it fits in a narrow window', async () => {
   await ui.act({ cmd: 'resize', window: 1, width: 380, height: 760 });
+  tell('less=yes');
   tell('browse');
   // That nobody vouches for a publisher is the end of the line, so none of that is cut off.
   await until('the list', () => has('R. Someone · Unknown publisher'));
   tell('app:journal');
   await until('its page', () => has('Journal can') && !!button('Install Again'));
-  for (const { text, frame } of widgets().filter((w) => w.kind === 'Button'))
-    assert.ok(frame[0] >= 0 && frame[0] + frame[2] <= 380, `“${text}” is from ${frame[0]} to ${frame[0] + frame[2]}`);
+  const fit = () => {
+    for (const { kind, text, frame } of widgets().filter((w) => ['Button', 'Checkbox'].includes(w.kind)))
+      assert.ok(
+        frame[0] >= 0 && frame[0] + frame[2] <= 380,
+        `${kind} “${text}”: ${frame[0]} to ${frame[0] + frame[2]}`
+      );
+  };
+  fit();
+  tell('app:feed-reader');
+  await until('another page', () => has('Follow blogs and newsletters without an account.') && !!button('Get'));
+  await click('Get');
+  await until('what it asks for', () => has('Feed Reader asks to'));
+  fit();
+  // The question comes before the rest of the page.
+  const top = (text: string) => widgets().find((w) => w.text === text)!.frame[1];
+  const agree = button('Allow and Install')!.frame[1];
+  assert.ok(top('Feed Reader') < agree && agree < top('About'));
+  await click('Cancel');
 });
 
 test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));
