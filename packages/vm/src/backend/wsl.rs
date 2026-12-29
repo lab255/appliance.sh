@@ -456,8 +456,8 @@ impl VmBackend for WslBackend {
                     Some(format!("guest bootstrap exited: {status}")),
                 );
                 bail!(
-                    "guest bootstrap exited: {status} (boot log: `appliance-vm console {}`)",
-                    spec.name
+                    "guest bootstrap exited: {status} (its log: `appliance vm console{}`)",
+                    crate::doctor::name_flag(&spec.name)
                 );
             }
             if paths.stop_request().exists() {

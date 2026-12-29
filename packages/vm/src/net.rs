@@ -240,7 +240,7 @@ pub fn wait_http_host(url: &str, host_header: &str, timeout: Duration) -> Result
             return Ok(());
         }
         if Instant::now() >= deadline {
-            bail!("{url} (Host: {host_header}) not answering within {timeout:?}");
+            bail!("nothing answered at {url} (Host: {host_header}) within {} s", timeout.as_secs());
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -259,7 +259,7 @@ pub fn wait_http(url: &str, timeout: Duration) -> Result<()> {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            bail!("{url} not reachable within {timeout:?}");
+            bail!("nothing answered at {url} within {} s", timeout.as_secs());
         }
         std::thread::sleep(Duration::from_millis(500));
     }

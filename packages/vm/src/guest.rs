@@ -4465,7 +4465,8 @@ pub(crate) fn wait_platform_ready(
     };
     set(vm_dir, Phase::Ingress, Some("in-VM registry".into()));
     let registry_url = format!("http://127.0.0.1:{}/v2/", spec.registry_port);
-    crate::net::wait_http(&registry_url, budgeted("in-VM registry", Duration::from_secs(300)))?;
+    crate::net::wait_http(&registry_url, budgeted("in-VM registry", Duration::from_secs(300)))
+        .map_err(|error| anyhow::anyhow!("the image registry in the VM did not start\nDetails: {error}"))?;
     hostlog("in-VM registry answering");
     if apiserver_staged {
         set(vm_dir, Phase::Ingress, Some("api-server route".into()));

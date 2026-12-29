@@ -3,16 +3,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import chalk from 'chalk';
-import type { EngineVmStatus } from './microvm-up.js';
+import { vmBinary, type EngineVmStatus } from './microvm-up.js';
 
 // Shared plumbing for the `appliance up`/`down`/`logs`/`status` sandbox
 // commands (docs/up.md). These drive the in-guest Docker engine inside
 // the ONE managed microVM, building + running a project's own container
 // definition from the host workspace shared over VirtioFS.
-//
-// The binary resolution + run helpers deliberately mirror
-// `appliance-vm.ts` (the microVM engine driver) so both surfaces resolve
-// the same `appliance-vm` Rust binary the same way.
 
 /** The single managed VM everything shares: the deploy runtime (k3s +
  *  registry + buildkitd + the guest api-server) AND the dev/agent
@@ -30,29 +26,9 @@ const GUEST_WORKSPACE = '/persist/workspace';
 /** Marker the in-guest bootstrap drops once dockerd is provisioned. */
 const DOCKER_READY_MARKER = '/persist/.docker-ready';
 
-// ---- appliance-vm binary + run helpers (mirrors appliance-vm.ts) -------
+// ---- appliance-vm binary + run helpers ---------------------------------
 
-/** Resolve the `appliance-vm` binary: explicit override → managed
- *  install → PATH → repo build. Identical order to appliance-vm.ts. */
-export function vmBinary(): string {
-  const candidates = [
-    process.env.APPLIANCE_VM,
-    path.join(os.homedir(), '.appliance', 'bin', 'appliance-vm'),
-    'appliance-vm',
-    path.resolve('packages/vm/target/release/appliance-vm'),
-    path.resolve('packages/vm/target/debug/appliance-vm'),
-  ].filter((c): c is string => Boolean(c));
-  for (const candidate of candidates) {
-    const probe = spawnSync(candidate, ['--version'], { stdio: 'ignore' });
-    if (probe.status === 0) return candidate;
-  }
-  console.error(
-    chalk.red(
-      'appliance-vm binary not found. Build it with `cargo build && ./scripts/sign-dev.sh` in packages/vm, or set APPLIANCE_VM.'
-    )
-  );
-  process.exit(1);
-}
+export { vmBinary };
 
 export function vmDir(name: string): string {
   return path.join(os.homedir(), '.appliance', 'vm', name);
@@ -569,7 +545,7 @@ export async function ensureSandboxVm(vm: string, projectDir: string, opts: Ensu
     chalk.cyan(`» bringing up VM '${vm}' (${desiredMount} → ${GUEST_WORKSPACE}${docker ? ' + docker' : ''})`)
   );
   const code = runVm(upArgs);
-  if (code !== 0) throw new Error(`appliance-vm up '${vm}' failed (exit ${code})`);
+  if (code !== 0) throw new Error(`VM '${vm}' is not ready. The reason is above.`);
 
   // Readiness is the agent runtime: the dev toolchain installs in the
   // background, so poll until node answers. Only a --docker sandbox
@@ -610,7 +586,7 @@ export async function waitForAgentRuntime(vm: string, timeoutMs: number): Promis
       throw new Error(
         `the in-guest agent runtime never became ready in '${vm}' (waited ${Math.round(timeoutMs / 1000)}s).\n` +
           'The Node toolchain installs in the background on first boot and pulls from the network — ' +
-          `inspect it with \`appliance vm console ${vm}\` or retry once the cache is warm.`
+          `inspect it with \`appliance vm console --name ${vm}\` or retry once the cache is warm.`
       );
     }
     await new Promise((resolve) => setTimeout(resolve, 2_000));

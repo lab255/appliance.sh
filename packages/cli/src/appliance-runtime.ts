@@ -790,7 +790,11 @@ async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntim
   const input = firstPositional(args, ['--target']);
   if (!input) fail('Usage: appliance runtime run <path-to-app.appliance.zip>', 2);
   if (/^https?:\/\//.test(input))
-    fail('runtime run URLs are not yet supported; download the bundle and pass a local path', 2);
+    fail(
+      '`appliance runtime run` starts an installed app or a file, not a URL.\n' +
+        `Next: appliance runtime install ${input}\nThen start it with \`appliance runtime open\` and its name.`,
+      2
+    );
   const target = currentWorkspaceTarget(optionValue(args, '--target'));
   let outcome: Awaited<ReturnType<typeof startInLock>>;
   showsProgress = !args.includes('--json-question');

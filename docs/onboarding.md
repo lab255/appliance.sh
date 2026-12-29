@@ -6,7 +6,10 @@ It sits on the microVM-only world (bare k3d deleted) with the api-server
 running as a guest binary inside the VM and reads for workloads/logs served
 over HTTP (`packages/api-server/src/main.ts`, `routes/workloads/index.ts`).
 
-> **Prerequisites.** The managed VM needs a hypervisor: macOS uses
+> **Prerequisites.** The [desktop app](desktop.md), also if you use only the
+> CLI: the engine that starts the VM comes with the app, and not with the CLI
+> from npm. Open the app once and choose **Set up hosting**. The VM also needs a
+> hypervisor: macOS uses
 > Virtualization.framework (nothing to install). **Windows 11 with WSL2 — dev
 > machine + App Runtime** is the supported scope, pending the [owner-run
 > certification R01–R72](live-test-runbook-windows.md#results-record);
@@ -103,8 +106,8 @@ appliance init [--name <vm>] [--no-deploy] [-y] [--remote <url>]
 $ appliance init
 Appliance doctor — fixing what's safe…
   ✓ kubectl                              installed
+  ✓ VM engine (appliance-vm)             installed
   ✓ Ports 8081 / 6443 / 5052 free
-  ✓ macOS code-signing                   published binary is signed
 
 Starting microVM "appliance"…
   » preparing boot media
@@ -162,6 +165,9 @@ user into their first deploy:
 (`utils/preflight.ts`) as its first step, blocking on unresolved hard
 `fail`s. What doctor checks in the docker-free world:
 
+- **VM engine** — whether an `appliance-vm` that runs is found. Without one,
+  nothing local can start, so on a Mac and on Windows this is a hard `fail`
+  that says to get the desktop app.
 - **helper binaries (kubectl)** — auto-installable providers drive
   `runInstall()` (`helper/src/install.ts`) instead of only printing the
   manual hint. kubectl is kept for the desktop's surviving PTY/terminal
@@ -171,8 +177,12 @@ user into their first deploy:
   flow needs a host container runtime, and the api-server ships as a
   CLI-staged guest binary rather than a pulled image
   (`utils/preflight.ts` states this explicitly).
-- **Ports** — the VM's five forwarded ports (ingress 8081, k8s 6443,
-  registry 5052, egress 5053, buildkit 5054) are probed for conflicts.
+- **Ports** — three of the VM's five forwarded ports (ingress 8081, k8s 6443,
+  registry 5052) are probed for conflicts. Egress 5053 and buildkit 5054 are
+  not.
+- **Free disk space**, and on Windows **WSL2**.
+- **Rust, bun and macOS signing** — only in a checkout of this repository,
+  because only building Appliance needs them.
 - **macOS binary signing** — _guided, not blind_. A published `appliance-vm`
   binary is already signed; only a repo-built one is unsigned. When `init`
   detects a repo-built unsigned binary it offers to run

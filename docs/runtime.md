@@ -80,11 +80,13 @@ appliance runtime run ./my-app.appliance.zip
 The command validates the bundle, starts it, and follows its logs. Ctrl-C stops
 the app but leaves the pooled VM running.
 
-Install a bundle for later use from a local path or HTTPS URL:
+Install a bundle for later use, from a file or from the Appliance Catalogue. `search` shows the URL of each app there. A URL
+that is not in the Catalogue is refused, so download such a bundle and install the file:
 
 ```sh
 appliance runtime install ./my-app.appliance.zip
-appliance runtime install https://example.com/my-app.appliance.zip
+appliance runtime search notes
+appliance runtime install <url>
 appliance runtime list
 appliance runtime uninstall my-app
 ```
@@ -95,7 +97,7 @@ control prompts before accepting grants when confirmation is required.
 To install exactly the app that you looked at, add its digest, before the app:
 
 ```sh
-appliance runtime install --expect-digest sha256:… https://example.com/my-app.appliance.zip
+appliance runtime install --expect-digest sha256:… <url>
 ```
 
 The CLI downloads the bundle once, compares that file, and installs that file. If it is another one, or the catalogue has another one by

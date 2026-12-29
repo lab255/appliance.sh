@@ -3,13 +3,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { mintApiKey, ServerHasKeysError, waitForApiServerUrl, apiServerUrlForHostPort } from '@appliance.sh/helper';
 import { createApplianceClient, PINNED_RELEASE_TRUST, VERSION as SDK_VERSION } from '@appliance.sh/sdk';
 import { probeProfileCredential, resolveProfileSecret, type KeychainApiKey } from './credential-store.js';
 import { readProfilesStrict, readVmLogins, removeVmLogins, vmLoginsToRemove, type VmLogins } from './profile-store.js';
 import { checkVmLogins, profilesForVm } from './vm-login.js';
 import { renewVmLogins } from './vm-login-keys.js';
+import { missingEngineText, sourcePackages } from './engine-missing.js';
 import { ensureApiServerArtifacts } from './api-server-artifact.js';
 
 // Shared microVM bring-up core.
@@ -117,29 +117,20 @@ function appendReleaseTrustPin(args: string[]): void {
   if (keyIds[0]) args.push('--release-key-id', keyIds[0]);
 }
 
-/** Repo-checkout builds of the engine binary, resolved relative to
- *  this module's emitted file (dist/utils → the repo's packages dir) —
- *  so `appliance dev`/`server start` find it from ANY working
- *  directory, not just the repo root. Empty under the bun single
- *  binary, whose import.meta.url is not a real file. */
+/** Repo-checkout builds of the engine binary, resolved relative to this
+ *  module's file — so `appliance dev`/`server start` find it from ANY
+ *  working directory, not just the repo root. */
 function repoVmBinaryCandidates(): string[] {
-  if (process.versions.bun) return [];
-  try {
-    const packagesDir = fileURLToPath(new URL('../../..', import.meta.url));
-    return [
-      path.join(packagesDir, 'vm', 'target', 'release', 'appliance-vm'),
-      path.join(packagesDir, 'vm', 'target', 'debug', 'appliance-vm'),
-    ];
-  } catch {
-    return [];
-  }
+  const packages = sourcePackages();
+  if (!packages) return [];
+  return ['release', 'debug'].map((profile) => path.join(packages, 'vm', 'target', profile, 'appliance-vm'));
 }
 
 /** Resolve the appliance-vm binary that `runVm` would invoke, or null
  *  when none is runnable. Resolution order: explicit override → managed
- *  install → PATH → the repo build. The desktop installs into
- *  ~/.appliance/bin (and the npm distribution ships per-platform
- *  binaries); the repo paths keep `pnpm`-checkout workflows working.
+ *  install → PATH → the repo build. The desktop app installs it into
+ *  ~/.appliance/bin, and the npm package does not bring one; the repo
+ *  paths keep `pnpm`-checkout workflows working.
  *  Returns the path without exiting so callers that only want to inspect
  *  the binary (e.g. the dev-signing preflight) can probe it safely.
  *  `timeLeft` is asked anew before each candidate. */
@@ -166,13 +157,12 @@ export function resolveVmBinary(timeLeft?: () => number): string | null {
 export function vmBinary(): string {
   const bin = resolveVmBinary();
   if (bin) return bin;
-  console.error(
-    chalk.red(
-      'appliance-vm binary not found. Build it with `cargo build && ./scripts/sign-dev.sh` in packages/vm, or set APPLIANCE_VM.'
-    )
-  );
+  console.error(chalk.red(missingEngineText()));
   process.exit(1);
 }
+
+/** After `appliance-vm up` ended with an error. It wrote why, and what to do. */
+const notReady = (name: string) => `VM '${name}' is not ready. The reason is above.`;
 
 export function runVm(args: string[]): number {
   const bin = vmBinary();
@@ -281,11 +271,14 @@ function otherSystems(s: EngineVmStatus): string[] {
  */
 export function renderVmStatus(s: EngineVmStatus): string[] {
   const lines: string[] = [];
+  const flag = s.name === DEFAULT_VM_NAME ? '' : ` --name ${s.name}`;
   const title = (state: string) => `VM ${chalk.bold(`'${s.name}'`)} — ${state}`;
 
   if (!s.exists) {
     lines.push(title('not created yet'));
-    lines.push(`  ${chalk.dim('Next:')} appliance init (first-time setup) — or \`appliance vm up\` to just boot it.`);
+    lines.push(
+      `  ${chalk.dim('Next:')} appliance init (first-time setup) — or \`appliance vm up${flag}\` to just boot it.`
+    );
     return lines;
   }
   if (!s.running) {
@@ -293,16 +286,30 @@ export function renderVmStatus(s: EngineVmStatus): string[] {
     if (s.dev) lines.push(`  Dev environment: yes`);
     if (s.message && s.systems) lines.push(chalk.yellow(`  Warning: ${s.message.split('\n')[0]}`));
     lines.push(...otherSystems(s));
-    lines.push(`  ${chalk.dim('Next:')} appliance vm up — or just \`appliance dev\`, which boots it for you.`);
+    lines.push(
+      `  ${chalk.dim('Next:')} appliance vm up${flag}${flag ? '' : ' — or just `appliance dev`, which boots it for you.'}`
+    );
+    return lines;
+  }
+
+  if (s.phase === 'failed') {
+    const why = s.phaseDetail?.split('\n')[0] || 'it did not say why';
+    lines.push(title(`${chalk.red('did not start')} (state preserved)`));
+    lines.push(`  Why: ${why}`);
+    lines.push(
+      `  ${chalk.dim('Next:')} appliance vm up${flag} — starts it again. Its log: appliance vm console${flag}`
+    );
+    if (s.message) lines.push(chalk.yellow(`  Warning: ${s.message.split('\n')[0]}`));
+    lines.push(...otherSystems(s));
     return lines;
   }
 
   const pid = s.pid !== undefined ? ` (pid ${s.pid})` : '';
   if (s.cluster === false && s.coreReady) {
     lines.push(title(`${chalk.green('running')}${pid} — core sandbox ready`));
-    lines.push(`  Shell: ${chalk.cyan('appliance vm shell')}`);
+    lines.push(`  Shell: ${chalk.cyan(`appliance vm shell${flag}`)}`);
     lines.push(`  ${chalk.dim('Next:')} appliance deploy — the cluster layer is provisioned lazily on first deploy.`);
-    if (s.dev) lines.push(`  Dev environment: yes (\`appliance vm shell\` lands in the persistent workspace)`);
+    if (s.dev) lines.push(`  Dev environment: yes (\`appliance vm shell${flag}\` lands in the persistent workspace)`);
     if (s.message) lines.push(chalk.yellow(`  Warning: ${s.message.split('\n')[0]}`));
     lines.push(...otherSystems(s));
     return lines;
@@ -311,7 +318,7 @@ export function renderVmStatus(s: EngineVmStatus): string[] {
     const phase = s.phase ? `${s.phase}${s.phaseDetail ? `: ${s.phaseDetail}` : ''}` : 'starting';
     lines.push(title(`${chalk.cyan('starting')}${pid} — ${phase}`));
     lines.push(
-      `  ${chalk.dim('Next:')} watch the boot with \`appliance vm console -f\`; first boots can take a few minutes.`
+      `  ${chalk.dim('Next:')} watch the boot with \`appliance vm console${flag} -f\`; first boots can take a few minutes.`
     );
   } else {
     lines.push(title(`${chalk.green('running')}${pid}`));
@@ -327,10 +334,10 @@ export function renderVmStatus(s: EngineVmStatus): string[] {
     ].filter(Boolean);
     if (ports.length > 0) lines.push(chalk.dim(`  Ports: ${ports.join(' · ')}`));
     lines.push(
-      `  ${chalk.dim('Next:')} appliance dev — deploy + logs + rebuild on save. Park it with \`appliance vm stop\`.`
+      `  ${chalk.dim('Next:')} appliance dev — deploy + logs + rebuild on save. Park it with \`appliance vm stop${flag}\`.`
     );
   }
-  if (s.dev) lines.push(`  Dev environment: yes (\`appliance vm shell\` lands in the persistent workspace)`);
+  if (s.dev) lines.push(`  Dev environment: yes (\`appliance vm shell${flag}\` lands in the persistent workspace)`);
   if (s.message) {
     lines.push(chalk.yellow(`  Warning: ${s.message.split('\n')[0]}`));
   }
@@ -453,10 +460,7 @@ export async function ensureVmRuntime(
   if (resources.mount) upArgs.push('--mount', path.resolve(resources.mount));
   const status = runVm(upArgs);
   if (status !== 0) {
-    throw new Error(
-      `microVM '${name}' failed to come up (appliance-vm exited ${status}). ` +
-        'Inspect the boot log with `appliance vm console`, or run `appliance doctor`.'
-    );
+    throw new Error(notReady(name));
   }
   // Read ports AFTER `vm up`: it creates the spec (with allocated
   // ports) when it didn't exist, so an earlier read may be stale.
@@ -520,7 +524,7 @@ export async function runUp(
     if (resources.mount) upArgs.push('--mount', path.resolve(resources.mount));
     const status = runVm(upArgs);
     if (status !== 0) {
-      throw new Error(`microVM '${name}' failed to bring up its core sandbox (appliance-vm exited ${status}).`);
+      throw new Error(notReady(name));
     }
     console.log();
     console.log(chalk.green(`MicroVM '${name}' core sandbox is ready.`));
