@@ -38,6 +38,23 @@ function readBirth(pid: number): string | undefined {
   return undefined;
 }
 
+/**
+ * The time when a process began, on Windows only: elsewhere `birthOf` is better.
+ * It takes a second or so. Undefined if the system does not say.
+ */
+export function beganAt(pid: number): number | undefined {
+  if (process.platform !== 'win32') return undefined;
+  const powershell = `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+  // Get-Process does not say it of the processes of others.
+  const ask = `([DateTimeOffset](Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate).ToUnixTimeMilliseconds()`;
+  const { status, stdout } = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', ask], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 10_000,
+  });
+  return status === 0 && /^\d+$/.test(stdout.trim()) ? Number(stdout) : undefined;
+}
+
 let thisComputer: string | null | undefined;
 
 /**

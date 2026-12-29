@@ -7,8 +7,9 @@ import * as identity from './process-identity.js';
 import { withProfilesLock } from './profiles-lock.js';
 
 vi.mock('node:fs', async (original) => ({ ...(await original<typeof fs>()) }));
+vi.mock('node:os', async (original) => ({ ...(await original<typeof os>()) }));
 vi.mock('./process-identity.js', async (original) => ({ ...(await original<typeof identity>()) }));
-const { birthOf, computerId } = identity;
+const { beganAt, birthOf, computerId } = identity;
 
 describe('profiles lock', () => {
   let home: string;
@@ -136,6 +137,71 @@ describe('profiles lock', () => {
     const text = owner(start().pid!, computerId(), 'some time');
     vi.spyOn(identity, 'birthOf').mockReturnValue(undefined);
     expect(isTaken(text)).toBe(false);
+  });
+
+  const HOUR = 3_600_000;
+  /** Whether a lock of now is taken if the computer was started, and the process with that number began, so many hours from now. */
+  const isTakenAt = (started: number, began: number | undefined): boolean => {
+    vi.spyOn(os, 'uptime').mockReturnValue((-started * HOUR) / 1000);
+    vi.spyOn(identity, 'beganAt').mockReturnValue(began === undefined ? undefined : Date.now() + began * HOUR);
+    vi.spyOn(identity, 'birthOf').mockReturnValue(undefined);
+    return isTaken(owner(start().pid!));
+  };
+
+  it('is taken if the computer was restarted since, and another process has the number now', () => {
+    expect(isTakenAt(1, 2)).toBe(true);
+  });
+
+  it('is kept if only one of the times says so', () => {
+    expect(isTakenAt(-1, 2), 'no restart').toBe(false);
+    // The clock was set ahead, or a virtual machine was paused.
+    expect(isTakenAt(1, -1), 'its process is older').toBe(false);
+    expect(isTakenAt(1, undefined), 'the system does not say').toBe(false);
+    // Less than a minute.
+    expect(isTakenAt(0.01, 0.01), 'too close to say').toBe(false);
+  });
+
+  it('is kept in a shared folder, where the time is of another computer', () => {
+    const real = vi.spyOn(fs.realpathSync, 'native').mockReturnValue('\\\\server\\share\\profiles.json.lock');
+    expect(isTakenAt(1, 2)).toBe(false);
+    expect(real).toHaveBeenCalled();
+  });
+
+  it('knows when a process began, on Windows', () => {
+    const before = Date.now();
+    const began = beganAt(start().pid!);
+    if (process.platform !== 'win32') return expect(began).toBeUndefined();
+    expect(Math.abs(began! - before)).toBeLessThan(10_000);
+    // Of the system, which runs as another user.
+    expect(beganAt(4)).toBeLessThan(before);
+    expect(beganAt(ended())).toBeUndefined();
+  }, 60_000);
+
+  it('removes what a program wrote before it ended, and nothing else', () => {
+    const left = owner(ended());
+    const uuid = '0b9c4d1e-0f7a-4c55-9d1b-6a1f0e2d3c4b';
+    const name = 'profiles.json.lock';
+    const live = owner(start().pid!);
+    const kept = {
+      [`${name}.${uuid}.tmp`]: left,
+      [`${name}2.${uuid}`]: left,
+      [`${name}.old`]: left,
+      [`${name}.12-34`]: left,
+      [`${name}.12-34-5-7`]: live,
+      [`${name}.12-34-5-8`]: '',
+    };
+    const gone = [`${name}.${uuid}`, `${name}.12-34-5-6`, `${name}.r.r.${uuid}`];
+    for (const [file, text] of [...Object.entries(kept), ...gone.map((file) => [file, left])])
+      fs.writeFileSync(path.join(home, file!), text!);
+    withProfilesLock(lock, () => expect(fs.readdirSync(home).sort()).toEqual([name, ...Object.keys(kept)].sort()));
+    expect(fs.readdirSync(home).sort()).toEqual(Object.keys(kept).sort());
+  });
+
+  it('works if the folder cannot be listed', () => {
+    vi.spyOn(fs, 'readdirSync').mockImplementation(() => {
+      throw new Error('not allowed');
+    });
+    expect(withProfilesLock(lock, () => 1)).toBe(1);
   });
 
   it('is there with all it says from the start', () => {

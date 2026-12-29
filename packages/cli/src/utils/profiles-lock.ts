@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { ensurePrivateDirectory } from './fs-acl.js';
-import { birthOf, computerId } from './process-identity.js';
+import { beganAt, birthOf, computerId } from './process-identity.js';
 
 const LOCK_TIMEOUT_MS = 20_000;
 const TEN_YEARS_MS = 10 * 365 * 86_400_000;
+const MINUTE_MS = 60_000;
+/** The name that `create` gives a file first, here or in Rust, after that of the lock. */
+const WRITTEN = /^(\.r)*\.[\da-f]+(-[\da-f]+){3,4}$/;
 const heldLocks = new Set<string>();
+const tidied = new Set<string>();
 
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -45,6 +50,7 @@ export function withProfilesLock<T>(lockPath: string, fn: () => T, timeoutMs = L
 
   heldLocks.add(resolvedLock);
   try {
+    removeWritten(resolvedLock);
     return fn();
   } finally {
     heldLocks.delete(resolvedLock);
@@ -116,15 +122,33 @@ function write(file: string, text: string): void {
 }
 
 /**
+ * Deletes what `create` wrote if its process ended before it could do that.
+ * Nobody waits for such a file, so once for each process is enough.
+ */
+function removeWritten(file: string): void {
+  if (tidied.has(file)) return;
+  tidied.add(file);
+  const folder = path.dirname(file);
+  const lock = path.basename(file);
+  try {
+    for (const name of fs.readdirSync(folder)) {
+      if (name.startsWith(lock) && WRITTEN.test(name.slice(lock.length)))
+        removeLeftover(path.join(folder, name), `${file}.r`);
+    }
+  } catch {
+    // They are in nobody's way.
+  }
+}
+
+/**
  * Deletes the lock of a process that is gone, and says whether it did.
  *
  * Between the look at it and its deletion, another process could put its own
  * there. So only the holder of a second lock deletes the first, and looks again
  * once it has it. That one can be left over too, and is removed the same way.
  */
-function removeLeftover(file: string): boolean {
+function removeLeftover(file: string, guard = `${file}.r`): boolean {
   if (!isLeftover(file)) return false;
-  const guard = `${file}.r`;
   const held = tryLock(guard);
   if (!held) return false;
   try {
@@ -149,7 +173,27 @@ function isLeftover(file: string): boolean {
   }
   // The number can belong to another process by now.
   const present = owner.birth && birthOf(owner.pid);
-  return Boolean(present) && present !== owner.birth;
+  return present ? present !== owner.birth : isFromBeforeRestart(file, owner.pid);
+}
+
+/**
+ * True if the computer was restarted since, and another process has the number.
+ * Only known on Windows, where the locks of the CLI do not say when it began.
+ *
+ * Either time alone could be wrong: clocks are set, and a virtual machine that
+ * was paused finds that hours went by. So the process also has to be younger than
+ * its lock. Both must be by a minute.
+ */
+function isFromBeforeRestart(file: string, pid: number): boolean {
+  try {
+    // In a shared folder it is the time of another computer.
+    if (fs.realpathSync.native(file).startsWith('\\\\')) return false;
+    // Not when it was modified, which is years ahead.
+    const made = fs.statSync(file).ctimeMs + MINUTE_MS;
+    return made < Date.now() - os.uptime() * 1000 && made < (beganAt(pid) ?? 0);
+  } catch {
+    return false;
+  }
 }
 
 function ownerOf(file: string): { pid: number; computer: string; birth: string } | undefined {
