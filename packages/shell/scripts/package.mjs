@@ -31,7 +31,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { here, ready, root as aluminium } from './aluminium.mjs';
+import { here, ready, REV, root as aluminium } from './aluminium.mjs';
 
 /** The Node that goes in: that of .nvmrc, and the checksum nodejs.org gives for it. */
 const NODE = {
@@ -148,6 +148,11 @@ const plist = (path, value) => {
 
 const from = await released();
 const runtime = await node();
+// Not from .aluminium: what CI keeps of that is only what is needed to run it.
+const license = await download(
+  `https://raw.githubusercontent.com/lab255/aluminium/${REV}/LICENSE`,
+  `aluminium-${REV.slice(0, 12)}-LICENSE`
+);
 rmSync(bundle, { recursive: true, force: true });
 for (const folder of ['MacOS', 'Resources/licenses', 'Resources/vm-bin'])
   mkdirSync(inside(folder), { recursive: true });
@@ -207,7 +212,7 @@ run(
 );
 
 cpSync(join(runtime, 'LICENSE'), inside('Resources/licenses/Node.js.txt'));
-cpSync(join(aluminium, 'LICENSE'), inside('Resources/licenses/Aluminium.txt'));
+cpSync(license, inside('Resources/licenses/Aluminium.txt'));
 cpSync(join(here, '../../LICENSE'), inside('Resources/licenses/Appliance.txt'));
 cpSync(join(dirname(options.build), icon), inside('Resources/icon.icns'));
 plist(inside('Info.plist'), {
