@@ -100,8 +100,11 @@ test('a list that can’t be verified is not used, and is no matter of the netwo
   await until('a new list', () => !has('The Catalogue couldn’t be verified'));
   assert.equal(button('Get')?.enabled, true);
   // Without a failed check, a saved list that is still good can be used.
+  tell('store=waits');
+  await until('that the list is gone', () => !has('Recipe Box'));
   tell('store=saved');
-  await until('the saved list', () => button('Get')?.enabled === true);
+  await until('the saved list', listed);
+  assert.equal(button('Get')?.enabled, true);
 });
 
 const recipes = () => widgets().find((w) => w.a11yLabel === 'Get: Recipe Box');
@@ -242,8 +245,15 @@ test('why a project did not start scrolls where there is little room, and is not
   for (const height of [620, 520]) {
     await ui.act({ cmd: 'resize', window: 1, width: 380, height });
     await until('the narrow window', () => terminal().frame[2] < 380 && end() < height - 220);
-    for (const text of ['Field Notes didn’t start', 'Hide Details', 'registry.example.org did not answer']) {
-      const [, bottom] = seen(widgets().find((w) => says(w.text, text))!);
+    for (const text of [
+      'Field Notes didn’t start',
+      'Hide Details',
+      'registry.example.org did not answer',
+      'Fetching tools…',
+    ]) {
+      const what = widgets().find((w) => says(w.text.trim(), text))!;
+      assert.ok(what.frame[3] > 10, `there is no “${text}” to scroll to`);
+      const [, bottom] = seen(what);
       assert.ok(bottom <= end(), `“${text}” is down to ${bottom}, and the page to ${end()}`);
     }
   }
@@ -251,6 +261,9 @@ test('why a project did not start scrolls where there is little room, and is not
   await until('all of it', () => end() > 400);
   const [top, bottom] = seen(widgets().find((w) => w.text === 'registry.example.org did not answer')!);
   assert.ok(bottom - top > 10);
+  // What led to it has the rest.
+  const [from, to] = seen(widgets().find((w) => w.text.trim() === 'Fetching tools…')!);
+  assert.ok(to - from > 100 && to <= end(), `it is from ${from} to ${to}`);
 });
 
 test('a state is read with what is in it', async () => {

@@ -76,7 +76,7 @@ import { words } from './words.ts';
 
 /** Below this width the customize panel takes the board's place. */
 const BESIDE = 860;
-/** Below this height there is no room for the comments between the shell and the top of the window. */
+/** Below this height there is little room between the terminal and the top of the window. */
 const LOW = 750;
 const GAP = 12;
 const KIND_ICON: Record<BlockKind, string> = {
@@ -592,25 +592,32 @@ function power(desk: Desk, live: Live) {
       ways([{ ...start, title: now === 'missing' ? words.project.setUp : words.project.start }, ...others]),
     ];
   };
+  // What it does, or what led to the error: in the room that is left, or below the rest where that is too little.
+  const size = useWindowSize();
+  const low = computed(() => size.get().height < LOW);
+  const progress = () => Column(log(live.machine.setup, 2000, words.project.progress).grow()).align('stretch');
+  const said = moves || !!error;
   return Column(
-    // As tall as what is in it, and scrolling where that is too much: over the terminal of a small window.
     Scroll(
-      Column(head, ...parts())
-        .gap(12)
+      Column(
+        Column(head, ...parts())
+          .gap(12)
+          .align('stretch'),
+        Show(
+          () => said && low.get(),
+          () => progress().height(120).margin({ top: 12 })
+        )
+      )
         .padding({ left: 20, top: 20, right: 20, bottom: 12 })
         .align('stretch')
     ).grow(0),
-    // What it does, or what led to the error, in the room that is left.
-    ...(moves || error
-      ? [
-          Column(log(live.machine.setup, 2000, words.project.progress).grow())
-            .padding({ left: 20, top: 0, right: 20, bottom: 20 })
-            .align('stretch')
-            .grow()
-            .height(0)
-            .minHeight(0),
-        ]
-      : [])
+    Show(
+      () => said && !low.get(),
+      () => progress().padding({ left: 20, top: 0, right: 20, bottom: 20 }).grow()
+    )
+      .grow()
+      .height(0)
+      .minHeight(0)
   )
     .align('stretch')
     .grow();
