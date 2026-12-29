@@ -14,7 +14,7 @@ import { MAX_MESSAGE, SOCKET } from './api.ts';
 import type { Files } from './files.ts';
 import { browserOf, type Browser } from './key.ts';
 import { converse, safely, type Broke, type Line, type Welcome } from './socket.ts';
-import type { Way } from './ways.ts';
+import { HERE, type Way } from './ways.ts';
 import { LAST_WORKER } from './worker.ts';
 import { words } from '../words.ts';
 
@@ -102,7 +102,21 @@ const listen = (server: Server, address: string, port: number, may: boolean): Pr
     server.listen({ host: address, port, exclusive: true }, () => resolve(true));
   });
 
+/** For how long one is looked out for, in milliseconds. */
+const EXPECTED = 5000;
+/** Where such a request came in: at which address, and from which port. */
+export interface Seen {
+  address: string;
+  from: number;
+}
+
 export interface Door {
+  /** The addresses that it has. All of them are its own, or the computer doesn't have them. */
+  readonly has: readonly string[];
+  /** Look out for a request with this number, which only Appliance knows. */
+  expect(number: string): void;
+  /** Where it came in, and forget it. */
+  seen(number: string): Seen[];
   /**
    * Off, the port is still held, as whoever else has it is this page for a browser.
    * Nothing is there then, and every connection is closed, saying so.
@@ -121,6 +135,8 @@ export interface Options {
   /** A browser itself asked for the page with this ticket, and was given it. */
   delivered: (ticket: string) => void;
   broke: Broke;
+  /** It no longer has all of its addresses, and did not close. Another program can be there next. */
+  lost?: () => void;
   /** Whether it is on from the start. */
   on?: boolean;
   /** How long a page has for its `hello`, in milliseconds. */
@@ -131,12 +147,15 @@ export interface Options {
 
 /** Listen. Throws `PortTaken` if another program does. */
 export async function openDoor(options: Options): Promise<Door> {
-  const { way, files, welcome, planted, delivered, on = true, helloWithin, requestWithin = 10_000 } = options;
+  const { way, files, welcome, planted, delivered, lost, on = true, helloWithin, requestWithin = 10_000 } = options;
   const broke = safely(options.broke);
   const headers = headersOf(way);
   let isOn = on;
   /** It has every address. No request is taken before. */
   let isReady = false;
+  let isClosing = false;
+  const has: string[] = [];
+  const expected = new Map<string, { at: Seen[]; timer: NodeJS.Timeout }>();
   const talks = new Set<Line['end']>();
   const open = new Set<Socket>();
   const unknown = new Set<WebSocket>();
@@ -145,7 +164,7 @@ export async function openDoor(options: Options): Promise<Door> {
     for (const [name, value] of Object.entries(headers)) lines.push(`${name}: ${value}`);
   });
 
-  const answer = (request: IncomingMessage, response: ServerResponse) => {
+  const answer = (address: string, request: IncomingMessage, response: ServerResponse) => {
     const reply = (status: number, more: Record<string, string | number> = {}, body?: Buffer) => {
       response.writeHead(status, { ...headers, 'Content-Length': body?.length ?? 0, ...more });
       response.end(request.method === 'HEAD' ? undefined : body);
@@ -163,6 +182,8 @@ export async function openDoor(options: Options): Promise<Door> {
     }
     // What the sign-in returns with is for the page. It is not read here.
     const [path, query] = request.url!.split('?', 2);
+    // Nothing of this is in the answer, or a program in between could hand it on.
+    if (path === HERE) expected.get(query ?? '')?.at.push({ address, from: request.socket.remotePort! });
     const file = isOn && files.at.get(path);
     if (!file) return reply(404);
     if (request.method !== 'GET' && request.method !== 'HEAD') return reply(405, { Allow: 'GET, HEAD' });
@@ -185,15 +206,14 @@ export async function openDoor(options: Options): Promise<Door> {
   };
 
   sockets.on('wsClientError', (_error, stream) => refuse(stream, 400));
-  const serve = (server: Server) => {
+  const serve = (server: Server, address: string) => {
     server.on('connection', (socket) => {
       if (!isReady || open.size >= MOST) return socket.destroy();
       open.add(socket);
       socket.on('close', () => open.delete(socket));
     });
-    server.on('request', answer);
-    server.on('checkContinue', answer);
-    server.on('checkExpectation', answer);
+    for (const kind of ['request', 'checkContinue', 'checkExpectation'])
+      server.on(kind, (request, response) => answer(address, request, response));
     server.on('clientError', (error: NodeJS.ErrnoException, stream) =>
       refuse(stream, error.code === 'HPE_HEADER_OVERFLOW' ? 431 : error.code === 'ERR_HTTP_REQUEST_TIMEOUT' ? 408 : 400)
     );
@@ -232,6 +252,9 @@ export async function openDoor(options: Options): Promise<Door> {
   };
   const servers: Server[] = [];
   const close = async () => {
+    isClosing = true;
+    for (const { timer } of expected.values()) clearTimeout(timer);
+    expected.clear();
     const closed = servers.map((server) => new Promise((done) => server.close(done)));
     turn(false);
     for (const server of servers) server.closeAllConnections();
@@ -254,10 +277,18 @@ export async function openDoor(options: Options): Promise<Door> {
       });
       // Nor may one that asks for a file and does not read it. A browser with much to do can be slow at that.
       server.timeout = 3 * requestWithin;
-      serve(server);
+      serve(server, address);
       if (!(await listen(server, address, port, n > 0))) continue;
       // An error that nobody hears ends the program.
-      server.on('error', broke);
+      server.on('error', (error) => {
+        broke(error);
+        lost?.();
+      });
+      server.on('close', () => {
+        has.splice(has.indexOf(address), 1);
+        if (!isClosing) lost?.();
+      });
+      has.push(address);
       servers.push(server);
     }
   } catch (error) {
@@ -265,5 +296,17 @@ export async function openDoor(options: Options): Promise<Door> {
     throw error;
   }
   isReady = true;
-  return { turn, close };
+  const expect = (number: string) => {
+    const query = `n=${number}`;
+    const timer = setTimeout(() => expected.delete(query), EXPECTED).unref();
+    expected.set(query, { at: [], timer });
+  };
+  const seen = (number: string) => {
+    const query = `n=${number}`;
+    const its = expected.get(query);
+    clearTimeout(its?.timer);
+    expected.delete(query);
+    return its?.at ?? [];
+  };
+  return { has, expect, seen, turn, close };
 }
