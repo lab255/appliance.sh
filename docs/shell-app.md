@@ -139,7 +139,7 @@ are on, the app says so each time it opens. That is a hint, not a guard: the cod
 ### The way back
 
 Settings is part of what can be changed, so an edited copy or a plugin could keep changes on. If you don't trust what
-runs, quit the app and open it like this:
+runs, quit the whole app, with every window, and open it like this. An app that is still open doesn't take it:
 
 ```sh
 open -a "Appliance Preview" --args --original
