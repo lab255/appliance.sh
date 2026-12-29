@@ -16,6 +16,7 @@ import {
   parseEntitlementGrantError,
   parseUnknownPublisherError,
   type UnknownPublisherPrompt,
+  yesTo,
 } from '@/lib/installed-apps';
 import { InstalledAppsPage, UnknownPublisherDialog } from '@/pages/installed-apps';
 import { localMachineLabelInline, type HostPlatform } from '@/lib/host';
@@ -83,9 +84,11 @@ export function CataloguePage() {
     if (!pending || !host.installedApps) return;
     await paintPending(() => setInstalling(true));
     try {
-      await host.installedApps.installBundle(pending.entry.bundle.url, target, { acceptUnknownPublisher: true });
+      await host.installedApps.installBundle(pending.entry.bundle.url, target, yesTo(pending.prompt));
       setPending(null);
     } catch (cause) {
+      const prompt = parseUnknownPublisherError(cause);
+      if (prompt) return setPending({ ...pending, prompt });
       console.error('[catalogue] unknown-publisher install failed', cause);
       if (parseEntitlementGrantError(cause)) {
         setError(

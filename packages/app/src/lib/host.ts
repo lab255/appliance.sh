@@ -158,7 +158,8 @@ export interface InstalledAppsHost {
   installBundle(
     source: string,
     target: string,
-    options?: { acceptUnknownPublisher?: boolean; grantIds?: string[] }
+    /** `expectReplaced`: the yes is only about this installed app, as `yesTo` says it. */
+    options?: { acceptUnknownPublisher?: boolean; expectReplaced?: string; grantIds?: string[] }
   ): Promise<InstalledApp>;
   uninstall(app: string, target: string, options?: { keepData?: boolean }): Promise<void>;
   /** Start it, if it does not run. An app that runs is checked, and asked about, all the same. */

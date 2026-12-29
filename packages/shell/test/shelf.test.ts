@@ -3,13 +3,19 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { beforeEach, test } from 'node:test';
-import type { Consent, Listing, Need, Shelf as AnyShelf, Store } from '../src/shelf.ts';
+import type { Consent, Listing, Need, Question, Shelf as AnyShelf, Store } from '../src/shelf.ts';
 
+/** The questions that the system shows, and what a person does with them. */
+const alerts: number[] = [];
+let runtime: { dispatch(events: object[]): void };
 // Without a window: what it would show goes nowhere.
 (globalThis as Record<symbol, unknown>)[Symbol.for('aluminium.host')] = {
-  send() {},
+  send(json: string) {
+    for (const op of JSON.parse(json) as { ShowAlert?: { id: number } }[])
+      if (op.ShowAlert) alerts.push(op.ShowAlert.id);
+  },
   report: (what: string, error: unknown) => assert.fail(`${what}: ${error}`),
-  attach() {},
+  attach: (its: typeof runtime) => void (runtime = its),
   teardown() {},
 };
 const aluminium = new URL('../.aluminium/packages/aluminium-ts/index.js', import.meta.url).href;
@@ -18,6 +24,8 @@ registerHooks({
     name === 'aluminium' ? { url: aluminium, shortCircuit: true } : next(name, context),
 });
 const { Shelf } = await import('../src/shelf.ts');
+const { hearShellEvents } = await import('../src/parts.ts');
+hearShellEvents();
 
 const JOURNAL = { id: 'journal', source: 'https://example.org/journal.zip', digest: 'sha256:1', categories: [] };
 const NEEDS: Need[] = [
@@ -29,8 +37,10 @@ let listing = JOURNAL;
 let asked: [source: string, consent: Consent][];
 let answers: (() => void)[];
 let shelf: AnyShelf;
+/** Asked in place of the permissions. */
+let publisher: Question | null;
 beforeEach(async () => {
-  [listing, asked, answers] = [JOURNAL, [], []];
+  [listing, asked, answers, publisher] = [JOURNAL, [], [], null];
   shelf = new Shelf({
     browse: async () => ({ listings: [listing as unknown as Listing], stale: false }),
     installed: async () => [],
@@ -38,6 +48,7 @@ beforeEach(async () => {
     install: async (source: string, consent: Consent) => {
       asked.push([source, consent]);
       await new Promise<void>((answer) => answers.push(answer));
+      if (publisher) return publisher;
       return consent.needs ? null : { about: 'needs', name: 'one', needs: NEEDS };
     },
   } as Partial<Store> as Store);
@@ -103,4 +114,21 @@ test('a question ends when the Catalogue has another file, and only then', async
   await answer(shelf.install('/own.zip'));
   await shelf.browse();
   assert.equal(shelf.asking.peek()?.source, '/own.zip');
+});
+
+test('what was allowed does not count after another question about the publisher', async () => {
+  await answer(shelf.get(shelf.listings.peek()![0]));
+  // The app that it was to replace is gone by now.
+  publisher = { about: 'publisher', name: 'one', publisher: 'Someone', signed: true, replaced: 'none' };
+  shelf.agree();
+  answers.pop()!();
+  while (!alerts.length) await new Promise((later) => setImmediate(later));
+  assert.deepEqual(asked.at(-1)![1].needs, ['net']);
+  publisher = null;
+  runtime.dispatch([{ Alert: { id: alerts.at(-1), button: 0 } }]);
+  assert.deepEqual(asked.at(-1), [JOURNAL.source, { digest: 'sha256:1', unknown: true, replaced: 'none' }]);
+  while (!answers.length) await new Promise((later) => setImmediate(later));
+  answers.pop()!();
+  while (!shelf.asking.peek()) await new Promise((later) => setImmediate(later));
+  assert.equal(shelf.asking.peek()!.needs.length, NEEDS.length);
 });

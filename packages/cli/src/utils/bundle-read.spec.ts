@@ -114,8 +114,8 @@ describe('bundle reading and verification', () => {
       signingKeyPath: keyPath,
     });
     const devKey = readDevSigningKey(keyPath);
-    expect(verifyBundle(outputPath).signature).toEqual({ keyId: written.keyId, valid: false });
-    expect(verifyBundle(outputPath, { publicKey: devKey.publicKeyWire }).signature).toEqual({
+    expect(verifyBundle(outputPath).signature).toMatchObject({ keyId: written.keyId, valid: false });
+    expect(verifyBundle(outputPath, { publicKey: devKey.publicKeyWire }).signature).toMatchObject({
       keyId: written.keyId,
       valid: true,
     });

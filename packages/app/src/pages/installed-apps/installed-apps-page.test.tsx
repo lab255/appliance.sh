@@ -9,6 +9,7 @@ import { MotionProvider } from '@appliance.sh/ui/motion-provider';
 import { localMachineLabel, type ConsoleHost, type InstalledRuntimeApp, type RuntimeOpenQuestion } from '@/lib/host';
 import { ToastProvider } from '@/components/ui/toast';
 import { HostProvider } from '@/providers/host-provider';
+import type { UnknownPublisherPrompt } from '@/lib/installed-apps';
 import { GrantDialog, InstalledAppCard, InstalledAppsEmptyState, InstalledAppsPage } from './index';
 import { UnknownPublisherDialog } from './unknown-publisher-dialog';
 
@@ -101,6 +102,61 @@ async function installedAppsInstallMessage(rejection: unknown): Promise<string> 
 }
 
 describe('Installed Apps mock scenarios', () => {
+  it('answers a question about an app that is replaced only for that one, and asks again about another', async () => {
+    const { app } = fixture();
+    const asked = (replaces: UnknownPublisherPrompt['replaces']) =>
+      `UNKNOWN_PUBLISHER:${JSON.stringify({ ...app, signature: 'unsigned', publisher: 'Someone', replaces })}`;
+    const installBundle = vi
+      .fn()
+      .mockRejectedValueOnce(asked(null))
+      .mockRejectedValueOnce(asked({ name: 'Journal', version: '1.0.0', digest: 'sha256:1' }))
+      .mockResolvedValue(app);
+    const installedApps = {
+      list: vi.fn().mockResolvedValue([]),
+      pickBundle: vi.fn().mockResolvedValue('/x.zip'),
+      installBundle,
+    };
+    const host = { installedApps, platform: 'macos' } as unknown as ConsoleHost;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const press = (label: string) =>
+      act(async () => {
+        Array.from(document.querySelectorAll('button'))
+          .find((button) => button.textContent?.includes(label))!
+          .click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    const dialog = () => document.querySelector('[role="alertdialog"]')?.textContent ?? '';
+    try {
+      await act(async () =>
+        root.render(
+          <MemoryRouter>
+            <HostProvider host={host}>
+              <ToastProvider>
+                <InstalledAppsPage />
+              </ToastProvider>
+            </HostProvider>
+          </MemoryRouter>
+        )
+      );
+      await press('Install from file');
+      expect(dialog()).not.toContain('It changed after you were asked');
+      await press('Install this bundle');
+      expect(dialog()).toContain('It changed after you were asked');
+      expect(dialog()).toContain('This app replaces Journal 1.0.0');
+      await press('Install this bundle');
+      expect(installBundle.mock.calls.map(([, , options]) => options)).toEqual([
+        { acceptUnknownPublisher: false },
+        { acceptUnknownPublisher: true, expectReplaced: 'none' },
+        { acceptUnknownPublisher: true, expectReplaced: 'sha256:1' },
+      ]);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it.each(['Open', 'Stop'] as const)('keeps Install from file available during %s', async (action) => {
     const item = fixture({ state: action === 'Open' ? 'stopped' : 'running' });
     const pending = () => new Promise<never>(() => {});
@@ -458,6 +514,29 @@ describe('Installed Apps mock scenarios', () => {
     expect(html).toContain('Open and remember for 30 days');
     expect(html.match(/<button/g)?.length).toBe(3);
     expect(html.match(/bg-\[var\(--color-primary\)\]/g)?.length).toBe(1);
+  });
+
+  it.each([
+    [undefined, 'This app replaces Journal 1.0.0 and gets its data.'],
+    ['work', 'Journal 1.0.0 is installed in workspace work. This app gets the same data.'],
+  ])('names the app whose data an unknown publisher gets (%s)', (workspace, line) => {
+    const { app } = fixture();
+    const prompt = {
+      ...{ appId: app.appId, name: app.name, version: app.version, license: app.license, source: app.source },
+      ...{ digest: app.digest, signature: 'unsigned' as const, publisher: 'Someone' },
+      controlsSummary: app.controlsSummary,
+    };
+    const dialog = (replaces?: UnknownPublisherPrompt['replaces']) =>
+      renderDialog(
+        <UnknownPublisherDialog
+          action="install"
+          prompt={{ ...prompt, replaces }}
+          onCancel={() => {}}
+          onAccept={() => {}}
+        />
+      );
+    expect(dialog({ name: 'Journal', version: '1.0.0', digest: app.digest, workspace })).toContain(line);
+    expect(dialog()).not.toContain('data.');
   });
 
   it('renders an accessible grant dialog with grouped required controls and selectable mounts', () => {

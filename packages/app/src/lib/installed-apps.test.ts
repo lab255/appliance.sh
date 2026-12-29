@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { errorMessage } from './installed-apps';
+import { errorMessage, yesTo, type UnknownPublisherPrompt } from './installed-apps';
 
 describe('errorMessage', () => {
   it('preserves a Tauri invoke string rejection', () => {
@@ -16,4 +16,8 @@ describe('errorMessage', () => {
     expect(errorMessage('', 'Installation failed.')).toBe('Installation failed.');
     expect(errorMessage('   ', 'Installation failed.')).toBe('Installation failed.');
   });
+});
+
+it('gives no answer about a replaced app to an appliance that did not say anything about it', () => {
+  expect(yesTo({} as UnknownPublisherPrompt)).toEqual({ acceptUnknownPublisher: true });
 });

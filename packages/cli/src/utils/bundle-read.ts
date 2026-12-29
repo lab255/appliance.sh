@@ -53,7 +53,8 @@ export interface VerifyBundleOptions {
 export interface VerifyBundleResult {
   digest: `sha256:${string}`;
   manifest: ApplianceV2;
-  signature?: { keyId: string; valid: boolean };
+  /** `sig`: the signature itself, which the digest does not cover. */
+  signature?: { keyId: string; valid: boolean; sig: string };
 }
 
 interface ZipEntry {
@@ -177,6 +178,7 @@ export function verifyBundle(filePath: string, options: VerifyBundleOptions = {}
   result.signature = {
     keyId: envelope.keyId,
     valid: publicKey ? verifyEnvelope({ digest: actualDigest }, 'bundle', envelope, publicKey) : false,
+    sig: envelope.sig,
   };
   return result;
 }
