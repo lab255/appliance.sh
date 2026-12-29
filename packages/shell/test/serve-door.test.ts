@@ -363,7 +363,8 @@ test('whoever holds them all and does no more with them keeps nobody out for lon
     const timer = setInterval(() => again && sockets.forEach((one) => one.writable && one.write(again)), 20);
     t.after(() => clearInterval(timer));
     assert.equal(await get(way, '/a'), null, `${name}: all are held`);
-    const until = Date.now() + 5000;
+    // Windows can take all of an answer at once. Then it is Node that ends the connection, after 6 seconds without use.
+    const until = Date.now() + 10_000;
     while (Date.now() < until && !(await get(way, '/a'))) await new Promise((done) => setTimeout(done, 50));
     assert.equal((await get(way, '/a'))?.status, 404, name);
     assert.equal(page.socket.readyState, WebSocket.OPEN, `${name}: a page that is connected stays`);
