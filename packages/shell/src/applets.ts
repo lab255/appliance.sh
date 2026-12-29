@@ -5,7 +5,6 @@
  */
 
 export type Applet = 'catalogue' | 'workspace';
-export const TITLES: Record<Applet, string> = { catalogue: 'Catalogue', workspace: 'Workspace' };
 
 export interface Prefs {
   /** Build appliances too, not only use them. */

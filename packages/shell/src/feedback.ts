@@ -1,6 +1,7 @@
 /** Comments: what they point at, and how an agent hears of them. */
 
 import { boardJson, installedApp, SOURCE, type Board, type Note, type Spot } from './model.ts';
+import { words } from './words.ts';
 
 /** Where an agent finds the comments and leaves a new board, in the appliance's folder. */
 export const FEEDBACK = '.appliance/shell/feedback.md';
@@ -26,31 +27,32 @@ export const spotAt = (path: string[], page: string): Spot => ({
   shows: '',
 });
 
+const PARTS = words.comments.parts;
 const OWN: [RegExp, string][] = [
-  [/^window\./, 'The window’s buttons'],
-  [/^sidebar$/, 'The sidebar'],
-  [/^(page\.new$|new\.)/, 'New Project'],
-  [/^(page\.agents$|agents\.)/, 'The Agents page'],
-  [/^(page\.customize$|customize\.|item\.|add\.|edit\.)/, 'The Customize panel'],
-  [/^comments\./, 'Comments'],
-  [/^(page\.power$|power\.)/, 'The start page'],
-  [/^(page\.review$|review\.)/, 'The review page'],
-  [/^(block\.|board)/, 'How cards look'],
-  [/^(run\.|toolbar$)/, 'How the toolbar looks'],
-  [/^shell/, 'The terminal'],
+  [/^window\./, PARTS.windowButtons],
+  [/^sidebar$/, PARTS.sidebar],
+  [/^(page\.new$|new\.)/, PARTS.newProject],
+  [/^(page\.agents$|agents\.)/, PARTS.agents],
+  [/^(page\.customize$|customize\.|item\.|add\.|edit\.)/, PARTS.customize],
+  [/^comments\./, PARTS.comments],
+  [/^(page\.power$|power\.)/, PARTS.start],
+  [/^(page\.review$|review\.)/, PARTS.review],
+  [/^(block\.|board)/, PARTS.cards],
+  [/^(run\.|toolbar$)/, PARTS.toolbarLook],
+  [/^shell/, PARTS.terminal],
 ];
-export const spotName = ({ element }: Spot) => OWN.find(([is]) => is.test(element))?.[1] ?? 'The window';
+export const spotName = ({ element }: Spot) => OWN.find(([is]) => is.test(element))?.[1] ?? PARTS.window;
 
 export const noteName = (board: Board, { on, spot }: Note): string => {
-  if (on === 'desktop') return spot ? spotName(spot) : 'The window';
+  if (on === 'desktop') return spot ? spotName(spot) : PARTS.window;
   return spot ? `${partName(board, on)}, ${spot.page}` : partName(board, on);
 };
 
 export function partName(board: Board, part: string): string {
   const [kind, id] = part.split('.');
-  if (kind === 'run') return `Button “${board.toolbar.find((a) => a.id === id)?.title ?? id}”`;
-  if (kind === 'block') return `Card “${board.blocks.find((b) => b.id === id)?.title ?? id}”`;
-  return { board: 'The board', toolbar: 'The toolbar', shell: 'The terminal' }[part] ?? part;
+  if (kind === 'run') return PARTS.button(board.toolbar.find((a) => a.id === id)?.title ?? id);
+  if (kind === 'block') return PARTS.card(board.blocks.find((b) => b.id === id)?.title ?? id);
+  return { board: PARTS.board, toolbar: PARTS.toolbar, shell: PARTS.terminal }[part] ?? part;
 }
 
 const quote = (text: string) => text.replace(/^/gm, '> ');
@@ -101,7 +103,8 @@ ${board.notes.map((note) => noteText(board, note)).join('\n')}
 
 - Change the TypeScript in \`src/\`, and only there. A \`testId\` above is a string
   in \`src/ui.ts\`, sometimes built from parts, like \`agents.\${id}.use\`.
-- Views are in \`src/ui.ts\` and \`src/parts.ts\`, state in \`src/desk.ts\`.
+- Views are in \`src/ui.ts\` and \`src/parts.ts\`, state in \`src/desk.ts\`, and
+  every word the window says in \`src/words.ts\`.
   They are written with Aluminium, whose types are in \`aluminium/\`.
 - Node runs the files as they are: no build step, no packages, and only
   TypeScript that can be erased. Files in \`src/\` are flat and named like \`a-b.ts\`.

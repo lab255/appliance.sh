@@ -32,7 +32,9 @@ import {
 } from './plugins.ts';
 import { starter } from './sample-plugin.ts';
 import { slug } from './model.ts';
+import { empty, loading, unavailable } from './states.ts';
 import { colors } from './tokens.ts';
+import { words } from './words.ts';
 
 const card = (...children: Child[]) =>
   Surface(...children)
@@ -70,7 +72,7 @@ export function pluginsPage(desk: Desk): Child {
         reading.set(plugin);
       });
     } catch (problem) {
-      error.set(`This can’t be added: ${(problem as Error).message}`);
+      error.set(words.plugins.notAdded((problem as Error).message));
     }
   };
   const edit = (plugin: Plugin) =>
@@ -82,21 +84,24 @@ export function pluginsPage(desk: Desk): Child {
   return scroll(
     Column(
       Row(
-        title('Plugins').grow(),
-        Button('Done')
+        title(words.window.plugins).grow(),
+        Button(words.done)
           .testId('plugins.done')
           .onClick(() => desk.goBack())
       ).align('center'),
-      Text('Change Appliance itself: add pages, commands and a status line, or replace the sidebar and boards.')
-        .color(colors.secondaryLabel)
-        .wrap(),
-      ...(desk.host.plugins.plain
-        ? [caption('Appliance was opened without plugins, so none of their code is running.').wrap()]
-        : []),
+      Text(words.plugins.about).color(colors.secondaryLabel).wrap(),
+      ...(desk.host.plugins.plain ? [caption(words.plugins.plain).wrap()] : []),
       Dyn(() => {
         const all = desk.plugins.get();
-        if (!all) return caption('Looking for your plugins…');
-        if (!all.length) return caption('You have no plugins yet.');
+        if (!all) return loading(words.plugins.loading, { cancel: () => desk.goBack() });
+        if (!all.length) {
+          return empty({
+            id: 'plugins.empty',
+            icon: 'attachment',
+            title: words.plugins.empty,
+            message: words.plugins.emptyHelp,
+          });
+        }
         return Column(...all.map((each) => pluginCard(desk, each, edit)))
           .gap(12)
           .align('stretch');
@@ -124,9 +129,9 @@ function parts(desk: Desk): Child {
     return [
       Row(
         Text(PARTS[part]).grow(),
-        Select(['Appliance', ...able.map((p) => p.name)])
+        Select([words.product, ...able.map((p) => p.name)])
           .selected(() => at + 1)
-          .accessibilityLabel(`Who draws: ${PARTS[part]}`)
+          .accessibilityLabel(words.plugins.whoLabel(PARTS[part]))
           .testId(`plugins.part.${part}`)
           .onSelect((n) => void desk.pickPart(part, n ? able[n - 1].id : ''))
       )
@@ -134,7 +139,7 @@ function parts(desk: Desk): Child {
         .align('center'),
     ];
   });
-  return rows.length ? card(heading('Who Draws What'), ...rows) : Column();
+  return rows.length ? card(heading(words.plugins.who), ...rows) : Column();
 }
 
 function pluginCard(desk: Desk, { id, on, plugin, problem }: Installed, edit: (plugin: Plugin) => void) {
@@ -142,20 +147,20 @@ function pluginCard(desk: Desk, { id, on, plugin, problem }: Installed, edit: (p
   const open = signal(false);
   const name = plugin?.name ?? id;
   const where = desk.host.plugins.where?.(id);
-  const small = (label: string, run: () => void) =>
+  const small = (label: string, what: string, run: () => void) =>
     Button(label)
       .controlSize('small')
-      .accessibilityLabel(`${label} ${name}`)
-      .testId(`plugins.${id}.${label.toLowerCase()}`)
+      .accessibilityLabel(words.does(label, name))
+      .testId(`plugins.${id}.${what}`)
       .onClick(run);
   return card(
     Row(
       heading(plainly(name)).truncation('end').grow().minWidth(0),
       ...(plugin
         ? [
-            Checkbox('On')
+            Checkbox(words.plugins.on)
               .bind(using)
-              .accessibilityLabel(`Use ${name}`)
+              .accessibilityLabel(words.plugins.use(name))
               .testId(`plugins.${id}.on`)
               .onToggle((now) => void desk.turnPlugin(id, now)),
           ]
@@ -165,7 +170,11 @@ function pluginCard(desk: Desk, { id, on, plugin, problem }: Installed, edit: (p
       .align('center'),
     ...(plugin
       ? [...(plugin.about ? [Text(plainly(plugin.about)).wrap()] : []), caption(summary(plugin))]
-      : [caption(`It can’t be used: ${problem}`).color(colors.danger).wrap()]),
+      : [
+          caption(words.plugins.cantUse(problem ?? ''))
+            .color(colors.danger)
+            .wrap(),
+        ]),
     Dyn(() => {
       const why = desk.extensions.problems.get()[id];
       return why ? caption(plainly(why)).color(colors.danger).wrap() : Column();
@@ -180,17 +189,17 @@ function pluginCard(desk: Desk, { id, on, plugin, problem }: Installed, edit: (p
     Row(
       ...(plugin
         ? [
-            Button(() => (open.get() ? 'Hide Contents' : 'Show Contents'))
+            Button(() => (open.get() ? words.plugins.hide : words.plugins.show))
               .controlSize('small')
-              .accessibilityLabel(() => `${open.get() ? 'Hide' : 'Show'} contents of ${name}`)
+              .accessibilityLabel(() => words.plugins.contents(open.get(), name))
               .testId(`plugins.${id}.contents`)
               .onClick(() => open.set(!open.peek())),
             plugin.code === undefined
-              ? small('Edit', () => edit(plugin))
-              : small('Reload', () => void desk.findPlugins(id)),
+              ? small(words.plugins.edit, 'edit', () => edit(plugin))
+              : small(words.plugins.reload, 'reload', () => void desk.findPlugins(id)),
           ]
         : []),
-      small('Remove', () => desk.removePlugin(id, name))
+      small(words.remove, 'remove', () => desk.removePlugin(id, name))
     ).gap(8)
   ).testId(`plugins.${id}`);
 }
@@ -209,12 +218,13 @@ function adding(desk: Desk, { draft, name, folder, error }: Fields, read: Read, 
   const make = (): Plugin => {
     const title = name.peek().trim();
     const id = slug(title);
-    if (!id) throw new Error('give it a name with some letters or numbers');
-    if (desk.plugins.peek()?.some((each) => each.id === id)) throw new Error(`there is a plugin “${id}” already`);
+    if (!id) throw new Error(words.plugins.needsName);
+    if (desk.plugins.peek()?.some((each) => each.id === id)) throw new Error(words.plugins.taken(id));
     return { id, name: title, about: '', buttons: [], blocks: [], agents: [], code: starter(title) };
   };
   const line = (
     label: string,
+    id: string,
     field: Signal<string>,
     hint: string,
     action: string,
@@ -225,43 +235,45 @@ function adding(desk: Desk, { draft, name, folder, error }: Fields, read: Read, 
         .bind(field)
         .placeholder(hint)
         .accessibilityLabel(label)
-        .testId(`plugins.${slug(label)}`)
+        .testId(`plugins.${id}`)
         .onSubmit(() => void read(from))
         .grow(),
       Button(action)
-        .testId(`plugins.${slug(label)}.go`)
+        .testId(`plugins.${id}.go`)
         .enabled(() => field.get().trim() !== '')
         .onClick(() => void read(from))
     )
       .gap(8)
       .align('center');
   return card(
-    heading('Add a Plugin'),
+    heading(words.plugins.addOne),
     message(error, 'plugins.error'),
-    caption('Make your own. It starts with a page, a status line and a command, for you to change.').wrap(),
-    line('New plugin', name, 'Its name', 'Make…', make),
+    caption(words.plugins.make).wrap(),
+    line(words.plugins.newName, 'new-plugin', name, words.plugins.newExample, words.plugins.doMake, make),
     ...(plugins.open
       ? [
-          caption('Or add one from a folder with a plugin.json in it.'),
-          line('Folder', folder, '/path/to/plugin', 'Review Folder…', () => plugins.open!(folder.peek().trim())),
+          caption(words.plugins.folderHelp),
+          line(words.plugins.folder, 'folder', folder, words.plugins.folderExample, words.plugins.reviewFolder, () =>
+            plugins.open!(folder.peek().trim())
+          ),
         ]
-      : []),
-    caption('Or paste a plugin.json. One without code only adds buttons, cards and agents.').wrap(),
+      : [unavailable({ id: 'plugins.no-folder', message: words.plugins.noFolder })]),
+    caption(words.plugins.paste).wrap(),
     ...(boards.length
       ? [
           Row(
-            Select(['Start from a board…', ...boards.map((live) => live.board.peek().name)])
+            Select([words.plugins.fromBoardPick, ...boards.map((live) => live.board.peek().name)])
               .selected(() => 0)
-              .accessibilityLabel('Start from a board')
+              .accessibilityLabel(words.plugins.fromBoard)
               .testId('plugins.board')
               .onSelect((n) => n > 0 && edit(pluginFrom(boards[n - 1].board.peek())))
               .grow()
           ),
         ]
       : []),
-    Row(TextArea().bind(draft).accessibilityLabel('Plugin').testId('plugins.text').height(120).grow()),
+    Row(TextArea().bind(draft).accessibilityLabel(words.plugins.text).testId('plugins.text').height(120).grow()),
     Row(
-      Button('Review…')
+      Button(words.plugins.review)
         .testId('plugins.review')
         .enabled(() => draft.get().trim() !== '')
         .onClick(() => void read(() => parsePlugin(draft.peek())))
@@ -278,21 +290,18 @@ function review(desk: Desk, plugin: Plugin, reading: Signal<Plugin | null>, done
       reading.set(null);
     });
   };
-  const access =
-    plugin.code === undefined
-      ? 'Read the commands. They have full access to the project you use them in. On a shared machine, that includes the other projects there.'
-      : 'Read the code. It runs as part of Appliance, with all your access to this computer. Add it only if you trust the author.';
-  const again = before ? ' This takes the place of the one you have. Boards that use it stay as they are.' : '';
+  const access = plugin.code === undefined ? words.plugins.access : words.plugins.accessCode;
+  const again = before ? words.plugins.again : '';
   return card(
-    heading(`${before ? 'Replace' : 'Add'} “${plainly(plugin.name)}”?`),
+    heading(words.plugins.ask(!!before, plainly(plugin.name))),
     ...(plugin.about ? [Text(plainly(plugin.about)).wrap()] : []),
     caption(access + again).wrap(),
     Row(
-      Button(before ? 'Replace' : 'Add')
+      Button(before ? words.plugins.replace : words.plugins.add)
         .role('default')
         .testId('plugins.add')
         .onClick(() => void add()),
-      Button('Back')
+      Button(words.plugins.back)
         .testId('plugins.back')
         .onClick(() => reading.set(null))
     ).gap(8),

@@ -1,8 +1,10 @@
 /** Appliances installed on this computer, through `appliance runtime`. */
 
 import { execFile } from 'node:child_process';
+import { Unavailable } from './host.ts';
 import { spawnProblem } from './session.ts';
-import type { Accepted, Consent, Listing, Need, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
+import type { Accepted, Browsed, Consent, Listing, Need, Owned, Question, Store, Tier, Unvouched } from './shelf.ts';
+import { words } from './words.ts';
 
 interface Entry {
   appId: string;
@@ -29,26 +31,26 @@ type Grant = { id: string } & (
 export function needText(grant: Grant): string {
   switch (grant.control) {
     case 'egress-host':
-      return `Connect to ${grant.value.host}`;
+      return words.asks.connect(grant.value.host);
     case 'mount': {
       const { name, source, access } = grant.value;
-      if (source !== 'host') return `Keep files of its own (${name})`;
-      return `${access === 'read-only' ? 'Read' : 'Read and change'} a folder on this computer (${name})`;
+      if (source !== 'host') return words.asks.ownFiles(name);
+      return words.asks.folder(name, access === 'read-only');
     }
     case 'published-port':
-      return `Be reached from this computer (${grant.value.name})`;
+      return words.asks.reached(grant.value.name);
     case 'resources': {
       const { cpus, memoryMib, diskGib } = grant.value;
       const parts = [
-        cpus && `${cpus} ${cpus === 1 ? 'processor' : 'processors'}`,
-        memoryMib && `${memoryMib} MB of memory`,
-        diskGib && `${diskGib} GB of disk`,
+        cpus && words.asks.processors(cpus),
+        memoryMib && words.asks.memory(memoryMib),
+        diskGib && words.asks.disk(diskGib),
       ];
-      return `Use up to ${parts.filter(Boolean).join(', ')}`;
+      return words.asks.upTo(parts.filter((part) => typeof part === 'string'));
     }
     default:
       // A newer `appliance` than this. Say what it is called, not that it is nothing.
-      return `Something this version can’t explain: ${(grant as Grant).id}`;
+      return words.asks.unclear((grant as Grant).id);
   }
 }
 
@@ -116,15 +118,19 @@ export class DesktopStore implements Store {
       const child = execFile(command, [...rest, 'runtime', ...args], options, (error, out, err) => {
         if (!error) return resolve(out);
         if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-          return reject(new Error(spawnProblem(error as NodeJS.ErrnoException)));
-        reject(new CommandError(err.trim() || out.trim() || 'it did not say why', out));
+          return reject(new Unavailable(spawnProblem(error as NodeJS.ErrnoException)));
+        reject(new CommandError(err.trim() || out.trim() || words.app.noReason, out));
       });
       child.stdin?.on('error', () => undefined).end(input);
     });
   }
 
-  async browse(): Promise<{ listings: Listing[]; stale: boolean }> {
-    const { entries, stale } = JSON.parse(await this.run('search', '--json')) as { entries: Entry[]; stale: boolean };
+  async browse(): Promise<Browsed> {
+    const { entries, stale, verifiedAt } = JSON.parse(await this.run('search', '--json')) as {
+      entries: Entry[];
+      stale: boolean;
+      verifiedAt?: string;
+    };
     const listings = entries.map(
       (e): Listing => ({
         id: e.appId,
@@ -138,7 +144,8 @@ export class DesktopStore implements Store {
         source: e.bundle.url,
       })
     );
-    return { listings, stale };
+    const checked = Date.parse(verifiedAt ?? '');
+    return { listings, stale, ...(Number.isNaN(checked) ? {} : { checked: new Date(checked) }) };
   }
 
   async installed(): Promise<Owned[]> {
@@ -151,14 +158,14 @@ export class DesktopStore implements Store {
       tier: tier(app.publisher.tier),
       running: ['starting', 'running', 'degraded'].includes(state),
       ...(state === 'failed' || (state === 'exited' && exitCode)
-        ? { trouble: `It stopped by itself${exitCode ? ` · exit ${exitCode}` : ''}` }
+        ? { trouble: exitCode ? words.app.itselfExit(exitCode) : words.app.itself }
         : {}),
       opens: ui.type === 'web',
     }));
   }
 
   async install(source: string, { unknown, needs }: Consent): Promise<Question | null> {
-    if (source.startsWith('-')) throw new Error('that is not a file');
+    if (source.startsWith('-')) throw new Error(words.app.notAFile);
     const agreed = [
       ...(unknown ? ['--accept-unknown-publisher'] : []),
       ...(needs ? ['--grant-selection', ...needs.flatMap((id) => ['--grant-id', id])] : []),
@@ -186,7 +193,7 @@ export class DesktopStore implements Store {
       throw error;
     }
     const url = said.trim().split('\n').pop() ?? '';
-    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) throw new Error('It has no page to show.');
+    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) throw new Error(words.app.noPage);
     return url;
   }
   async stop(id: string): Promise<void> {

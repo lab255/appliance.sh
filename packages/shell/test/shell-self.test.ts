@@ -21,7 +21,7 @@ before(() =>
     // An agent of our own, which checks what it was told.
     process.env.EDIT_SELF =
       `grep -q "testId.*shell.stop" .appliance/shell/feedback.md && ` +
-      `sed "s/Button('Stop')/Button('Halt')/" src/ui.ts > u && mv u src/ui.ts`;
+      `sed "s/Button(words.stop)/Button('Halt')/" src/ui.ts > u && mv u src/ui.ts`;
   })
 );
 after(finish);
@@ -49,7 +49,7 @@ test('point at the window, have it changed, read the change, use it', async () =
   await click('All Comments (1)');
   await click('Send');
   await until('the changes', () => has('Changes to Appliance'));
-  assert.ok(widgets().some((w) => /^− .*Button\('Stop'\)$/.test(w.text)));
+  assert.ok(widgets().some((w) => /^− .*Button\(words\.stop\)$/.test(w.text)));
   assert.ok(widgets().some((w) => /^\+ .*Button\('Halt'\)$/.test(w.text)));
   assert.ok(!existsSync(copy), 'not used unread');
   // The shell below is 220 high, with the toolbar above it.

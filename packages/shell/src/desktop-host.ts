@@ -15,6 +15,7 @@ import { DesktopStore } from './desktop-store.ts';
 import {
   machineOf,
   SHARED,
+  Unavailable,
   type Appliance,
   type Converts,
   type Host,
@@ -95,7 +96,8 @@ export class DesktopHost implements Host {
   private async vms(): Promise<{ name: string; running: boolean }[]> {
     const [command, ...rest] = this.cli;
     const { stdout } = await promisify(execFile)(command, [...rest, 'vm', 'list', '--json']).catch((error) => {
-      throw new Error(error.code === 'ENOENT' ? spawnProblem(error) : error.stderr?.trim() || error.message);
+      if (error.code === 'ENOENT') throw new Unavailable(spawnProblem(error));
+      throw new Error(error.stderr?.trim() || error.message);
     });
     return JSON.parse(stdout);
   }

@@ -22,6 +22,7 @@ import { SELF } from './host.ts';
 import type { Board, Note } from './model.ts';
 import { caption, heading, iconButton } from './parts.ts';
 import { colors } from './tokens.ts';
+import { words } from './words.ts';
 
 const PANEL = 340;
 /** What is left between a panel and the edge of the window. */
@@ -32,7 +33,6 @@ const ROOM = { thread: 2, list: 4 };
 const RING = 4;
 
 export const notesOn = (live: Live, part: string): Note[] => live.board.get().notes.filter((n) => n.on === part);
-const counted = (n: number) => `${n} ${n === 1 ? 'comment' : 'comments'}`;
 
 const number = (count: () => number) =>
   Surface(caption(() => String(count())).color(colors.onMark))
@@ -48,7 +48,9 @@ export const pin = (desk: Desk, live: Live, part: string) => {
     () => count.get() > 0,
     () =>
       number(() => count.get())
-        .accessibilityLabel(() => `${counted(count.get())} on ${partName(live.board.get(), part)}`)
+        .accessibilityLabel(() =>
+          words.comments.on(words.comments.count(count.get()), partName(live.board.get(), part))
+        )
         .accessibilityRole('button')
         .testId(`${part}.pin`)
         .onClick(() => void desk.comment([part]))
@@ -80,7 +82,7 @@ const panelHead = (text: string, close: () => void, ...actions: Child[]) =>
   Row(
     heading(text).truncation('end').grow().minWidth(0).margin([4, 0]),
     ...actions,
-    iconButton('close', 'Close', close).role('cancel').testId('comments.close')
+    iconButton('close', words.close, close).role('cancel').testId('comments.close')
   )
     .gap(2)
     .align('center');
@@ -126,12 +128,15 @@ export function floating(
 function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
   const picking = () => desk.picking.get();
   const count = () => live.board.get().notes.length;
-  const shortcut = mac ? '⇧⌘A' : 'Ctrl+Shift+A';
   const pick = iconButton(
     'chat',
-    () => (picking() ? 'Cancel' : 'Comment'),
+    () => (picking() ? words.cancel : words.window.comment),
     () => desk.pick(!desk.picking.peek()),
-    { size: 32, on: picking, hint: () => (picking() ? 'Stop picking' : `Comment (${shortcut})`) }
+    {
+      size: 32,
+      on: picking,
+      hint: () => (picking() ? words.comments.stopPicking : words.comments.hint(words.comments.pickKeys)),
+    }
   ).testId('comments.pick');
   // Elsewhere the menu has it.
   if (keys) pick.keyEquivalent('a', mac ? { meta: true, shift: true } : { control: true, shift: true });
@@ -141,9 +146,9 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
     desk.listing.set(!open);
   };
   const says = () => {
-    if (live.proposal.get()) return 'Review Changes';
+    if (live.proposal.get()) return words.comments.review;
     const asked = live.asked.get();
-    return asked ? `${asked} Is Working…` : '';
+    return asked ? words.comments.isWorking(asked) : '';
   };
   return raised(
     Row(
@@ -151,11 +156,11 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
       Dyn(() => {
         if (picking()) {
           return Row(
-            caption('Press what you mean'),
-            Button('Esc')
+            caption(words.comments.press),
+            Button(words.comments.escape)
               .role('cancel')
               .controlSize('small')
-              .accessibilityLabel('Stop picking')
+              .accessibilityLabel(words.comments.stopPicking)
               .testId('comments.stop')
               .onClick(() => desk.pick(false))
           )
@@ -165,7 +170,7 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
         }
         return Row(
           Row(
-            iconButton('list', () => `All Comments${count() ? ` (${count()})` : ''}`, toggle, {
+            iconButton('list', () => words.comments.all(count()), toggle, {
               size: 32,
               on: () => desk.listing.get(),
               quiet: true,
@@ -186,7 +191,9 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
                 .margin({ left: 4, right: 8 })
           ).shrink(0),
           Surface().background(colors.separator).width(1).height(18).margin([4, 0]),
-          iconButton('edit', 'Customize Board', () => desk.customize(null), { size: 32 }).testId('comments.customize')
+          iconButton('edit', words.comments.customize, () => desk.customize(null), { size: 32 }).testId(
+            'comments.customize'
+          )
         )
           .gap(2)
           .align('center');
@@ -271,24 +278,22 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
     panelHead(
       own ? spotName(spot!) : partName(board!, part!),
       () => desk.closeComments(),
-      ...(item ? [iconButton('edit', 'Edit It Yourself', () => desk.customize(item)).testId('comments.edit')] : [])
+      ...(item ? [iconButton('edit', words.comments.edit, () => desk.customize(item)).testId('comments.edit')] : [])
     ),
     // The same place is a part of someone's board and of the app that shows it.
     ...(part && spot
       ? [
           Composite('Segmented', {
-            items: ['This Board', 'Appliance Itself'],
+            items: [words.comments.thisBoard, words.comments.appliance],
             selected: own ? 1 : 0,
-            a11yLabel: 'What to change',
+            a11yLabel: words.comments.about,
           })
             .onSelect((n) => desk.thread.set({ ...thread, about: n ? 'spot' : 'part' }))
             .testId('comments.about'),
         ]
       : []),
     ...(to?.board.peek().notes.some(here) ? [commentRows(desk, to, here)] : []),
-    composer(desk, own ? 'What should change in Appliance?' : 'What should change?', mac, () =>
-      desk.addComment(live, thread)
-    )
+    composer(desk, own ? words.comments.asksAppliance : words.comments.asks, mac, () => desk.addComment(live, thread))
   );
 }
 
@@ -303,7 +308,7 @@ function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boo
     // It closes when it was kept, and stays with the words when it was not.
     if (!(await add())) busy.set(false);
   };
-  const keys = mac ? '⌘ Return' : 'Ctrl+Enter';
+  const keys = words.comments.addKeys;
   return Surface(
     TextArea()
       .bind(desk.words)
@@ -321,14 +326,14 @@ function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boo
       )
     ).height(0),
     Row(
-      caption(() => (empty.get() ? '' : `${keys} to comment`))
+      caption(() => (empty.get() ? '' : words.comments.toAdd(keys)))
         .grow()
         .minWidth(0)
         .margin([4, 0]),
-      iconButton('arrow-up', 'Add Comment', () => void submit(), {
+      iconButton('arrow-up', words.comments.add, () => void submit(), {
         on: () => !empty.get(),
         enabled: () => !empty.get() && !busy.get(),
-        hint: () => `Comment (${keys})`,
+        hint: () => words.comments.hint(keys),
         round: true,
       })
         .testId('comments.add')
@@ -365,8 +370,8 @@ function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
             .width(0)
             .minWidth(0)
             .margin([4, 0]),
-          iconButton('check', `Resolve: ${note.text}`, () => void desk.resolve(live, note.id), {
-            hint: () => 'Resolve',
+          iconButton('check', words.comments.resolves(note.text), () => void desk.resolve(live, note.id), {
+            hint: () => words.comments.resolve,
           }).testId(`comments.resolve.${note.id}`)
         )
           .gap(8)
@@ -386,27 +391,23 @@ function list(desk: Desk, live: Live, width: number) {
   return Dyn(() => {
     const close = () => desk.closeComments();
     const proposal = live.proposal.get();
-    if (proposal) return panel(width, panelHead('Proposed Changes', close), ...review(desk, live, proposal));
+    if (proposal) return panel(width, panelHead(words.comments.proposed, close), ...review(desk, live, proposal));
     const count = computed(() => live.board.get().notes.length);
     const kinds = desk.kinds.get();
     const using = () => kinds.findIndex((a) => a.id === desk.settings.get().use);
     // The one that was chosen may have gone with its plugin.
-    const gone = using() < 0 ? ['Choose an agent…'] : [];
+    const gone = using() < 0 ? [words.comments.noAgent] : [];
     return panel(
       width,
       panelHead(
-        'Comments',
+        words.comments.title,
         close,
-        iconButton('refresh', 'Check for Changes', () => void desk.checkProposal(live)).testId('comments.check'),
-        iconButton('settings', 'Agents…', () => desk.go(AGENTS_PAGE)).testId('comments.agents')
+        iconButton('refresh', words.comments.check, () => void desk.checkProposal(live)).testId('comments.check'),
+        iconButton('settings', words.comments.agents, () => desk.go(AGENTS_PAGE)).testId('comments.agents')
       ),
       Dyn(() =>
         count.get() === 0
-          ? caption(
-              live.name === SELF
-                ? 'Right-click any part of the window, on any page, to say what should change.'
-                : 'Right-click a button, a card or anything else to say what should change. In a preview, right-click the page itself.'
-            )
+          ? caption(live.name === SELF ? words.comments.noneAppliance : words.comments.none)
               .wrap()
               .margin([4, 0])
           : commentRows(desk, live)
@@ -415,14 +416,14 @@ function list(desk: Desk, live: Live, width: number) {
       Row(
         Select([...gone, ...kinds.map((a) => a.name)])
           .selected(() => using() + gone.length)
-          .accessibilityLabel('Agent')
+          .accessibilityLabel(words.comments.agent)
           .testId('comments.agent')
           .onSelect((n) => {
             const kind = kinds[n - gone.length];
             if (kind) void desk.saveSettings({ use: kind.id });
           })
           .grow(),
-        Button(() => (count.get() > 1 ? `Send All ${count.get()}` : 'Send'))
+        Button(() => (count.get() > 1 ? words.comments.sendAll(count.get()) : words.comments.send))
           .role('default')
           .testId('comments.send')
           .enabled(() => count.get() > 0 && !live.asked.get())
@@ -432,13 +433,8 @@ function list(desk: Desk, live: Live, width: number) {
         .align('center'),
       caption(() => {
         const asked = live.asked.get();
-        if (asked) return `${asked} is working on it.`;
-        return (
-          live.trouble.get() ??
-          (live.name === SELF
-            ? 'It changes a copy of Appliance’s source. You review every change before it is used.'
-            : 'It may change the project’s code. Changes to this board are shown to you first.')
-        );
+        if (asked) return words.comments.working(asked);
+        return live.trouble.get() ?? (live.name === SELF ? words.comments.mayAppliance : words.comments.may);
       })
         .color(() => (live.trouble.get() ? colors.danger : colors.secondaryLabel))
         .wrap()
@@ -451,9 +447,9 @@ function list(desk: Desk, live: Live, width: number) {
 /** An agent’s board, change by change. Nothing is used until asked. */
 function review(desk: Desk, live: Live, proposal: Board): Child[] {
   const lines = changes(live.board.get(), proposal);
-  const rows = (lines.length ? lines : ['Nothing would change.']).map((text) => Text(text).wrap());
+  const rows = (lines.length ? lines : [words.comments.nothing]).map((text) => Text(text).wrap());
   return [
-    caption('Read the commands: buttons and cards run them.').wrap(),
+    caption(words.comments.read).wrap(),
     rows.length > 5
       ? Scroll(
           Column(...rows)
@@ -464,11 +460,11 @@ function review(desk: Desk, live: Live, proposal: Board): Child[] {
           .gap(8)
           .align('stretch'),
     Row(
-      Button('Use This Board')
+      Button(words.comments.use)
         .role('default')
         .testId('comments.use')
         .onClick(() => void desk.useProposal(live)),
-      Button('Discard')
+      Button(words.discard)
         .testId('comments.discard')
         .onClick(() => void desk.dropProposal(live))
     ).gap(8),

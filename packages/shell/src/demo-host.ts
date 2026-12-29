@@ -3,6 +3,7 @@ import { DEFAULTS, type AgentId, type AgentSettings, type AgentState } from './a
 import type { Edit } from './diff.ts';
 import { PROPOSAL } from './feedback.ts';
 import {
+  homeOf,
   machineOf,
   SELF,
   type Appliance,
@@ -171,7 +172,7 @@ export class DemoHost implements Host {
     this.stops.delete(key);
   }
   shell(name: string, command: string, sink: Sink): void {
-    sink.folder?.(`/persist/workspace/appliances/${name}`);
+    sink.folder?.(homeOf(name, this.machine(name)));
     if (command === AGENT) return this.propose(name, sink);
     this.play(name, command, sink);
   }

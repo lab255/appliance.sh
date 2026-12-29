@@ -1,6 +1,7 @@
 /** The Catalogue's pages, and Settings. */
 
 import {
+  batch,
   Button,
   Checkbox,
   Column,
@@ -16,17 +17,19 @@ import {
   TextInput,
   type Child,
 } from 'aluminium';
-import { BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS, TITLES } from './applets.ts';
+import { BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { caption, fill, heading, own, scroll, title } from './parts.ts';
+import { caption, chip, fill, heading, own, scroll, title } from './parts.ts';
 import type { Listing, Owned, Question, Tier } from './shelf.ts';
+import { empty, failed, loading, offline, trouble } from './states.ts';
 import { colors } from './tokens.ts';
+import { words } from './words.ts';
 
 /** What a publisher's name is worth. */
 const VOUCHED: Record<Tier, string> = {
-  'first-party': 'By Appliance',
-  known: 'Known publisher',
-  unknown: 'Unknown publisher',
+  'first-party': words.browse.firstParty,
+  known: words.browse.known,
+  unknown: words.browse.unknown,
 };
 
 const card = (id: string, ...children: Child[]) =>
@@ -56,51 +59,91 @@ function browse(desk: Desk, width: () => number) {
   const { shelf } = desk;
   const wide = computed(() => width() >= 640);
   return scroll(
-    title('Catalogue'),
+    title(words.catalogue),
     Dyn(() => {
-      const trouble = shelf.trouble.get();
-      if (trouble) {
-        return Column(
-          Composite('Banner', {
-            severity: 'Warning',
-            title: 'The Catalogue can’t be shown',
-            message: `${trouble}. What you have installed still works.`,
-            action: 'Try Again',
-          }).onInvoke(() => void shelf.refresh())
-        ).align('stretch');
+      const why = shelf.trouble.get();
+      if (why) return trouble('browse.trouble', why, words.browse, () => void shelf.refresh());
+      const listings = shelf.listings.get();
+      if (!listings) return loading(words.browse.loading, { cancel: () => shelf.stopBrowsing() });
+      const old = shelf.stale.get();
+      // There is nothing to search in. An old list is told below, as there may be something by now.
+      if (!listings.length && !old) {
+        return empty({
+          id: 'browse.empty',
+          icon: 'grid',
+          title: words.browse.empty,
+          message: words.browse.emptyHelp,
+          actions: [
+            {
+              title: words.browse.again,
+              id: 'browse.again',
+              run: () => void shelf.browse(),
+              enabled: () => !shelf.looking.get(),
+            },
+            { title: words.installed.addFile, id: 'browse.file', run: () => desk.go(INSTALLED) },
+          ],
+        });
       }
-      if (!shelf.listings.get()) return caption('Looking for apps…');
       const categories = shelf.categories.get();
-      const all = ['All', ...categories];
-      const parts: Child[] = [
-        Row(
-          TextInput()
-            .bind(shelf.query)
-            .placeholder('Search')
-            .accessibilityLabel('Search the Catalogue')
-            .testId('browse.search')
-            .grow(),
-          ...(categories.length
-            ? [
-                Select(all)
-                  .selected(() => Math.max(0, all.indexOf(shelf.category.get())))
-                  .accessibilityLabel('Category')
-                  .testId('browse.category')
-                  .onSelect((n) => shelf.category.set(n ? all[n] : '')),
-              ]
-            : [])
-        ).gap(8),
-      ];
-      if (shelf.stale.get()) {
+      const all = [words.browse.all, ...categories];
+      const parts: Child[] = [];
+      if (listings.length)
         parts.push(
-          caption('This list is from a while ago. Nothing can be installed from it until a new one can be read.').wrap()
+          Row(
+            TextInput()
+              .bind(shelf.query)
+              .placeholder(words.browse.search)
+              .accessibilityLabel(words.browse.searchLabel)
+              .testId('browse.search')
+              .grow(),
+            ...(categories.length
+              ? [
+                  Select(all)
+                    .selected(() => Math.max(0, all.indexOf(shelf.category.get())))
+                    .accessibilityLabel(words.browse.category)
+                    .testId('browse.category')
+                    .onSelect((n) => shelf.category.set(n ? all[n] : '')),
+                ]
+              : [])
+          ).gap(8)
+        );
+      if (old) {
+        const checked = shelf.checked.get()?.toLocaleDateString(undefined, { dateStyle: 'long' });
+        parts.unshift(
+          offline({
+            id: 'browse.offline',
+            title: words.browse.offline,
+            message: listings.length ? words.browse.offlineHelp : words.browse.offlineEmpty,
+            checked,
+            again: () => void shelf.browse(),
+            busy: () => shelf.looking.get(),
+          })
         );
       }
       return Column(
         ...parts,
         Dyn(() => {
           const found = shelf.found.get();
-          if (!found.length) return caption('Nothing matches.');
+          if (!listings.length) return Column();
+          if (!found.length) {
+            return empty({
+              id: 'browse.none',
+              icon: 'search',
+              title: words.browse.none,
+              message: words.browse.noneHelp,
+              actions: [
+                {
+                  title: words.browse.showAll,
+                  id: 'browse.all',
+                  run: () =>
+                    batch(() => {
+                      shelf.query.set('');
+                      shelf.category.set('');
+                    }),
+                },
+              ],
+            });
+          }
           const per = wide.get() ? 2 : 1;
           const rows: Child[] = [];
           for (let n = 0; n < found.length; n += per) {
@@ -134,14 +177,21 @@ function listing(desk: Desk, item: Listing) {
     if (owned.version !== item.version) return 'update';
     return owned.opens ? 'open' : 'have';
   };
-  const label = () => ({ busy: 'Installing…', open: 'Open', have: 'Installed', update: 'Update', get: 'Get' })[now()];
+  const label = () =>
+    ({
+      busy: words.browse.installing,
+      open: words.open,
+      have: words.browse.installed,
+      update: words.browse.update,
+      get: words.browse.get,
+    })[now()];
   return card(
     `browse.${item.id}`,
     Row(
       heading(item.name).truncation('end').grow().minWidth(0),
       Button(label)
         .controlSize('small')
-        .accessibilityLabel(() => `${label()}: ${item.name}`)
+        .accessibilityLabel(() => words.choice(label(), item.name))
         .testId(`browse.${item.id}.get`)
         .enabled(() => {
           const is = now();
@@ -152,7 +202,7 @@ function listing(desk: Desk, item: Listing) {
       .gap(8)
       .align('center'),
     Text(item.about).wrap().lineLimit(3).truncation('end'),
-    caption(`${item.publisher} · ${VOUCHED[item.tier]} · ${item.version} · ${item.license}`)
+    caption(words.browse.facts(item.publisher, VOUCHED[item.tier], item.version, item.license))
       .color(item.tier === 'unknown' ? colors.warning : colors.secondaryLabel)
       .wrap()
   );
@@ -163,42 +213,46 @@ function installed(desk: Desk) {
   const file = signal('');
   const add = () => file.peek().trim() && void shelf.install(file.peek().trim());
   return scroll(
-    title('Installed'),
+    title(words.installed.title),
     Dyn(() => {
-      const trouble = shelf.ownTrouble.get();
-      if (trouble) return Text(`What is installed can’t be listed: ${trouble}`).color(colors.danger).wrap();
+      const why = shelf.ownTrouble.get();
+      if (why)
+        return trouble('installed.trouble', why, { ...words.browse, ...words.installed }, () => void shelf.list());
       const all = shelf.owned.get();
-      if (!all) return caption('Looking for what is installed…');
+      if (!all) return loading(words.installed.loading, { cancel: () => shelf.stopListing() });
       if (!all.length) {
-        return Column(
-          Text('Nothing yet. What you get from the Catalogue is here.').color(colors.secondaryLabel).wrap(),
-          Row(
-            Button('Browse the Catalogue')
-              .testId('installed.browse')
-              .onClick(() => desk.go(BROWSE))
-          )
-        ).gap(12);
+        return empty({
+          id: 'installed.empty',
+          icon: 'download',
+          title: words.installed.empty,
+          message: words.installed.emptyHelp,
+          actions: [{ title: words.installed.browse, id: 'installed.browse', run: () => desk.go(BROWSE) }],
+        });
       }
       return Column(...all.map((item) => ownedCard(desk, item)))
         .gap(12)
         .align('stretch');
     }),
     Column(
-      heading('Add from a File'),
+      heading(words.installed.addFile),
       Row(
         TextInput()
           .bind(file)
-          .placeholder('/Users/you/Downloads/journal.appliance.zip')
-          .accessibilityLabel('Path of an app file')
+          .placeholder(words.installed.fileExample)
+          .accessibilityLabel(words.installed.file)
           .testId('installed.file')
           .onSubmit(add)
           .grow(),
-        Button(() => (shelf.busy.get() && shelf.busy.get() === file.get().trim() ? 'Installing…' : 'Install'))
+        Button(() =>
+          shelf.busy.get() && shelf.busy.get() === file.get().trim()
+            ? words.installed.installing
+            : words.installed.install
+        )
           .testId('installed.add')
           .enabled(() => file.get().trim() !== '' && !shelf.busy.get())
           .onClick(add)
       ).gap(8),
-      caption('An app file (.appliance.zip) that someone gave you, or that you packaged yourself.').wrap()
+      caption(words.installed.fileHelp).wrap()
     )
       .gap(8)
       .align('stretch')
@@ -211,7 +265,7 @@ function ownedCard(desk: Desk, item: Owned) {
   const small = (label: string, id: string, run: () => void) =>
     Button(label)
       .controlSize('small')
-      .accessibilityLabel(`${label.replace('…', '')} ${item.name}`)
+      .accessibilityLabel(words.does(label, item.name))
       .testId(`installed.${item.id}.${id}`)
       .enabled(free)
       .onClick(run);
@@ -219,19 +273,18 @@ function ownedCard(desk: Desk, item: Owned) {
     `installed.${item.id}`,
     Row(
       heading(item.name).truncation('end').grow().minWidth(0),
-      caption(item.trouble ?? (item.running ? 'Running' : 'Stopped')).color(
-        item.trouble ? colors.danger : item.running ? colors.success : colors.secondaryLabel
-      )
+      chip(() => (item.trouble ? 'failed' : item.running ? 'running' : 'stopped'), item.name, {
+        id: `installed.${item.id}.state`,
+      })
     )
       .gap(8)
       .align('center'),
-    caption(
-      `${item.version} · ${item.publisher}${item.opens ? '' : ' · Works in the background, with no page'}`
-    ).wrap(),
+    ...(item.trouble ? [Text(item.trouble).wrap()] : []),
+    caption(words.installed.facts(item.version, item.publisher, item.opens)).wrap(),
     Row(
-      ...(item.opens ? [small('Open', 'open', () => desk.go(PLAYER + item.id))] : []),
-      ...(item.running ? [small('Stop', 'stop', () => void shelf.stop(item.id))] : []),
-      small('Uninstall…', 'uninstall', () => shelf.uninstall(item))
+      ...(item.opens ? [small(words.open, 'open', () => desk.go(PLAYER + item.id))] : []),
+      ...(item.running ? [small(words.stop, 'stop', () => void shelf.stop(item.id))] : []),
+      small(words.installed.uninstall, 'uninstall', () => shelf.uninstall(item))
     ).gap(8)
   );
 }
@@ -239,26 +292,22 @@ function ownedCard(desk: Desk, item: Owned) {
 /** What has to be known and agreed to, before anything is installed. */
 function consent(desk: Desk, question: Question) {
   const { shelf } = desk;
-  const cancel = Button('Cancel')
+  const cancel = Button(words.cancel)
     .role('cancel')
     .testId('consent.cancel')
     .onClick(() => shelf.asking.set(null));
   const agree = (label: string, run: () => void) =>
-    Button(() => (shelf.busy.get() ? 'Installing…' : label))
+    Button(() => (shelf.busy.get() ? words.asks.installing : label))
       .testId('consent.agree')
       .enabled(() => !shelf.busy.get())
       .onClick(run);
   if (question.about === 'publisher') {
     return scroll(
-      title(`Install ${question.name} from an unknown publisher?`),
-      Text(
-        `It says it is by “${question.publisher}”, but ${
-          question.signed ? 'nobody vouches for them' : 'it isn’t signed, so that can’t be checked'
-        }. It runs apart from this computer’s own files. Install it only if you know where it came from.`
-      ).wrap(),
+      title(words.asks.unknown(question.name)),
+      Text(words.asks.unknownHelp(question.publisher, question.signed)).wrap(),
       Row(
         cancel,
-        agree('Install Anyway', () => shelf.agree())
+        agree(words.asks.anyway, () => shelf.agree())
       ).gap(8)
     );
   }
@@ -268,20 +317,20 @@ function consent(desk: Desk, question: Question) {
   const must = list(question, true);
   const may = list(question, false);
   return scroll(
-    title(`${question.name} asks to`),
-    ...(must.length ? [Column(...must.map((need) => Text(`• ${need.text}`).wrap())).gap(6)] : []),
+    title(words.asks.needs(question.name)),
+    ...(must.length ? [Column(...must.map((need) => Text(words.asks.need(need.text)).wrap())).gap(6)] : []),
     ...(may.length
       ? [
           Column(
-            caption('It also works without these:'),
+            caption(words.asks.without),
             ...may.map((need) => Checkbox(need.text).bind(chosen.get(need.id)!).testId(`consent.${need.id}`))
           ).gap(6),
         ]
       : []),
-    caption('It can do nothing else outside its own machine.').wrap(),
+    caption(words.asks.nothingElse).wrap(),
     Row(
       cancel,
-      agree('Allow and Install', () =>
+      agree(words.asks.allow, () =>
         shelf.agree(question.needs.filter((need) => chosen.get(need.id)!.peek()).map((need) => need.id))
       ).role('default')
     ).gap(8)
@@ -295,7 +344,7 @@ function player(desk: Desk, id: string) {
   return Column(
     Row(
       heading(name).truncation('end').grow().minWidth(0),
-      Button('Done')
+      Button(words.done)
         .controlSize('small')
         .testId('player.done')
         .onClick(() => desk.go(INSTALLED))
@@ -305,46 +354,51 @@ function player(desk: Desk, id: string) {
       .padding([12, 8]),
     fill(
       Dyn(() => {
-        const trouble = shelf.pageTrouble.get();
-        if (trouble) {
-          return Column(
-            Text(`It did not open: ${trouble}`).color(colors.danger).wrap().testId('player.trouble'),
-            Row(Button('Try Again').onClick(() => void shelf.open(id)))
-          )
-            .gap(12)
-            .padding(20);
+        const said = shelf.pageTrouble.get();
+        if (said) {
+          return scroll(
+            failed({
+              id: 'player.trouble',
+              title: words.app.failed(name()),
+              message: words.app.failedHelp,
+              said,
+              actions: [
+                { title: words.tryAgain, id: 'player.again', run: () => void shelf.open(id) },
+                { title: words.app.back, id: 'player.back', run: () => desk.go(INSTALLED) },
+              ],
+            })
+          );
         }
         const unvouched = shelf.unvouched.get();
         if (unvouched) {
           // All of this is what the question came with. What is installed may have changed by now.
           const { name, publisher, subject, again } = unvouched;
           return scroll(
-            title(`Open ${name} from an unknown publisher?`),
-            ...(again ? [Text('It changed after you were asked, so this is a new question.').wrap()] : []),
-            Text(
-              `It says it is by “${publisher}”, but nobody vouches for them now. It runs apart from this computer’s own files. Open it only if you know where it came from.`
-            )
-              .wrap()
-              .testId('player.unvouched'),
+            title(words.asks.open(name)),
+            ...(again ? [Text(words.asks.changed).wrap()] : []),
+            Text(words.asks.openHelp(publisher)).wrap().testId('player.unvouched'),
             Row(
-              Button('Cancel')
+              Button(words.cancel)
                 .role('cancel')
                 .testId('player.cancel')
                 .onClick(() => desk.go(INSTALLED)),
-              Button('Open Once')
+              Button(words.asks.once)
                 .testId('player.once')
                 .onClick(() => void shelf.open(id, { subject, remember: false }))
             ).gap(8),
             // Beside the others it does not fit in a narrow window.
             Row(
-              Button('Open and Remember for 30 Days')
+              Button(words.asks.remember)
                 .testId('player.remember')
                 .onClick(() => void shelf.open(id, { subject, remember: true }))
             )
           );
         }
         const url = shelf.page.get();
-        if (!url) return Column(caption(() => `Starting ${name()}…`)).padding(20);
+        if (!url) {
+          const slow = words.app.slow;
+          return Column(loading(words.app.starting(name()), { slow, cancel: () => desk.go(INSTALLED) })).padding(20);
+        }
         return Composite('WebView', { url }).grow().alignSelf('stretch');
       }).grow()
     )
@@ -357,15 +411,11 @@ function player(desk: Desk, id: string) {
 function build(desk: Desk) {
   return scroll(
     Column(
-      title('Build Your Own'),
-      Text(
-        'The Workspace is where projects are made. Each one gets a place for its code, a terminal, a board of buttons and cards, and agents that can work on it. You can also change Appliance itself there.'
-      ).wrap(),
-      caption(
-        'Your first one sets up a machine for building, which downloads tools and takes a few minutes. Apps you installed are not affected.'
-      ).wrap(),
+      title(words.build.title),
+      Text(words.build.about).wrap(),
+      caption(words.build.first).wrap(),
       Row(
-        Button('Turn On the Workspace')
+        Button(words.build.on)
           .role('default')
           .testId('build.on')
           .onClick(() => void desk.setWorkspace(true))
@@ -388,9 +438,9 @@ export function settingsPage(desk: Desk): Child {
           `settings.${together ? 'together' : 'apart'}.card`,
           Row(
             heading(name).grow(),
-            Button(is ? 'Chosen' : 'Choose')
+            Button(is ? words.chosen : words.choose)
               .controlSize('small')
-              .accessibilityLabel(`${is ? 'Chosen' : 'Choose'}: ${name}`)
+              .accessibilityLabel(words.choice(is ? words.chosen : words.choose, name))
               .enabled(() => !is)
               .testId(`settings.${together ? 'together' : 'apart'}`)
               .onClick(() => void desk.setTogether(together))
@@ -402,49 +452,41 @@ export function settingsPage(desk: Desk): Child {
       };
       return scroll(
         Column(
-          title('Settings'),
+          title(words.window.settings),
           card(
             'settings.workspace.card',
             Row(
-              heading('Workspace').grow(),
-              Button(prefs.workspace ? 'Turn Off' : 'Turn On')
+              heading(words.workspace).grow(),
+              Button(prefs.workspace ? words.settings.turnOff : words.settings.turnOn)
                 .controlSize('small')
-                .accessibilityLabel(`${prefs.workspace ? 'Turn off' : 'Turn on'} the Workspace`)
+                .accessibilityLabel(words.settings.workspace(prefs.workspace))
                 .testId('settings.workspace')
                 .onClick(() => void desk.setWorkspace(!prefs.workspace))
             )
               .gap(8)
               .align('center'),
-            caption(
-              prefs.workspace
-                ? 'You build projects as well as use apps. Turning this off hides the Workspace and deletes nothing.'
-                : 'For building projects. You don’t need it to use apps.'
-            ).wrap()
+            caption(prefs.workspace ? words.settings.on : words.settings.off).wrap()
           ),
           ...(prefs.workspace
             ? [
-                heading('Catalogue and Workspace'),
-                layout(true, 'Together', 'One window, with a switch between them.'),
-                layout(
-                  false,
-                  'Apart',
-                  'A window each. Changing back to one closes the other window, and what runs in it stops.'
-                ),
+                heading(words.settings.both),
+                layout(true, words.settings.together, words.settings.togetherHelp),
+                layout(false, words.settings.apart, words.settings.apartHelp),
               ]
             : []),
           card(
             'settings.plugins.card',
             Row(
-              heading('Plugins').grow(),
-              Button('Open')
+              heading(words.window.plugins).grow(),
+              Button(words.open)
                 .controlSize('small')
-                .accessibilityLabel('Open Plugins')
+                .accessibilityLabel(words.settings.openPlugins)
                 .testId('settings.plugins')
                 .onClick(() => desk.go(PLUGINS))
             )
               .gap(8)
               .align('center'),
-            caption('Change Appliance itself: add pages, commands and more.').wrap()
+            caption(words.settings.plugins).wrap()
           )
         )
           .gap(16)
@@ -463,9 +505,9 @@ export function switcher(desk: Desk, thumb = false): Child {
     () =>
       Row(
         Composite('Segmented', {
-          items: applets.map((applet) => TITLES[applet]),
+          items: applets.map((applet) => words[applet]),
           selected: () => applets.indexOf(desk.applet.get()),
-          a11yLabel: 'Catalogue or Workspace',
+          a11yLabel: words.window.switch,
           controlSize: thumb ? 'Large' : 'Regular',
         })
           .onSelect((n) => desk.switchTo(applets[n]))
@@ -477,14 +519,14 @@ export function switcher(desk: Desk, thumb = false): Child {
 
 export const catalogueRows = (desk: Desk) => ({
   items: [
-    { key: BROWSE, title: 'Browse', icon: 'search', section: 'Catalogue' },
-    { key: INSTALLED, title: 'Installed', icon: 'grid', section: 'Catalogue' },
+    { key: BROWSE, title: words.browse.row, icon: 'search', section: words.catalogue },
+    { key: INSTALLED, title: words.installed.title, icon: 'grid', section: words.catalogue },
     ...(desk.shelf.owned.get() ?? [])
       .filter((o) => o.opens)
-      .map((o) => ({ key: PLAYER + o.id, title: o.name, icon: 'globe', section: 'My Apps' })),
+      .map((o) => ({ key: PLAYER + o.id, title: o.name, icon: 'globe', section: words.installed.myApps })),
   ],
   footer: [
-    ...(desk.prefs.get()?.workspace ? [] : [{ key: BUILD, title: 'Build Your Own', icon: 'add' }]),
-    { key: SETTINGS, title: 'Settings', icon: 'settings' },
+    ...(desk.prefs.get()?.workspace ? [] : [{ key: BUILD, title: words.build.title, icon: 'add' }]),
+    { key: SETTINGS, title: words.window.settings, icon: 'settings' },
   ],
 });

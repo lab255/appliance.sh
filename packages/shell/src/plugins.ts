@@ -22,6 +22,7 @@ import {
   type Block,
   type Board,
 } from './model.ts';
+import { words } from './words.ts';
 
 /** The version of this format. A plugin for a later one is refused, and says so. */
 export const PLUGIN_VERSION = 1;
@@ -52,7 +53,7 @@ export interface Plugin {
 
 /** What a plugin can draw instead of Appliance. One plugin at a time has each. */
 export type Part = 'sidebar' | 'board';
-export const PARTS: Record<Part, string> = { sidebar: 'Sidebar list', board: 'Boards' };
+export const PARTS: Record<Part, string> = words.plugins.parts;
 /** The plugin that was picked for a part, or '' for Appliance's own. */
 export type Picks = Partial<Record<Part, string>>;
 
@@ -159,22 +160,15 @@ export function pluginFrom(board: Board): Plugin {
 /** Everything it adds, one line each, with every command spelled out. */
 export function contents({ buttons, blocks, agents }: Plugin): string[] {
   return [
-    ...buttons.map((b) => `Button “${b.title}”: ${b.run}${b.confirm ? ' (asks first)' : ''}`),
-    ...blocks.map((b) => `Card “${b.title}”: ${b.kind}${b.source ? `, ${b.source}` : ''}`),
-    ...agents.map((a) => `Agent “${a.name}”: ${a.run}`),
+    ...buttons.map((b) => words.plugins.button(b.title, b.run, !!b.confirm)),
+    ...blocks.map((b) => words.plugins.card(b.title, b.kind, b.source)),
+    ...agents.map((a) => words.plugins.agent(a.name, a.run)),
   ];
 }
 
 /** How many of each, in words. */
-export function summary({ buttons, blocks, agents, code }: Plugin): string {
-  const count = (n: number, what: string) => (n ? [`${n} ${what}${n > 1 ? 's' : ''}`] : []);
-  return [
-    ...(code === undefined ? [] : ['changes this window']),
-    ...count(buttons.length, 'button'),
-    ...count(blocks.length, 'card'),
-    ...count(agents.length, 'agent'),
-  ].join(', ');
-}
+export const summary = ({ buttons, blocks, agents, code }: Plugin): string =>
+  words.plugins.summary(code !== undefined, buttons.length, blocks.length, agents.length);
 
 /** Those that are on and can be read. */
 export const active = (all: Installed[]): Plugin[] => all.flatMap(({ on, plugin }) => (on && plugin ? [plugin] : []));
@@ -183,7 +177,7 @@ export const agentsOf = (plugin: Plugin): AgentKind[] =>
   plugin.agents.map(({ id, name, about, run }) => ({
     id: `${plugin.id}/${id}`,
     name,
-    about: about || 'Works inside the project, where it can run any command.',
+    about: about || words.plugins.agentAbout,
     inside: true,
     run,
     from: plugin.name,

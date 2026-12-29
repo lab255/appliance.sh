@@ -6,6 +6,21 @@ import type { Board, Note, Spot } from './model.ts';
 import type { Installed, Picks, Plugin } from './plugins.ts';
 import type { Store } from './shelf.ts';
 
+/** This computer can't do it at all, whatever is tried. */
+export class Unavailable extends Error {}
+
+/** Why something can't be shown. `why`: what the program that was asked said. */
+export interface Trouble {
+  is: 'failed' | 'unavailable' | 'cancelled';
+  why: string;
+}
+export const troubleOf = (error: Error): Trouble => ({
+  is: error instanceof Unavailable ? 'unavailable' : 'failed',
+  why: error.message,
+});
+/** The person did not want to wait for it. */
+export const CANCELLED: Trouble = { is: 'cancelled', why: '' };
+
 /** What became of a command. A negative code is a command that was stopped. */
 export type Status = { is: 'idle' } | { is: 'running' } | { is: 'done'; code: number } | { is: 'failed'; why: string };
 
@@ -25,6 +40,10 @@ export const APPS = 'appliance-runtime';
 
 /** The appliance that holds Appliance's own source, for changing it. */
 export const SELF = 'appliance-desktop';
+
+/** Where an appliance's own files are on its machine. */
+export const homeOf = (name: string, machine: string) =>
+  `/persist/workspace${machine === SHARED ? `/appliances/${name}` : ''}`;
 
 export const machineOf = (name: string, board: Board) => (board.isolation === 'vm' ? name : SHARED);
 
@@ -171,11 +190,3 @@ export interface Host {
   /** End everything this host started. Appliances keep running. */
   close(): void;
 }
-
-export const statusLabel = (status: Status): string => {
-  if (status.is === 'idle') return 'Not run yet';
-  if (status.is === 'running') return 'Running';
-  if (status.is === 'failed') return status.why;
-  if (status.code === 0) return 'Done';
-  return status.code < 0 ? 'Stopped' : `Failed · exit ${status.code}`;
-};

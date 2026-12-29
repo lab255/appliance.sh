@@ -1,0 +1,568 @@
+/**
+ * What Appliance's window says to a person, all of it. The views take their
+ * words from here, and test/words.test.ts looks for any they have of their own.
+ *
+ * | Word                 | Means only                                       |
+ * | -------------------- | ------------------------------------------------ |
+ * | Appliance            | The product                                      |
+ * | app                  | A thing you get from the Catalogue and open      |
+ * | project              | A thing you build in the Workspace               |
+ * | Catalogue, Workspace | The two places                                   |
+ * | board, card          | A project's screen, and one thing on it          |
+ * | terminal             | Where a project's commands run                   |
+ * | machine              | Only where what is kept apart is the subject     |
+ * | app file             | What packaging makes                             |
+ *
+ * Everything is written in sentence case. What a system writes in Title Case
+ * goes through `t`.
+ */
+
+import { systemOf, type System } from './tokens.ts';
+
+/** Not capitals in a title, unless they are its first or last word, or go with the verb: “Turn On the Workspace”. */
+const SMALL = /^(?:a|an|and|as|at|but|by|for|from|in|of|on|or|the|to|with)$/;
+
+/** Sentence case to Title Case. A name in it stays as it is, if it is one word with a dot, or has its capitals. */
+export const titled = (words: string): string => {
+  const all = words.split(' ');
+  return all
+    .map((word, n) =>
+      (n > 0 && n < all.length - 1 && SMALL.test(word) && all[n - 1] !== 'Turn') || /\w\.\w/.test(word)
+        ? word
+        : word.replace(/\p{L}/u, (letter) => letter.toUpperCase())
+    )
+    .join(' ');
+};
+
+const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+export function wordsFor(system: System) {
+  /** For a button, a command, a heading or a place: a Mac and GNOME have those in Title Case, Windows does not. */
+  const t = (words: string) => (system === 'windows' ? words : titled(words));
+
+  const turnOn = t('Turn on');
+  const turnOff = t('Turn off');
+  const installing = t('Installing…');
+
+  return {
+    product: 'Appliance',
+    catalogue: 'Catalogue',
+    workspace: 'Workspace',
+
+    /** Buttons that are in more than one place. */
+    cancel: 'Cancel',
+    close: 'Close',
+    done: 'Done',
+    open: 'Open',
+    save: 'Save',
+    stop: 'Stop',
+    remove: 'Remove',
+    discard: 'Discard',
+    undo: 'Undo',
+    tryAgain: t('Try again'),
+    choose: 'Choose',
+    chosen: 'Chosen',
+    /** A button by what it does and to which, for assistive technology. */
+    does: (what: string, to: string) => `${what.replace('…', '')} ${to}`,
+    choice: (what: string, which: string) => `${what}: ${which}`,
+
+    /** How something is. One word each, everywhere. */
+    state: {
+      running: 'Running',
+      starting: 'Starting',
+      stopping: 'Stopping',
+      stopped: 'Stopped',
+      failed: 'Failed',
+      missing: 'Not set up',
+      done: 'Done',
+      idle: 'Not run yet',
+      ready: 'Ready',
+      waiting: 'Not ready',
+      exit: (code: number) => `Failed · exit ${code}`,
+      /** For assistive technology, which may read it without what is round it. */
+      of: (subject: string, state: string) => `${subject}, ${state.toLowerCase()}`,
+    },
+
+    /** The shared parts of src/states.ts. */
+    states: {
+      slow: 'This is taking longer than usual.',
+      said: 'What it said',
+      problem: 'Problem',
+      warning: 'Warning',
+      note: 'Note',
+      checked: (when: string) => `Last checked ${when}.`,
+      cancelled: 'You cancelled it.',
+      noCommand: 'The appliance command was not found on this computer.',
+    },
+
+    window: {
+      showTerminal: t('Show terminal'),
+      hideTerminal: t('Hide terminal'),
+      clearTerminal: t('Clear terminal'),
+      customize: 'Customize',
+      customizeHelp: 'Change this board’s toolbar and cards',
+      shutDown: t('Shut down…'),
+      shutDownHelp: 'Shut down the machine this project is on. Files are kept.',
+      comment: 'Comment',
+      commentHelp: 'Pick something and say what should change. Or right-click it.',
+      stopCommand: t('Stop command'),
+      stopCommandHelp: 'Interrupt the command in the terminal. Press again to end the terminal session.',
+      newProject: t('New project'),
+      settings: 'Settings',
+      settingsMenu: 'Settings…',
+      plugins: 'Plugins',
+      pluginsMenu: 'Plugins…',
+      agents: 'Agents',
+      projects: 'Projects',
+      fromPlugins: t('From plugins'),
+      switch: 'Catalogue or Workspace',
+      elsewhere: (applet: string) => `Open the ${applet} from where you opened this.`,
+      notSaved: (why: string) => `Not saved: ${why}`,
+    },
+
+    browse: {
+      row: 'Browse',
+      loading: 'Looking for apps…',
+      failed: 'The Catalogue can’t be shown',
+      failedHelp: 'It may be down, or this computer may be offline. What you have installed still works.',
+      unavailable: 'Apps can’t be used on this computer yet',
+      unavailableHelp: 'Appliance uses the “appliance” command to get and run apps. Once it is installed, try again.',
+      offline: 'The Catalogue can’t be checked now',
+      offlineHelp: 'You can look at this list, but not get anything from it. What you have installed still works.',
+      offlineEmpty: 'It had no apps when it was last checked. What you have installed still works.',
+      empty: 'The Catalogue has no apps yet',
+      emptyHelp: 'New apps show here once they are published. If you have an app file, you can add it yourself.',
+      again: t('Check again'),
+      search: 'Search',
+      searchLabel: 'Search the Catalogue',
+      category: 'Category',
+      all: 'All',
+      none: 'No apps match your search',
+      noneHelp: 'Try another word, or look in all categories.',
+      showAll: t('Show all apps'),
+      get: 'Get',
+      update: 'Update',
+      installed: 'Installed',
+      installing,
+      facts: (publisher: string, vouched: string, version: string, license: string) =>
+        `${publisher} · ${vouched} · ${version} · ${license}`,
+      firstParty: 'By Appliance',
+      known: 'Known publisher',
+      unknown: 'Unknown publisher',
+    },
+
+    installed: {
+      title: 'Installed',
+      myApps: t('My apps'),
+      loading: 'Looking for your apps…',
+      failed: 'Your apps can’t be listed',
+      failedHelp: 'They are still on this computer, and nothing in them was changed.',
+      empty: 'No apps yet',
+      emptyHelp: 'Apps you get from the Catalogue are kept here, ready to open.',
+      browse: t('Browse the Catalogue'),
+      facts: (version: string, publisher: string, opens: boolean) =>
+        `${version} · ${publisher}${opens ? '' : ' · Works in the background, with no page'}`,
+      uninstall: 'Uninstall…',
+      addFile: t('Add from a file'),
+      file: 'Path of an app file',
+      fileExample: '/Users/you/Downloads/journal.appliance.zip',
+      fileHelp: 'An app file that someone gave you, or that you packaged yourself.',
+      install: 'Install',
+      installing,
+      isInstalled: 'Installed',
+      notInstalled: (why: string) => `Not installed: ${why}`,
+      notStopped: (why: string) => `Not stopped: ${why}`,
+      notUninstalled: (why: string) => `Not uninstalled: ${why}`,
+      askUninstall: (name: string) => `Uninstall ${name}?`,
+      askUninstallHelp: 'What it has saved on this computer is deleted too.',
+      doUninstall: 'Uninstall',
+    },
+
+    /** What is asked before an app is installed or opened. */
+    asks: {
+      unknown: (name: string) => `Install ${name} from an unknown publisher?`,
+      unknownHelp: (publisher: string, signed: boolean) =>
+        `It says it is by “${publisher}”, but ${
+          signed ? 'nobody vouches for them' : 'it isn’t signed, so that can’t be checked'
+        }. It runs apart from this computer’s own files. Install it only if you know where it came from.`,
+      anyway: t('Install anyway'),
+      needs: (name: string) => `${name} asks to`,
+      need: (text: string) => `• ${text}`,
+      without: 'It also works without these:',
+      nothingElse: 'It can do nothing else outside its own machine.',
+      allow: t('Allow and install'),
+      installing,
+      open: (name: string) => `Open ${name} from an unknown publisher?`,
+      changed: 'It changed after you were asked, so this is a new question.',
+      openHelp: (publisher: string) =>
+        `It says it is by “${publisher}”, but nobody vouches for them now. It runs apart from this computer’s own files. Open it only if you know where it came from.`,
+      once: t('Open once'),
+      remember: t('Open and remember for 30 days'),
+      connect: (host: string) => `Connect to ${host}`,
+      ownFiles: (name: string) => `Keep files of its own (${name})`,
+      folder: (name: string, reads: boolean) =>
+        `${reads ? 'Read' : 'Read and change'} a folder on this computer (${name})`,
+      reached: (name: string) => `Be reached from this computer (${name})`,
+      upTo: (parts: string[]) => `Use up to ${parts.join(', ')}`,
+      processors: (n: number) => counted(n, 'processor'),
+      memory: (mb: number) => `${mb} MB of memory`,
+      disk: (gb: number) => `${gb} GB of disk`,
+      unclear: (id: string) => `Something this version can’t explain: ${id}`,
+    },
+
+    app: {
+      starting: (name: string) => `Starting ${name}…`,
+      slow: 'An app can take a minute the first time it is opened.',
+      failed: (name: string) => `${name} didn’t open`,
+      failedHelp: 'What you have saved in it is still there.',
+      back: t('Back to installed'),
+      itself: 'It stopped by itself',
+      itselfExit: (code: number) => `It stopped by itself · exit ${code}`,
+      noPage: 'It has no page to show.',
+      noReason: 'it did not say why',
+      notAFile: 'that is not a file',
+    },
+
+    build: {
+      title: t('Build your own'),
+      about:
+        'The Workspace is where projects are made. Each one gets a place for its code, a terminal, a board of buttons and cards, and agents that can work on it. You can also change Appliance itself there.',
+      first:
+        'Your first one sets up a machine for building, which downloads tools and takes a few minutes. Apps you installed are not affected.',
+      on: t('Turn on the Workspace'),
+    },
+
+    settings: {
+      turnOn,
+      turnOff,
+      workspace: (on: boolean) => (on ? 'Turn off the Workspace' : 'Turn on the Workspace'),
+      on: 'You build projects as well as use apps. Turning this off hides the Workspace and deletes nothing.',
+      off: 'For building projects. You don’t need it to use apps.',
+      both: t('Catalogue and Workspace'),
+      together: 'Together',
+      togetherHelp: 'One window, with a switch between them.',
+      apart: 'Apart',
+      apartHelp: 'A window each. Changing back to one closes the other window, and what runs in it stops.',
+      apartLater: 'Each has its own window the next time Appliance opens.',
+      openPlugins: 'Open Plugins',
+      plugins: 'Change Appliance itself: add pages, commands and more.',
+    },
+
+    /** Making a project, and starting and stopping it. */
+    project: {
+      loading: 'Looking for your projects…',
+      failed: 'Your projects can’t be listed',
+      failedHelp: 'Their files are safe. Nothing in them was changed.',
+      unavailable: 'Projects can’t be used on this computer yet',
+      unavailableHelp:
+        'Appliance uses the “appliance” command to run projects. Once it is installed, try again. Settings still works.',
+      about:
+        'A place for what you’re building. Its code, tools and servers stay inside it, apart from this computer’s own files.',
+      name: 'Name',
+      nameExample: 'Corner Shop',
+      isolated: 'Give it a machine of its own',
+      isolatedHelp:
+        'Without this it shares a machine with your other projects, and they can reach each other’s files and servers. With it they can’t, but it uses more memory and disk. This can’t be changed later.',
+      create: t('Create project'),
+      firstTime: 'Setting up a machine takes a few minutes the first time, while its tools are downloaded.',
+      needsName: 'Give it a name with some letters or numbers.',
+      longName: 'Use a shorter name.',
+      ownName: (name: string) => `Appliance uses the name “${name}” itself. Choose another.`,
+      taken: (name: string) => `There is already a project called “${name}”.`,
+      notMade: (why: string) => `It was not made: ${why}`,
+      notRemoved: (why: string) => `It was not removed: ${why}`,
+      starting: 'You can use its terminal when it’s ready.',
+      stopping: 'Its files are kept.',
+      stopped: 'Start it to use its terminal and cards. Its files are as you left them.',
+      missing: 'Setup did not finish. Nothing has been built in it yet.',
+      startingBar: (name: string) => `Starting ${name}…`,
+      stoppingBar: (name: string) => `Shutting down ${name}…`,
+      start: 'Start',
+      setUp: t('Set up'),
+      forget: t('Remove from list'),
+      progress: 'Progress',
+      startFailed: (name: string) => `${name} didn’t start`,
+      stopFailed: (name: string) => `${name} didn’t shut down`,
+      startFailedHelp: 'Its files are as you left them.',
+      noStart: 'It did not start.',
+      noStop: 'It did not shut down.',
+      startFirst: 'Start the project first.',
+      askConvert: 'Use your existing machine for building too?',
+      askConvertHelp: (running: boolean) =>
+        `This computer has a machine already, for things like deploys. This adds developer tools and a place for projects to it for good. What is on it is kept.${
+          running ? ' It is running now, so it restarts, and anything on it stops for a moment.' : ''
+        }`,
+      convertRestart: t('Add tools and restart'),
+      convertStart: t('Add tools and start'),
+      askShutDownShared: 'Shut down the shared machine?',
+      askShutDownSharedHelp: (names: string[]) =>
+        `${names.join(', ')} and any deploys or agents on this computer stop. Files are kept.`,
+      askShutDown: (name: string) => `Shut down “${name}”?`,
+      askShutDownHelp: 'Whatever is running in it stops. Its files are kept.',
+      shutDown: t('Shut down'),
+    },
+
+    board: {
+      problem: 'This board can’t be read',
+      problemHelp: 'Fix the file and restart. Nothing in it has been changed.',
+      problemSave: 'Not saved: this board’s file can’t be read.',
+      edited: 'You’re using Appliance with your changes',
+      editedHelp: 'To undo every change, go back to the original.',
+      original: t('Use original…'),
+      empty: t('Build this board'),
+      emptyHelp:
+        'Run a command below, then pin it to the toolbar. Add cards for what you want to keep in view, like tests, a server or a page.',
+      addCards: t('Add cards'),
+      loading: 'Loading…',
+      loadingPage: (title: string) => `Loading ${title}…`,
+      load: 'Load',
+      run: 'Run',
+      runAgain: t('Run again'),
+      enlarge: 'Enlarge',
+      shrink: 'Shrink',
+      output: 'Output',
+      noAddress: 'No address yet. Load opens its settings.',
+      noCommand: 'No command yet. Run opens its settings.',
+      toolbarEmpty: 'Your toolbar. Run a command below, then pin it here.',
+      askRun: (title: string) => `Run “${title}”?`,
+      removed: (title: string) => `“${title}” removed`,
+      pinned: (title: string) => `“${title}” is on the toolbar`,
+      rename: 'Rename',
+    },
+
+    terminal: {
+      inside: 'Commands run inside this project, not on your computer.',
+      title: 'Terminal',
+      stopHelp: 'Interrupt the command. Press again to end the terminal session.',
+      pin: t('Pin to toolbar'),
+      pinHelp: 'Keep the last command as a toolbar button',
+      type: 'Type a command',
+      command: 'Command',
+    },
+
+    /** Changes to Appliance itself. */
+    self: {
+      name: 'Appliance Desktop',
+      check: 'Check',
+      note: 'What this is',
+      noteText:
+        'A copy of Appliance’s source, for an agent to change. Right-click any part of the window to say what should be different, then send your comments from here. You see every change before it is used.',
+      title: t('Changes to Appliance'),
+      read: 'Read them first. Appliance has full access to your computer, and so will this code. When you use it, Appliance opens again, and commands running in terminals and cards stop.',
+      checking: t('Checking that it starts…'),
+      use: t('Use and reopen'),
+      later: t('Not now'),
+      file: (name: string, is: 'new' | 'removed' | 'changed') => (is === 'changed' ? name : `${name} (${is})`),
+      line: (n: number) => `Line ${n}`,
+      kept: 'Kept in Appliance Desktop',
+      nothing: 'Nothing in Appliance’s source was changed.',
+      toRead: 'There are changes to Appliance to read.',
+      cantRead: (why: string) => `The changes can’t be read: ${why}`,
+      notUsed: (why: string) => `Not used: ${why}`,
+      notDiscarded: (why: string) => `Not discarded: ${why}`,
+      notUndone: (why: string) => `Not undone: ${why}`,
+      nextTime: 'Your changes are used the next time Appliance opens.',
+      originalNextTime: 'The original is used the next time Appliance opens.',
+      askOriginal: 'Go back to the original Appliance?',
+      askOriginalHelp:
+        'Every change you made to Appliance itself is undone. Your apps, projects and boards stay. Appliance opens again, and commands running in terminals and cards stop.',
+      doOriginal: t('Use original'),
+    },
+
+    agents: {
+      title: 'Agents',
+      about: 'Who can work on your comments. The one you choose here is offered first.',
+      loading: 'Looking for your agents…',
+      again: t('Check again'),
+      from: (plugin: string) => `From ${plugin}`,
+      pick: 'Choose…',
+      pickFor: (what: string, name: string) => `${what} for ${name}`,
+      runs: (command: string) => `Runs ${command}`,
+      addKey: t('Add API key'),
+      key: 'API key',
+      keyFor: (name: string) => `API key for ${name}`,
+      keyHelp: 'It stays on this computer. Projects can use it, but never see it.',
+      removeKey: t('Remove key…'),
+      account:
+        'To use your Claude account instead, run “appliance agent login --oauth” in this computer’s own terminal, then check again.',
+      askRemove: (name: string) => `Remove the key for ${name}?`,
+      askRemoveHelp: (name: string) => `Projects can’t use ${name} until you connect it again.`,
+      notRemoved: (why: string) => `Not removed: ${why}`,
+      settings: 'Your agent settings can’t be read, so the usual ones are used.',
+      gone: 'The agent you chose came with a plugin that is off or gone. Choose another.',
+      busy: 'The terminal is busy. Stop its command first.',
+      pickFirst: (what: string, name: string) =>
+        `Choose the ${what.toLowerCase()} ${name} should use first, in Agents.`,
+      has: (name: string) => `${name} has your comments`,
+      notStarted: 'it did not start',
+      terminalSays: 'the terminal says why',
+      unfinished: (name: string, why: string) => `${name} did not finish: ${why}`,
+      comments: (board: string) => `Comments on ${board}`,
+    },
+
+    customize: {
+      title: 'Customize',
+      toolbar: 'Toolbar',
+      cards: 'Cards',
+      add: 'Add',
+      addButton: t('Add button'),
+      newButton: t('New button'),
+      addCard: t('Add a card'),
+      from: (plugin: string) => `From ${plugin}`,
+      nothing: 'Nothing here yet.',
+      edit: 'Edit',
+      up: 'Move up',
+      down: 'Move down',
+      editButton: t('Edit button'),
+      editCard: t('Edit card'),
+      name: 'Title',
+      ask: 'Ask before running',
+      addressHelp:
+        'http://localhost:5173 is a server inside this project. app:journal is an app installed on this computer.',
+      needsTitle: 'Give it a title.',
+      needsCommand: 'Enter the command to run.',
+      needsAddress: 'Enter an address starting with http:// or https://, or app: and an installed app’s name.',
+    },
+
+    comments: {
+      title: 'Comments',
+      count: (n: number) => counted(n, 'comment'),
+      on: (count: string, part: string) => `${count} on ${part}`,
+      hint: (keys: string) => `Comment (${keys})`,
+      pickKeys: system === 'mac' ? '⇧⌘A' : 'Ctrl+Shift+A',
+      addKeys: system === 'mac' ? '⌘ Return' : 'Ctrl+Enter',
+      stopPicking: 'Stop picking',
+      press: 'Press what you mean',
+      escape: 'Esc',
+      all: (n: number) => t('All comments') + (n ? ` (${n})` : ''),
+      review: t('Review changes'),
+      isWorking: (agent: string) => `${agent} ${t('is working…')}`,
+      customize: t('Customize board'),
+      edit: t('Edit it yourself'),
+      thisBoard: t('This board'),
+      appliance: t('Appliance itself'),
+      about: 'What to change',
+      asks: 'What should change?',
+      asksAppliance: 'What should change in Appliance?',
+      toAdd: (keys: string) => `${keys} to comment`,
+      add: t('Add comment'),
+      resolve: 'Resolve',
+      resolves: (text: string) => `Resolve: ${text}`,
+      proposed: t('Proposed changes'),
+      check: t('Check for changes'),
+      agents: 'Agents…',
+      noAgent: 'Choose an agent…',
+      agent: 'Agent',
+      send: 'Send',
+      sendAll: (n: number) => `${t('Send all')} ${n}`,
+      none: 'Right-click a button, a card or anything else to say what should change. In a preview, right-click the page itself.',
+      noneAppliance: 'Right-click any part of the window, on any page, to say what should change.',
+      working: (agent: string) => `${agent} is working on it.`,
+      may: 'It may change the project’s code. Changes to this board are shown to you first.',
+      mayAppliance: 'It changes a copy of Appliance’s source. You review every change before it is used.',
+      nothing: 'Nothing would change.',
+      read: 'Read the commands: buttons and cards run them.',
+      use: t('Use this board'),
+      noBoard: 'No new board. Agents edit code directly.',
+      newBoard: (name: string) => `There is a new board for “${name}” to look at.`,
+      badBoard: (why: string) => `The new board can’t be used: ${why}`,
+      inUse: 'The new board is in use',
+      /** What a comment is on. */
+      parts: {
+        window: 'The window',
+        windowButtons: 'The window’s buttons',
+        sidebar: 'The sidebar',
+        newProject: 'New Project',
+        agents: 'The Agents page',
+        customize: 'The Customize panel',
+        comments: 'Comments',
+        start: 'The start page',
+        review: 'The review page',
+        cards: 'How cards look',
+        toolbarLook: 'How the toolbar looks',
+        terminal: 'The terminal',
+        board: 'The board',
+        toolbar: 'The toolbar',
+        button: (title: string) => `Button “${title}”`,
+        card: (title: string) => `Card “${title}”`,
+      },
+    },
+
+    plugins: {
+      about: 'Change Appliance itself: add pages, commands and a status line, or replace the sidebar and boards.',
+      plain: 'Appliance was opened without plugins, so none of their code is running.',
+      loading: 'Looking for your plugins…',
+      empty: 'No plugins yet',
+      emptyHelp: 'Those you add below are kept here.',
+      who: t('Who draws what'),
+      whoLabel: (part: string) => `Who draws: ${part}`,
+      parts: { sidebar: 'Sidebar list', board: 'Boards' },
+      on: 'On',
+      use: (name: string) => `Use ${name}`,
+      cantUse: (why: string) => `It can’t be used: ${why}`,
+      show: t('Show contents'),
+      hide: t('Hide contents'),
+      contents: (open: boolean, name: string) => `${open ? 'Hide' : 'Show'} contents of ${name}`,
+      /** All that it adds, one line each. */
+      button: (name: string, run: string, asks: boolean) => `Button “${name}”: ${run}${asks ? ' (asks first)' : ''}`,
+      card: (name: string, kind: string, source: string) => `Card “${name}”: ${kind}${source ? `, ${source}` : ''}`,
+      agent: (name: string, run: string) => `Agent “${name}”: ${run}`,
+      /** How much of each. */
+      summary: (code: boolean, buttons: number, cards: number, agents: number) =>
+        [
+          ...(code ? ['Changes this window'] : []),
+          ...(buttons ? [counted(buttons, 'button')] : []),
+          ...(cards ? [counted(cards, 'card')] : []),
+          ...(agents ? [counted(agents, 'agent')] : []),
+        ].join(', '),
+      agentAbout: 'Works inside the project, where it can run any command.',
+      edit: 'Edit',
+      reload: 'Reload',
+      add: 'Add',
+      replace: 'Replace',
+      back: 'Back',
+      addOne: t('Add a plugin'),
+      notAdded: (why: string) => `This can’t be added: ${why}`,
+      make: 'Make your own. It starts with a page, a status line and a command, for you to change.',
+      newName: 'New plugin',
+      newExample: 'Its name',
+      doMake: 'Make…',
+      needsName: 'give it a name with some letters or numbers',
+      taken: (id: string) => `there is a plugin “${id}” already`,
+      folderHelp: 'Or add one from a folder with a plugin.json in it.',
+      noFolder: 'Adding one from a folder works only in the desktop app. Here you can make one, or paste it.',
+      folder: 'Folder',
+      folderExample: '/path/to/plugin',
+      reviewFolder: t('Review folder…'),
+      paste: 'Or paste a plugin.json. One without code only adds buttons, cards and agents.',
+      fromBoard: 'Start from a board',
+      fromBoardPick: 'Start from a board…',
+      text: 'Plugin',
+      review: 'Review…',
+      ask: (replace: boolean, name: string) => `${replace ? 'Replace' : 'Add'} “${name}”?`,
+      access:
+        'Read the commands. They have full access to the project you use them in. On a shared machine, that includes the other projects there.',
+      accessCode:
+        'Read the code. It runs as part of Appliance, with all your access to this computer. Add it only if you trust the author.',
+      again: ' This takes the place of the one you have. Boards that use it stay as they are.',
+      cantRead: (why: string) => `Your plugins can’t be read: ${why}`,
+      turnedOff: (names: string[]) => `Turned off, as Appliance closed while it was starting: ${names.join(', ')}`,
+      askRemove: (name: string) => `Remove “${name}”?`,
+      askRemoveHelp:
+        'What it changed in Appliance is undone, and what it kept is deleted. Buttons and cards it put on your boards stay and keep working.',
+      gone: 'This page came with a plugin that is off or gone.',
+      notDrawn: 'This page could not be drawn. See Plugins for the reason.',
+      noStart: (why: string) => `It did not start: ${why}`,
+      noStop: (why: string) => `It did not stop cleanly: ${why}`,
+      noDraw: (why: string) => `It could not draw: ${why}`,
+      commandFailed: (title: string, why: string) => `“${title}” failed: ${why}`,
+      noExport: 'main.ts has no default export to start it with',
+      badId: (id: string) => `“${id}” is not an id: use lower case letters, numbers and dashes`,
+      usedId: (id: string) => `the id “${id}” is used twice`,
+      noPart: (part: string) => `there is no part “${part}”`,
+    },
+  };
+}
+
+export type Words = ReturnType<typeof wordsFor>;
+export const words = wordsFor(systemOf(navigator.platform));
