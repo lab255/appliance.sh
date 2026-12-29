@@ -133,7 +133,7 @@ test('a question about another file at the same path says that it is a new one',
   await ui.act({ cmd: 'type', id: input().id, text: '/own.zip' });
   await click('Install');
   await until('what it asks for', () => has('own asks to'));
-  const isNew = () => has('It changed after you were asked, so this is a new question.');
+  const isNew = () => has('The file changed after you were asked, so this is a new question.');
   assert.ok(!isNew());
   tell('file=two');
   await ui.settle();
