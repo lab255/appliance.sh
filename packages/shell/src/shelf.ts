@@ -83,8 +83,10 @@ export interface Browsed {
 /** What installs and runs appliances. It has nothing to do with building them. */
 export interface Store {
   browse(): Promise<Browsed>;
+  /** The last list could not be verified, whoever read it. Until a later one is, nothing from the Catalogue is installed. */
+  refused(): boolean;
   installed(): Promise<Owned[]>;
-  /** Install it, or return what has to be agreed to first. */
+  /** Install it, or return what has to be agreed to first. Fails for what is `refused`. */
   install(source: string, consent: Consent): Promise<Question | null>;
   /**
    * Start it if it is not running, and return where its page is. If nobody
@@ -170,6 +172,14 @@ export class Shelf {
       else this.trouble.set(trouble);
     });
   }
+  /** Show what `Store.refused` says now. It is the store that keeps to it. */
+  heed(): void {
+    if (!this.store.refused()) return;
+    batch(() => {
+      this.refused.set(true);
+      this.stale.set(true);
+    });
+  }
   /** Stop waiting for what there is to get. */
   stopBrowsing(): void {
     this.browsing++;
@@ -214,6 +224,7 @@ export class Shelf {
 
   async install(source: string, consent: Consent = {}): Promise<void> {
     await this.during(source, words.installed.notInstalled, async () => {
+      this.heed();
       // Also if it was asked about while the list was still good.
       if (this.stale.peek() && this.listings.peek()?.some((l) => l.source === source)) {
         this.asking.set(null);

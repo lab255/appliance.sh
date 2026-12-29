@@ -72,6 +72,7 @@ function runtime([command, id, ...rest]) {
   const all = owned();
   if (command === 'search') {
     const problem = process.env.CATALOGUE_PROBLEM;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.CATALOGUE_SLOW ?? 0));
     // One from before these codes has none.
     if (problem === 'none') refuse('catalogue request failed (503)');
     if (problem && !process.env.CATALOGUE_SAVED) {

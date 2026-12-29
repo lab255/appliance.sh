@@ -1,8 +1,8 @@
 /** Appliances installed on this computer, through `appliance runtime`. */
 
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { lstatSync } from 'node:fs';
+import { lutimes, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { Unavailable, Unreachable, Unverified } from './host.ts';
 import { spawnProblem } from './session.ts';
@@ -118,25 +118,60 @@ function noCatalogue(error: unknown): unknown {
   return error;
 }
 
+/** What `appliance runtime install` downloads, and not a file. Only the Catalogue says what may come from there. */
+const DOWNLOADED = /^[a-z][a-z0-9+.-]*:\/\//i;
+
 export class DesktopStore implements Store {
   private readonly cli: string[];
-  /** This file is there while the last list that came could not be verified. It only turns getting apps off. */
+  /**
+   * This file is there from when a list could not be verified until a later
+   * check worked, for every window and after a restart. It only turns getting
+   * apps off: what is trusted does not depend on it.
+   */
   private readonly refusal: string;
+  /** It could not be kept, so only this window knows. */
+  private unkept = false;
   private browsing = 0;
   constructor(cli: string[], refusal: string) {
     this.cli = cli;
     this.refusal = refusal;
   }
 
-  /** So that it is still known when the app is opened again. If it can't be kept, it is known until then. */
-  private async keepRefusal(refused: boolean): Promise<void> {
+  /** Read each time, as another window may have been told. */
+  refused(): boolean {
+    return this.unkept || this.refusedAt() !== null;
+  }
+  /** In milliseconds. If that can't be read, it counts as refused. */
+  private refusedAt(): number | null {
     try {
-      if (!refused) return await rm(this.refusal, { force: true });
-      await mkdir(dirname(this.refusal), { recursive: true });
-      await writeFile(this.refusal, '');
-    } catch {
-      // Then the window goes by what it saw itself.
+      return Math.floor(lstatSync(this.refusal).mtimeMs);
+    } catch (error) {
+      return ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '') ? null : Infinity;
     }
+  }
+
+  private async refuse(): Promise<void> {
+    const now = new Date();
+    try {
+      await mkdir(dirname(this.refusal), { recursive: true, mode: 0o700 });
+      // Never through a link. If it is there, it is as of now.
+      await writeFile(this.refusal, '', { flag: 'wx' }).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        return lutimes(this.refusal, now, now);
+      });
+    } catch {
+      this.unkept = true;
+    }
+  }
+
+  /** A check that was `started` then has worked. What was refused since is still refused. */
+  private async accept(started: number): Promise<void> {
+    this.unkept = false;
+    const at = this.refusedAt();
+    // One from the future is from a clock that was wrong, and would never end.
+    if (at === null || (at > started && at <= Date.now())) return;
+    // If it can't be removed, it stays refused.
+    await rm(this.refusal, { force: true }).catch(() => undefined);
   }
 
   private run(...args: string[]): Promise<string> {
@@ -160,10 +195,10 @@ export class DesktopStore implements Store {
   }
 
   async browse(): Promise<Browsed> {
-    const turn = ++this.browsing;
+    const [turn, started] = [++this.browsing, Date.now()];
     const said = await this.run('search', '--json').catch(async (error) => {
       const why = noCatalogue(error);
-      if (why instanceof Unverified && turn === this.browsing) await this.keepRefusal(true);
+      if (why instanceof Unverified && turn === this.browsing) await this.refuse();
       throw why;
     });
     const { entries, stale, fetchedAt, problem } = JSON.parse(said) as {
@@ -188,13 +223,16 @@ export class DesktopStore implements Store {
       })
     );
     // An answer that was overtaken by a later one is not shown, and does not count here either.
-    if ((!problem || problem === 'unverified') && turn === this.browsing) await this.keepRefusal(!!problem);
+    if (turn === this.browsing) {
+      if (!problem) await this.accept(started);
+      else if (problem === 'unverified') await this.refuse();
+    }
     const checked = Date.parse(fetchedAt ?? '');
     return {
       listings,
       stale,
       saved: !!problem,
-      refused: problem === 'unverified' || (!!problem && existsSync(this.refusal)),
+      refused: problem === 'unverified' || this.refused(),
       ...(Number.isNaN(checked) ? {} : { checked: new Date(checked) }),
     };
   }
@@ -217,6 +255,11 @@ export class DesktopStore implements Store {
 
   async install(source: string, { unknown, needs }: Consent): Promise<Question | null> {
     if (source.startsWith('-')) throw new Error(words.app.notAFile);
+    // Here, as everything that gets an app comes by: each window, and each answer to a question.
+    const allowed = () => {
+      if (DOWNLOADED.test(source) && this.refused()) throw new Unverified(words.browse.unverified);
+    };
+    allowed();
     const agreed = [
       ...(unknown ? ['--accept-unknown-publisher'] : []),
       ...(needs ? ['--grant-selection', ...needs.flatMap((id) => ['--grant-id', id])] : []),
@@ -226,8 +269,10 @@ export class DesktopStore implements Store {
       return null;
     } catch (error) {
       const question = questionIn((error as Error).message);
-      if (question) return question;
-      throw error;
+      if (!question) throw error;
+      // It may have been refused while this was being read.
+      allowed();
+      return question;
     }
   }
 

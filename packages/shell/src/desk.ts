@@ -173,6 +173,7 @@ export class Desk {
 
   /** See what other windows did: the Catalogue's comments go to a board here. */
   async look(): Promise<void> {
+    this.shelf.heed();
     if (!this.loaded.peek() || this.problem.peek()) return;
     if (this.host.self && !this.all.peek().some((l) => l.name === SELF)) await this.findSelf().catch(() => undefined);
     for (const live of this.all.peek()) {
@@ -334,6 +335,7 @@ export class Desk {
     const only = this.only.peek();
     if (only && applet !== only) return this.switchTo(applet);
     this.closeComments();
+    this.shelf.heed();
     if (place === INSTALLED) void this.shelf.list();
     if (place.startsWith(PLAYER)) void this.shelf.open(place.slice(PLAYER.length));
     if (place === AGENTS_PAGE || place === PLUGINS) {

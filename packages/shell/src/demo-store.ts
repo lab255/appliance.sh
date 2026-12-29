@@ -30,6 +30,9 @@ export class DemoStore implements Store {
   async browse() {
     return { listings: LISTINGS, stale: false };
   }
+  refused() {
+    return false;
+  }
   async installed(): Promise<Owned[]> {
     return [...this.have.values()].map((owned) => ({ ...owned }));
   }
