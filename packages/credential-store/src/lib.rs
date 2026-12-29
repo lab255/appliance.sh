@@ -29,7 +29,7 @@ mod profiles_lock;
 #[cfg(all(feature = "file", windows))]
 pub use file::secure_owned_account_path;
 #[cfg(feature = "file")]
-pub use file::{restrict_to_current_user, write_secret_file, AclFileStore};
+pub use file::{lock_credential_store, restrict_to_current_user, write_secret_file, AclFileStore};
 #[cfg(feature = "keyring")]
 pub use keyring_store::KeyringStore;
 pub use profiles_lock::ProfilesLock;

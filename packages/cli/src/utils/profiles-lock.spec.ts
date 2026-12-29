@@ -135,6 +135,19 @@ describe('profiles lock', () => {
     expect(isTaken(text)).toBe(false);
   });
 
+  it('looks new to earlier versions, which would remove an old one', () => {
+    withProfilesLock(lock, () => expect(fs.statSync(lock).mtimeMs).toBeGreaterThan(Date.now() + 86_400_000));
+  });
+
+  // Up to 1.71 the lock of the stored keys was a folder.
+  it('is kept if it is a folder', () => {
+    fs.mkdirSync(lock);
+    fs.utimesSync(lock, 0, 0);
+    // Only its own message says this. An error of Node has the path too.
+    expect(() => withProfilesLock(lock, () => {}, 0)).toThrow(`is running, remove ${lock}.`);
+    expect(fs.statSync(lock).isDirectory()).toBe(true);
+  });
+
   it('is left alone if it belongs to another process at the end', () => {
     withProfilesLock(lock, () => fs.writeFileSync(lock, 'of another process'));
     expect(fs.existsSync(lock)).toBe(true);

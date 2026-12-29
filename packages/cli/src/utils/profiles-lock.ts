@@ -5,6 +5,7 @@ import { ensurePrivateDirectory } from './fs-acl.js';
 import { birthOf, computerId } from './process-identity.js';
 
 const LOCK_TIMEOUT_MS = 20_000;
+const TEN_YEARS_MS = 10 * 365 * 86_400_000;
 const heldLocks = new Set<string>();
 
 function sleepSync(ms: number): void {
@@ -12,7 +13,8 @@ function sleepSync(ms: number): void {
 }
 
 /**
- * Cross-process profiles.json lock. Reentrant within this module so a
+ * Cross-process lock of profiles.json, and of changes of the stored keys
+ * (credential-store.lock). Reentrant within this module so a
  * profile RMW can safely invoke the credential migration it contains.
  *
  * Keep the rule the same as in packages/credential-store/src/profiles_lock.rs.
@@ -71,6 +73,14 @@ function create(file: string, text: string): void {
   const fd = fs.openSync(file, 'wx', 0o600);
   try {
     fs.writeFileSync(fd, text);
+    try {
+      // Up to 1.71 credential-store.lock counted as left over 30 seconds after its
+      // time. Such a program cannot remove a file there, and the CLI would try
+      // without a pause. No version looks at the time of the other locks.
+      fs.futimesSync(fd, new Date(), new Date(Date.now() + TEN_YEARS_MS));
+    } catch {
+      // The lock is as good without it.
+    }
   } catch (err) {
     fs.closeSync(fd);
     fs.unlinkSync(file);
