@@ -122,9 +122,10 @@ describe('while an app is being started', { timeout: 60_000 }, () => {
     starting = begin();
     await held(step);
   };
+  // It runs the CLI, which can take over 10 seconds on a slow Windows runner.
   beforeEach(async () => {
     expect(await install('1.0.0').ended).toMatchObject({ code: 0 });
-  });
+  }, 60_000);
 
   it('an update waits, and what runs is what was noted', async () => {
     await start('prepare');
