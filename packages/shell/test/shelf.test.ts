@@ -3,16 +3,23 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { beforeEach, test } from 'node:test';
+import type { Failures as AnyFailures } from '../src/failures.ts';
 import type { Consent, Listing, Need, Question, Shelf as AnyShelf, Store } from '../src/shelf.ts';
+import { words } from '../src/words.ts';
 
 /** The questions that the system shows, and what a person does with them. */
 const alerts: number[] = [];
+/** What each of them says. */
+const said: string[] = [];
 let runtime: { dispatch(events: object[]): void };
 // Without a window: what it would show goes nowhere.
 (globalThis as Record<symbol, unknown>)[Symbol.for('aluminium.host')] = {
   send(json: string) {
-    for (const op of JSON.parse(json) as { ShowAlert?: { id: number } }[])
-      if (op.ShowAlert) alerts.push(op.ShowAlert.id);
+    for (const op of JSON.parse(json) as { ShowAlert?: { id: number; options: { message: string } } }[])
+      if (op.ShowAlert) {
+        alerts.push(op.ShowAlert.id);
+        said.push(op.ShowAlert.options.message);
+      }
   },
   report: (what: string, error: unknown) => assert.fail(`${what}: ${error}`),
   attach: (its: typeof runtime) => void (runtime = its),
@@ -24,6 +31,8 @@ registerHooks({
     name === 'aluminium' ? { url: aluminium, shortCircuit: true } : next(name, context),
 });
 const { Shelf } = await import('../src/shelf.ts');
+const { Failures } = await import('../src/failures.ts');
+const { Changed } = await import('../src/host.ts');
 const { hearShellEvents } = await import('../src/parts.ts');
 hearShellEvents();
 
@@ -37,21 +46,29 @@ let listing = JOURNAL;
 let asked: [source: string, consent: Consent][];
 let answers: (() => void)[];
 let shelf: AnyShelf;
+let failures: AnyFailures;
 /** Asked in place of the permissions. */
 let publisher: Question | null;
+/** The digest of the app's file at any path. */
+let there: string;
 beforeEach(async () => {
-  [listing, asked, answers, publisher] = [JOURNAL, [], [], null];
-  shelf = new Shelf({
+  [listing, asked, answers, publisher, there] = [JOURNAL, [], [], null, 'sha256:own'];
+  alerts.length = said.length = 0;
+  failures = new Failures(() => '');
+  const store = {
     browse: async () => ({ listings: [listing as unknown as Listing], stale: false }),
     installed: async () => [],
     refused: () => false,
     install: async (source: string, consent: Consent) => {
       asked.push([source, consent]);
       await new Promise<void>((answer) => answers.push(answer));
-      if (publisher) return publisher;
-      return consent.needs ? null : { about: 'needs', name: 'one', needs: NEEDS };
+      const digest = source === '/own.zip' ? there : consent.digest;
+      if (consent.digest && consent.digest !== digest) throw new Changed('another');
+      if (publisher && !consent.unknown) return { ...publisher, digest };
+      return consent.needs ? null : { about: 'needs', name: 'one', needs: NEEDS, digest };
     },
-  } as Partial<Store> as Store);
+  } as Partial<Store> as Store;
+  shelf = new Shelf(store, failures);
   await shelf.browse();
 });
 /** The command is done. */
@@ -113,7 +130,7 @@ test('a question ends when the Catalogue has another file, and only then', async
   // What is asked about a file has nothing to do with the list.
   await answer(shelf.install('/own.zip'));
   await shelf.browse();
-  assert.equal(shelf.asking.peek()?.source, '/own.zip');
+  assert.equal(shelf.asking.peek()?.what.source, '/own.zip');
 });
 
 test('what was allowed does not count after another question about the publisher', async () => {
@@ -131,4 +148,64 @@ test('what was allowed does not count after another question about the publisher
   answers.pop()!();
   while (!shelf.asking.peek()) await new Promise((later) => setImmediate(later));
   assert.equal(shelf.asking.peek()!.needs.length, NEEDS.length);
+});
+
+/** The command is asked something new by what was just done, and is done with it. */
+const next = async () => {
+  await until(() => answers.length > 0);
+  answers.pop()!();
+};
+const until = async (ready: () => boolean) => {
+  for (const end = Date.now() + 5000; !ready(); await new Promise((later) => setImmediate(later)))
+    assert.ok(Date.now() < end, `never: ${ready}`);
+};
+
+test('each answer about a file is about the one that was there when it was asked about', async () => {
+  publisher = { about: 'publisher', name: 'one', publisher: 'Someone', signed: false, replaced: 'none' };
+  await answer(shelf.install('/own.zip'));
+  assert.deepEqual(asked, [['/own.zip', {}]]);
+  await until(() => alerts.length === 1);
+  runtime.dispatch([{ Alert: { id: alerts[0], button: 0 } }]);
+  await next();
+  await until(() => !!shelf.asking.peek());
+  const yes = { unknown: true, replaced: 'none', digest: 'sha256:own' };
+  assert.deepEqual(asked.at(-1), ['/own.zip', yes]);
+  assert.ok(!shelf.asking.peek()!.changed);
+  // A list of the Catalogue says nothing about it.
+  await shelf.browse();
+  shelf.agree();
+  assert.deepEqual(asked.at(-1), ['/own.zip', { ...yes, needs: ['net'] }]);
+  await next();
+  await until(() => !shelf.busy.peek());
+  assert.ok(!shelf.asking.peek() && !failures.at(''));
+});
+
+test('all is asked again about another file at that path, and it says why', async () => {
+  publisher = { about: 'publisher', name: 'one', publisher: 'Someone', signed: false, replaced: 'none' };
+  await answer(shelf.install('/own.zip', { unknown: true }));
+  assert.ok(shelf.asking.peek());
+  assert.ok(!said.length);
+  there = 'sha256:other';
+  shelf.agree();
+  await next();
+  await next();
+  await until(() => alerts.length === 1);
+  // Nothing that was agreed to before.
+  assert.deepEqual(asked.at(-1), ['/own.zip', {}]);
+  assert.ok(!shelf.asking.peek());
+  assert.ok(said[0].startsWith(words.asks.changed));
+  runtime.dispatch([{ Alert: { id: alerts[0], button: 0 } }]);
+  await next();
+  await until(() => !!shelf.asking.peek());
+  assert.deepEqual(asked.at(-1)![1], { unknown: true, replaced: 'none', digest: 'sha256:other' });
+  // This one follows from that answer.
+  assert.ok(!shelf.asking.peek()!.changed);
+
+  // Also where the permissions are the only question.
+  [publisher, there] = [null, 'sha256:third'];
+  shelf.agree();
+  await next();
+  await next();
+  await until(() => !!shelf.asking.peek()?.changed);
+  assert.deepEqual(shelf.asking.peek()!.consent, { digest: 'sha256:third' });
 });

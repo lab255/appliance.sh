@@ -108,17 +108,25 @@ export function questionIn(said: string): Question | null {
   const [, code, json] = /(UNKNOWN_PUBLISHER|ENTITLEMENT_GRANT_REQUIRED):(\{.*\})/.exec(said) ?? [];
   if (!code) return null;
   if (code === 'UNKNOWN_PUBLISHER') {
-    const { name, publisher, signature, replaces } = JSON.parse(json) as Record<string, string> & {
+    const { name, publisher, signature, digest, replaces } = JSON.parse(json) as Record<string, string> & {
       replaces?: { name: string; version: string; digest: string } | null;
     };
-    const asked: Question = { about: 'publisher', name, publisher, signed: signature === 'valid' };
+    const asked: Question = {
+      about: 'publisher',
+      name,
+      publisher,
+      signed: signature === 'valid',
+      ...(digest && { digest }),
+    };
     // An older command does not say, and takes no answer about it.
     if (replaces === undefined) return asked;
     if (!replaces) return { ...asked, replaced: 'none' };
     return { ...asked, replaces: `${replaces.name} ${replaces.version}`, replaced: replaces.digest };
   }
-  const { appId, grants, requiredGrantIds } = JSON.parse(json) as {
+  const { appId, digest, grants, requiredGrantIds } = JSON.parse(json) as {
     appId: string;
+    /** An older command does not say. */
+    digest?: string;
     grants: Grant[];
     requiredGrantIds: string[];
   };
@@ -130,7 +138,7 @@ export function questionIn(said: string): Question | null {
       ...(isFolder(grant) ? { notYet: true } : {}),
     })
   );
-  return { about: 'needs', name: appId, needs };
+  return { about: 'needs', name: appId, needs, ...(digest && { digest }) };
 }
 
 /**
@@ -344,9 +352,8 @@ export class DesktopStore implements Store {
   }
 
   /** An older command knows no `--expect-digest`, and would install whatever is there. */
-  private async checksDigests(): Promise<void> {
-    this.checks ||= (await this.run('install', '--help')).includes('--expect-digest');
-    if (!this.checks) throw new Unavailable(words.states.oldCommand);
+  private async checksDigests(): Promise<boolean> {
+    return (this.checks ||= (await this.run('install', '--help')).includes('--expect-digest'));
   }
 
   async install(source: string, { unknown, replaced, needs, digest }: Consent): Promise<Question | null> {
@@ -357,10 +364,11 @@ export class DesktopStore implements Store {
     };
     allowed();
     if (DOWNLOADED.test(source) && !digest) throw new Error(words.app.notAFile);
-    if (digest) await this.checksDigests();
+    if (digest && !(await this.checksDigests())) throw new Unavailable(words.states.oldCommand);
     // First, where a command that does not know it takes the digest for a file, and fails. It has a folder
     // of its own, as there can't be such a file in it.
     const only = digest ? ['--expect-digest', digest] : [];
+    const from = digest && !DOWNLOADED.test(source) ? resolve(source) : source;
     const cwd = digest ? await mkdtemp(join(tmpdir(), 'appliance-install-')) : undefined;
     const agreed = [
       ...(unknown ? ['--accept-unknown-publisher'] : []),
@@ -370,7 +378,7 @@ export class DesktopStore implements Store {
     try {
       // Another window may have been told since.
       allowed();
-      await this.tell('', ['install', ...only, source, '--json', '--desktop', ...agreed], cwd);
+      await this.tell('', ['install', ...only, from, '--json', '--desktop', ...agreed], cwd);
       return null;
     } catch (error) {
       if (error instanceof CommandError && error.code === 'changed') throw new Changed(words.page.changed);
@@ -378,7 +386,9 @@ export class DesktopStore implements Store {
       if (!question) throw error;
       // It may have been refused while this was being read.
       allowed();
-      return question;
+      if (!question.digest || (await this.checksDigests())) return question;
+      // This command can't be told which file the answer is about.
+      return { ...question, digest: undefined };
     } finally {
       if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
     }

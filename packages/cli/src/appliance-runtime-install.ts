@@ -276,7 +276,7 @@ export async function installBundle(source: string, options: InstallBundleOption
           : options.approvedGrantIds !== undefined
             ? options.approvedGrantIds
             : await options.confirmEntitlementGrants?.(grantPrompt);
-        if (!approved) throw new EntitlementGrantRequiredError(grantPrompt);
+        if (!approved) throw new EntitlementGrantRequiredError({ ...grantPrompt, digest: verified.digest });
         approvedGrantIds = approved;
       }
       if (options.expectDigest) {

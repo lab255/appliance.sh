@@ -257,6 +257,7 @@ test('install, open, stop and uninstall, agreeing to each thing first', async ()
   assert.deepEqual(question, {
     about: 'needs',
     name: id,
+    digest,
     needs: [
       { id: 'mount:data', text: 'Keep files of its own (data)', required: true },
       { id: 'egress:example.org', text: 'Connect to example.org', required: false },
@@ -318,17 +319,45 @@ test('install, open, stop and uninstall, agreeing to each thing first', async ()
 
   // One from a file, by nobody known.
   const own = join(home, 'own.zip');
-  await writeFile(own, '');
-  assert.deepEqual(await store.install(own, {}), {
+  await writeFile(own, 'one');
+  const first = await store.install(own, {});
+  const { digest: its } = first!;
+  assert.match(its!, /^sha256:[0-9a-f]{64}$/);
+  assert.deepEqual(first, {
     about: 'publisher',
     name: 'Own',
     publisher: 'Someone',
     signed: false,
+    digest: its,
     replaced: 'none',
   });
   // A yes is only about what its question named.
   assert.equal((await store.install(own, { unknown: true, replaced: 'sha256:9' }))?.about, 'publisher');
-  assert.equal((await store.install(own, { unknown: true, replaced: 'none' }))?.about, 'needs');
+  const yes = { unknown: true, replaced: 'none', digest: its };
+  // Also if its path is not a whole one: the command runs in another folder.
+  for (const path of [own, relative('.', own)]) {
+    const next = await store.install(path, yes);
+    assert.deepEqual([next?.about, next?.digest], ['needs', its]);
+  }
+  // It is about that file, not about whatever is at that path later.
+  await writeFile(own, 'another');
+  for (const needs of [undefined, ['mount:data']]) await assert.rejects(store.install(own, { ...yes, needs }), Changed);
+  assert.deepEqual(await store.installed(), []);
+  await writeFile(own, 'one');
+  assert.equal(await store.install(own, { ...yes, needs: ['mount:data'] }), null);
+  assert.equal((await store.installed())[0].digest, its);
+  await store.uninstall('org.example.own');
+
+  // An older command can't be told which file it was, so there is nothing to tell it.
+  process.env.OLD_COMMAND = '1';
+  try {
+    const older = new DesktopStore(cli, refusal());
+    assert.equal((await older.install(own, {}))?.digest, undefined);
+    assert.equal(await older.install(own, { unknown: true, replaced: 'none', needs: ['mount:data'] }), null);
+  } finally {
+    delete process.env.OLD_COMMAND;
+  }
+  await store.uninstall('org.example.own');
   await assert.rejects(store.install('--help', {}), /not a file/);
   await assert.rejects(store.install(join(home, 'none.zip'), {}), /no such file/);
 });

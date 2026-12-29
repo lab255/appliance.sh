@@ -287,6 +287,8 @@ export function wordsFor(system: System) {
       installing,
       open: (name: string) => `Open ${name} from an unknown publisher?`,
       changed: 'It changed after you were asked, so this is a new question.',
+      /** Where nothing before it says what changed. */
+      fileChanged: 'The file changed after you were asked, so this is a new question.',
       openHelp: (publisher: string) =>
         `It says it is by “${publisher}”, but nobody vouches for them now. It runs apart from this computer’s own files. Open it only if you know where it came from.`,
       once: t('Open once'),

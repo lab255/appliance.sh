@@ -18,6 +18,8 @@ let store = 'works';
 let first = false;
 /** Something was taken back from every app. */
 let less = false;
+/** The digest of what is at the path of a file. */
+let file = 'one';
 /** The answer about `/slow.zip` may come. */
 let answered = () => {};
 const next = (item: Listing): Listing => ({ ...item, version: '1.3.0', digest: `${item.digest}-next` });
@@ -49,10 +51,11 @@ Object.assign(host.store, {
   install: async (source: string, consent: Consent) => {
     if (source === '/slow.zip') await new Promise<void>((answer) => (answered = answer));
     if (['/own.zip', '/slow.zip'].includes(source)) {
+      if (consent.digest && consent.digest !== file) throw new Changed('it changed');
       // It asks for what Recipe Box does.
       const box = (await browse.call(host.store)).listings.find(({ id }) => id === 'recipe-box')!;
       const question = await install.call(host.store, box.source, { ...consent, digest: box.digest });
-      return question && { ...question, name: 'own' };
+      return question && { ...question, name: 'own', digest: file };
     }
     if (store === 'old command') throw new Unavailable('it is too old');
     if (store !== 'next') return install.call(host.store, source, consent);
@@ -107,6 +110,7 @@ go.onmessage = (event) => {
     desk.prefs.set({ ...desk.prefs.peek()!, workspace: !first });
     desk.welcome.set(first);
   } else if (what === 'slow') answered();
+  else if (what === 'file') file = how;
   else if (what === 'less') less = how === 'yes';
   else if (what === 'packaged') Object.assign(host, { packaged: how === 'yes' });
   else desk.go(data);

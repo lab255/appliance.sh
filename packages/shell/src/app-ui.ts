@@ -64,7 +64,7 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
   const asking = computed(() => {
     const now = shelf.asking.get();
     const item = listed.get();
-    return now && now.source === item?.source && now.consent.digest === item.digest ? now : null;
+    return now && now.what.source === item?.source && now.what.digest === item.digest ? now : null;
   });
   const wide = computed(() => width() >= BESIDE);
   // What is missing may still be on its way.
@@ -204,7 +204,7 @@ function head(desk: Desk, item: Listing | undefined, have: Owned | undefined, as
  * and stays so. What does nothing yet can't be allowed. `more`: it is there
  * already, and this is what is new. `updates`: to another version.
  */
-export function asks({ shelf }: Desk, { needs }: Asking, name: string, more: boolean, updates = false): Child {
+export function asks({ shelf }: Desk, { needs, changed }: Asking, name: string, more: boolean, updates = false): Child {
   const row = ({ id, text, required, notYet, chosen }: Asking['needs'][number]) => {
     const open = !required && !notYet;
     // Beside the box and not in it, as there they would not go on in a second line.
@@ -233,6 +233,7 @@ export function asks({ shelf }: Desk, { needs }: Asking, name: string, more: boo
   return Column(
     card(
       'app.asks',
+      ...(changed ? [Text(words.asks.fileChanged).wrap()] : []),
       heading(more ? words.asks.more(name) : words.asks.needs(name)).wrap(),
       ...must.flatMap((need) => [Divider(), row(need)]),
       ...(may.length ? [Divider(), caption(words.asks.without).wrap(), ...may.map(row)] : []),
