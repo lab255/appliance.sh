@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Changed, Unavailable, Unreachable, Unverified } from './host.ts';
-import { spawnProblem } from './session.ts';
+import { spawnProblem } from './problem.ts';
 import type {
   Accepted,
   Browsed,

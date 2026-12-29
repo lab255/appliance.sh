@@ -29,7 +29,8 @@ import { boardJson, installedApp, isLocal, newBoard, parseBoard, type Board } fr
 import { Plain } from './output.ts';
 import { CODE_OFF, HAS_CODE } from './plugins.ts';
 import { edited } from './self-files.ts';
-import { quoted, Session, spawnCli, spawnProblem } from './session.ts';
+import { spawnProblem } from './problem.ts';
+import { quoted, Session, spawnCli } from './session.ts';
 import type { Marks } from './tokens.ts';
 import { Tunnel } from './tunnel.ts';
 import { readPrefs, request, writePrefs } from './windows.ts';
