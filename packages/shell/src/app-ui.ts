@@ -233,8 +233,8 @@ export function asks({ shelf }: Desk, { needs, changed }: Asking, name: string, 
   return Column(
     card(
       'app.asks',
-      heading(more ? words.asks.more(name) : words.asks.needs(name)).wrap(),
       ...(changed ? [Text(words.asks.changed).wrap()] : []),
+      heading(more ? words.asks.more(name) : words.asks.needs(name)).wrap(),
       ...must.flatMap((need) => [Divider(), row(need)]),
       ...(may.length ? [Divider(), caption(words.asks.without).wrap(), ...may.map(row)] : []),
       ...(more ? [] : [Divider(), caption(words.asks.nothingElse).wrap()])
