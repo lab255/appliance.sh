@@ -195,7 +195,7 @@ const FIELDS = ['textinput', 'secureinput', 'numberinput', 'textarea', 'select']
 });
 /** The buttons' ring, and whether some of it is on the button. */
 const RING = /^2px solid (var\(.*\))$/.exec(declared(WEB_CSS, '.alu-button:focus-visible', 'outline')!)![1];
-const RING_OFF = ['.alu-button', '.alu-checkbox input', '.alu-switch input', '.alu-textinput', '.alu-select'].every(
+const RING_OFF = ['.alu-button', '.alu-checkbox input', '.alu-switch input', ".alu[role='radiogroup']"].every(
   (one) => parseInt(declared(WEB_CSS, `${one}:focus-visible`, 'outline-offset')!) >= 1
 );
 
@@ -247,7 +247,7 @@ for (const system of Object.keys(PALETTES) as System[]) {
       };
       for (const { edge: border, ring, fill } of FIELDS) {
         for (const place of everywhere) edge(role(border[2]), role(fill), place);
-        // Off its edge, which is as gray. A rule for every input would come before the fields' own.
+        // With the focus it is a ring, in place of its edge. A rule for every input would come before the fields' own.
         assert.doesNotMatch(WEB_CSS, /\.alu input:focus/);
         assert.equal(role(ring[2]), 'focusRing');
         assert.ok(+ring[1] > +border[1]);
@@ -255,8 +255,8 @@ for (const system of Object.keys(PALETTES) as System[]) {
       }
       const box = /1px solid (var\([^)]*\))/.exec(declared(COMMENTS_CSS, '.write', 'border')!)![1];
       edge(role(box), inComments('.write', 'background'), [PANEL]);
-      assert.equal(declared(COMMENTS_CSS, '.write:focus-within', 'outline'), '2px solid var(--alu-focus-ring)');
-      assert.match(read('src/comments-ui.ts'), /focused\.get\(\) \? colors\.focusRing : colors\.clear/);
+      assert.equal(declared(COMMENTS_CSS, '.write:focus-within', 'box-shadow'), '0 0 0 1px var(--alu-focus-ring)');
+      assert.match(read('src/comments-ui.ts'), /focused\.get\(\) \? colors\.focusRing : colors\.fieldBorder/);
       edge('fieldBorder', 'controlBackground', ['elevatedBackground']);
 
       const buttons = BUTTONS.flatMap(([, fills]) => fills);

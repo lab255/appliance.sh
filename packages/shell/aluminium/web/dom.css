@@ -44,16 +44,12 @@
   outline: 2px solid var(--alu-focus-ring);
   outline-offset: -1px;
 }
-/* On what a control is on, not on the control: the ring can't be told from every fill, or from a field's edge. */
+/* On what a button is on, not on the button: the ring can't be told from every fill. */
 .alu-button:focus-visible,
 .alu[role='button']:focus-visible,
+.alu[role='radiogroup']:focus-visible,
 .alu-checkbox input:focus-visible,
-.alu-switch input:focus-visible,
-.alu-textinput:focus-visible,
-.alu-secureinput:focus-visible,
-.alu-numberinput:focus-visible,
-.alu-textarea:focus-visible,
-.alu-select:focus-visible {
+.alu-switch input:focus-visible {
   outline: 2px solid var(--alu-focus-ring);
   outline-offset: 2px;
 }
@@ -117,6 +113,15 @@
   background: var(--alu-control-background);
   color: inherit;
 }
+.alu-textinput:focus-visible,
+.alu-secureinput:focus-visible,
+.alu-numberinput:focus-visible,
+.alu-textarea:focus-visible,
+.alu-select:focus-visible {
+  /* Over the edge, and as much again outside it. */
+  outline: 2px solid var(--alu-focus-ring);
+  outline-offset: -1px;
+}
 .alu::placeholder {
   color: var(--alu-secondary-label);
   opacity: 1;
@@ -134,10 +139,9 @@
   resize: none;
   padding: 4px 6px;
 }
-/* The core draws a ring inside its edge, in the accent. This goes on from there. */
+/* The core draws a ring of its own inside its edge, in the accent. One is enough. */
 .alu[role='radiogroup']:focus-visible {
-  border-color: var(--alu-focus-ring) !important;
-  outline-offset: 0;
+  border-color: transparent !important;
 }
 /* Chrome stops at what scrolls, too. */
 .alu-logview:focus-visible,

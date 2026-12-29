@@ -98,8 +98,6 @@ interface Look {
   /** It is in a panel with comments. */
   panel: boolean;
   field: boolean;
-  /** It has a ring of its own inside its edge too, which is on its own colours. */
-  inside: boolean;
   /** Left, top, right and bottom. */
   box: [number, number, number, number];
   /** How far outside the box the middle of the line is, how wide it should be, and its colour. */
@@ -122,21 +120,18 @@ function look(rest: boolean): Look | null {
   const field = at.matches('input:not([type=checkbox]), textarea, select');
   let on = at;
   let line: Look['line'] = null;
-  const outlined = (style: CSSStyleDeclaration) => style.outlineStyle === 'solid' && parseFloat(style.outlineWidth) > 0;
-  // A field without an edge is in a box, which has the edge, and with the focus a ring too.
-  const has = (style: CSSStyleDeclaration) =>
-    rest ? parseFloat(style.borderTopWidth) > 0 : outlined(style) || parseFloat(style.borderTopWidth) >= 2;
-  if (field) while (on.parentElement && !has(getComputedStyle(on))) on = on.parentElement;
-  const style = getComputedStyle(on);
-  if (!rest && outlined(style)) {
-    const width = parseFloat(style.outlineWidth);
-    line = { out: parseFloat(style.outlineOffset) + width / 2, least: 2, color: rgb(style.outlineColor) as Rgb };
+  const own = getComputedStyle(at);
+  if (!rest && own.outlineStyle === 'solid' && parseFloat(own.outlineWidth) > 0) {
+    const width = parseFloat(own.outlineWidth);
+    line = { out: parseFloat(own.outlineOffset) + width / 2, least: 2, color: rgb(own.outlineColor) as Rgb };
   } else if (field) {
+    // Its edge, or that of the box it is in.
+    while (on.parentElement && !parseFloat(getComputedStyle(on).borderTopWidth)) on = on.parentElement;
+    const style = getComputedStyle(on);
     const [r, g, b, a = 1] = rgb(style.borderTopColor);
     const under = rgb(style.backgroundColor);
     const color = [r, g, b].map((v, n) => v * a + under[n] * (1 - a)) as Rgb;
-    if (parseFloat(style.borderTopWidth))
-      line = { out: -parseFloat(style.borderTopWidth) / 2, least: rest ? 1 : 2, color };
+    if (parseFloat(style.borderTopWidth)) line = { out: -0.5, least: rest ? 1 : 2, color };
   }
   const { left, top, right, bottom } = on.getBoundingClientRect();
   const label = at.closest('label') ?? at;
@@ -146,7 +141,6 @@ function look(rest: boolean): Look | null {
     ours: !location.pathname.endsWith('/shop.html') || at.getRootNode() !== document,
     panel: !!at.closest('[data-testid="comments.panel"]'),
     field,
-    inside: at.getAttribute('role') === 'radiogroup',
     box: [left, top, right, bottom],
     line,
   };
@@ -283,7 +277,7 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
   };
 
   /** What is wrong with the line round a control, as it is on the screen. */
-  const wrong = async ({ box, line, inside }: Look): Promise<string[]> => {
+  const wrong = async ({ box, line }: Look): Promise<string[]> => {
     if (!line) return ['has no ring'];
     const [left, top, right, bottom] = box;
     const x = Math.max(0, Math.floor(left) - ROUND);
@@ -327,8 +321,8 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
       };
       return Object.entries(beside).flatMap(([where, colors]) => {
         const there = colors.filter((color) => !!color);
-        // The window ends there, or it is a ring inside a ring.
-        if (!there.length || (inside && where === 'inside')) return [];
+        // The window ends there.
+        if (!there.length) return [];
         const contrast = Math.max(...there.map((color) => ratio(on[start]!, color)));
         least = Math.min(least, contrast);
         return contrast < 3 ? [`is ${contrast.toFixed(2)}:1 ${where} its ${side}`] : [];
