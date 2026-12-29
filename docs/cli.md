@@ -25,6 +25,8 @@ appliance package --image linux/amd64=ghcr.io/example/my-app:1.2.3
 appliance package --image linux/amd64=./tmp/test-image.oci.tar
 ```
 
+The tar file can come from `docker save` or from `docker buildx build --output type=oci`. The bundle gets the image for the platform of the selector, without the others and without attestations. A tar file with more than one image for that platform is refused.
+
 When a compound contains more than one image for the same platform, select each full payload path, for example `--image payload/web/web.oci.tar=./web.oci.tar`. Binary manifests do not compile: every declared `payload.targets.*.root` directory and entrypoint must already exist. Compound manifests collect their container and binary leaves into the shared root `payload/` tree; because v2 has no per-service build-context field, compound container leaves require `--image`.
 
 The default output is `<name>.appliance.zip`. The root manifest is RFC 8785 canonical JSON; the CLI uses its small dependency-free canonicalizer. The bundle carries a length-framed SHA-256 digest. `--sign` accepts a local PKCS#8 Ed25519 PEM or JSON `{"privateKey":"ed25519:<base64url-32-byte-seed>"}`, adds the derived publisher key ID, and prints that key ID. This option is for a developer-owned local key, never a CI signing identity.
