@@ -6,7 +6,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { DemoHost } from '../src/demo-host.ts';
 import { Changed, Unavailable } from '../src/host.ts';
-import type { Consent } from '../src/shelf.ts';
+import type { Browsed, Consent } from '../src/shelf.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- what Aluminium is sent, of which each test looks at a part
 type Op = Record<string, any>;
@@ -26,7 +26,8 @@ registerHooks({
 });
 const { app } = await import('../src/ui.ts');
 const { Failures } = await import('../src/failures.ts');
-const { BROWSE, INSTALLED, SETTINGS } = await import('../src/applets.ts');
+const { BROWSE, INSTALLED, PLUGINS, SETTINGS } = await import('../src/applets.ts');
+const { words } = await import('../src/words.ts');
 
 const host = new DemoHost();
 const desk = app(host, { mac: true });
@@ -161,7 +162,7 @@ test('for a file that is no app another can be chosen, in the same dialog', asyn
   host.store.install = () => Promise.reject(Object.assign(new Error('Invalid ZIP'), { code: 'not-an-app' }));
   await desk.shelf.install('/tmp/own.zip');
   assert.equal(now()?.again, undefined);
-  assert.equal(now()?.instead?.title, 'Choose Another File…');
+  assert.equal(now()?.instead?.title, words.installed.another);
   ops.length = 0;
   now()!.instead!.run();
   await settle();
@@ -221,6 +222,176 @@ test('from a list that is old by now, Try Again looks for a new one first', asyn
   assert.deepEqual(calls, ['browse', 'install']);
   assert.equal(now(), undefined);
   Object.assign(host.store, { install, browse });
+});
+
+test('trying again agrees to nothing that was agreed to before, also when that fails', async () => {
+  const { shelf } = desk;
+  desk.go(INSTALLED);
+  const { install } = host.store;
+  const got: Consent[] = [];
+  let broken = false;
+  host.store.install = async (_source, consent) => {
+    got.push(consent);
+    if (broken) throw new Error('it could not be read');
+    if (!consent.unknown) return { about: 'publisher', name: 'Own', publisher: 'Someone', signed: false };
+    return { about: 'needs', name: 'own', needs: [{ id: 'data', text: 'Data', required: false }] };
+  };
+  const alerts = async () => (await settle(), ops.splice(0)).flatMap((op) => (op.ShowAlert ? [op.ShowAlert] : []));
+  const anyway = async () => {
+    const [{ id }] = await alerts();
+    runtime.dispatch([{ Alert: { id, button: 0 } }]);
+    await settle();
+  };
+  await alerts();
+  await shelf.install('/tmp/own.zip');
+  await anyway();
+  shelf.asking.peek()!.needs[0].chosen.set(true);
+  broken = true;
+  shelf.agree();
+  await settle();
+  assert.deepEqual([got[2].unknown, got[2].needs], [true, ['data']]);
+  now()!.again!();
+  await settle();
+  assert.deepEqual([got[3].unknown, got[3].needs], [undefined, undefined]);
+  assert.ok(now(), 'it failed again');
+  assert.ok(!shelf.asking.peek(), 'the question is gone');
+  shelf.agree();
+  await settle();
+  assert.equal(got.length, 4, 'there is nothing left to agree to');
+  broken = false;
+  now()!.again!();
+  await anyway();
+  assert.equal(shelf.asking.peek()!.needs[0].chosen.peek(), false);
+  shelf.asking.set(null);
+  host.store.install = install;
+});
+
+test('trying again is about the same file, whatever the Catalogue has by now', async () => {
+  const { shelf } = desk;
+  desk.go(BROWSE);
+  const { install, browse, refused } = host.store;
+  const listings = shelf.listings.peek()!;
+  const [item] = listings;
+  const got: (string | undefined)[] = [];
+  let browsed = 0;
+  let next: Partial<Pick<Browsed, 'listings' | 'stale'>> = {};
+  host.store.install = async (_source, { digest }) => {
+    got.push(digest);
+    throw new Error('it could not be read');
+  };
+  host.store.browse = async () => (browsed++, { listings, stale: false, checked: new Date(), ...next });
+  // By its address alone, as in a browser.
+  await shelf.install(item.source);
+  shelf.listings.set(listings.map((each) => ({ ...each, digest: `${each.digest}-next` })));
+  now()!.again!();
+  await settle();
+  assert.deepEqual(got, [item.digest, item.digest]);
+
+  // The Catalogue is old, and the list that comes has nothing of it.
+  next = { listings: [], stale: true };
+  shelf.stale.set(true);
+  now()!.again!();
+  await settle();
+  assert.equal(got.length, 2);
+  assert.match(now()!.title, new RegExp(`^${item.name} `));
+
+  // Another window was told that it can't be trusted: one press looks again.
+  next = {};
+  await shelf.browse();
+  let forged = true;
+  host.store.refused = () => forged;
+  host.store.browse = async () => (browsed++, (forged = false), { listings, stale: false, checked: new Date() });
+  const before = browsed;
+  now()!.again!();
+  await settle();
+  assert.deepEqual([browsed - before, got.length], [1, 3]);
+  Object.assign(host.store, { install, browse, refused });
+  desk.failures.clear(BROWSE);
+  await shelf.browse();
+});
+
+test('trying again belongs to its page, also if that is left in the meantime', async () => {
+  const { shelf } = desk;
+  desk.go(BROWSE);
+  const { install, browse } = host.store;
+  const item = shelf.listings.peek()![0];
+  host.store.install = breaks('it could not be read');
+  await shelf.get(item);
+  let answer = () => {};
+  host.store.browse = async () => {
+    await new Promise<void>((done) => (answer = done));
+    return browse.call(host.store);
+  };
+  for (const works of [false, true]) {
+    if (works) host.store.install = async () => null;
+    desk.go(BROWSE);
+    shelf.stale.set(true);
+    now()!.again!();
+    desk.go(SETTINGS);
+    desk.failures.attempt()('Not saved', 'the disk is full');
+    answer();
+    await settle();
+    assert.equal(now()?.title, 'Not saved');
+    assert.equal(desk.failures.at(BROWSE) === undefined, works);
+  }
+  Object.assign(host.store, { install, browse });
+  desk.failures.clear(SETTINGS);
+
+  // So does what comes of the dialog for files.
+  desk.go(INSTALLED);
+  ops.length = 0;
+  shelf.choose();
+  await settle();
+  const { id } = ops.find((op) => op.ShowFileDialog)!.ShowFileDialog;
+  desk.go(SETTINGS);
+  runtime.dispatch([{ FileDialog: { id, paths: [{ Unix: [0xff] }] } }]);
+  await settle();
+  assert.equal(now(), undefined);
+  assert.equal(desk.failures.at(INSTALLED)?.title, words.installed.noFile);
+  desk.failures.clear(INSTALLED);
+});
+
+test('reading the plugins again ends no other failure there', async () => {
+  desk.go(PLUGINS);
+  await settle();
+  const { turn, list } = host.plugins;
+  host.plugins.turn = breaks('the disk is full');
+  assert.equal(await desk.turnPlugin('tools', false), false);
+  desk.go('agents');
+  await settle();
+  desk.go(PLUGINS);
+  await settle();
+  assert.equal(now()?.title, 'Your change wasn’t saved');
+  host.plugins.turn = async () => {};
+  assert.equal(await desk.turnPlugin('tools', false), true);
+  assert.equal(now(), undefined);
+  // What it could not read is over once it can.
+  host.plugins.list = breaks('it could not be read');
+  await desk.findPlugins();
+  assert.equal(now()?.title, 'Your plugins can’t be read');
+  Object.assign(host.plugins, { turn, list });
+  await desk.findPlugins();
+  assert.equal(now(), undefined);
+});
+
+test('a change that was lost is told, also if the next one is saved', async () => {
+  const live = desk.all.peek().find(({ name }) => name === 'corner-shop')!;
+  desk.go(`appliance:${live.name}`);
+  const { save } = host;
+  let first = true;
+  host.save = async (...all) => {
+    if (first) {
+      first = false;
+      throw new Error('it was busy');
+    }
+    return save.apply(host, all);
+  };
+  const change = () => desk.edit(() => undefined, live);
+  assert.deepEqual(await Promise.all([change(), change()]), [false, true]);
+  assert.equal(now()?.title, 'Your change wasn’t saved');
+  assert.equal(await change(), true);
+  assert.equal(now(), undefined);
+  host.save = save;
 });
 
 test('what is asked first is asked again', async () => {

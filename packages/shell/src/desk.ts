@@ -329,9 +329,10 @@ export class Desk {
       this.problem.set(null);
       this.loaded.set(false);
     });
+    const fail = this.failures.attempt(AGENTS_PAGE, words.agents.settings);
     this.host.agentSettings().then(
       (settings) => this.settings.set(settings),
-      () => this.failures.attempt(AGENTS_PAGE)(words.agents.settings, words.agents.settingsHelp)
+      () => fail(words.agents.settings, words.agents.settingsHelp)
     );
     try {
       const all = await this.host.list();
@@ -834,7 +835,8 @@ export class Desk {
 
   /** Read what there is, and have its code run or not. `again`: one to start anew. */
   async findPlugins(again?: string): Promise<void> {
-    const fail = this.failures.attempt(PLUGINS);
+    // This also runs by itself, which ends nothing else that failed there.
+    const fail = this.failures.attempt(PLUGINS, words.plugins.cantRead);
     const { plugins } = this.host;
     let found: Installed[] = [];
     try {
@@ -857,13 +859,14 @@ export class Desk {
     } else if (crashed.length) toast(crashed[0]);
   }
   private async changePlugins(change: Promise<void>): Promise<boolean> {
+    const fail = this.failures.attempt(PLUGINS);
     const problem = await change.then(
       () => null,
       (error: Error) => error
     );
     // What is on screen is what there is, also when it did not work.
     await this.findPlugins();
-    if (problem) this.failures.attempt(PLUGINS)(words.window.notSaved, problem);
+    if (problem) fail(words.window.notSaved, problem);
     return !problem;
   }
   addPlugin = (plugin: Plugin): Promise<boolean> => this.changePlugins(this.host.plugins.save(plugin));

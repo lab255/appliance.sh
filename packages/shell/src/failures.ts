@@ -41,9 +41,10 @@ const CAUSES: Record<string, { why: string; forGood?: true }> = (() => {
 /** The last one of each page. It stays until it is closed, or until something is done there again. */
 export class Failures {
   private readonly all = signal<ReadonlyMap<string, Failure>>(new Map());
-  private readonly here: () => string;
+  /** The page that is shown. */
+  readonly here: () => string;
   private readonly packaged: boolean;
-  /** `here`: the page that is shown. `packaged`: the command is part of the app. */
+  /** `packaged`: the command is part of the app. */
   constructor(here: () => string, packaged = false) {
     this.here = here;
     this.packaged = packaged;

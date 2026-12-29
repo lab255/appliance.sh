@@ -181,12 +181,16 @@ export async function installBundle(source: string, options: InstallBundleOption
         : await readCachedIndex(policy, now, root));
     const expectedEntry = sourceUrl
       ? findCatalogueEntry(index, sourceUrl.toString())
-      : findLocalEvidence(index, staging);
-    const verified = verifyStaged(staging, (keyId) =>
-      expectedEntry?.entry.publisher.keyId === keyId
-        ? expectedEntry.entry.publisher.publicKey
-        : options.bundlePublicKeys?.[keyId]
-    );
+      : readLocal(() => findLocalEvidence(index, staging));
+    const verify = () =>
+      verifyBundle(staging, {
+        resolvePublicKey: (keyId) =>
+          expectedEntry?.entry.publisher.keyId === keyId
+            ? expectedEntry.entry.publisher.publicKey
+            : options.bundlePublicKeys?.[keyId],
+      });
+    // Another download of the same app can be a good one. A file of this computer stays as it is.
+    const verified = sourceUrl ? verify() : readLocal(verify);
 
     if (options.expectDigest) {
       // This is the staged copy, which is the one that is installed. Nothing is downloaded after this.
@@ -315,9 +319,10 @@ function parseSourceUrl(source: string): URL | null {
   return url;
 }
 
-function verifyStaged(staging: string, resolvePublicKey: (keyId: string) => string | undefined) {
+/** What can't be read in a file of this computer is wrong with that file. */
+function readLocal<T>(read: () => T): T {
   try {
-    return verifyBundle(staging, { resolvePublicKey });
+    return read();
   } catch (cause) {
     if (isSystemError(cause)) throw cause;
     throw new BundleFileError('not-an-app', (cause as Error).message);
@@ -369,7 +374,8 @@ async function stageSource(
       const chunk = await reader.read();
       if (chunk.done) break;
       received += chunk.value.byteLength;
-      if (received > MAX_BUNDLE_BYTES) throw new Error('Bundle exceeds the compressed size limit.');
+      if (received > MAX_BUNDLE_BYTES)
+        throw new BundleFileError('too-large', 'Bundle exceeds the compressed size limit.');
       fs.writeSync(descriptor, chunk.value);
     }
     fs.fsyncSync(descriptor);

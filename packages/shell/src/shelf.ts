@@ -95,6 +95,18 @@ export interface Consent {
   digest?: string;
 }
 
+/** What is to be installed, as it was when that was asked for: nothing of it is looked up again. */
+interface Wanted {
+  source: string;
+  /** None for a file of this computer. */
+  digest?: string;
+  /** The app's, if the Catalogue has it. */
+  id?: string;
+  name: string;
+  /** It failed before. */
+  again?: true;
+}
+
 /** One that is to be opened, and that nobody vouches for now. `subject`: what exactly this is about. */
 export interface Unvouched {
   name: string;
@@ -367,9 +379,15 @@ export class Shelf {
   }
 
   /** One thing at a time. Says `not` if it went wrong, and returns whether it did not. `ways`: trying again asks what was asked before. */
-  private async during(what: string, not: string, work: () => Promise<void>, ways: Ways): Promise<boolean> {
+  private async during(
+    what: string,
+    not: string,
+    work: () => Promise<void>,
+    ways: Ways,
+    place?: string
+  ): Promise<boolean> {
     if (this.busy.peek()) return false;
-    const fail = this.failures.attempt();
+    const fail = this.failures.attempt(place);
     this.stopped.set(null);
     this.busy.set(what);
     try {
@@ -388,15 +406,32 @@ export class Shelf {
     return this.install(source, { digest });
   }
 
-  async install(source: string, asked: Consent = {}): Promise<void> {
+  install(source: string, asked: Consent = {}, place?: string): Promise<void> {
     const listed = this.listings.peek()?.find((l) => l.source === source);
+    const digest = asked.digest ?? listed?.digest;
+    const name = listed?.name ?? source.split(/[\\/]/).pop()!;
+    return this.start({ source, digest, id: listed?.id, name }, asked, place);
+  }
+
+  /** `place`: the page that this was done on, if that is not the one that is shown. */
+  private async start(what: Wanted, asked: Consent, place = this.failures.here()): Promise<void> {
+    const { source, digest, id, name } = what;
+    const consent = { ...asked, digest };
+    // Nothing was agreed to, so this is from the beginning.
+    const anew = !asked.unknown && !asked.needs;
     const work = async () => {
+      // What was agreed to before is not for this.
+      if (anew && this.asking.peek()?.source === source) this.asking.set(null);
       this.heed();
-      const consent = { ...asked, digest: asked.digest ?? listed?.digest };
       // From a file: whatever was typed since, this is the one it is about.
-      if (!consent.digest) this.file.set(source);
+      if (!digest) this.file.set(source);
+      // It may be good again by now.
+      else if (what.again && this.stale.peek()) {
+        await this.browse();
+        this.heed();
+      }
       // Also if it was asked about while the list was still good.
-      if (this.stale.peek() && listed) {
+      if (this.stale.peek() && digest) {
         this.asking.set(null);
         throw new Error(this.refused.peek() ? words.browse.unverified : words.browse.offline);
       }
@@ -404,31 +439,27 @@ export class Shelf {
         const changed = error instanceof Changed;
         if (changed || error instanceof Unavailable) this.asking.set(null);
         if (changed) await this.refresh();
-        if (!listed || listed.id !== this.about || !(changed || error instanceof Unavailable)) throw error;
-        this.stopped.set({ id: listed.id, why: changed ? null : troubleOf(error) });
+        if (!id || id !== this.about || !(changed || error instanceof Unavailable)) throw error;
+        this.stopped.set({ id, why: changed ? null : troubleOf(error) });
         return 'stopped' as const;
       });
       if (question === 'stopped') return;
       this.asking.set(null);
-      if (question?.about === 'publisher') return this.askAnyway(source, consent, question);
+      if (question?.about === 'publisher') return this.askAnyway(what, consent, question, place);
       if (question) {
         const needs = question.needs.map((need) => ({ ...need, chosen: signal(need.required) }));
-        return this.asking.set({ source, id: listed?.id, consent, name: question.name, needs });
+        return this.asking.set({ source, id, consent, name: question.name, needs });
       }
       if (this.file.peek() === source) this.file.set('');
       await this.list();
       toast(words.installed.isInstalled);
     };
-    const name = listed?.name ?? source.split(/[\\/]/).pop()!;
-    // Of what was agreed to, nothing is kept: only which file it is. Nothing is got from an old list, so that is first.
-    const again = async () => {
-      if (listed && this.stale.peek()) await this.browse();
-      return this.install(source, { digest: asked.digest });
+    const ways = {
+      // Of what was agreed to, nothing is kept: only which file it is.
+      again: () => void this.start({ ...what, again: true }, {}),
+      ...(!digest && this.picks && { instead: this.another }),
     };
-    await this.during(source, words.installed.notInstalled(name), work, {
-      again: () => void again(),
-      ...(!listed && this.picks && { instead: this.another }),
-    });
+    await this.during(source, words.installed.notInstalled(name), work, ways, place);
     this.dropOld();
   }
 
@@ -436,10 +467,11 @@ export class Shelf {
   /** Let an app's file be chosen, and install it. */
   choose(): void {
     if (this.busy.peek()) return;
+    const place = this.failures.here();
     chooseFile(words.installed.choose, 'zip', (path) => {
       if (path === null)
-        this.failures.attempt()(words.installed.noFile, words.installed.unreadable, { instead: this.another });
-      else void this.install(path);
+        this.failures.attempt(place)(words.installed.noFile, words.installed.unreadable, { instead: this.another });
+      else void this.install(path, {}, place);
     });
   }
 
@@ -453,12 +485,17 @@ export class Shelf {
   }
 
   /** As if it could do harm: Return is no. */
-  private askAnyway(source: string, consent: Consent, { name, publisher, signed }: Question & { about: 'publisher' }) {
+  private askAnyway(
+    what: Wanted,
+    consent: Consent,
+    { name, publisher, signed }: Question & { about: 'publisher' },
+    place: string
+  ) {
     ask(
       words.asks.unknown(name),
       words.asks.unknownHelp(publisher, signed),
       { title: words.asks.anyway, destructive: true },
-      () => void this.install(source, { ...consent, unknown: true })
+      () => void this.start(what, { ...consent, unknown: true }, place)
     );
   }
 

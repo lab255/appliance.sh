@@ -469,7 +469,7 @@ describe('runtime install --expect-digest', () => {
       verifiedAt: '2026-08-28T00:00:00.000Z',
     };
     const done = installBundle(url, { root, verifiedIndex, verifiedBlacklist: null, fetcher, ...options });
-    return { done, fetcher };
+    return { done, fetcher, verifiedIndex };
   };
   /** All files there are, and what is in them. */
   const files = () =>
@@ -606,6 +606,23 @@ describe('runtime install --expect-digest', () => {
       expect(log).not.toHaveBeenCalled();
       await expect(runRuntimeInstallCommand([file, '--json'])).rejects.toMatchObject({ code });
       expect(log.mock.calls).toEqual([[JSON.stringify({ error: { code } })]]);
+    }
+  });
+
+  it('blames a file of this computer for what is in it, and not one that was downloaded', async () => {
+    const first = await release('1.2.0');
+    const text = path.join(directory, 'text.appliance.zip');
+    fs.writeFileSync(text, 'This is no archive.');
+    const code = (error: unknown) => installProblem(error);
+    const served = { ...first, bytes: fs.readFileSync(text) };
+    // Another try can get a good one.
+    expect(await get(first, served, { grantAll: true }).done.catch(code)).toBeUndefined();
+    expect(await get(first, served, { expectDigest: first.digest }).done.catch(code)).toBeUndefined();
+    // Whether or not there is a list to look it up in.
+    const { verifiedIndex } = get(first, first, { grantAll: true });
+    for (const index of [verifiedIndex, { ...verifiedIndex, stale: true }]) {
+      const options = { root, verifiedIndex: index, verifiedBlacklist: null };
+      expect(await installBundle(text, options).catch(code)).toBe('not-an-app');
     }
   });
 
