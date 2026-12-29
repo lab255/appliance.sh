@@ -70,7 +70,8 @@ async function engine([group, step, , about]: string[]): Promise<unknown> {
   }
   const { appId, version, ports } = JSON.parse(about!);
   told.push(`${step} ${version}`);
-  if (step !== 'start') return {};
+  // It finds the files of an app by their path, so none needs a restart.
+  if (step !== 'start') return { shareTransport: 'drvfs' };
   const page = http.createServer((request, response) => response.end(version));
   await new Promise<void>((done) => page.listen(ports[0].host, '127.0.0.1', done));
   runs[appId] = { version, page };

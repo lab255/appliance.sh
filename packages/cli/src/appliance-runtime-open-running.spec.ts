@@ -109,6 +109,8 @@ let starting: 'works' | 'fails' | 'breaks' | 'waits';
 let poolRuns: boolean;
 /** The next `prepare` says that the pool has to be restarted, once. */
 let hasNewShare: boolean;
+/** With `virtiofs`, the VM keeps the folders that it was started with. */
+let transport: 'drvfs' | 'virtiofs';
 /** What someone else does while the block list is read, or while the engine is asked. */
 let duringFetch: () => unknown;
 let duringStatus: () => unknown;
@@ -162,7 +164,7 @@ function engine([group, verb, , about, offset]: string[], options: { stdio?: unk
   if (verb === 'prepare') {
     const restartRequired = hasNewShare;
     hasNewShare = false;
-    return say({ restartRequired });
+    return say({ restartRequired, shareTransport: transport });
   }
   if (verb !== 'start') return say({});
   if (starting === 'fails') return say({ state: 'failed', message: 'out of memory' });
@@ -219,6 +221,7 @@ beforeEach(() => {
   starting = 'works';
   poolRuns = true;
   hasNewShare = false;
+  transport = 'drvfs';
   duringFetch = duringStatus = () => undefined;
   ended = { state: 'missing' };
   pin.question = async () => '';
@@ -642,6 +645,7 @@ describe('opening an app that runs', () => {
 
   it('restarts the pool at the next start if that has failed', async () => {
     await install('2.0.0');
+    transport = 'virtiofs';
     hasNewShare = true;
     starting = 'waits';
     expect(await open()).toMatchObject({ told: ['stop 1.0.0', 'prepare 2.0.0', 'restart the pool'] });
@@ -649,6 +653,20 @@ describe('opening an app that runs', () => {
     expect(await open()).toMatchObject({ told: ['prepare 2.0.0', 'restart the pool', 'start 2.0.0'] });
     running.clear();
     expect(await open()).toMatchObject({ told: ['prepare 2.0.0', 'start 2.0.0'] });
+  });
+
+  it.each([
+    ['restarts the pool', 'virtiofs', true, ['prepare 1.0.0', 'restart the pool', 'start 1.0.0']],
+    ['needs no restart of a VM that is off', 'virtiofs', false, ['prepare 1.0.0', 'start 1.0.0']],
+    ['needs no restart of a VM that finds it by its path', 'drvfs', true, ['prepare 1.0.0', 'start 1.0.0']],
+  ] as const)('%s for another file with the same version', async (_, shares, isOn, steps) => {
+    await install('1.0.0', { publisher: 'Someone else' });
+    transport = shares;
+    running.clear();
+    poolRuns = isOn;
+    expect(await open({ accept: true })).toMatchObject({ url: expect.stringMatching(PAGE), told: steps });
+    running.clear();
+    expect(await open({ accept: true })).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
   });
 
   it('is not stopped by an update that has no page', async () => {

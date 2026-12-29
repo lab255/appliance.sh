@@ -958,7 +958,7 @@ async function startInLock(
     // Nothing is left that could speak against this one.
     if (opening && running) restartFrom(copies);
     // The pool still has the files from before, also if this start fails.
-    const isPending = Boolean(before?.poolRestartPending) || (staged !== null && plan.kind === 'compound');
+    const isPending = Boolean(before?.poolRestartPending) || staged !== null;
     const now = new Date().toISOString();
     const record: RuntimeRecord = {
       appId: plan.appId,
@@ -1057,12 +1057,12 @@ async function prepareRuntimePlan(
     loaded.manifest.name,
     effectiveGrants.filter((grant) => grant.control === 'egress-host').map((grant) => grant.id)
   );
-  const restartRequired = runtimePoolRestartRequired(
-    plan.kind,
-    installChanged,
-    Boolean(prepared.restartRequired) || restartPending,
-    prepared.shareTransport === 'drvfs'
-  );
+  const restartRequired =
+    runtimePoolRestartRequired(
+      installChanged || restartPending,
+      Boolean(prepared.restartRequired),
+      prepared.shareTransport === 'drvfs'
+    ) && !runtimePoolIsStopped();
   updateRuntimeRecord(plan.appId, { poolRestartPending: restartRequired });
   if (restartRequired) {
     progress(
@@ -1423,16 +1423,15 @@ function placeRuntimeBundle(staging: string, destination: string): void {
 }
 
 export function runtimePoolRestartRequired(
-  kind: RuntimePlan['kind'],
   installChanged: boolean,
   prepareRequiresRestart: boolean,
   payloadHotPluggable = false
 ): boolean {
   // Replacing an installed directory preserves its path but changes its inode.
   // A running VZ VirtioFS device still holds the old directory and must reboot
-  // before compound leaves can import the replacement payloads. WSL's drvfs
+  // before any app can read the replacement payload. WSL's drvfs
   // helper resolves the path for each start, so it does not need that reboot.
-  return prepareRequiresRestart || (!payloadHotPluggable && kind === 'compound' && installChanged);
+  return prepareRequiresRestart || (!payloadHotPluggable && installChanged);
 }
 
 function runtimeInstallMatches(destination: string, digest: string): boolean {
@@ -1677,18 +1676,21 @@ function numberOrUndefined(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+/** Only when the engine says so: it may be between process teardown and status-file cleanup. */
+function runtimePoolIsStopped(): boolean {
+  const status = runVmCapture(['status', RUNTIME_POOL_VM]);
+  if (status.status !== 0) return false;
+  try {
+    return (JSON.parse(status.stdout) as { running?: unknown }).running === false;
+  } catch {
+    return false;
+  }
+}
+
 async function waitForRuntimePoolStop(timeoutMs = 30_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const status = runVmCapture(['status', RUNTIME_POOL_VM]);
-    if (status.status === 0) {
-      try {
-        const parsed = JSON.parse(status.stdout) as { running?: unknown };
-        if (parsed.running === false) return;
-      } catch {
-        // The engine may be between process teardown and status-file cleanup.
-      }
-    }
+    if (runtimePoolIsStopped()) return;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   throw new Error(`timed out waiting for ${RUNTIME_POOL_VM} to stop for payload share reconciliation`);

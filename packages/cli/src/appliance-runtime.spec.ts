@@ -446,13 +446,12 @@ describe('runtime log rendering', () => {
 });
 
 describe('runtime pool share reconciliation', () => {
-  it('restarts for a replaced compound install without changing legacy single-workload behavior', () => {
-    expect(runtimePoolRestartRequired('compound', true, false)).toBe(true);
-    expect(runtimePoolRestartRequired('container', true, false)).toBe(false);
-    expect(runtimePoolRestartRequired('binary', true, false)).toBe(false);
-    expect(runtimePoolRestartRequired('container', false, true)).toBe(true);
-    expect(runtimePoolRestartRequired('compound', true, false, true)).toBe(false);
-    expect(runtimePoolRestartRequired('compound', true, true, true)).toBe(true);
+  it('restarts for a replaced payload, unless the VM finds it by its path', () => {
+    expect(runtimePoolRestartRequired(true, false)).toBe(true);
+    expect(runtimePoolRestartRequired(false, true)).toBe(true);
+    expect(runtimePoolRestartRequired(false, false)).toBe(false);
+    expect(runtimePoolRestartRequired(true, false, true)).toBe(false);
+    expect(runtimePoolRestartRequired(true, true, true)).toBe(true);
   });
 });
 
