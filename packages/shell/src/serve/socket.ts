@@ -34,6 +34,16 @@ export type Welcome = (hello: Hello, nonce: string, line: Line, browser: Browser
 
 /** Something in here went wrong. Only the connection that it was for is closed. */
 export type Broke = (error: unknown) => void;
+/** Whatever else is being done goes on, also if the app can't be told of an error. */
+export const safely =
+  <T extends unknown[]>(tell: (...its: T) => void) =>
+  (...its: T): void => {
+    try {
+      tell(...its);
+    } catch {
+      // There is nobody else to tell.
+    }
+  };
 
 /** Whether a page is of another build, whatever else it says: it may say it in another way than this one. */
 function isStale(message: string, build: string): boolean {

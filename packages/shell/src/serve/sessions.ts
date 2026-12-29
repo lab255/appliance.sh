@@ -11,10 +11,10 @@ import type { Asked, CallError, CallName, EndWhy, FromServer, Hello, NotAsked } 
 import { Calls } from './calls.ts';
 import { fingerprintOf, provenKey, type Browser } from './key.ts';
 import type { Log } from './log.ts';
-import type { Line, Visit } from './socket.ts';
+import { safely, type Line, type Visit } from './socket.ts';
 import { Tickets } from './tickets.ts';
 import type { Way } from './ways.ts';
-import { Yes, type Ask } from './yes.ts';
+import { SENT_AWAY, Yes, type Ask } from './yes.ts';
 
 export const LASTS = 12 * 60 * 60_000;
 export const IDLE = 30 * 60_000;
@@ -24,6 +24,9 @@ export const WARN = 5 * 60_000;
 export const WAITS = 5 * 60_000;
 /** How many browsers can have a session at once. */
 export const MOST = 4;
+/** After so many connections more, in this time, one session is at more than one place. */
+export const REPLACED = 5;
+export const REPLACED_IN = 60_000;
 /** After so many calls that are not there, whoever asks is not our page. */
 export const WRONG = 3;
 
@@ -78,6 +81,8 @@ interface Session {
   /** When it was last used: a call, or the answer to one. */
   used: number;
   line: Line | null;
+  /** When a connection took the place of one that was still there. */
+  replaced: number[];
   wrong: number;
   timer?: NodeJS.Timeout;
 }
@@ -86,6 +91,8 @@ interface Visitor {
   readonly line: Line;
   readonly key: string;
   readonly browser: Browser;
+  /** What its page was opened with, if that was good. */
+  ticket?: string;
   /** It is closed, or about to be. */
   readonly gone: AbortController;
   session: Session | null;
@@ -93,7 +100,14 @@ interface Visitor {
   timer?: NodeJS.Timeout;
 }
 
-const NOT_LET_IN = { no: 'refused', 'no answer': 'no-answer', later: 'try-later' } as const;
+const NOT_LET_IN = { no: 'refused', 'no answer': 'no-answer', later: 'try-later', failed: 'try-later' } as const;
+const CALLED = {
+  yes: 'yes',
+  no: 'no',
+  'no answer': 'no answer',
+  later: 'nothing asked for a while',
+  failed: 'could not ask',
+} as const;
 
 const hash = (token: string) => createHash('sha256').update(token).digest('base64url');
 
@@ -113,27 +127,36 @@ export class Sessions {
   constructor({ way, store, signIn, ask, log, broke }: SessionsOptions) {
     this.way = way;
     this.signIn = signIn;
-    this.log = log;
-    this.broke = broke;
-    this.yes = new Yes(ask);
+    this.broke = safely(broke);
+    // What has to end ends, also if it can't be written down.
+    this.log = (entry) => {
+      try {
+        log(entry);
+      } catch (error) {
+        this.broke(error);
+      }
+    };
+    this.yes = new Yes(ask, this.broke);
     this.calls = new Calls({
       store,
       port: way.port,
       tell: (id, name, data) => {
-        for (const { line } of id === null ? this.byId.values() : [this.byId.get(id)].filter((one) => !!one))
-          line?.send({ is: 'event', name, data } as Extract<FromServer, { is: 'event' }>);
+        for (const session of id === null ? [...this.byId.values()] : [this.byId.get(id)])
+          if (session && this.lasts(session))
+            session.line?.send({ is: 'event', name, data } as Extract<FromServer, { is: 'event' }>);
       },
     });
   }
 
   /** For the address, when the person here opens it in a browser. No browser can ask for one. */
   ticket(): string {
-    return this.tickets.make();
+    return this.tickets.make(new Set([...this.visitors].flatMap(({ ticket }) => ticket ?? [])));
   }
 
   /** Those that are let in now. */
   guests(): Guest[] {
-    return [...this.byKey.values()].map(({ key, browser, since }) => ({
+    const all = [...this.byKey.values()].filter((session) => this.lasts(session));
+    return all.map(({ key, browser, since }) => ({
       ...{ browser, code: fingerprintOf(key), since: new Date(since) },
     }));
   }
@@ -144,12 +167,18 @@ export class Sessions {
   }
   /** Send all of them away: the person does, or the computer signed out, or this is turned off. */
   endAll(why: 'ended' | 'signed-out' | 'off'): void {
-    for (const key of this.keys()) this.sendAway(key, why);
+    for (const key of this.keys())
+      try {
+        this.sendAway(key, why);
+      } catch (error) {
+        // The others go all the same.
+        this.broke(error);
+      }
   }
   /** Another program had a browser keep something of its own here. Who is let in may not be who it was. */
   readonly planted = (browser: Browser): void => {
-    this.log({ what: 'worker of another program', browser, way: this.way.name });
     this.endAll('ended');
+    this.log({ what: 'worker of another program', browser, way: this.way.name });
   };
   private keys(): Set<string> {
     return new Set([...this.yes.keys(), ...this.byKey.keys(), ...[...this.visitors].map(({ key }) => key)]);
@@ -179,9 +208,10 @@ export class Sessions {
     };
     visitor.timer = setTimeout(() => this.leave(visitor, 'idle'), WAITS).unref();
     const { needsTicket } = this.way;
-    if (!needsTicket || this.tickets.take(hello.open, key))
-      void this.enter(visitor, hello.with, needsTicket ? hello.open : undefined).catch(failed);
-    else {
+    if (!needsTicket || this.tickets.take(hello.open, key)) {
+      if (needsTicket) visitor.ticket = hello.open;
+      void this.enter(visitor, hello.with).catch(failed);
+    } else {
       this.note('not opened from Appliance', visitor);
       this.leave(visitor, 'open-from-app');
     }
@@ -203,17 +233,18 @@ export class Sessions {
   /** Say why, and close. */
   private leave(visitor: Visitor, why: EndWhy): void {
     clearTimeout(visitor.timer);
+    visitor.gone.abort(SENT_AWAY);
     visitor.line.end(why);
-    visitor.gone.abort();
   }
 
-  private async enter(visitor: Visitor, its: Hello['with'], ticket?: string): Promise<void> {
-    const { key, line } = visitor;
+  private async enter(visitor: Visitor, its: Hello['with']): Promise<void> {
+    const { key, line, ticket } = visitor;
     if (!its) {
-      const begun = await this.signIn.begin(key, ticket).catch(() => null);
+      const begun = await this.signIn.begin(key, ticket).catch((error) => this.failed(visitor, error));
       if (!begun) return this.leave(visitor, 'try-later');
       this.note('sent to sign in', visitor);
-      return line.send({ is: 'signin', ...begun });
+      const { url, state } = begun;
+      return line.send({ is: 'signin', url, state });
     }
     if ('session' in its) {
       const session = this.byId.get(hash(its.session));
@@ -222,13 +253,13 @@ export class Sessions {
       return this.attach(visitor, session, its.session);
     }
 
-    const signedIn = await this.signIn.finish(key, its, ticket).catch(() => 'not good');
+    const signedIn = await this.signIn.finish(key, its, ticket).catch((error) => this.failed(visitor, error));
     if (visitor.gone.signal.aborted) return;
+    if (!signedIn) return this.leave(visitor, 'try-later');
     if (signedIn === 'another account') {
-      this.note('another account', visitor);
-      // Somebody else has this key, too.
-      this.yes.takeBack(key);
-      return this.leave(visitor, 'other-account');
+      // Somebody else has this key, too, and nobody can tell which page is whose.
+      this.sendAway(key, 'other-account');
+      return this.note('another account', visitor);
     }
     if (signedIn !== 'good') {
       this.note('sign-in not good', visitor);
@@ -245,13 +276,20 @@ export class Sessions {
     const token = randomBytes(32).toString('base64url');
     const now = Date.now();
     const session: Session = {
-      ...{ id: hash(token), key, browser: visitor.browser, since: now, used: now, line: null, wrong: 0 },
+      ...{ id: hash(token), key, browser: visitor.browser, since: now, used: now, line: null, replaced: [], wrong: 0 },
     };
     this.byId.set(session.id, session);
     this.byKey.set(key, session);
     this.note('session', visitor);
     this.watch(session);
     this.attach(visitor, session, token);
+  }
+
+  /** The sign-in went wrong, which says nothing of who it is. */
+  private failed(visitor: Visitor, error: unknown): null {
+    this.broke(error);
+    this.note('sign-in failed', visitor);
+    return null;
   }
 
   private hasRoom(visitor: Visitor): boolean {
@@ -269,7 +307,7 @@ export class Sessions {
       this.note('asked for a yes', visitor);
     }
     const answer = await this.yes.ask(key, browser, gone.signal);
-    this.note(answer === 'later' ? 'nothing asked for a while' : answer, visitor);
+    this.note(CALLED[answer], visitor);
     if (answer === 'yes') return true;
     this.leave(visitor, NOT_LET_IN[answer]);
     return false;
@@ -277,7 +315,15 @@ export class Sessions {
 
   private attach(visitor: Visitor, session: Session, token: string): void {
     // The page connects again when it thinks that the last connection is gone.
-    session.line?.drop();
+    if (session.line) {
+      const now = Date.now();
+      session.replaced = [...session.replaced.filter((at) => now - at < REPLACED_IN), now];
+      if (session.replaced.length > REPLACED) {
+        this.close(session, 'elsewhere');
+        return this.leave(visitor, 'elsewhere');
+      }
+      session.line.drop();
+    }
     session.line = visitor.line;
     clearTimeout(visitor.timer);
     visitor.session = session;
@@ -317,6 +363,7 @@ export class Sessions {
     };
     if (left <= WARN) return void after(left, end);
     after(left - WARN, () => {
+      if (!this.lasts(session)) return;
       session.line?.send({ is: 'event', name: 'session.ending', data: { minutes: WARN / 60_000 } });
       after(WARN, end);
     });
