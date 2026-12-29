@@ -418,11 +418,99 @@ index e3916ac..b7a4361 100644
          }
          Flow::Finish
      }
+diff --git a/crates/aluminium-core/src/runtime/mount.rs b/crates/aluminium-core/src/runtime/mount.rs
+index 866f8b3..eb825ce 100644
+--- a/crates/aluminium-core/src/runtime/mount.rs
++++ b/crates/aluminium-core/src/runtime/mount.rs
+@@ -9,7 +9,7 @@ use super::reconcile::reconcile_children;
+ use super::tree::NodeId;
+ use super::{CoreInner, Host, HostRole};
+ use crate::protocol::Prop;
+-use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope, Scope};
++use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope, Scope, Signal};
+ use crate::style::Style;
+ use crate::view::presentation::Collection;
+ use crate::view::{
+@@ -191,7 +191,7 @@ pub(super) fn spawn_dyn_effect(
+     host: NodeId,
+     builder: Rc<dyn Fn() -> View>,
+ ) {
+-    spawn_rebuild_effect(rc, host, move |rc, host| {
++    spawn_rebuild_effect(rc, host, None, move |rc, host| {
+         let view = builder();
+         reconcile_children(rc, host, vec![view]);
+     });
+@@ -209,7 +209,7 @@ pub(super) fn spawn_keyed_effect(
+     if let Some(keys) = before {
+         driver.borrow_mut().go_on_from(keys);
+     }
+-    spawn_rebuild_effect(rc, host, move |rc, host| {
++    spawn_rebuild_effect(rc, host, None, move |rc, host| {
+         let rows = driver.borrow_mut().plan();
+         let keys = driver.borrow().keys();
+         // The app's keys are dropped with the core released.
+@@ -237,9 +237,13 @@ pub(super) fn spawn_keyed_effect(
+ /// cleanups run, exactly as a full unmount — while the native widgets stay
+ /// alive for the reconciler, which then patches them against the freshly
+ /// built views instead of tearing the subtree down.
++///
++/// `version`: it is rebuilt when this changes too. While the host is in no
++/// window nothing is built, and this is all that wakes it afterwards.
+ pub(super) fn spawn_rebuild_effect(
+     rc: &Rc<RefCell<CoreInner>>,
+     host: NodeId,
++    version: Option<Signal<u64>>,
+     body: impl Fn(&Rc<RefCell<CoreInner>>, NodeId) + 'static,
+ ) {
+     let rc = rc.clone();
+@@ -249,6 +253,9 @@ pub(super) fn spawn_rebuild_effect(
+     // rebuild, window close) reaches it.
+     let owner = crate::reactive::current_scope();
+     effect(move || {
++        if let Some(version) = version {
++            version.get();
++        }
+         let old_scope = {
+             let mut inner = rc.borrow_mut();
+             let Some(h) = inner.hosts.get_mut(&host) else {
 diff --git a/crates/aluminium-core/src/tree/composite/host.rs b/crates/aluminium-core/src/tree/composite/host.rs
-index a58afea..7a85df9 100644
+index a58afea..f7bdcea 100644
 --- a/crates/aluminium-core/src/tree/composite/host.rs
 +++ b/crates/aluminium-core/src/tree/composite/host.rs
-@@ -2262,6 +2262,8 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
+@@ -1570,13 +1570,18 @@ pub(crate) fn expand_attached(rc: &Rc<RefCell<CoreInner>>) {
+         for id in attached {
+             let state = {
+                 let inner = rc.borrow();
+-                if inner.hosts.contains_key(&id) {
++                let expanded = inner.hosts.get(&id).map(|host| host.scope.is_some());
++                if expanded == Some(true) {
+                     continue; // already expanded (re-attached after a move)
+                 }
+-                inner.composite.composites.get(&id).cloned()
++                let state = inner.composite.composites.get(&id).cloned();
++                state.map(|state| (state, expanded.is_some()))
+             };
+-            if let Some(state) = state {
+-                expand(rc, state);
++            match state {
++                // It changed while it was in no window, where nothing is built.
++                Some((state, true)) => batch(|| state.version.update(|v| *v += 1)),
++                Some((state, false)) => expand(rc, state),
++                None => {}
+             }
+         }
+     }
+@@ -1589,8 +1594,7 @@ fn expand(rc: &Rc<RefCell<CoreInner>>, state: Rc<CompositeState>) {
+     let epoch = epoch(rc);
+     let weak = Rc::downgrade(rc);
+     run_in_scope(state.scope, || {
+-        spawn_rebuild_effect(rc, id, move |rc, host| {
+-            state.version.get();
++        spawn_rebuild_effect(rc, id, Some(state.version), move |rc, host| {
+             let is_root = rc
+                 .borrow()
+                 .tree
+@@ -2262,6 +2266,8 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
              EventMask::DOWNLOADS
          }
          NodeEventKind::RowMenuShown(_) => EventMask::NONE,
@@ -464,10 +552,10 @@ index 4446711..73fe8c8 100644
  
  // --- Tabs -----------------------------------------------------------------------
 diff --git a/crates/aluminium-core/src/tree/composite/tests.rs b/crates/aluminium-core/src/tree/composite/tests.rs
-index 05dfbe3..47a793a 100644
+index 05dfbe3..618520f 100644
 --- a/crates/aluminium-core/src/tree/composite/tests.rs
 +++ b/crates/aluminium-core/src/tree/composite/tests.rs
-@@ -3143,6 +3143,32 @@ fn a_sidebar_reports_the_users_choice_not_the_clients() {
+@@ -3143,6 +3143,87 @@ fn a_sidebar_reports_the_users_choice_not_the_clients() {
      assert_eq!(ui.core().take_app_events(), [], "the client's own change");
  }
  
@@ -495,6 +583,61 @@ index 05dfbe3..47a793a 100644
 +    assert_eq!(ui.core().take_app_events(), [again]);
 +    click_row(&mut ui, "Beta");
 +    assert_eq!(ui.core().take_app_events(), [selected_event(1, &["b"])]);
++}
++
++/// The sidebar of a narrow window is in no window while it is closed. What
++/// changed meanwhile is there when it opens again, and so is what comes after.
++#[test]
++fn a_closed_sidebar_shows_what_changed_when_it_opens_again() {
++    use crate::components::{content::tags::LIST_ROW, shell::tags::SIDEBAR_SHOW};
++    let mut ui = client(&[
++        create(1, "NavigationSplit"),
++        prop(1, "collapseBelow", Value::Number(700.0)),
++        Op::CreateNode {
++            id: NodeId(2),
++            kind: NodeKind::Surface,
++        },
++        create(3, "Sidebar"),
++        prop(3, "items", rows()),
++        insert(2, 3),
++        slot(1, "sidebar", 2),
++        open(1),
++    ]);
++    let titles = |ui: &HeadlessUi| -> Vec<String> {
++        let shown = |id| ui.core().polish_tag(id) == Some(LIST_ROW) && !ui.is_hidden(id);
++        let mut all: Vec<_> = ui.widgets.iter().filter(|(id, _)| shown(**id)).collect();
++        all.sort_by_key(|(id, _)| ui.absolute_frame(**id).y as i64);
++        all.iter()
++            .filter_map(|(_, w)| w.a11y_label.clone())
++            .collect()
++    };
++    let show = |ui: &mut HeadlessUi| {
++        let button =
++            |id: &crate::protocol::WidgetId| ui.core().polish_tag(*id) == Some(SIDEBAR_SHOW);
++        let id = *ui.widgets.keys().find(|id| button(id)).expect("the button");
++        ui.click_id(id);
++        ui.flush();
++    };
++    let set = |ui: &mut HeadlessUi, names: &[&str]| {
++        let rows = names.iter().map(|name| row(name, name)).collect();
++        ui.core()
++            .apply_ops(&[prop(3, "items", Value::List(rows))])
++            .unwrap();
++        ui.flush();
++    };
++    show(&mut ui);
++    assert_eq!(titles(&ui), ["Alpha", "Beta"]);
++    // Beside it, on what closes it.
++    ui.pointer_down(WindowId(1), 470.0, 300.0, PointerButton::Primary);
++    ui.pointer_up(WindowId(1), 470.0, 300.0, PointerButton::Primary);
++    ui.flush();
++    assert!(titles(&ui).is_empty(), "closed");
++    set(&mut ui, &["One"]);
++    set(&mut ui, &["One", "Two"]);
++    show(&mut ui);
++    assert_eq!(titles(&ui), ["One", "Two"]);
++    set(&mut ui, &["Three"]);
++    assert_eq!(titles(&ui), ["Three"]);
 +}
 +
  /// Tabs show the selected tab's content, keep the others, and report the
