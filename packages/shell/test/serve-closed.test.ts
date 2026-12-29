@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { calls, check } from '../src/serve/api.ts';
 import { Calls } from '../src/serve/calls.ts';
-import { hello, op, Page, Recorder, serve } from './serving.ts';
+import { hello, nobody, op, Page, Recorder, serve } from './serving.ts';
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
 
@@ -138,7 +138,9 @@ test('a page that asks for anything else gets nothing, and nothing is done', asy
       const all = new Calls({ store, port, tell: () => undefined });
       return {
         call: (id, asked) =>
-          void all.answer('one', asked).then((outcome) => line.send({ is: 'result', id, ...outcome } as never)),
+          void all
+            .answer('one', asked, assert.fail)
+            .then((outcome) => line.send({ is: 'result', id, ...outcome } as never)),
         gone() {},
       };
     },
@@ -177,7 +179,7 @@ test('nor does a call that is there take more than it should', async () => {
   const all = new Calls({ store, port: 1, tell: () => undefined });
   let n = 0;
   const ask = (name: string, args: unknown) =>
-    all.answer('one', check({ is: 'call', id: 1, name, args: args as object, op: op(++n) }));
+    all.answer('one', check({ is: 'call', id: 1, name, args: args as object, op: op(++n) }), assert.fail);
   const its = { id: 'journal', version: '1.2.0' };
   for (const [more, value] of Object.entries({
     source: 'https://a.example/a.zip',

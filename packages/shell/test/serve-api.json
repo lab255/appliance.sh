@@ -2,7 +2,6 @@
   "API": 1,
   "SOCKET": "/api/v1/socket",
   "MAX_MESSAGE": 65536,
-  "MAX_WHY": 2000,
   "calls": {
     "catalogue.browse": {
       "changes": false,
@@ -99,7 +98,15 @@
             }
           },
           "some": {
-            "trouble": { "is": "fields", "all": {}, "some": { "exit": { "is": "whole" } } }
+            "trouble": {
+              "is": "fields",
+              "all": {},
+              "some": {
+                "exit": {
+                  "is": "whole"
+                }
+              }
+            }
           }
         }
       }
@@ -242,8 +249,10 @@
                           "no-page",
                           "busy",
                           "unavailable",
+                          "unreachable",
                           "too-many",
-                          "unknown"
+                          "unknown",
+                          "failed"
                         ]
                       }
                     },
@@ -259,20 +268,6 @@
                       "about": {
                         "is": "one",
                         "of": ["publisher", "needs", "unvouched"]
-                      }
-                    },
-                    "some": {}
-                  },
-                  {
-                    "is": "fields",
-                    "all": {
-                      "code": {
-                        "is": "one",
-                        "of": ["failed"]
-                      },
-                      "why": {
-                        "is": "text",
-                        "max": 2000
                       }
                     },
                     "some": {}
@@ -558,8 +553,10 @@
                         "no-page",
                         "busy",
                         "unavailable",
+                        "unreachable",
                         "too-many",
-                        "unknown"
+                        "unknown",
+                        "failed"
                       ]
                     }
                   },
@@ -575,20 +572,6 @@
                     "about": {
                       "is": "one",
                       "of": ["publisher", "needs", "unvouched"]
-                    }
-                  },
-                  "some": {}
-                },
-                {
-                  "is": "fields",
-                  "all": {
-                    "code": {
-                      "is": "one",
-                      "of": ["failed"]
-                    },
-                    "why": {
-                      "is": "text",
-                      "max": 2000
                     }
                   },
                   "some": {}

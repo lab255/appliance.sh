@@ -11,8 +11,6 @@ export const API = 1;
 export const SOCKET = `/api/v${API}/socket`;
 /** Of one message from a browser, in bytes. */
 export const MAX_MESSAGE = 64 * 1024;
-/** Of what the command said, in characters. */
-export const MAX_WHY = 2000;
 
 export type Shape =
   /** Anything that a message can hold. Whoever reads it checks it. */
@@ -120,7 +118,7 @@ const version = like('[0-9A-Za-z][0-9A-Za-z.+_-]{0,99}');
 /** A random number that the page makes, to ask later what became of a call. */
 const op = bytes(16);
 
-/** What went wrong, beside the two below. The page has the words for each. */
+/** What went wrong, beside the one below. The page has the words for each. */
 const plainCodes = one(
   /** There is no such call, or not from here. */
   'not-allowed',
@@ -130,7 +128,7 @@ const plainCodes = one(
   'stale-catalogue',
   /** That app, in that version, is not in the list. */
   'not-listed',
-  /** What is there now is not what was in the list, so it was not installed. */
+  /** What is there now is not what was in the list, so it was not installed. The page has to look at the list again. */
   'changed',
   'not-installed',
   /** Another app has its id as a name, so it is not sure which one is meant. */
@@ -139,18 +137,23 @@ const plainCodes = one(
   'no-page',
   /** Something is being changed already. */
   'busy',
-  /** The `appliance` command is not there. */
+  /** The `appliance` command is not there, or too old to check what it installs. */
   'unavailable',
+  /** This computer could not reach the Catalogue, or what was to be downloaded. */
+  'unreachable',
   'too-many',
   /** Nothing is kept of that `op`. */
-  'unknown'
+  'unknown',
+  /**
+   * Something else. What it was is only for the person at the computer: the
+   * command can name a folder, or an address that is good for a while.
+   */
+  'failed'
 );
 const error = either(
   fields({ code: plainCodes }),
   /** There is a question, and only the person at the computer can answer it. */
-  fields({ code: one('needs-computer'), about: one('publisher', 'needs', 'unvouched') }),
-  /** With what the command said. */
-  fields({ code: one('failed'), why: { is: 'text', max: MAX_WHY } })
+  fields({ code: one('needs-computer'), about: one('publisher', 'needs', 'unvouched') })
 );
 
 const tier = one('first-party', 'known', 'unknown');

@@ -51,7 +51,7 @@ export interface Talk {
   broke: Broke;
   /** How long a page has for its `hello`, in milliseconds. */
   within?: number;
-  /** How long nothing of what waits for a page may leave, in milliseconds. */
+  /** How long nothing that waits for a page may leave as a whole, in milliseconds. */
   readWithin: number;
 }
 

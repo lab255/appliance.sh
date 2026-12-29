@@ -27,8 +27,8 @@ const ask = (name: string, args: unknown, its?: string) =>
 const hears = (message: unknown) => heard(JSON.stringify(message)) !== null;
 
 test('a message that changes its shape needs a new number', () => {
-  const { API, SOCKET, MAX_MESSAGE, MAX_WHY, ends } = api;
-  const now = { API, SOCKET, MAX_MESSAGE, MAX_WHY, calls, events, ends, fromBrowser, fromServer };
+  const { API, SOCKET, MAX_MESSAGE, ends } = api;
+  const now = { API, SOCKET, MAX_MESSAGE, calls, events, ends, fromBrowser, fromServer };
   assert.deepEqual(
     JSON.parse(JSON.stringify(now)),
     JSON.parse(readFileSync(written, 'utf8')),
@@ -188,17 +188,8 @@ test('an error is one of these, and says no more than it has to', () => {
   const { result } = fromServer;
   const fails = (error: object) => fits(result, { is: 'result', id: 1, error });
   const plain = [
-    ...[
-      'not-allowed',
-      'bad-request',
-      'stale-catalogue',
-      'not-listed',
-      'changed',
-      'not-installed',
-      'ambiguous',
-      'no-page',
-    ],
-    ...['busy', 'unavailable', 'too-many', 'unknown'],
+    ...['not-allowed', 'bad-request', 'stale-catalogue', 'not-listed', 'not-installed', 'ambiguous', 'no-page'],
+    ...['changed', 'busy', 'unavailable', 'unreachable', 'too-many', 'unknown', 'failed'],
   ];
   for (const code of plain) {
     assert.ok(fails({ code }), code);
@@ -209,10 +200,6 @@ test('an error is one of these, and says no more than it has to', () => {
   for (const about of ['publisher', 'needs', 'unvouched']) assert.ok(fails({ code: 'needs-computer', about }), about);
   for (const wrong of [{}, { about: 'other' }, { about: 'needs', needs: ['egress:a.example'] }, { why: '' }])
     assert.ok(!fails({ code: 'needs-computer', ...wrong }), JSON.stringify(wrong));
-
-  assert.ok(fails({ code: 'failed', why: 'w'.repeat(api.MAX_WHY) }));
-  assert.ok(!fails({ code: 'failed', why: 'w'.repeat(api.MAX_WHY + 1) }));
-  assert.ok(!fails({ code: 'failed' }));
 
   assert.ok(!fits(result, { is: 'result', id: 1 }));
   assert.ok(!fits(result, { is: 'result', id: 1, value: null, error: { code: 'busy' } }));

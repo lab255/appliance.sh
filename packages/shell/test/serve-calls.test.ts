@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Changed, Unavailable, Unreachable, Unverified } from '../src/host.ts';
-import { check, fits, calls as shapes, MAX_WHY, type Call, type CallName } from '../src/serve/api.ts';
+import { check, fits, calls as shapes, type Call, type CallName } from '../src/serve/api.ts';
 import { Calls, isApp, LISTED, MAX_WAITING } from '../src/serve/calls.ts';
 import { KEPT, MOST_KEPT } from '../src/serve/ops.ts';
 import type { Owned } from '../src/shelf.ts';
@@ -16,6 +16,7 @@ const install = { id: journal.id, version: journal.version };
 
 function start(store = new Recorder()) {
   const told: unknown[][] = [];
+  const broken: unknown[][] = [];
   const clock = { now: 0 };
   const calls = new Calls({
     store,
@@ -26,12 +27,12 @@ function start(store = new Recorder()) {
   let id = 0;
   const ask = async (name: CallName, args: object = {}, its?: number, session = 'one') => {
     const call: Call = { is: 'call', id: ++id, name, args, ...(its !== undefined && { op: op(its) }) };
-    const answer = await calls.answer(session, check(call));
+    const answer = await calls.answer(session, check(call), (...its) => broken.push(its));
     if ('value' in answer)
       assert.ok(fits(shapes[name].returns as never, answer.value), `${name} returns another shape`);
     return answer;
   };
-  return { store, told, clock, calls, ask };
+  return { store, told, broken, clock, calls, ask };
 }
 /** Something to wait for, and how to let it go on. */
 function gate() {
@@ -94,15 +95,18 @@ test('nothing is installed while the last list could not be verified, and the pa
 });
 
 test('a page is told if there is no command, or if what came is not from the Catalogue', async () => {
-  const { store, ask } = start();
+  const { store, broken, ask } = start();
   for (const [failure, answer] of [
     [new Unavailable('no such file'), error('unavailable')],
     [new Unverified('not signed'), error('stale-catalogue')],
-    [new Unreachable('no network'), error('failed', { why: 'no network' })],
+    [new Unreachable('no network'), error('unreachable')],
   ] as const) {
     store.first = () => Promise.reject(failure);
     assert.deepEqual(await ask('catalogue.browse'), answer);
+    assert.deepEqual(broken.pop(), [answer.error.code, failure]);
   }
+  store.first = (what) => (what === 'install' ? Promise.reject(new Unreachable('no answer')) : Promise.resolve());
+  assert.deepEqual(await ask('catalogue.install', install, 1), error('unreachable'));
 });
 
 test('a page is told if there is another file by now than the one that was listed', async () => {
@@ -125,21 +129,16 @@ test('a list that was read a while ago is read again before something is install
   await ask('catalogue.browse');
   store.first = (what) => (what === 'browse' ? Promise.reject(new Error('no list')) : Promise.resolve());
   await ask('catalogue.browse');
-  assert.deepEqual(
-    await ask('catalogue.install', install, 3),
-    error('failed', { why: 'no list' }),
-    'nor from the last'
-  );
+  assert.deepEqual(await ask('catalogue.install', install, 3), error('failed'), 'nor from the last');
   assert.equal(store.asked.filter(([what]) => what === 'install').length, 1);
 });
 
 test('what a page would not understand is not sent to it', async () => {
   const { store, ask } = start();
-  const why = 'what came is not as this version knows it';
   store.listings = [journal, { ...journal, tier: 'another' as never }];
-  assert.deepEqual(await ask('catalogue.browse'), error('failed', { why }));
+  assert.deepEqual(await ask('catalogue.browse'), error('failed'));
   store.owned = [own('journal', { trouble: { exit: -1 } })];
-  assert.deepEqual(await ask('catalogue.installed'), error('failed', { why }));
+  assert.deepEqual(await ask('catalogue.installed'), error('failed'));
 });
 
 test('nothing that could be an option of the command gets to it', async () => {
@@ -225,10 +224,7 @@ test('an address is only that of an app on this computer', async () => {
 
   const { store, ask } = start();
   store.page = `http://127.0.0.1:${PORT}/`;
-  assert.deepEqual(
-    await ask('catalogue.open', { id: 'journal' }, 1),
-    error('failed', { why: 'its page is not on this computer' })
-  );
+  assert.deepEqual(await ask('catalogue.open', { id: 'journal' }, 1), error('failed'));
 });
 
 test('one thing is changed at a time, whoever asks', async () => {
@@ -250,7 +246,7 @@ test('one thing is changed at a time, whoever asks', async () => {
   assert.deepEqual(await ask('catalogue.stop', { id: 'notes' }, 5), { value: null }, 'after one that failed');
   // Whatever it is that went wrong.
   store.first = () => Promise.reject(Object.assign(new Error(), { message: undefined }));
-  assert.deepEqual(await ask('catalogue.stop', { id: 'notes' }, 6), error('failed', { why: 'undefined' }));
+  assert.deepEqual(await ask('catalogue.stop', { id: 'notes' }, 6), error('failed'));
   store.first = async () => undefined;
   assert.deepEqual(await ask('catalogue.stop', { id: 'notes' }, 7), { value: null });
 });
@@ -370,12 +366,30 @@ test('so much is kept for one session, and no more is done until some of it went
   assert.deepEqual(await ask('catalogue.stop', { id: 'journal' }, MOST_KEPT), { value: null });
 });
 
-test('of what failed a page hears so much', async () => {
-  const { store, told, ask } = start();
-  store.first = (what) => (what === 'stop' ? Promise.reject(new Error('w'.repeat(MAX_WHY + 5))) : Promise.resolve());
-  assert.deepEqual(await ask('catalogue.stop', { id: 'journal' }, 1), error('failed', { why: 'w'.repeat(MAX_WHY) }));
+test('of what failed a page hears that it did, and only Appliance why', async () => {
+  const { store, told, broken, ask } = start();
+  const said = new Error('GET https://downloads.example/a.zip?signature=abc: 403, in /a/folder');
+  store.first = (what) => (what === 'stop' ? Promise.reject(said) : Promise.resolve());
+  assert.deepEqual(await ask('catalogue.stop', { id: 'journal' }, 1), error('failed'));
   assert.deepEqual(told[0], [null, 'installed.changed', {}], 'it may have done some of it');
-  store.first = () => Promise.reject(new Error('no'));
-  assert.deepEqual(await ask('catalogue.browse'), error('failed', { why: 'no' }));
-  assert.deepEqual(await ask('catalogue.installed'), error('failed', { why: 'no' }));
+  assert.deepEqual(await ask('ops.result', { op: op(1) }), { value: { done: true, ...error('failed') } });
+  store.first = () => Promise.reject(said);
+  assert.deepEqual(await ask('catalogue.browse'), error('failed'));
+  assert.deepEqual(await ask('catalogue.installed'), error('failed'));
+  assert.deepEqual(broken, Array(3).fill(['failed', said]));
+  // A call that is refused did not go wrong.
+  await ask('catalogue.stop', { id: 'journal' });
+  assert.equal(broken.length, 3);
+});
+
+test('a call is over also if nobody can be told what went wrong', async () => {
+  const { store, calls, ask } = start();
+  store.first = (what) => (what === 'stop' ? Promise.reject(new Error('no')) : Promise.resolve());
+  const stop = check({ is: 'call', id: 1, name: 'catalogue.stop', args: { id: 'journal' }, op: op(1) });
+  const noRoom = () => {
+    throw new Error('no room');
+  };
+  await assert.rejects(calls.answer('one', stop, noRoom), /no room/);
+  assert.deepEqual(await ask('ops.result', { op: op(1) }), { value: { done: true, ...error('failed') } });
+  assert.deepEqual(await ask('catalogue.open', { id: 'journal' }, 2), { value: { url: 'http://127.0.0.1:8081/' } });
 });

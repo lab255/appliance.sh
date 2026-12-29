@@ -701,6 +701,13 @@ async function until(is: () => unknown) {
   assert.ok(is());
 }
 const big = (id: number, size: number) => ({ is: 'result', id, value: 'a'.repeat(size) }) as const;
+/** Windows takes two writes of any size before one has to wait here, and what is sent at once can be one write. */
+async function fill(line: Line) {
+  for (const id of [1, 2, 3, 4]) {
+    line.send(big(id, 1.5 * MAX_UNREAD));
+    await new Promise((done) => setTimeout(done, 20));
+  }
+}
 
 test('a page that reads gets all of it, however much is sent at once', async (t) => {
   let its!: Line;
@@ -736,10 +743,8 @@ test('a page that does not read is not heard, and is cut off if that goes on', a
   const page = await wired(t, way);
   page.send(hello);
   await until(() => its);
-  // Windows takes two answers of any size before one has to wait here.
-  const sendLots = () => [1, 2, 3, 4].forEach((id) => its.send(big(id, 1.5 * MAX_UNREAD)));
   page.wire.pause();
-  sendLots();
+  await fill(its);
   page.send(call);
   await new Promise((done) => setTimeout(done, 200));
   assert.deepEqual(heard, [], 'or it could ask for more and more');
@@ -748,8 +753,42 @@ test('a page that does not read is not heard, and is cut off if that goes on', a
   assert.equal(gone, 0);
 
   page.wire.pause();
-  sendLots();
+  await fill(its);
   await until(() => gone);
+});
+
+test('only a page that takes nothing is cut off, whatever else is sent to it', async (t) => {
+  const lines: Line[] = [];
+  let gone = 0;
+  const { way } = await serve(t, {
+    welcome: (_hello, _nonce, line) => (lines.push(line), { call() {}, gone: () => gone++ }),
+    requestWithin: 600,
+  });
+  const slow = await wired(t, way);
+  slow.send(hello);
+  await until(() => lines.length === 1);
+  slow.wire.pause();
+  slow.socket.on('message', () => slow.wire.pause());
+  lines[0].send(big(0, 2 * MAX_UNREAD));
+  // It takes one of them in each half of the time that it has, and there is always one more.
+  for (let n = 1; n <= 4; n++) {
+    lines[0].send(big(n, 2 * MAX_UNREAD));
+    await new Promise((done) => setTimeout(done, 300));
+    slow.wire.resume();
+    await until(() => slow.said.length >= n);
+  }
+  assert.equal(gone, 0);
+  slow.socket.terminate();
+  await until(() => gone === 1);
+
+  const deaf = await wired(t, way);
+  deaf.send(hello);
+  await until(() => lines.length === 2);
+  deaf.wire.pause();
+  await fill(lines[1]);
+  const more = setInterval(() => lines[1].send(big(9, 1)), 50);
+  t.after(() => clearInterval(more));
+  await until(() => gone === 2);
 });
 
 test('a page that does not close is cut off', async (t) => {
