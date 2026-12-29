@@ -375,4 +375,22 @@ test('all of it fits in a narrow window', async () => {
   await click('Cancel');
 });
 
+test('the welcome is not above another note', async () => {
+  tell('welcome=yes');
+  tell('store=works');
+  tell('browse');
+  const welcomes = () => has('Welcome to Appliance');
+  await until('the welcome', welcomes);
+  for (const [store, says] of [
+    ['old', 'The Catalogue can’t be checked now'],
+    ['unreached', 'The Catalogue can’t be reached'],
+  ]) {
+    tell(`store=${store}`);
+    await until(says, () => has(says));
+    assert.ok(!welcomes(), store);
+  }
+  tell('welcome=no');
+  tell('store=works');
+});
+
 test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));

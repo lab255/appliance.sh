@@ -132,6 +132,8 @@ export class Desk {
   /** Where each applet was left. */
   private readonly left: Record<Applet, string> = { catalogue: BROWSE, workspace: NEW };
   readonly shelf: Shelf;
+  /** Say what this is, to who opens it for the first time. */
+  readonly welcome = signal(false);
   readonly loaded = signal(false);
   readonly problem = signal<Trouble | null>(null);
   private loads = 0;
@@ -181,7 +183,18 @@ export class Desk {
       this.applet.set(applet);
       this.place.set(this.left[applet]);
     });
-    await Promise.all([this.startPlugins(), this.shelf.refresh(), prefs.workspace ? this.load() : undefined]);
+    await Promise.all([
+      this.startPlugins(),
+      this.shelf.refresh().then(() => this.greet(prefs)),
+      prefs.workspace ? this.load() : undefined,
+    ]);
+  }
+  /** Once, with a Catalogue to look at, and only who has nothing here yet: no app, and no project. */
+  private async greet({ welcomed, workspace }: Prefs): Promise<void> {
+    if (welcomed || workspace || this.shelf.owned.peek()?.length !== 0 || !this.shelf.fresh.peek()) return;
+    this.welcome.set(true);
+    // If that can't be kept, it is shown again the next time.
+    await this.host.savePrefs({ welcomed: true }).catch(() => undefined);
   }
 
   /** See what other windows did: the Catalogue's comments go to a board here. */

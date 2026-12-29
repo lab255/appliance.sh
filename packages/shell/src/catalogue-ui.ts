@@ -21,7 +21,7 @@ import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './ap
 import type { Desk } from './desk.ts';
 import { buttons, caption, card, chip, fill, heading, own, scroll, tile, title } from './parts.ts';
 import type { Listing, Owned } from './shelf.ts';
-import { details, empty, failed, loading, offline, trouble } from './states.ts';
+import { banner, details, empty, failed, loading, offline, trouble } from './states.ts';
 import { colors, systemOf } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -50,85 +50,102 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
           ),
         ]
       : []),
-    Dyn(() => {
-      const why = shelf.trouble.get();
-      if (why) return trouble('browse.trouble', why, words.browse, () => void shelf.refresh(), desk.host.packaged);
-      const listings = shelf.listings.get();
-      if (!listings) return loading(words.browse.loading, { cancel: () => shelf.stopBrowsing() });
-      const old = shelf.stale.get();
-      const refused = shelf.refused.get();
-      // There is nothing to search in. An old list is told below, as there may be something by now.
-      if (!listings.length && !old) {
-        return empty({
-          id: 'browse.empty',
-          icon: 'grid',
-          title: words.browse.empty,
-          message: words.browse.emptyHelp,
-          calm: true,
-          actions: [
-            {
-              title: words.browse.again,
-              id: 'browse.again',
-              run: () => void shelf.browse(),
-              enabled: () => !shelf.looking.get(),
-            },
-            { title: words.installed.addFile, id: 'browse.file', run: () => desk.go(INSTALLED) },
-          ],
-        });
-      }
-      const checked = shelf.checked.get();
-      const parts: Child[] = [];
-      if (old)
-        parts.push(
-          offline({
-            id: 'browse.offline',
-            title: refused ? words.browse.unverified : words.browse.offline,
-            message: refused
-              ? words.browse.unverifiedOld
-              : listings.length
-                ? words.browse.offlineHelp
-                : words.browse.offlineEmpty,
-            checked: checked ? day(checked) : undefined,
-            again: () => void shelf.browse(),
-            busy: () => shelf.looking.get(),
+    Column(
+      Show(
+        // Not above another note, which says more now.
+        () => desk.welcome.get() && shelf.fresh.get() && !shelf.owned.get()?.length,
+        () =>
+          Column(
+            banner('note', {
+              id: 'browse.welcome',
+              title: words.browse.welcome,
+              message: words.browse.welcomeHelp,
+              close: () => desk.welcome.set(false),
+            })
+          )
+            .margin({ bottom: 16 })
+            .align('stretch')
+      ),
+      Dyn(() => {
+        const why = shelf.trouble.get();
+        if (why) return trouble('browse.trouble', why, words.browse, () => void shelf.refresh(), desk.host.packaged);
+        const listings = shelf.listings.get();
+        if (!listings) return loading(words.browse.loading, { cancel: () => shelf.stopBrowsing() });
+        const old = shelf.stale.get();
+        const refused = shelf.refused.get();
+        // There is nothing to search in. An old list is told below, as there may be something by now.
+        if (!listings.length && !old) {
+          return empty({
+            id: 'browse.empty',
+            icon: 'grid',
+            title: words.browse.empty,
+            message: words.browse.emptyHelp,
+            calm: true,
+            actions: [
+              {
+                title: words.browse.again,
+                id: 'browse.again',
+                run: () => void shelf.browse(),
+                enabled: () => !shelf.looking.get(),
+              },
+              { title: words.installed.addFile, id: 'browse.file', run: () => desk.go(INSTALLED) },
+            ],
+          });
+        }
+        const checked = shelf.checked.get();
+        const parts: Child[] = [];
+        if (old)
+          parts.push(
+            offline({
+              id: 'browse.offline',
+              title: refused ? words.browse.unverified : words.browse.offline,
+              message: refused
+                ? words.browse.unverifiedOld
+                : listings.length
+                  ? words.browse.offlineHelp
+                  : words.browse.offlineEmpty,
+              checked: checked ? day(checked) : undefined,
+              again: () => void shelf.browse(),
+              busy: () => shelf.looking.get(),
+            })
+          );
+        if (listings.length) parts.push(narrower(desk, width, old ? null : checked));
+        return Column(
+          ...parts,
+          Dyn(() => {
+            const found = shelf.found.get();
+            if (!listings.length) return Column();
+            if (!found.length) {
+              return empty({
+                id: 'browse.none',
+                icon: 'search',
+                title: words.browse.none,
+                message: words.browse.noneHelp,
+                actions: [{ title: words.browse.showAll, id: 'browse.all', run: () => shelf.showAll() }],
+              });
+            }
+            const rows: Child[] = [];
+            for (let n = 0; n < found.length; n += per.get()) {
+              const cards: Child[] = found
+                .slice(n, n + per.get())
+                .map((item) => listing(desk, item).grow().width(0).minWidth(0));
+              // Those missing from the last row are as wide as the others.
+              while (cards.length < per.get()) cards.push(Column().grow().width(0));
+              rows.push(
+                Row(...cards)
+                  .gap(12)
+                  .align('stretch')
+              );
+            }
+            return Column(...rows)
+              .gap(12)
+              .align('stretch');
           })
-        );
-      if (listings.length) parts.push(narrower(desk, width, old ? null : checked));
-      return Column(
-        ...parts,
-        Dyn(() => {
-          const found = shelf.found.get();
-          if (!listings.length) return Column();
-          if (!found.length) {
-            return empty({
-              id: 'browse.none',
-              icon: 'search',
-              title: words.browse.none,
-              message: words.browse.noneHelp,
-              actions: [{ title: words.browse.showAll, id: 'browse.all', run: () => shelf.showAll() }],
-            });
-          }
-          const rows: Child[] = [];
-          for (let n = 0; n < found.length; n += per.get()) {
-            const cards: Child[] = found
-              .slice(n, n + per.get())
-              .map((item) => listing(desk, item).grow().width(0).minWidth(0));
-            // Those missing from the last row are as wide as the others.
-            while (cards.length < per.get()) cards.push(Column().grow().width(0));
-            rows.push(
-              Row(...cards)
-                .gap(12)
-                .align('stretch')
-            );
-          }
-          return Column(...rows)
-            .gap(12)
-            .align('stretch');
-        })
-      )
-        .gap(16)
-        .align('stretch');
-    })
+        )
+          .gap(16)
+          .align('stretch');
+      })
+    ).align('stretch')
   );
 }
 

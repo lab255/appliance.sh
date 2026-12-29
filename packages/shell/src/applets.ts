@@ -13,6 +13,8 @@ export interface Prefs {
   together: boolean;
   /** Change Appliance itself, and use plugins with code. It counts only where people are asked: see `mayChange`. */
   changes: boolean;
+  /** The welcome was shown. */
+  welcomed?: true;
 }
 
 export const PREFS: Prefs = { workspace: false, together: true, changes: false };
@@ -34,6 +36,7 @@ export function parsePrefs(json: string | null, builds = false): Prefs {
     workspace: typeof from?.workspace === 'boolean' ? from.workspace : builds,
     together: typeof from?.together === 'boolean' ? from.together : PREFS.together,
     changes: from?.changes === true,
+    ...(from?.welcomed === true ? { welcomed: true } : {}),
   };
 }
 

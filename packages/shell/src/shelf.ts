@@ -158,6 +158,8 @@ export class Shelf {
   readonly refused = signal(false);
   /** The day the catalogue was last checked, if that is known. */
   readonly checked = signal<Date | null>(null);
+  /** The list that is shown came from the catalogue, and nothing was wrong with it. */
+  readonly fresh = computed(() => !!this.listings.get() && !this.stale.get() && !this.trouble.get());
   /** The catalogue is being read. */
   readonly looking = signal(false);
   readonly owned = signal<Owned[] | null>(null);

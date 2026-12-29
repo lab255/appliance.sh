@@ -14,6 +14,8 @@ const host = new DemoHost();
 const { browse, install, installed, open, permissions } = host.store;
 const never = () => new Promise<never>(() => undefined);
 let store = 'works';
+/** It is opened for the first time, so nothing is installed. */
+let first = false;
 /** Something was taken back from every app. */
 let less = false;
 /** The answer about `/slow.zip` may come. */
@@ -63,7 +65,7 @@ Object.assign(host.store, {
   permissions: async (id: string) => ({ ...(await permissions.call(host.store, id)), less }),
   installed: () =>
     answer(async () => {
-      if (store === 'empty') return [];
+      if (store === 'empty' || first) return [];
       const owned = await installed.call(host.store);
       // One of each, by what can be done with it.
       if (store === 'several')
@@ -100,6 +102,7 @@ go.onmessage = (event) => {
     store = how;
     go.postMessage('done');
   } else if (what === 'look') void desk.shelf.browse().then(() => go.postMessage('done'));
+  else if (what === 'welcome') desk.welcome.set((first = how === 'yes'));
   else if (what === 'slow') answered();
   else if (what === 'less') less = how === 'yes';
   else if (what === 'packaged') Object.assign(host, { packaged: how === 'yes' });

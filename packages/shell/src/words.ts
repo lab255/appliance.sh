@@ -128,6 +128,9 @@ export function wordsFor(system: System) {
 
     browse: {
       row: 'Browse',
+      welcome: 'Welcome to Appliance',
+      welcomeHelp:
+        'Apps you get here run in a space of their own, apart from your files. Each one says what it wants to reach before you install it.',
       loading: 'Looking for apps…',
       failed: 'The Catalogue can’t be shown',
       unreachable: 'The Catalogue can’t be reached',
