@@ -78,7 +78,8 @@ after(async () => {
   host.close();
   app.closeAllConnections();
   app.close();
-  await rm(home, { recursive: true, force: true });
+  // Windows keeps a folder until the shell in it has ended, soon after this. If it never does, this fails.
+  await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 test('a page comes from inside the appliance, with our script first in its head', async () => {

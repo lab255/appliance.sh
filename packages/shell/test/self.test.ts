@@ -37,7 +37,7 @@ before(async () => {
 });
 after(async () => {
   host.close();
-  await rm(home, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 test('its source goes in whole, and comes back unchanged', async () => {
