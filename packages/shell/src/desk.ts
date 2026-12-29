@@ -134,13 +134,17 @@ export class Desk {
   readonly shelf: Shelf;
   /** It says what this is, until that is closed. */
   readonly welcome = signal(false);
-  /** Who this is for has nothing here yet, no app and no project, and there is a Catalogue to look at. */
+  /** Who this is for has nothing here yet, no app and no project, as is known now, and there is a Catalogue to look at. */
   private readonly isNew = computed(
-    () => !this.prefs.get()?.workspace && this.shelf.fresh.get() && this.shelf.owned.get()?.length === 0
+    () =>
+      !this.prefs.get()?.workspace &&
+      this.shelf.fresh.get() &&
+      this.shelf.listed.get() &&
+      this.shelf.owned.get()?.length === 0
   );
   readonly welcomes = computed(() => this.welcome.get() && this.isNew.get());
-  /** It would be seen now, and all that it depends on is known. */
-  private readonly greets = computed(() => this.isNew.get() && this.shelf.listed.get() && this.place.get() === BROWSE);
+  /** It would be seen now. */
+  private readonly greets = computed(() => this.isNew.get() && this.place.get() === BROWSE);
   private greeted = false;
   private stopGreeting = () => {};
   readonly loaded = signal(false);
@@ -193,7 +197,11 @@ export class Desk {
       this.place.set(this.left[applet]);
     });
     this.stopGreeting = effect(() => {
-      if (this.greets.get()) void this.greet();
+      if (this.greets.get()) return void this.greet();
+      // The first app or project ends it, also if that is gone later.
+      if (!this.prefs.get()?.workspace && !this.shelf.owned.get()?.length) return;
+      this.greeted = true;
+      this.welcome.set(false);
     });
     await Promise.all([this.startPlugins(), this.shelf.refresh(), prefs.workspace ? this.load() : undefined]);
   }
@@ -254,7 +262,6 @@ export class Desk {
   async setWorkspace(on: boolean): Promise<void> {
     if (!(await this.keep({ workspace: on }))) return;
     if (on) {
-      this.welcome.set(false);
       this.only.set(null);
       if (!this.prefs.peek()!.together) await this.setTogether(true);
       this.go(NEW);

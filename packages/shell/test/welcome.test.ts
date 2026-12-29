@@ -131,6 +131,23 @@ test('what is installed has to be known, also after an earlier answer', async ()
   assert.ok(one.desk.welcomes.peek() && one.welcomed());
 });
 
+test('nor is it shown again while what is installed is not known', async () => {
+  const one = computer();
+  assert.equal(await opened(one), true);
+  one.desk.go('installed');
+  one.has.installed = fails;
+  await one.desk.shelf.list();
+  one.desk.go('browse');
+  assert.equal(one.desk.welcomes.peek(), false);
+  let list = () => {};
+  one.has.installed = () => new Promise((done) => (list = () => done([])));
+  const again = one.desk.shelf.list();
+  assert.equal(one.desk.welcomes.peek(), false);
+  list();
+  await again;
+  assert.equal(one.desk.welcomes.peek(), true);
+});
+
 test('of two windows one welcomes', async () => {
   const saved = { prefs: null };
   const both = [computer(saved), computer(saved)];
@@ -158,5 +175,9 @@ test('it ends with the first project or app', async () => {
   assert.equal(await opened(other), true);
   other.has.installed = other.some;
   await other.desk.shelf.list();
+  assert.equal(other.desk.welcomes.peek(), false);
+  other.has.installed = async () => [];
+  await other.desk.shelf.list();
+  await settle();
   assert.equal(other.desk.welcomes.peek(), false);
 });
