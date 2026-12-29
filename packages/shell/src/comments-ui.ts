@@ -81,12 +81,14 @@ const raised = (...children: Child[]) =>
     .borderWidth(1)
     .shadow({ color: colors.shadow, blur: 32, x: 0, y: 12 });
 
+/** Between the parts of a panel. */
+const GAP = 12;
 /** It may be shorter than what is in it: what scrolls gives way. */
 const panel = (width: number, ...children: Child[]) =>
   raised(...children)
     .cornerRadius(14)
     .padding(12)
-    .gap(12)
+    .gap(GAP)
     .align('stretch')
     .width(width)
     .minHeight(0)
@@ -285,16 +287,10 @@ export function popover(
     const at = thread?.at;
     const below = !!at && at.y < height / 2;
     const left = at ? Math.max(EDGE, Math.min(at.x, width - wide - EDGE)) : (width - wide) / 2;
-    const parts: Child[] = [
-      Column(thread ? comments(desk, live, thread, wide, mac, focus) : list(desk, live!, wide, focus))
-        .maxHeight(room)
-        .shrink(0),
-    ];
-    // As far from the edge as the pointer is, or as there is room for.
-    if (at) {
-      const space = Column().height(Math.max(0, (below ? at.y : height - at.y) + 6 - EDGE));
-      parts.splice(below ? 0 : 1, 0, space);
-    }
+    // As far from the edge as the pointer is, or as there is room for. The panel stays between the two, so
+    // that it is the same one, with the same focus, when it changes sides.
+    const space = (here: boolean) =>
+      Column().height(at && here ? Math.max(0, (below ? at.y : height - at.y) + 6 - EDGE) : 0);
     // From here, the end of the window, everything is placed backwards.
     return Column(
       Surface()
@@ -307,7 +303,13 @@ export function popover(
         .onClick(() => desk.closeComments())
         // Close and Escape do the same, so the keyboard has no need to stop here.
         .focusable(false),
-      Column(...parts)
+      Column(
+        space(below),
+        Column(thread ? comments(desk, live, thread, wide, mac, focus) : list(desk, live!, wide, focus))
+          .maxHeight(room)
+          .shrink(0),
+        space(!below)
+      )
         .height(room)
         .width(wide)
         .shrink(0)
@@ -328,7 +330,8 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
     : (n: Note) => n.on === part;
   const item = !own && part!.includes('.') ? part!.split('.')[1] : null;
   const some = !!to?.board.peek().notes.some(here);
-  focus.drawn(JSON.stringify([part, spot, about, some]));
+  focus.drawn(JSON.stringify([part, spot, about]));
+  if (!some) focus.rows(0);
   return panel(
     width,
     panelHead(
@@ -355,10 +358,18 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
             .testId('comments.about'),
         ]
       : []),
-    ...(some ? [commentRows(desk, to!, focus, here)] : []),
-    composer(desk, focus, own ? words.comments.asksAppliance : words.comments.asks, mac, () =>
-      desk.addComment(live, thread)
+    Column(
+      // Its place stays without any comments, so that what is below it does too.
+      Column(...(some ? [commentRows(desk, to!, focus, here)] : []))
+        .align('stretch')
+        .minHeight(0)
+        .margin({ bottom: some ? GAP : 0 }),
+      composer(desk, focus, own ? words.comments.asksAppliance : words.comments.asks, mac, () =>
+        desk.addComment(live, thread)
+      )
     )
+      .align('stretch')
+      .minHeight(0)
   );
 }
 
@@ -481,13 +492,13 @@ function list(desk: Desk, live: Live, width: number, focus: Focus) {
           reached: focus.on('agents'),
         }).testId('comments.agents')
       ),
-      Dyn(() =>
-        none.get()
-          ? caption(live.name === SELF ? words.comments.noneAppliance : words.comments.none)
-              .wrap()
-              .margin([4, 0])
-          : commentRows(desk, live, focus)
-      ).minHeight(0),
+      Dyn(() => {
+        if (!none.get()) return commentRows(desk, live, focus);
+        focus.rows(0);
+        return caption(live.name === SELF ? words.comments.noneAppliance : words.comments.none)
+          .wrap()
+          .margin([4, 0]);
+      }).minHeight(0),
       line(),
       Row(
         Select([...gone, ...kinds.map((a) => a.name)])

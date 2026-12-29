@@ -55,6 +55,10 @@ const buttons = () =>
   );
 const role = (id: number) => drawn.get(id)?.ButtonRole ?? 'Normal';
 
+const called = (name: string) => buttons().find(([its]) => its === name)![1];
+const resize = (width: number, height: number) =>
+  runtime.dispatch([{ Window: { window: 1, kind: { Resized: { width, height } } } }]);
+
 async function check(...expected: string[]): Promise<void> {
   await settle();
   const all = buttons();
@@ -134,9 +138,6 @@ test('it stays so when the comments are drawn anew, and goes with what had the f
 
 test('it stays so when the whole panel is drawn anew, and not when it is another', async () => {
   const live = await board();
-  const resize = (width: number, height: number) =>
-    runtime.dispatch([{ Window: { window: 1, kind: { Resized: { width, height } } } }]);
-  const called = (name: string) => buttons().find(([its]) => its === name)![1];
   const others = (id: number) => buttons().filter(([, its]) => its !== id && role(its) === 'Default');
   live.board.set({ ...live.board.peek(), notes: [{ id: 'n1', on: 'board', text: 'Hello' }] });
   desk.closeComments();
@@ -168,6 +169,67 @@ test('it stays so when the whole panel is drawn anew, and not when it is another
   desk.comment(['block.tests']);
   await settle();
   assert.equal(role(called('comments.close')), 'Cancel');
+  desk.closeComments();
+  resize(1120, 760);
+});
+
+test('the last comment takes the focus of its button with it', async () => {
+  const live = await board();
+  const notes = (...ids: string[]) =>
+    live.board.set({ ...live.board.peek(), notes: ids.map((id) => ({ id, on: 'block.tests', text: id })) });
+  for (const show of [() => desk.listing.set(true), () => desk.comment(['block.tests'])]) {
+    notes('n1');
+    desk.closeComments();
+    show();
+    await settle();
+    focus(called('comments.resolve.n1'), true);
+    notes();
+    await settle();
+    // What is drawn anew then has another place to be in, or none.
+    await desk.findPlugins();
+    resize(1130, 760);
+    await settle();
+    notes('n2');
+    await settle();
+    resize(1120, 760);
+    await settle();
+    assert.equal(role(called('comments.resolve.n2')), 'Normal');
+    // The others stay as they are.
+    const close = called('comments.close');
+    focus(close, true);
+    const has = role(close);
+    notes();
+    await settle();
+    resize(1130, 760);
+    await settle();
+    assert.deepEqual([called('comments.close'), role(close)], [close, has]);
+    focus(close, false);
+    resize(1120, 760);
+  }
+  desk.closeComments();
+});
+
+test('comments by a pointer are the same ones when they change sides', async () => {
+  const live = await board();
+  live.board.set({ ...live.board.peek(), notes: [] });
+  resize(420, 600);
+  desk.closeComments();
+  desk.comment(['block.tests'], { x: 150, y: 310 });
+  desk.words.set('More');
+  await settle();
+  for (const name of ['comments.add', 'comments.close']) {
+    const id = called(name);
+    focus(id, true);
+    const has = role(id);
+    // Above the pointer, below it, still below it, and above it again.
+    for (const height of [600, 680, 700, 600]) {
+      resize(420, height);
+      await settle();
+      assert.deepEqual([called(name), role(id)], [id, has], `${name} in a window ${height} high`);
+    }
+    focus(id, false);
+  }
+  desk.words.set('');
   desk.closeComments();
   resize(1120, 760);
 });
