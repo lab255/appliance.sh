@@ -276,13 +276,16 @@ test(
     const plain = spawn(node, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], {
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    await once(plain.stdout, 'data');
-    plain.kill('SIGUSR1');
-    await wait(1000);
     const ports = (of) =>
       spawnSync('lsof', ['-a', '-nP', '-iTCP', '-sTCP:LISTEN', '-p', String(of)], { encoding: 'utf8' }).stdout;
-    assert.match(ports(plain.pid), /:9229 /);
-    plain.kill('SIGKILL');
+    try {
+      await once(plain.stdout, 'data');
+      plain.kill('SIGUSR1');
+      await wait(1000);
+      assert.match(ports(plain.pid), /:9229 /);
+    } finally {
+      plain.kill('SIGKILL');
+    }
     for (const each of [pid, keeper]) {
       assert.ok(isThere(each));
       assert.equal(ports(each), '');
