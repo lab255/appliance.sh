@@ -25,6 +25,7 @@ on:
       - 'packages/infra/src/lib/local/**'
       - 'packages/api-server/src/**'
       - '.github/actions/bun/**'
+      - '.github/actions/windows-vm-part/**'
       - '.github/workflows/windows-vm.yml'
 
 permissions:
@@ -79,13 +80,48 @@ jobs:
         run: wsl.exe --version
         env:
           WSL_UTF8: '1'
-      - name: Start, use, restart and delete five VMs and two made on Alpine 3.21, open a project, and deploy an app
-        timeout-minutes: 10
-        run: >-
-          node packages/vm/scripts/windows-lifecycle.mjs
-          packages/vm/target/debug/appliance-vm.exe
-          packages/cli/dist/appliance.exe
-          packages/api-server/dist/guest/appliance-api-server-linux-x64
+      - name: Measure the machine from here on
+        run: node packages/vm/scripts/windows-machine-data.mjs ${{ runner.temp }}/machine-data.tsv
+      - name: Start, use, restart and delete a VM (1 of 5)
+        timeout-minutes: 3
+        uses: ./.github/actions/windows-vm-part
+        with:
+          part: vm-1
+      - name: VM 2 of 5
+        timeout-minutes: 3
+        uses: ./.github/actions/windows-vm-part
+        with:
+          part: vm-2
+      - name: VM 3 of 5
+        timeout-minutes: 3
+        uses: ./.github/actions/windows-vm-part
+        with:
+          part: vm-3
+      - name: VM 4 of 5
+        timeout-minutes: 3
+        uses: ./.github/actions/windows-vm-part
+        with:
+          part: vm-4
+      - name: VM 5 of 5, with sessions, file transfer and a shared folder
+        timeout-minutes: 4
+        uses: ./.github/actions/windows-vm-part
+        with:
+          part: vm-5
+      - name: Two VMs made on Alpine 3.21
+        timeout-minutes: 4
+        uses: ./.github/actions/windows-vm-part
+        with:
+          part: alpine-3.21
+      - name: Open a project
+        timeout-minutes: 5
+        uses: ./.github/actions/windows-vm-part
+        with:
+          part: workspace
+      - name: Deploy an app, and make the cluster again
+        timeout-minutes: 7
+        uses: ./.github/actions/windows-vm-part
+        with:
+          part: cluster
       - name: Build the CLI with names of its own for the next test
         run: bun packages/vm/scripts/windows-open-app/build.mjs ${{ runner.temp }}/open-app
       - name: Open, update and stop an app
@@ -94,6 +130,13 @@ jobs:
           node packages/vm/scripts/windows-open-app.mjs
           packages/vm/target/debug/appliance-vm.exe
           ${{ runner.temp }}/open-app
+      - if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: machine-${{ github.run_attempt }}-after-open-app
+          path: ${{ runner.temp }}/machine-data.tsv
+          retention-days: 14
       # A machine that stopped reporting never gets here, whatever the step.
       - name: Show that the machine still reports
         id: answer
@@ -107,6 +150,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
+      # The last thing that a frozen machine uploaded. Without any, it froze in the first VM.
+      - if: needs.lifecycle.outputs.answered != 'yes'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: machine-${{ github.run_attempt }}-after-*
+          path: machine
       - env:
           LIFECYCLE: ${{ needs.lifecycle.result }}
           ANSWERED: ${{ needs.lifecycle.outputs.answered }}
@@ -117,6 +167,8 @@ jobs:
               echo "::error title=Windows VM test failed::The machine kept reporting, so this is a real failure. See the lifecycle job."
               exit 1 ;;
             *)
+              last=$(ls -S machine/*/machine-data.tsv 2>/dev/null | head -n 1)
+              if [ -n "$last" ]; then echo "The last that is known, $last:"; (head -n 1 "$last"; tail -n 60 "$last"); fi
               echo "::error title=Windows machine stopped reporting::The test did not finish, so it proves nothing. Hosted machines sometimes freeze, but this check cannot tell why. Run the failed jobs again."
               exit 1 ;;
           esac

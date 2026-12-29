@@ -1,9 +1,12 @@
 // Starts real VMs on a throwaway Windows CI machine. The unit tests cannot
-// show what wsl.exe does with a command line; this does.
+// show what wsl.exe does with a command line; this does. Each part is a step of
+// its own in the workflow, to show where a machine froze.
+//
+//   node windows-lifecycle.mjs <engine> <cli> <server> <vm-1…vm-5|alpine-3.21|workspace|cluster>
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -13,13 +16,15 @@ if (process.platform !== 'win32' || !process.env.GITHUB_ACTIONS) {
   process.exit(2);
 }
 
-const ROUNDS = 5;
 const engine = resolve(process.argv[2]);
 const cli = resolve(process.argv[3]);
 const server = resolve(process.argv[4]);
-const work = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), 'windows-lifecycle-'));
-const home = join(work, 'home');
-mkdirSync(home);
+const part = process.argv[5];
+const work = join(process.env.RUNNER_TEMP ?? tmpdir(), 'windows-lifecycle', part);
+// All parts have the same one, so that they download only once.
+const home = join(work, '..', 'home');
+mkdirSync(work, { recursive: true });
+mkdirSync(home, { recursive: true });
 let calls = 0;
 
 // Output goes to files: `up` leaves the VM's host process behind, and that
@@ -238,46 +243,59 @@ function appsOn321(name) {
 }
 
 let name;
-try {
-  const { capabilities } = JSON.parse(vm(['capabilities', '--json']).out);
-  const available = capabilities.filter(({ status }) => status === 'available').map((entry) => entry.name);
-  assert.deepEqual(available, SHOWN, 'the engine says other things work than this script tries');
-  for (let round = 1; round <= ROUNDS; round++) {
-    const started = Date.now();
-    name = `ci-${round}`;
-    lifecycle(name);
-    if (round === ROUNDS) {
-      sessions(name);
-      consoleWindow(name);
-      transfer(name);
-      sharedFolder(name);
-    }
+
+/** One new VM, from its first start until it is deleted. The last one is tried in all ways. */
+function oneVm(all) {
+  lifecycle(name);
+  if (all) {
+    sessions(name);
+    consoleWindow(name);
+    transfer(name);
+    sharedFolder(name);
+  }
+  vm(['stop', name]);
+  vm(['delete', name]);
+  // Exits non-zero when no distro is left, which is also right.
+  const left = spawnSync('wsl.exe', ['--list', '--quiet'], { encoding: 'utf16le', timeout: 60_000 });
+  assert.ok(!left.stdout.includes(`appliance-vm-${name}`), 'the distro is still registered');
+}
+
+const PARTS = {
+  'vm-1': () => {
+    const { capabilities } = JSON.parse(vm(['capabilities', '--json']).out);
+    const available = capabilities.filter(({ status }) => status === 'available').map((entry) => entry.name);
+    assert.deepEqual(available, SHOWN, 'the engine says other things work than this script tries');
+    oneVm();
+  },
+  'vm-2': () => oneVm(),
+  'vm-3': () => oneVm(),
+  'vm-4': () => oneVm(),
+  'vm-5': () => oneVm(true),
+  'alpine-3.21': async () => {
+    name = 'ci-older';
+    await madeOn321(name, [], (start) => packagesOf321(name, start));
+    name = 'ci-older-apps';
+    await madeOn321(name, ['--runtime'], () => appsOn321(name));
+  },
+  workspace: async () => {
+    await workspace(name);
     vm(['stop', name]);
     vm(['delete', name]);
-    // Exits non-zero when no distro is left, which is also right.
-    const left = spawnSync('wsl.exe', ['--list', '--quiet'], { encoding: 'utf16le', timeout: 60_000 });
-    assert.ok(!left.stdout.includes(`appliance-vm-${name}`), 'the distro is still registered');
-    console.log(`round ${round} of ${ROUNDS} passed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
-  }
-  const older = Date.now();
-  name = 'ci-older';
-  await madeOn321(name, [], (start) => packagesOf321(name, start));
-  name = 'ci-older-apps';
-  await madeOn321(name, ['--runtime'], () => appsOn321(name));
-  console.log(`two VMs made on Alpine 3.21 started and stayed on it in ${((Date.now() - older) / 1000).toFixed(1)}s`);
-  name = 'ci-workspace';
-  await workspace(name);
-  vm(['stop', name]);
-  vm(['delete', name]);
+  },
+  cluster: async () => {
+    await deploy(name);
+    recreate(name);
+    vm(['stop', name]);
+    vm(['delete', name]);
+  },
+};
+
+try {
+  assert.ok(Object.hasOwn(PARTS, part), `no such part: ${part}`);
   const started = Date.now();
-  name = 'ci-cluster';
-  await deploy(name);
-  console.log(`the sample was deployed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
-  recreate(name);
-  vm(['stop', name]);
-  vm(['delete', name]);
-  console.log(`and the cluster made again after ${((Date.now() - started) / 1000).toFixed(1)}s`);
-  console.log('all rounds, the sessions, the file transfer, the shared folder and the workspace passed');
+  name = `ci-${part}`;
+  await PARTS[part]();
+  console.log(`${part} passed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 } catch (error) {
   console.error(error.message);
   for (const file of ['host.log', 'console.log']) {
