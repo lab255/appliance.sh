@@ -92,9 +92,13 @@ fn create(
     text: &str,
     link: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
     let token = text.lines().last().unwrap_or_default();
+    // Another one each time. If the last could not be removed, it would look like a
+    // lock that is there, and be tried again without a pause.
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let mut made = OsString::from(path);
-    made.push(format!(".{token}"));
+    made.push(format!(".{token}-{count}"));
     let made = PathBuf::from(made);
     write(&made, text)?;
     let linked = match link(&made, path) {
@@ -477,6 +481,24 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn what_a_try_left_behind_does_not_stop_the_next_one() {
+        let folder = Folder::new("left-behind");
+        let path = folder.lock();
+        let text = this_process();
+        let error = create(&path, &text, |made, _| {
+            // This cannot be removed as a file can.
+            fs::remove_file(made)?;
+            fs::create_dir(made)?;
+            Err(ErrorKind::AlreadyExists.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1, "it is there");
+        create(&path, &text, |made, path| fs::hard_link(made, path)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
 
     #[test]
