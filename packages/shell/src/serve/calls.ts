@@ -6,13 +6,12 @@
  * the call ends, and the person answers it in Appliance.
  */
 
-import { Changed, Unavailable, Unverified } from '../host.ts';
+import { Changed, Unavailable, Unreachable, Unverified } from '../host.ts';
 import type { Listing, Owned, Store } from '../shelf.ts';
 import {
   answers,
   fits,
   calls,
-  MAX_WHY,
   type Asked,
   type CallError,
   type CallName,
@@ -37,9 +36,8 @@ class Refused extends Error {
     this.error = error;
   }
 }
-const refuse = (code: Exclude<CallError['code'], 'failed' | 'needs-computer'>) => new Refused({ code });
+const refuse = (code: Exclude<CallError['code'], 'needs-computer'>) => new Refused({ code });
 const asks = (about: 'publisher' | 'needs' | 'unvouched') => new Refused({ code: 'needs-computer', about });
-const failed = (why: unknown) => new Refused({ code: 'failed', why: String(why).slice(0, MAX_WHY) });
 
 export interface Told {
   /** Tell one session, or all of them. */
@@ -52,6 +50,9 @@ export interface CallsOptions {
   tell: Told;
   now?: () => number;
 }
+
+/** A call went wrong. The page hears this code. What it was is only for the person at the computer. */
+export type Failed = (code: CallError['code'], error: unknown) => void;
 
 type Changing = Extract<Asked, { op: string }>;
 const changes = (asked: Asked): asked is Changing => calls[asked.name].changes;
@@ -85,24 +86,36 @@ export class Calls {
   }
 
   /** `asked`: what `check` says of a call. */
-  async answer(session: string, asked: Asked | NotAsked): Promise<Outcome | { value: Returns<CallName> }> {
+  async answer(
+    session: string,
+    asked: Asked | NotAsked,
+    failed: Failed
+  ): Promise<Outcome | { value: Returns<CallName> }> {
     if (typeof asked === 'string') return { error: { code: asked } };
     const waiting = this.waiting.get(session) ?? 0;
     if (waiting >= MAX_WAITING) return { error: { code: 'too-many' } };
     this.waiting.set(session, waiting + 1);
     try {
-      if (changes(asked)) return await this.change(session, asked);
+      if (changes(asked)) return await this.change(session, asked, failed);
       const value = await this.read(session, asked);
       // The command can be newer than this, and say what this has no word for.
-      if (!answers(asked.name, value)) throw failed('what came is not as this version knows it');
+      if (!answers(asked.name, value)) throw new Error('what came is not as this version knows it');
       return { value };
     } catch (error) {
-      return { error: errorOf(error) };
+      return { error: this.errorOf(error, failed) };
     } finally {
       const left = (this.waiting.get(session) ?? 1) - 1;
       if (left) this.waiting.set(session, left);
       else this.waiting.delete(session);
     }
+  }
+
+  /** What a page is told of it. */
+  private errorOf(error: unknown, failed: Failed): CallError {
+    if (error instanceof Refused) return error.error;
+    const code = codeOf(error);
+    failed(code, error);
+    return { code };
   }
 
   private read(session: string, asked: Exclude<Asked, Changing>): Promise<Returns<CallName>> | Returns<CallName> {
@@ -127,29 +140,29 @@ export class Calls {
     }
   }
 
-  private async change(session: string, asked: Changing): Promise<Outcome> {
+  private async change(session: string, asked: Changing, failed: Failed): Promise<Outcome> {
     const { op } = asked;
     // Sent again, it would be done again.
     const wrong = this.ops.begin(session, op, this.changing);
     if (wrong) return { error: { code: wrong } };
-    let outcome: Outcome;
+    let outcome: Outcome = { error: { code: 'failed' } };
     this.changing = true;
     try {
       outcome = { value: await this.work(asked) };
     } catch (error) {
-      outcome = { error: errorOf(error) };
+      outcome = { error: this.errorOf(error, failed) };
     } finally {
       this.changing = false;
+      this.ops.end(session, op, outcome);
+      this.tell(session, 'op.done', { op });
     }
-    this.ops.end(session, op, outcome);
-    this.tell(session, 'op.done', { op });
     return outcome;
   }
 
   private work(asked: Changing): Promise<null | { url: string }> {
     switch (asked.name) {
       case 'catalogue.install':
-        return this.install(asked.args.id, asked.args.version);
+        return this.install(asked.args);
       case 'catalogue.open':
         return this.open(asked.args.id);
       case 'catalogue.stop':
@@ -188,12 +201,14 @@ export class Calls {
     }
   }
 
-  private async install(id: string, version: string): Promise<null> {
+  private async install({ id, version, digest }: { id: string; version: string; digest: string }): Promise<null> {
     if (!this.listed || this.listed.until <= this.now()) await this.browse();
     if (this.isStale()) throw refuse('stale-catalogue');
     const found = this.listed!.listings.find((one) => one.id === id && one.version === version);
     // It is an argument of the command, so it has to be an address and can't be an option.
     if (!found?.source.startsWith('https://')) throw refuse('not-listed');
+    // The person saw another one.
+    if (found.digest !== digest) throw refuse('changed');
     // The command checks what this address is, and what comes from there, against the signed list and this digest.
     const question = await this.touching(this.store.install(found.source, { digest: found.digest }));
     if (question) throw asks(question.about);
@@ -214,7 +229,7 @@ export class Calls {
     if (!opens) throw refuse('no-page');
     const url = await this.touching(this.store.open(id));
     if (typeof url !== 'string') throw asks('lacks' in url ? 'needs' : 'unvouched');
-    if (!isApp(url, this.port)) throw failed('its page is not on this computer');
+    if (!isApp(url, this.port)) throw new Error('its page is not on this computer');
     return { url };
   }
 
@@ -225,12 +240,11 @@ export class Calls {
   }
 }
 
-function errorOf(error: unknown): CallError {
-  if (error instanceof Refused) return error.error;
-  if (error instanceof Unavailable) return { code: 'unavailable' };
-  if (error instanceof Unverified) return { code: 'stale-catalogue' };
-  if (error instanceof Changed) return { code: 'changed' };
-  return failed(error instanceof Error ? error.message : error).error;
+function codeOf(error: unknown) {
+  if (error instanceof Unavailable) return 'unavailable';
+  if (error instanceof Unverified) return 'stale-catalogue';
+  if (error instanceof Changed) return 'changed';
+  return error instanceof Unreachable ? 'unreachable' : 'failed';
 }
 
 /** An app's own page on this computer. */
@@ -243,8 +257,8 @@ export function isApp(url: string, own: number): boolean {
 }
 
 /** Where it is downloaded from stays here. */
-const shown = ({ id, name, version, about, license, publisher, tier, categories }: Listing) => ({
-  ...{ id, name, version, about, license, publisher, tier, categories },
+const shown = ({ id, name, version, digest, about, license, publisher, tier, categories }: Listing) => ({
+  ...{ id, name, version, digest, about, license, publisher, tier, categories },
 });
 const owned = ({ id, name, version, publisher, tier, running, opens, trouble }: Owned) => ({
   ...{ id, name, version, publisher, tier, running, opens },

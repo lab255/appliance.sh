@@ -1,6 +1,6 @@
 /** A server for a browser to try things on: on a free port of this computer, with a page that is only a few lines. */
 
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type AddressInfo } from 'node:net';
@@ -11,6 +11,7 @@ import { WebSocket } from 'ws';
 import { SOCKET, type FromServer, type Hello } from '../src/serve/api.ts';
 import { openDoor, type Door, type Options } from '../src/serve/door.ts';
 import { readFiles } from '../src/serve/files.ts';
+import { fingerprintOf, toSign } from '../src/serve/key.ts';
 import { thisComputer, type Way } from '../src/serve/ways.ts';
 import type { Listing, Owned, Store } from '../src/shelf.ts';
 
@@ -138,6 +139,32 @@ export const hello: Hello = {
 
 /** The number of a call, as a page makes it. */
 export const op = (n: number) => `${String(n).padStart(21, '0')}A`;
+export const token = (text: string) => createHash('sha256').update(text).digest('base64url');
+
+/** What a browser has on its disk. */
+export class Key {
+  private readonly secret: KeyObject;
+  readonly jwk: Hello['key'];
+  constructor() {
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    this.secret = privateKey;
+    const { x, y } = createPublicKey(privateKey).export({ format: 'jwk' }) as { x: string; y: string };
+    this.jwk = { kty: 'EC', crv: 'P-256', x, y };
+  }
+  get name() {
+    const { crv, kty, x, y } = this.jwk;
+    return createHash('sha256').update(`{"crv":"${crv}","kty":"${kty}","x":"${x}","y":"${y}"}`).digest('base64url');
+  }
+  get code() {
+    return fingerprintOf(this.name);
+  }
+  hello(nonce: string, its?: Hello['with'], origin = thisComputer().origin, open?: string): Hello {
+    const said = { build: BUILD, ...(its && { with: its }) };
+    const signed = Buffer.from(toSign(origin, nonce, said));
+    const proof = sign('sha256', signed, { key: this.secret, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+    return { is: 'hello', api: 1, key: this.jwk, proof, ...said, ...(open && { open }) };
+  }
+}
 
 /** A page that is connected. */
 export class Page {

@@ -3,6 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import { API, check, heard, type Asked, type EndWhy, type FromServer, type Hello, type NotAsked } from './api.ts';
+import type { Browser } from './key.ts';
 
 /** How long a connection may be open without a `hello`. */
 export const HELLO_WITHIN = 10_000;
@@ -29,7 +30,7 @@ export interface Visit {
 }
 
 /** A page said hello, over a connection that was sent this `nonce`. Whose it is has not been looked at yet. */
-export type Welcome = (hello: Hello, nonce: string, line: Line) => Visit;
+export type Welcome = (hello: Hello, nonce: string, line: Line, browser: Browser) => Visit;
 
 /** Something in here went wrong. Only the connection that it was for is closed. */
 export type Broke = (error: unknown) => void;
@@ -47,17 +48,18 @@ function isStale(message: string, build: string): boolean {
 export interface Talk {
   /** Of the page that is handed out here. */
   build: string;
+  browser: Browser;
   welcome: Welcome;
   broke: Broke;
   /** How long a page has for its `hello`, in milliseconds. */
   within?: number;
-  /** How long nothing of what waits for a page may leave, in milliseconds. */
+  /** How long nothing that waits for a page may leave as a whole, in milliseconds. */
   readWithin: number;
 }
 
 /** Returns how to end it. */
 export function converse(socket: WebSocket, its: Talk): Line['end'] {
-  const { build, welcome, broke, within = HELLO_WITHIN, readWithin } = its;
+  const { build, browser, welcome, broke, within = HELLO_WITHIN, readWithin } = its;
   const nonce = randomBytes(32).toString('base64url');
   let visit: Visit | null = null;
   let over = false;
@@ -110,7 +112,7 @@ export function converse(socket: WebSocket, its: Talk): Line['end'] {
     if (!message || (message.is === 'hello') !== !visit) return drop();
     if (message.is === 'call') return during(() => visit!.call(message.id, check(message)));
     clearTimeout(timer);
-    during(() => (visit = welcome(message, nonce, line)));
+    during(() => (visit = welcome(message, nonce, line, browser)));
   });
   // It closes after an error, which is about what the page sent.
   socket.on('error', () => undefined);
