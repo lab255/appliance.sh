@@ -8,7 +8,7 @@ import { packageRunnableAppliance } from './build-package.js';
 import { makeTar, sha256, tinyOciTar } from './bundle-oci-fixture.js';
 import { readLayout, validateOciImageTar } from './bundle-oci.js';
 import { verifyBundle } from './bundle-read.js';
-import { singleImage } from './oci-single.js';
+import { singleImage, writeSingleImage } from './oci-single.js';
 
 /** A file that Docker 29.5 itself wrote: `docker save` with each of its two
  *  image stores, with two platforms, and an export of `docker buildx build`. */
@@ -218,6 +218,16 @@ describe('packaging', () => {
     await packageRunnableAppliance({ ...options, images: ['saved.tar'] });
     expect(fs.readFileSync(options.outputPath)).toEqual(built);
     expect(fs.readFileSync(path.join(options.projectDir, 'saved.tar'))).toEqual(tar);
+  });
+
+  it('takes no file that is larger than a package may hold', () => {
+    const { projectDir } = project();
+    const [from, to] = ['from.tar', 'to.tar'].map((name) => path.join(projectDir, name));
+    fs.writeFileSync(from, nested);
+    expect(() => writeSingleImage(from, 'linux/arm64', to, nested.length - 1)).toThrow('is larger than the');
+    expect(fs.existsSync(to)).toBe(false);
+    writeSingleImage(from, 'linux/arm64', to, nested.length);
+    expect(fs.readFileSync(to)).toEqual(single(nested));
   });
 
   it('never replaces the image file it was given', async () => {

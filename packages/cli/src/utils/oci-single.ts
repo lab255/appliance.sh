@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { DEFAULT_BUNDLE_LIMITS } from './bundle-read.js';
 import { blobForDigest, isRecord, parseJson, plainPlatform, readLayout, type TarEntry } from './bundle-oci.js';
 
 // Docker writes an image in more than one form: with its manifest named in
@@ -24,7 +25,19 @@ interface Descriptor {
 }
 
 /** Write the one image for `platform` in the OCI tar `source` to `destination`. */
-export function writeSingleImage(source: string, platform: string, destination: string): void {
+export function writeSingleImage(
+  source: string,
+  platform: string,
+  destination: string,
+  limit = DEFAULT_BUNDLE_LIMITS.maxEntryBytes
+): void {
+  // All of it is read into memory, so this comes first.
+  if (fs.statSync(source).size > limit) {
+    throw new Error(
+      `The image file is larger than the ${limit / 1024 ** 3} GiB that a package takes. ` +
+        `If it has other images or platforms, save only the one for ${platform}.`
+    );
+  }
   const parts = singleImage(readWhole(source), platform);
   const file = fs.openSync(destination, 'w', 0o600);
   try {
