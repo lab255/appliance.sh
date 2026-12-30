@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { PageShell } from '@/components/ui/page-shell';
 import type { AddClusterInput } from '@/lib/host';
 import { useHost } from '@/providers/host-provider';
+import { paintPending } from '@/lib/paint-pending';
 import { runtimeConfig } from '@/lib/runtime-config';
 
 /**
@@ -173,7 +174,13 @@ export function InvitePage() {
             </p>
             {/* The desktop has put it in a file. */}
             {notSaved?.signIn && !host.desktop ? (
-              <Button className="mr-2 mt-4" onClick={() => void save(notSaved.signIn!)}>
+              <Button
+                className="mr-2 mt-4"
+                onClick={async () => {
+                  await paintPending(() => setPhase('redeeming'));
+                  await save(notSaved.signIn!);
+                }}
+              >
                 Try again
               </Button>
             ) : null}
