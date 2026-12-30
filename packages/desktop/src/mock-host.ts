@@ -59,6 +59,7 @@ import type { EntitlementRecord, EntitlementSuggestion, InstalledApp } from '@ap
 //   account-waiting Settings sign-in waiting for the browser
 //   account-failure Settings sign-in fails with a static native diagnostic
 //   account-revoke-failed Settings sign-out cannot confirm upstream revocation
+//   inside-package Settings of the app without its own updater
 //   banner-mv1-disabled MV1 version drift with release trust disabled
 //   banner-legacy-reboot version drift on a pre-MV1 launcher
 //
@@ -99,6 +100,7 @@ type Scenario =
   | 'account-waiting'
   | 'account-failure'
   | 'account-revoke-failed'
+  | 'inside-package'
   | 'stale-clusters';
 
 const SCENARIO_KEY = 'mock-host:scenario';
@@ -187,6 +189,38 @@ function mockPlatform(): HostPlatform {
   return platform === 'windows' || platform === 'linux' ? platform : 'macos';
 }
 
+const mockUpdater: NonNullable<ConsoleHost['updater']> = {
+  async check() {
+    await sleep(700);
+    if (!MOCK_UPDATE_AVAILABLE) return null;
+    // The desktop Vite build doesn't inline __APPLIANCE_VERSION__
+    // (that define lives in @appliance.sh/app's build), so the mock
+    // uses a fixed pair rather than reading the real running
+    // version — only the panel's rendering matters here.
+    const current = MOCK_CURRENT_VERSION;
+    return {
+      version: bumpMinor(current),
+      currentVersion: current,
+      notes: 'mock: faster cluster switcher, microVM egress log fixes, and this very updater panel.',
+      date: new Date().toISOString(),
+    };
+  },
+  async downloadAndInstall(onProgress) {
+    const total = 48 * 1024 * 1024; // ~48 MB, like a real DMG
+    let downloaded = 0;
+    onProgress({ contentLength: total, downloaded });
+    while (downloaded < total) {
+      await sleep(120);
+      downloaded = Math.min(total, downloaded + total / 20);
+      onProgress({ contentLength: total, downloaded });
+    }
+  },
+  async relaunch() {
+    // A real relaunch swaps the process; in the browser, just reload.
+    window.location.reload();
+  },
+};
+
 function scenario(): Scenario {
   const s = sessionStorage.getItem(SCENARIO_KEY);
   return s === 'journey' ||
@@ -218,7 +252,8 @@ function scenario(): Scenario {
     s === 'banner-legacy-reboot' ||
     s === 'account-waiting' ||
     s === 'account-failure' ||
-    s === 'account-revoke-failed'
+    s === 'account-revoke-failed' ||
+    s === 'inside-package'
     ? s
     : 'ready';
 }
@@ -1028,37 +1063,7 @@ export function createMockHost(): ConsoleHost {
     // `?scenario=` doesn't gate this — it always offers an update so the
     // happy path is reachable; flip `MOCK_UPDATE_AVAILABLE` to false to
     // QA the "you're up to date" branch.
-    updater: {
-      async check() {
-        await sleep(700);
-        if (!MOCK_UPDATE_AVAILABLE) return null;
-        // The desktop Vite build doesn't inline __APPLIANCE_VERSION__
-        // (that define lives in @appliance.sh/app's build), so the mock
-        // uses a fixed pair rather than reading the real running
-        // version — only the panel's rendering matters here.
-        const current = MOCK_CURRENT_VERSION;
-        return {
-          version: bumpMinor(current),
-          currentVersion: current,
-          notes: 'mock: faster cluster switcher, microVM egress log fixes, and this very updater panel.',
-          date: new Date().toISOString(),
-        };
-      },
-      async downloadAndInstall(onProgress) {
-        const total = 48 * 1024 * 1024; // ~48 MB, like a real DMG
-        let downloaded = 0;
-        onProgress({ contentLength: total, downloaded });
-        while (downloaded < total) {
-          await sleep(120);
-          downloaded = Math.min(total, downloaded + total / 20);
-          onProgress({ contentLength: total, downloaded });
-        }
-      },
-      async relaunch() {
-        // A real relaunch swaps the process; in the browser, just reload.
-        window.location.reload();
-      },
-    },
+    ...(scenario() === 'inside-package' ? { updatedWithPackage: true } : { updater: mockUpdater }),
 
     // Agent credential login (Phase 5, L3). In-memory stand-in for the host
     // Keychain so the launcher's keyless path + the Settings panel can be

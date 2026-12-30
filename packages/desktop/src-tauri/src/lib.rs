@@ -8126,7 +8126,7 @@ pub fn run() {
     // its HOME-managed engine before consulting PATH.
     ensure_user_paths_on_path();
     ensure_managed_bins_on_path();
-    let mut builder = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init());
@@ -8136,13 +8136,11 @@ pub fn run() {
     // in place, and `process::relaunch` restarts into the new version.
     // Mobile targets have no equivalent (app-store managed), so gate
     // both plugins behind `#[cfg(desktop)]` to keep the mobile build
-    // compiling.
-    #[cfg(desktop)]
-    {
-        builder = builder
-            .plugin(tauri_plugin_updater::Builder::new().build())
-            .plugin(tauri_plugin_process::init());
-    }
+    // compiling. A build without the feature `updater` has neither.
+    #[cfg(all(desktop, feature = "updater"))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
 
     builder
         .setup(|app| {

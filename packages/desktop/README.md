@@ -56,6 +56,7 @@ pnpm build               # Vite frontend build → dist/
 pnpm tauri dev           # Launch the Tauri window (runs `pnpm dev` first)
 pnpm tauri build         # Build installers for the current platform (dev re-sign)
 pnpm tauri:build:release # Release build: Developer ID sign + updater artifacts
+pnpm tauri:build:inside  # The Mac app without its own updater, for the inside of a package
 ```
 
 `tauri:build` is the day-to-day local build; it re-signs with the stable
@@ -92,6 +93,20 @@ available version + notes → "Download & install" (with a progress bar) →
 (`ConsoleHost.updater`, an optional desktop-only capability), so the web shell
 simply doesn't render the panel, and the browser mock host (`?mock-host`)
 simulates the whole flow for UI work.
+
+### Inside a package
+
+An app inside a package that is updated as a whole must not look for updates, nor put another app in its own place.
+`pnpm tauri:build:inside` makes such a Mac app. It is the ordinary one, with the same identifier and signature, but:
+
+- The updater is not in the program, in what its page may ask for, in the page, or in its settings. That is the Cargo
+  feature `updater`, which is on by default, and Vite's mode `inside`.
+- Settings says that updates come with the package.
+- `ApplianceInside` is `true` in its `Info.plist`, so that a packager can tell the two apart.
+
+Only the `.app` is made, without a disk image or an archive for updates, and it needs no key for updates. It is signed
+as a release is when a Developer ID is there, and not notarised: that is for the whole package.
+`scripts/check-inside.mjs` checks it at the end.
 
 ### Generating the updater keypair (one time, per project)
 

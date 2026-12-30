@@ -224,6 +224,8 @@ jobs:
           New-Item -ItemType File -Force packages/desktop/src-tauri/vm-bin/appliance-vm.exe | Out-Null
       - name: Test desktop Rust
         run: cargo test --locked --manifest-path packages/desktop/src-tauri/Cargo.toml --lib -- credential
+      - name: Check desktop Rust without its updater
+        run: cargo check --locked --manifest-path packages/desktop/src-tauri/Cargo.toml --no-default-features
       - name: Test credential store Rust
         run: >-
           cargo test --manifest-path packages/credential-store/Cargo.toml

@@ -7,5 +7,11 @@ fn main() {
     // crate root (CARGO_MANIFEST_DIR) for build scripts. Errors are
     // ignored: if creation fails, tauri-build reports the real problem.
     let _ = std::fs::create_dir_all("apiserver-bin");
-    tauri_build::build()
+    // A permission needs its plugin, so without the updater its file is left out.
+    let mut attributes = tauri_build::Attributes::new();
+    if std::env::var_os("CARGO_FEATURE_UPDATER").is_none() {
+        println!("cargo:rerun-if-changed=capabilities");
+        attributes = attributes.capabilities_path_pattern("./capabilities/default.json");
+    }
+    tauri_build::try_build(attributes).expect("tauri-build");
 }
