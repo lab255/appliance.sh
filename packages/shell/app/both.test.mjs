@@ -539,9 +539,9 @@ test('while the server for browsers is still closing, the earlier one does not s
   run('cp', '-Rc', app, changed);
   const file = join(changed, 'Contents/Resources/shell/bin/serve.mjs');
   const itself = readFileSync(file, 'utf8');
-  const ends = 'const end = () => close()';
+  const ends = 'const end = () => {';
   assert.equal(itself.split(ends).length, 2);
-  const late = 'const end = () => new Promise((done) => setTimeout(done, 120_000)).then(close)';
+  const late = `const end = () => setTimeout(soon, 120_000);\nconst soon = () => {`;
   writeFileSync(file, itself.replace(ends, late));
   run('codesign', '--force', '--options', 'runtime', '--sign', '-', '--identifier', 'sh.appliance.app', changed);
   mkdirSync(join(homedir(), '.appliance'), { recursive: true });
