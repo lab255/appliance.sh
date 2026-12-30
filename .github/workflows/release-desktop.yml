@@ -25,6 +25,11 @@ on:
         type: boolean
         required: false
         default: false
+      hold:
+        description: Publish everything, but leave the mark of the latest release where it is. See docs/release.md.
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write # to upload DMGs + the updater manifest to the release
@@ -1055,6 +1060,7 @@ jobs:
 
       # Last: from here on the updater and the download page lead to it.
       - name: Mark the release as the latest
+        if: ${{ !inputs.hold }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}

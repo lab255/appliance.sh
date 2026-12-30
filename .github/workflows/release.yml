@@ -132,7 +132,8 @@ jobs:
             gh workflow run release-cli-binaries.yml --ref "v${CLI_VERSION}" -f tag="v${CLI_VERSION}"
             DESKTOP_VERSION=$(node -p "require('./packages/desktop/package.json').version")
             echo "Dispatching desktop bundle build for v${DESKTOP_VERSION}"
-            gh workflow run release-desktop.yml --ref "v${DESKTOP_VERSION}" -f tag="v${DESKTOP_VERSION}"
+            # Its files are looked at before anyone is led to it: see docs/release.md.
+            gh workflow run release-desktop.yml --ref "v${DESKTOP_VERSION}" -f tag="v${DESKTOP_VERSION}" -f hold=true
           else
             echo "HEAD ('${msg}') is not a release commit; skipping artifact dispatches."
           fi
