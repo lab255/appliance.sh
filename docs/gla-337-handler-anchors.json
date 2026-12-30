@@ -56,7 +56,7 @@
   },
   {
     "file": "packages/ui/src/components/toast.tsx",
-    "line": 95,
+    "line": 101,
     "source": "onClick={() => dismiss(t.id)}"
   },
   {
@@ -116,17 +116,17 @@
   },
   {
     "file": "packages/app/src/pages/installed-apps/unknown-publisher-dialog.tsx",
-    "line": 150,
+    "line": 156,
     "source": "<Button ref={cancelRef} variant=\"outline\" size=\"sm\" disabled={busy} onClick={onCancel}>"
   },
   {
     "file": "packages/app/src/pages/installed-apps/unknown-publisher-dialog.tsx",
-    "line": 153,
+    "line": 159,
     "source": "<Button size=\"sm\" disabled={busy} onClick={onAccept}>"
   },
   {
     "file": "packages/app/src/pages/installed-apps/unknown-publisher-dialog.tsx",
-    "line": 157,
+    "line": 163,
     "source": "<Button variant=\"outline\" size=\"sm\" disabled={busy} onClick={onRemember}>"
   },
   {
@@ -141,37 +141,37 @@
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 138,
+    "line": 139,
     "source": "onClick={onOpen}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 158,
+    "line": 159,
     "source": "onClick={onStop}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 171,
+    "line": 172,
     "source": "<Button variant=\"ghost\" size=\"sm\" disabled={busy} onClick={onLogs} aria-label={`Logs for ${app.name}`}>"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 185,
+    "line": 186,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 227,
+    "line": 228,
     "source": "action={!filtered && onInstall ? <InstallFromFileButton onClick={onInstall} busy={busy} /> : undefined}"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 459,
+    "line": 460,
     "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => navigate('/catalogue')}>"
   },
   {
     "file": "packages/app/src/pages/installed-apps/index.tsx",
-    "line": 462,
+    "line": 463,
     "source": "<InstallFromFileButton onClick={() => void pickAndInstall()} busy={busy} />"
   },
   {
@@ -311,12 +311,12 @@
   },
   {
     "file": "packages/app/src/pages/runtime-catalogue.tsx",
-    "line": 290,
+    "line": 293,
     "source": "onClick={() => setCategory(item)}"
   },
   {
     "file": "packages/app/src/pages/runtime-catalogue.tsx",
-    "line": 360,
+    "line": 363,
     "source": "onClick={async () => {"
   },
   {
@@ -716,97 +716,97 @@
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 326,
+    "line": 352,
     "source": "onRefetch={() => statusQuery.refetch()}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 357,
+    "line": 383,
     "source": "onClick={() =>"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 370,
+    "line": 396,
     "source": "<Button variant=\"outline\" size=\"sm\" onClick={() => setHostingConfirm(true)}>"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 407,
+    "line": 433,
     "source": "<Button size=\"sm\" onClick={() => void setUpHosting()}>"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 452,
+    "line": 478,
     "source": "<Button onClick={() => run('install', () => host.vm!.install())} disabled={busy !== null}>"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 464,
+    "line": 490,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 484,
+    "line": 510,
     "source": "onClick={() => run('stop', () => vm.stop())}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 489,
+    "line": 515,
     "source": "<Button variant=\"destructive\" onClick={onDelete} disabled={busy !== null || !status?.exists}>"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 514,
+    "line": 540,
     "source": "onClick={async () => {"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 550,
+    "line": 576,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 573,
+    "line": 599,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 618,
+    "line": 644,
     "source": "onClick={() => {"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 655,
+    "line": 681,
     "source": "onClick={() =>"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 689,
+    "line": 715,
     "source": "onClick={() => void deployHere()}"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 854,
+    "line": 880,
     "source": "<Button size=\"sm\" onClick={onConfirm}>"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 857,
+    "line": 883,
     "source": "<Button size=\"sm\" variant=\"ghost\" onClick={onCancel}>"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 863,
+    "line": 889,
     "source": "<Button size=\"sm\" variant=\"outline\" onClick={onStart}>"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 886,
+    "line": 912,
     "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setOpen(true)}>"
   },
   {
     "file": "packages/app/src/pages/machine/runtime-detail.tsx",
-    "line": 897,
+    "line": 923,
     "source": "<Button variant=\"ghost\" size=\"sm\" onClick={() => setOpen(false)}>"
   },
   {
