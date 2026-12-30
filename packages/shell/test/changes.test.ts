@@ -57,6 +57,7 @@ test('it is off at first, and a plugin with code says where to turn it on', asyn
   assert.ok(!has('Make…'));
   await click('Open Settings');
   await until('the switch', () => has('Change Appliance Itself') && !!button('Turn On…'));
+  assert.ok(has('Appliance Preview') && has('Version 1.2.3'));
   assert.ok(!ran());
 });
 

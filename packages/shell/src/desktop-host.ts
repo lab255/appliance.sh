@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { DEFAULTS, parseSettings, type AgentId, type AgentSettings, type AgentState } from './agents.ts';
-import { mayChange, type Applet, type Changeable, type Prefs } from './applets.ts';
+import { mayChange, type Applet, type Prefs } from './applets.ts';
+import type { Build } from './build.ts';
 import { DesktopAgents } from './desktop-agents.ts';
 import { direct, Page, published, type Upstream } from './desktop-pages.ts';
 import { DesktopPlugins } from './desktop-plugins.ts';
@@ -20,6 +21,7 @@ import {
   type Converts,
   type Host,
   type PageComments,
+  type Release,
   type Sink,
   type Status,
 } from './host.ts';
@@ -67,11 +69,13 @@ export class DesktopHost implements Host {
   readonly notice = process.env.APPLIANCE_SHELL_NOTE || undefined;
 
   readonly packaged: boolean;
+  readonly release?: Release;
   readonly asksChanges: boolean;
 
-  /** `packaged` and `changeable`: see build.ts. */
-  constructor(options: { cli?: string[]; home?: string; packaged?: boolean; changeable?: Changeable } = {}) {
+  /** `packaged`, `changeable` and `release`: see build.ts. */
+  constructor(options: { cli?: string[]; home?: string } & Partial<Build> = {}) {
     this.packaged = options.packaged ?? false;
+    this.release = options.release;
     this.cli = options.cli ?? ['appliance'];
     const home = options.home ?? homedir();
     this.home = join(home, '.appliance');
