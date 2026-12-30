@@ -1,3 +1,40 @@
+## 1.76.0 (2026-12-30)
+
+### Features
+
+- **desktop:** build the Mac app without its own updater ([#328](https://github.com/lab255/appliance.sh/pull/328))
+- **desktop:** open one desktop app at a time on a Mac ([#331](https://github.com/lab255/appliance.sh/pull/331))
+- **desktop:** show the app inside a package as Appliance Classic ([#332](https://github.com/lab255/appliance.sh/pull/332))
+- **desktop:** switch to the other desktop app of the package ([#343](https://github.com/lab255/appliance.sh/pull/343))
+- **release:** one Mac app with both desktops for Apple silicon ([#338](https://github.com/lab255/appliance.sh/pull/338))
+- **shell:** tell screen readers what fails, finishes and is found ([#313](https://github.com/lab255/appliance.sh/pull/313))
+- **shell:** mark the row of the sidebar where something failed ([#314](https://github.com/lab255/appliance.sh/pull/314))
+- **shell:** run the server for browsers next to Appliance ([#320](https://github.com/lab255/appliance.sh/pull/320))
+- **shell:** one Mac app with both desktops ([#329](https://github.com/lab255/appliance.sh/pull/329))
+- **shell:** look once a day whether there is a newer version ([#340](https://github.com/lab255/appliance.sh/pull/340))
+- **shell:** switch to Appliance Classic from Settings ([#341](https://github.com/lab255/appliance.sh/pull/341))
+- **shell:** show that there is a newer version ([#342](https://github.com/lab255/appliance.sh/pull/342))
+
+### Bug Fixes
+
+- **shell:** keep the button for the sidebar in the toolbar of a narrow Mac window ([#308](https://github.com/lab255/appliance.sh/pull/308))
+- **shell:** draw the badges of the sidebar as plain text everywhere ([#315](https://github.com/lab255/appliance.sh/pull/315))
+- **shell:** let Tab leave the terminal's output and a comment's text on Windows ([#316](https://github.com/lab255/appliance.sh/pull/316))
+- **shell:** keep the button for the sidebar in the toolbar of a narrow window on Windows ([#317](https://github.com/lab255/appliance.sh/pull/317))
+- **shell:** gray focus rings and one blue on Windows ([#318](https://github.com/lab255/appliance.sh/pull/318))
+- **shell:** fields, lists and the output's scroll bar on Windows ([#319](https://github.com/lab255/appliance.sh/pull/319))
+- **shell:** leave no shadow behind on Windows ([#333](https://github.com/lab255/appliance.sh/pull/333))
+- **shell:** keep what was just chosen on the Plugins page ([#337](https://github.com/lab255/appliance.sh/pull/337))
+- **shell:** keep messages off the switch, and give the keyboard back ([#335](https://github.com/lab255/appliance.sh/pull/335))
+
+### Chores
+
+- **shell:** move to the current Aluminium ([#306](https://github.com/lab255/appliance.sh/pull/306))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.75.0 (2026-12-30)
 
 ### Features
