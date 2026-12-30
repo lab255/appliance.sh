@@ -29,6 +29,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { checkRights } from '../scripts/rights.mjs';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const build = JSON.parse(readFileSync(here('appliance.json'), 'utf8'));
@@ -95,39 +96,34 @@ test('neither of the two takes links or files', () => {
 
 test('each program is in it once, signed, with only the rights it needs', () => {
   verify();
-  const rights = (file) => {
-    const { stdout, stderr } = spawnSync('codesign', ['-d', '-v', '--entitlements', '-', '--xml', file], {
-      encoding: 'utf8',
-    });
-    assert.match(stderr, /^CodeDirectory .*flags=\S*runtime/m, `${file} has the hardened runtime`);
-    const its = [...stdout.matchAll(/<key>([^<]+)<\/key>/g)].map((match) => match[1]);
-    return [stderr.match(/^Identifier=(.*)$/m)[1], ...its];
-  };
+  const signedHere = /^Signature=adhoc$/m.test(spawnSync('codesign', ['-dv', app], { encoding: 'utf8' }).stderr);
   const node = 'MacOS/Appliance';
   const native =
     'Resources/shell/.aluminium/packages/aluminium-node/node_modules/@aluminium/node-darwin-arm64/aluminium.node';
-  const signedHere = /^Signature=adhoc$/m.test(spawnSync('codesign', ['-dv', app], { encoding: 'utf8' }).stderr);
-  const programs = readdirSync(app, { recursive: true, withFileTypes: true })
-    .filter((file) => file.isFile())
-    .map((file) => join(file.parentPath, file.name))
-    .filter((file) => readFileSync(file).subarray(0, 4).equals(Buffer.from('cffaedfe', 'hex')))
-    .map((file) => file.slice(inside('').length + 1));
-  const outside = programs.filter((file) => !file.startsWith('Helpers/'));
-  assert.deepEqual(outside.sort(), [node, 'MacOS/appliance-desktop', native].sort());
-  assert.deepEqual(
-    programs.filter((file) => file.startsWith('Helpers/')).sort(),
-    ['MacOS/appliance', 'MacOS/appliance-credhelper', 'MacOS/appliance-desktop', 'Resources/vm-bin/appliance-vm'].map(
-      (file) => `Helpers/Appliance.app/Contents/${file}`
-    )
-  );
-  // Neither Node nor the launcher has a right to the Keychain, or a group in it.
-  const cs = (...names) => names.map((name) => `com.apple.security.cs.${name}`);
-  assert.deepEqual(rights(launcherFile), ['sh.appliance.app']);
-  assert.deepEqual(rights(inside(native)), ['sh.appliance.app.aluminium']);
-  assert.deepEqual(rights(inside(node)), [
-    'sh.appliance.app.node',
-    ...cs('allow-jit', ...(signedHere ? ['disable-library-validation'] : [])),
-  ]);
+  // No program has a right to the Keychain, or a group in it. Node lets no
+  // variable add a library, and loads only what the same people signed.
+  checkRights(inside(''), {
+    'MacOS/appliance-desktop': [],
+    [node]: [
+      'com.apple.security.cs.allow-jit',
+      ...(signedHere ? ['com.apple.security.cs.disable-library-validation'] : []),
+    ],
+    [native]: [],
+    'Helpers/Appliance.app/Contents/MacOS/appliance': [],
+    'Helpers/Appliance.app/Contents/MacOS/appliance-credhelper': [],
+    'Helpers/Appliance.app/Contents/MacOS/appliance-desktop': [],
+    'Helpers/Appliance.app/Contents/Resources/vm-bin/appliance-vm': ['com.apple.security.virtualization'],
+  });
+  for (const [file, identifier] of [
+    [launcherFile, 'sh.appliance.app'],
+    [inside(node), 'sh.appliance.app.node'],
+    [inside(native), 'sh.appliance.app.aluminium'],
+    [earlier, CLASSIC],
+  ])
+    assert.match(
+      spawnSync('codesign', ['-dv', file], { encoding: 'utf8' }).stderr,
+      new RegExp(`^Identifier=${identifier}$`, 'm')
+    );
 });
 
 test('only an earlier desktop that was made for it goes in', () => {
@@ -135,19 +131,28 @@ test('only an earlier desktop that was made for it goes in', () => {
     spawnSync(process.execPath, [here('../scripts/package.mjs'), '--build', here('appliance.json'), ...args], {
       encoding: 'utf8',
     });
-  const changed = (what, ...plist) => {
-    const copy = join(home, 'changed/Appliance.app');
+  const copy = join(home, 'changed/Appliance.app');
+  const refused = (what, change) => {
     rmSync(copy, { recursive: true, force: true });
     mkdirSync(join(home, 'changed'), { recursive: true });
     run('cp', '-Rc', earlier, copy);
-    run('plutil', ...plist, join(copy, 'Contents/Info.plist'));
+    change();
     const { status, stderr } = make('--inside', copy, '--or-older');
     assert.equal(status, 1);
     assert.match(stderr, what);
   };
+  const changed = (what, ...plist) => refused(what, () => run('plutil', ...plist, join(copy, 'Contents/Info.plist')));
   changed(/not made to be in another app/, '-remove', 'ApplianceInside');
   changed(/is not the earlier desktop/, '-replace', 'CFBundleIdentifier', '-string', 'sh.appliance.other');
   changed(/takes links or files/, '-insert', 'CFBundleURLTypes', '-json', '[{"CFBundleURLSchemes":["appliance"]}]');
+  // Signed again with a right that the released one does not have.
+  refused(/appliance-desktop has the rights “com\.apple\.security\.cs\.allow-jit”, not “”/, () => {
+    const rights = join(home, 'rights.plist');
+    writeFileSync(rights, '{"com.apple.security.cs.allow-jit":true}');
+    run('plutil', '-convert', 'xml1', rights);
+    const how = ['--force', '--options', 'runtime', '--sign', '-', '--identifier', CLASSIC, '--entitlements', rights];
+    run('codesign', ...how, copy);
+  });
   for (const [why, ...args] of [
     [/the earlier desktop goes in this one/],
     [/--or-older is for tests/, '--inside', earlier, '--or-older', '--identity', 'none'],
@@ -248,8 +253,16 @@ const nothing = () =>
   until('nothing is open', () => !launcher() && !running(build.identifier).length && !running(CLASSIC).length);
 /** Watches that the two are never there at once, from what a person can see. */
 const both = () => assert.ok(!(news().length && classics().length), 'never both at once');
+/** The launcher looks for the window a few times a second. A person takes longer than that to use it. */
+const settled = () => wait(1500);
+const quit = async (identifier) => {
+  await settled();
+  running(identifier, 'quit');
+  await nothing();
+};
 /** As the button in Settings of the new desktop does. */
-const askInNew = () => {
+const askInNew = async () => {
+  await settled();
   const [{ pid }] = news();
   const variables = run('ps', 'eww', '-o', 'command=', '-p', String(pid));
   assert.match(variables, / APPLIANCE_SHELL_SWITCH=1( |$)/m);
@@ -310,7 +323,7 @@ test('it opens the new desktop, and goes to the earlier one and back only on a y
   assert.equal(choice(), undefined, 'nothing was chosen');
   picture('new');
 
-  askInNew();
+  await askInNew();
   await question(['Switch', 'Cancel'], 'switch to the earlier');
   assert.equal(news()[0].pid, window.pid, 'it stays open while it is asked');
   assert.equal(choice(), undefined);
@@ -319,7 +332,7 @@ test('it opens the new desktop, and goes to the earlier one and back only on a y
   assert.equal(news()[0].pid, window.pid);
   assert.equal(choice(), undefined);
 
-  askInNew();
+  await askInNew();
   await question(['Switch', 'Cancel'], 'switch again');
   await change('classic');
   assert.ok(!isThere(window.pid) && !isThere(keeper));
@@ -348,19 +361,18 @@ test('it opens the new desktop, and goes to the earlier one and back only on a y
   assert.ok(!has.variables.PATH.includes(home));
 
   // It stays so. Quitting it opens nothing.
-  running(CLASSIC, 'quit');
-  await nothing();
+  await quit(CLASSIC);
   open();
   await until('the earlier desktop again', () => classics().length);
   assert.equal(news().length, 0);
   verify();
 
+  await settled();
   process.kill(classics()[0].pid, 'SIGUSR1');
   await question(['Switch', 'Cancel'], 'switch to the new');
   assert.equal(choice(), 'classic');
   await change('new');
-  running(build.identifier, 'quit');
-  await nothing();
+  await quit(build.identifier);
   assert.ok(!existsSync(join(home, 'loaded')), 'nothing of others was loaded');
   assert.ok(!existsSync(join(home, '.appliance')), 'the home that was set is not used');
 });
@@ -373,8 +385,7 @@ test('the earlier desktop does not run beside the new one, however it is opened'
   for (const end = Date.now() + 5000; Date.now() < end; await wait(250)) both();
   assert.equal(news()[0].pid, window.pid);
   assert.equal(running(CLASSIC).length, 0);
-  running(build.identifier, 'quit');
-  await nothing();
+  await quit(build.identifier);
 
   // With nothing open, the package decides which.
   open(earlier);
@@ -436,8 +447,8 @@ test('an Appliance that was installed by itself is brought to the front instead'
 
 test('while a program of the new desktop is left, the earlier one does not start', seen, async () => {
   // One in which each window starts a program and gives it the lock on purpose.
-  const changed = join(home, 'Changed/Appliance.app');
-  mkdirSync(join(home, 'Changed'));
+  const changed = join(home, 'With one left/Appliance.app');
+  mkdirSync(join(home, 'With one left'));
   run('cp', '-Rc', app, changed);
   const file = join(changed, 'Contents/Resources/shell/bin/window.mjs');
   const left = join(home, 'left');
@@ -455,7 +466,7 @@ ${readFileSync(file, 'utf8')}`
   try {
     open(changed);
     await until('the new desktop', () => news().length);
-    askInNew();
+    await askInNew();
     await question(['Switch', 'Cancel'], 'with a program left');
     press('Switch');
     await question(['Try Again', 'Close'], 'it is still open', 30);
@@ -464,8 +475,7 @@ ${readFileSync(file, 'utf8')}`
     process.kill(Number(readFileSync(left, 'utf8')), 'SIGKILL');
     press('Try Again');
     await until('the earlier desktop', () => classics().length);
-    running(CLASSIC, 'quit');
-    await nothing();
+    await quit(CLASSIC);
   } finally {
     where = app;
   }
@@ -480,14 +490,13 @@ test('an earlier desktop that reads another choice is not started twice', seen, 
   const [{ pid }] = await until('the new desktop', () => news().length && news());
   assert.equal(buttons(), '', 'without a question');
   rmSync(join(homedir(), 'stand-in-fails'));
-  askInNew();
+  await askInNew();
   await question(['OK'], 'it can not open now');
   press('OK');
   await wait(1500);
   assert.equal(news()[0].pid, pid);
   assert.equal(running(CLASSIC).length, 0);
-  running(build.identifier, 'quit');
-  await nothing();
+  await quit(build.identifier);
 });
 
 const AGAIN = ['Try Again', 'Open Appliance Classic', 'Close'];
@@ -510,8 +519,7 @@ test('a new desktop that fails is asked about, and never left by itself', seen, 
   press('Open Appliance Classic');
   await until('the earlier desktop', () => classics().length);
   assert.equal(choice(), 'classic', 'the answer stays');
-  running(CLASSIC, 'quit');
-  await nothing();
+  await quit(CLASSIC);
 
   // The same the other way.
   writeFileSync(join(homedir(), 'stand-in-fails'), '1');
@@ -523,6 +531,7 @@ test('a new desktop that fails is asked about, and never left by itself', seen, 
   assert.equal(choice(), 'new');
 
   // Someone makes it end, in order or by force. That moves nobody.
+  await settled();
   process.kill(parent(pid), 'SIGTERM');
   await nothing();
   open();
@@ -558,8 +567,7 @@ test('a new desktop without a window is asked about, and can still turn up', see
   await until('the question is gone', () => buttons() === '');
   assert.equal(running(CLASSIC).length, 0);
   assert.equal(choice(), undefined);
-  running(build.identifier, 'quit');
-  await nothing();
+  await quit(build.identifier);
 
   // It turns up while the person goes to the earlier one: that waits for its end.
   keeper = await held();
@@ -572,8 +580,7 @@ test('a new desktop without a window is asked about, and can still turn up', see
   });
   assert.ok(!isThere(keeper));
   assert.equal(news().length, 0);
-  running(CLASSIC, 'quit');
-  await nothing();
+  await quit(CLASSIC);
 });
 
 test('with Option held it asks which one', seen, async () => {
@@ -598,13 +605,12 @@ test('a choice that is damaged, or a link to another file, opens the new desktop
   symlinkSync(other, file);
   open();
   await until('the new desktop', () => news().length);
-  askInNew();
+  await askInNew();
   await question(['Switch', 'Cancel'], 'with a link');
   await change('classic');
   assert.ok(statSync(file).isFile() && realpathSync(file) === file);
   assert.equal(readFileSync(other, 'utf8'), '{"version":1,"desktop":"classic"}');
-  running(CLASSIC, 'quit');
-  await nothing();
+  await quit(CLASSIC);
 });
 
 test('after all that, the app is as it was made', () => {

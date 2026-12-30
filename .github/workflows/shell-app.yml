@@ -72,7 +72,7 @@ jobs:
         run: node --test app/package.test.mjs
       - name: Check the launcher
         if: ${{ !cancelled() }}
-        run: node --test app/launcher.test.mjs
+        run: node --test app/rights.test.mjs app/launcher.test.mjs
       - name: Check the one with both desktops, and go from one to the other
         if: ${{ !cancelled() }}
         timeout-minutes: 12

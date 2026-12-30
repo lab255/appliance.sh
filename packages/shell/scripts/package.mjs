@@ -37,9 +37,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { here, ready, REV, root as aluminium } from './aluminium.mjs';
+import { checkRights } from './rights.mjs';
 
 /** The Node that goes in: that of .nvmrc, and the checksum nodejs.org gives for it. */
 const NODE = {
@@ -58,7 +59,14 @@ const TAKEN = ['sh.appliance.desktop'];
 /** The licence of Aluminium at REV. */
 const ALUMINIUM_LICENSE = 'e4298983195a9d433cf879cece6fedb026893a265dfa4743af48a99620d0220d';
 const RELEASES = 'https://github.com/lab255/appliance.sh/releases';
-const PROGRAMS = ['MacOS/appliance', 'MacOS/appliance-credhelper', 'Resources/vm-bin/appliance-vm'];
+/** The programs of the released app that are used, with the rights that each has there. */
+const RIGHTS = {
+  'MacOS/appliance': [],
+  'MacOS/appliance-credhelper': [],
+  'Resources/vm-bin/appliance-vm': ['com.apple.security.virtualization'],
+};
+const PROGRAMS = Object.keys(RIGHTS);
+const EARLIER_RIGHTS = { ...RIGHTS, 'MacOS/appliance-desktop': [] };
 
 const fail = (why) => {
   console.error(`package: ${why}`);
@@ -179,6 +187,14 @@ async function released() {
   return { app, programs: wanted };
 }
 
+const hasExactly = (folder, rights) => {
+  try {
+    checkRights(folder, rights);
+  } catch (error) {
+    fail(error.message);
+  }
+};
+
 /** The earlier desktop for this app, once it is known to be that, and its version. */
 function earlier() {
   const app = resolve(options.inside);
@@ -192,7 +208,7 @@ function earlier() {
     if (!options['or-older']) fail(`${app} is version ${is}, not ${version}`);
     console.log(`FOR TESTS ONLY: the earlier desktop in it is ${is}, not ${version}.`);
   }
-  for (const program of ['MacOS/appliance-desktop', ...PROGRAMS]) {
+  for (const program of Object.keys(EARLIER_RIGHTS)) {
     if (spawnSync('lipo', [join(app, 'Contents', program), '-verify_arch', 'arm64']).status !== 0)
       fail(`${program} in ${app} is not for Apple silicon`);
   }
@@ -202,6 +218,8 @@ function earlier() {
     console.log('FOR TESTS ONLY: the earlier desktop in it is not signed by Appliance.');
     run('codesign', '--verify', '--deep', '--strict', app);
   }
+  // It keeps its signature in here, and so the rights that it came with.
+  hasExactly(join(app, 'Contents'), EARLIER_RIGHTS);
   return { app, programs: is };
 }
 
@@ -348,12 +366,18 @@ plist(inside('Info.plist'), {
 // Node runs whatever it is given, so it is not signed as the app: a script that
 // someone else starts with it is not to be taken for the app by macOS.
 sign(join(native, 'aluminium.node'), `${identifier}.aluminium`);
-sign(inside('MacOS', nodeName), `${identifier}.node`, [
-  'allow-jit',
-  ...(options.identity ? [] : ['disable-library-validation']),
-]);
+const nodeRights = ['allow-jit', ...(options.identity ? [] : ['disable-library-validation'])];
+sign(inside('MacOS', nodeName), `${identifier}.node`, nodeRights);
 sign(bundle, identifier);
 run('codesign', '--verify', '--deep', '--strict', bundle);
+const inHelpers = (rights) =>
+  Object.fromEntries(Object.entries(rights).map((each) => [`Helpers/Appliance.app/Contents/${each[0]}`, each[1]]));
+hasExactly(inside(), {
+  [`MacOS/${LAUNCHER}`]: [],
+  [`MacOS/${nodeName}`]: nodeRights.map((right) => `com.apple.security.cs.${right}`),
+  [relative(inside(), join(native, 'aluminium.node'))]: [],
+  ...(both ? inHelpers(EARLIER_RIGHTS) : RIGHTS),
+});
 
 // It builds its first window, with sample data and nothing on screen.
 const home = mkdtempSync(join(tmpdir(), 'appliance-package-'));

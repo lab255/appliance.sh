@@ -8,20 +8,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { checkRights } from '../scripts/rights.mjs';
 import { digest, readSource } from '../src/self-files.ts';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -77,28 +69,12 @@ test('each program in it is signed, with only the rights it needs', () => {
     'Resources/vm-bin/appliance-vm': ['com.apple.security.virtualization'],
     'Resources/shell/.aluminium/packages/aluminium-node/node_modules/@aluminium/node-darwin-arm64/aluminium.node': [],
   };
-  const found = readdirSync(app, { recursive: true, withFileTypes: true })
-    .filter((file) => file.isFile())
-    .map((file) => join(file.parentPath, file.name))
-    .filter((file) => readFileSync(file).subarray(0, 4).equals(Buffer.from('cffaedfe', 'hex')))
-    .map((file) => file.slice(inside('').length + 1));
-  assert.deepEqual(found.sort(), Object.keys(expected).sort(), 'there is no other program in it');
+  checkRights(inside(''), expected);
   // Node runs any script it is given. What a person allows the app is not for that.
   assert.match(
     spawnSync('codesign', ['-dv', node], { encoding: 'utf8' }).stderr,
     new RegExp(`^Identifier=${build.identifier}\\.node$`, 'm')
   );
-  for (const [file, rights] of Object.entries(expected)) {
-    const { stdout, stderr } = spawnSync('codesign', ['-d', '-v', '--entitlements', '-', '--xml', inside(file)], {
-      encoding: 'utf8',
-    });
-    assert.match(stderr, /^CodeDirectory .*flags=\S*runtime/m, `${file} has the hardened runtime`);
-    assert.deepEqual(
-      [...stdout.matchAll(/<key>([^<]+)<\/key><true\/>/g)].map((match) => match[1]).sort(),
-      rights,
-      file
-    );
-  }
 });
 
 test('its programs run, and are of this version', (t) => {
