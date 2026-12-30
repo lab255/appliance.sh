@@ -327,6 +327,18 @@ export class Desk {
     } else toast(words.settings.apartLater);
   }
 
+  /** The program that opened Appliance asks the person, so nothing is asked here. */
+  openClassic(): void {
+    const fail = this.failures.attempt(SETTINGS);
+    let error = new Error(words.settings.classicStays);
+    try {
+      if (this.host.openClassic?.()) return;
+    } catch (why) {
+      error = why as Error;
+    }
+    fail(words.settings.classicFailed, error, { again: () => this.openClassic() });
+  }
+
   /** Let Appliance itself be changed, or not any more. Every window opens again, as each has it or not from the start. */
   async askChanges(): Promise<void> {
     const on = !this.prefs.peek()!.changes;

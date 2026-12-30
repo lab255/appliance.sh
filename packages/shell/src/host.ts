@@ -174,6 +174,11 @@ export interface Host {
   alone(): void;
   /** Start this window again now, which is for `self`, or `every` window. Returns whether it can. */
   reopen(self: Applet | null, every?: boolean): boolean;
+  /**
+   * Ask for Appliance Classic, the earlier desktop, where the app has it too. The question is asked by
+   * the program that opened Appliance, which closes this window on a yes. Returns whether it is there to ask.
+   */
+  readonly openClassic?: () => boolean;
   /** People choose in Settings whether Appliance itself can be changed. */
   readonly asksChanges?: boolean;
   /** An edited copy of Appliance is there, which runs once that is allowed. */

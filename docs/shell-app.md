@@ -122,7 +122,7 @@ the launcher around it. If not, it opens the app around it and ends. It also rea
 one, it ends with status 83, and the new desktop opens instead.
 
 **For the new desktop.** `canSwitch()` in `src/windows.ts` says whether there is an earlier one to go to, and
-`switchDesktop()` has the launcher ask.
+`switchDesktop()` has the launcher ask. Settings has a card for it where there is one.
 
 ## Rights
 
