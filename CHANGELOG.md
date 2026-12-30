@@ -1,3 +1,41 @@
+## 1.75.0 (2026-12-30)
+
+### Features
+
+- **credentials:** give each sign-in of the account an id ([#302](https://github.com/lab255/appliance.sh/pull/302))
+- **desktop:** hand back which file each answer of an install is about ([#294](https://github.com/lab255/appliance.sh/pull/294))
+- **shell:** the page for a browser ([#284](https://github.com/lab255/appliance.sh/pull/284))
+- **shell:** press the marks of comments and icon buttons with Return ([#297](https://github.com/lab255/appliance.sh/pull/297))
+- **shell:** make what we draw as large as each system asks ([#299](https://github.com/lab255/appliance.sh/pull/299))
+- **shell:** say in Settings which version of Appliance it is ([#300](https://github.com/lab255/appliance.sh/pull/300))
+
+### Bug Fixes
+
+- account wording ([#301](https://github.com/lab255/appliance.sh/pull/301))
+- **app:** Delete Sandbox shows at once that it works ([#310](https://github.com/lab255/appliance.sh/pull/310))
+- **app:** five buttons show that they work before they start ([#311](https://github.com/lab255/appliance.sh/pull/311))
+- **shell:** keep Return on a button of the comments while they are drawn anew ([#303](https://github.com/lab255/appliance.sh/pull/303))
+- **shell:** keep the ring of a button from the mark beside it on a Mac ([#305](https://github.com/lab255/appliance.sh/pull/305))
+- **shell:** a page back from the account site does not go there again by itself ([#324](https://github.com/lab255/appliance.sh/pull/324))
+
+### Documentation
+
+- the handler list follows the code again ([#307](https://github.com/lab255/appliance.sh/pull/307), [#279](https://github.com/lab255/appliance.sh/issues/279), [#287](https://github.com/lab255/appliance.sh/issues/287), [#289](https://github.com/lab255/appliance.sh/issues/289))
+
+### Chores
+
+- **vm:** raise the lowest musl version ([#322](https://github.com/lab255/appliance.sh/pull/322))
+- **vm:** keep the replaced musl version on the upgrade list ([#323](https://github.com/lab255/appliance.sh/pull/323))
+
+### CI
+
+- check the handler list by text, in every pull request ([#309](https://github.com/lab255/appliance.sh/pull/309))
+- a handler that nobody listed fails the check ([#312](https://github.com/lab255/appliance.sh/pull/312))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.74.0 (2026-12-29)
 
 ### Features
