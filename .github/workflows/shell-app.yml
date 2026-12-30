@@ -6,6 +6,9 @@ on:
   pull_request:
     paths:
       - 'packages/shell/**'
+      # The cases that both desktops read the choice by, and the icon of the app with both.
+      - 'packages/desktop/testdata/desktop-choice.json'
+      - 'packages/desktop/src-tauri/icons/icon.icns'
       - '.github/workflows/shell-app.yml'
       - '.nvmrc'
 

@@ -15,6 +15,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkRights } from '../scripts/rights.mjs';
 import { digest, readSource } from '../src/self-files.ts';
+import { signal } from './ci.mjs';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const build = JSON.parse(readFileSync(here('preview.json'), 'utf8'));
@@ -282,7 +283,7 @@ test(
       assert.ok(has.includes(`APPLIANCE_VM=${inside('Resources/vm-bin/appliance-vm')}`), 'its variables can be read');
       for (const [name, value] of Object.entries(theirs)) assert.ok(!has.includes(`${name}=${value}`), name);
       // Node would open a port for a debugger.
-      process.kill(each, 'SIGUSR1');
+      signal(each, 'SIGUSR1');
     }
     // As this Node does, which was not told otherwise.
     const plain = spawn(node, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], {
@@ -331,7 +332,7 @@ test(
       );
       const keeps = parent(window.pid);
       const launcher = parent(keeps);
-      process.kill(which === 'keeper' ? keeps : launcher, 'SIGKILL');
+      signal(which === 'keeper' ? keeps : launcher, 'SIGKILL');
       await gone([window.pid, keeps]);
       if (which === 'launcher') continue;
       // It says that Appliance ended, and quits when asked.

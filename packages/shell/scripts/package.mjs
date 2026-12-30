@@ -31,6 +31,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -187,6 +188,17 @@ async function released() {
   return { app, programs: wanted };
 }
 
+/** Whether this is that folder or in it. By what is there, as its name can be written in several ways. */
+function isIn(path, folder) {
+  if (!existsSync(path) || !existsSync(folder)) return false;
+  const its = statSync(folder);
+  for (let at = realpathSync(path); ; at = dirname(at)) {
+    const { dev, ino } = statSync(at);
+    if (dev === its.dev && ino === its.ino) return true;
+    if (at === dirname(at)) return false;
+  }
+}
+
 const hasExactly = (folder, rights) => {
   try {
     checkRights(folder, rights);
@@ -250,6 +262,8 @@ const plist = (path, value) => {
 };
 
 const { app: from, programs } = both ? earlier() : await released();
+for (const each of [bundle, join(place, 'dmg')])
+  if (isIn(from, each) || isIn(each, from)) fail(`${from} is where this app goes, so making it would delete that`);
 const runtime = await node();
 // Not from .aluminium: what CI keeps of that is only what is needed to run it.
 const license = await download(

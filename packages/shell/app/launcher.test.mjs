@@ -26,6 +26,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { isHosted, signal } from './ci.mjs';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const onMac = { skip: process.platform !== 'darwin' && 'only a Mac has it' };
@@ -179,7 +180,7 @@ test('only one has the lock, until it and all it gave it to have ended', onMac, 
   says('start', home, 'leave', '/bin/sh', '-c', `echo $$ > ${left}; exec sleep 30 > /dev/null 2>&1`);
   assert.equal(says('lock', home), 'busy');
   while (!existsSync(left) || !readFileSync(left, 'utf8').endsWith('\n')) await new Promise((r) => setTimeout(r, 50));
-  process.kill(Number(readFileSync(left, 'utf8')), 'SIGKILL');
+  signal(Number(readFileSync(left, 'utf8')), 'SIGKILL');
   let now;
   for (const end = Date.now() + 5000; Date.now() < end && now !== 'held'; ) now = says('lock', home);
   assert.equal(now, 'held');
@@ -238,4 +239,16 @@ test('the home folder is the one that the computer knows', onMac, () => {
 test('the earlier desktop answers for its own permissions', onMac, () => {
   assert.equal(says('start', home, 'itself', check, 'responsible'), 'itself');
   assert.equal(says('start', home, 'not', check, 'responsible'), 'another', 'as it would be otherwise');
+});
+
+test('these tests send signals to one program only, and open the app only on GitHub’s own computers', () => {
+  // The last does nothing if it is sent after all.
+  for (const nobody of [0, 1, -1, -process.pid, NaN, 1.5, undefined, '', '0'])
+    assert.throws(() => signal(nobody, 0), /there is no program/, String(nobody));
+  signal(process.pid, 0);
+  const hosted = { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted' };
+  assert.ok(isHosted(hosted));
+  for (const other of [{}, { GITHUB_ACTIONS: 'true' }, { ...hosted, RUNNER_ENVIRONMENT: 'self-hosted' }])
+    assert.ok(!isHosted(other));
+  assert.ok(!isHosted({ RUNNER_ENVIRONMENT: 'github-hosted' }));
 });

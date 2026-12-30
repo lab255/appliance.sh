@@ -30,6 +30,7 @@ import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkRights } from '../scripts/rights.mjs';
+import { isHosted, signal } from './ci.mjs';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const build = JSON.parse(readFileSync(here('appliance.json'), 'utf8'));
@@ -39,8 +40,8 @@ const inside = (path) => join(app, 'Contents', path);
 const earlier = inside('Helpers/Appliance.app');
 const launcherFile = inside('MacOS/appliance-desktop');
 const CLASSIC = 'sh.appliance.desktop';
-const { SCREENS: screens, GITHUB_ACTIONS: onGitHub } = process.env;
-if (screens && onGitHub !== 'true')
+const { SCREENS: screens } = process.env;
+if (screens && !isHosted(process.env))
   throw new Error('This would use your own ~/.appliance, and end programs. It is for CI.');
 
 const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -124,6 +125,35 @@ test('each program is in it once, signed, with only the rights it needs', () => 
       spawnSync('codesign', ['-dv', file], { encoding: 'utf8' }).stderr,
       new RegExp(`^Identifier=${identifier}$`, 'm')
     );
+});
+
+test('the earlier desktop that goes in is not deleted by making the app', () => {
+  // It would be where the new one goes, or in there. Not in the place of the app that is checked here.
+  const folder = here('../.package/Overlap.app');
+  const file = join(home, 'overlap.json');
+  writeFileSync(file, JSON.stringify({ ...build, name: 'Overlap', identifier: 'sh.appliance.overlap' }));
+  const nested = join(folder, 'Contents/Helpers/Appliance.app');
+  const link = join(home, 'overlap');
+  symlinkSync(folder, link);
+  try {
+    for (const [there, given] of [
+      [folder, [folder, link, here('../.package/OVERLAP.app')]],
+      [nested, [nested, join(link, 'Contents/Helpers/Appliance.app')]],
+    ]) {
+      rmSync(folder, { recursive: true, force: true });
+      mkdirSync(join(there, '..'), { recursive: true });
+      run('cp', '-Rc', earlier, there);
+      for (const each of given) {
+        const args = [here('../scripts/package.mjs'), '--build', file, '--inside', each, '--or-older'];
+        const { status, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8' });
+        assert.equal(status, 1, each);
+        assert.match(stderr, /is where this app goes/, each);
+        run('codesign', '--verify', '--deep', '--strict', there);
+      }
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test('only an earlier desktop that was made for it goes in', () => {
@@ -268,7 +298,7 @@ const askInNew = async () => {
   assert.match(variables, / APPLIANCE_SHELL_SWITCH=1( |$)/m);
   const folder = variables.match(/ APPLIANCE_SHELL_REQUESTS=(.*?)(?= [A-Z_a-z]+=|$)/m)[1].trim();
   writeFileSync(join(folder, String(pid)), '{"do":"switch","self":null}');
-  process.kill(parent(pid), 'SIGUSR2');
+  signal(parent(pid), 'SIGUSR2');
 };
 const change = async (to) => {
   press('Switch');
@@ -368,7 +398,7 @@ test('it opens the new desktop, and goes to the earlier one and back only on a y
   verify();
 
   await settled();
-  process.kill(classics()[0].pid, 'SIGUSR1');
+  signal(classics()[0].pid, 'SIGUSR1');
   await question(['Switch', 'Cancel'], 'switch to the new');
   assert.equal(choice(), 'classic');
   await change('new');
@@ -393,14 +423,14 @@ test('the earlier desktop does not run beside the new one, however it is opened'
     both();
     return news().length;
   });
-  process.kill(launcher(), 'SIGKILL');
+  signal(launcher(), 'SIGKILL');
   await nothing();
 
   // Without its launcher the earlier one stays. Opened again, it is that one.
   writeFileSync(join(homedir(), '.appliance/desktop-choice.json'), '{"version":1,"desktop":"classic"}');
   open();
   const [{ pid }] = await until('the earlier desktop', () => classics().length && classics());
-  process.kill(launcher(), 'SIGKILL');
+  signal(launcher(), 'SIGKILL');
   await wait(1000);
   open();
   await wait(1000);
@@ -410,7 +440,7 @@ test('the earlier desktop does not run beside the new one, however it is opened'
     [pid]
   );
   assert.equal(news().length, 0);
-  process.kill(pid, 'SIGKILL');
+  signal(pid, 'SIGKILL');
   await nothing();
   verify();
 });
@@ -441,7 +471,7 @@ test('an Appliance that was installed by itself is brought to the front instead'
     .filter((each) => /identifier:\s+sh\.appliance\.(app|desktop)\b/.test(each));
   assert.ok(registered.length > 0, 'macOS knows them');
   for (const each of registered) assert.doesNotMatch(each, /^(claimed schemes|bindings):\s*\S/m, each);
-  process.kill(pid, 'SIGKILL');
+  signal(pid, 'SIGKILL');
   await nothing();
 });
 
@@ -472,7 +502,7 @@ ${readFileSync(file, 'utf8')}`
     await question(['Try Again', 'Close'], 'it is still open', 30);
     assert.equal(news().length, 0);
     assert.equal(running(CLASSIC).length, 0);
-    process.kill(Number(readFileSync(left, 'utf8')), 'SIGKILL');
+    signal(Number(readFileSync(left, 'utf8')), 'SIGKILL');
     press('Try Again');
     await until('the earlier desktop', () => classics().length);
     await quit(CLASSIC);
@@ -532,11 +562,11 @@ test('a new desktop that fails is asked about, and never left by itself', seen, 
 
   // Someone makes it end, in order or by force. That moves nobody.
   await settled();
-  process.kill(parent(pid), 'SIGTERM');
+  signal(parent(pid), 'SIGTERM');
   await nothing();
   open();
   const [again] = await until('the new desktop', () => news().length && news());
-  process.kill(parent(again.pid), 'SIGKILL');
+  signal(parent(again.pid), 'SIGKILL');
   await question(AGAIN, 'it was made to end');
   assert.equal(running(CLASSIC).length, 0);
   press('Close');
@@ -556,12 +586,12 @@ test('a new desktop without a window is asked about, and can still turn up', see
         pid = Number(String(found.stdout).trim().split('\n')[0]);
       }
       assert.ok(pid, 'its first program is there');
-      process.kill(pid, 'SIGSTOP');
+      signal(pid, 'SIGSTOP');
       await wait(1500);
       const its = String(spawnSync('pgrep', ['-P', String(pid)]).stdout).trim();
       if (!its) return pid;
       // It had started its window already.
-      process.kill(pid, 'SIGCONT');
+      signal(pid, 'SIGCONT');
       await until('the new desktop', () => news().length);
       await quit(build.identifier);
     }
@@ -571,7 +601,7 @@ test('a new desktop without a window is asked about, and can still turn up', see
   await wait(50_000);
   assert.equal(buttons(), '', 'it is given a minute');
   await question(AGAIN, 'no window');
-  process.kill(keeper, 'SIGCONT');
+  signal(keeper, 'SIGCONT');
   await until('the new desktop, late', () => news().length);
   await until('the question is gone', () => buttons() === '');
   assert.equal(running(CLASSIC).length, 0);
@@ -582,7 +612,7 @@ test('a new desktop without a window is asked about, and can still turn up', see
   keeper = await held();
   await question(AGAIN, 'no window again', 80);
   press('Open Appliance Classic');
-  process.kill(keeper, 'SIGCONT');
+  signal(keeper, 'SIGCONT');
   await until('the earlier desktop', () => {
     both();
     return classics().length;
