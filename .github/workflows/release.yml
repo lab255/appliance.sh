@@ -72,6 +72,14 @@ jobs:
         run: |
           pnpm exec nx build @appliance.sh/sdk
           node scripts/check-server-image.mjs
+      - name: Remember which release is the latest
+        id: latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag=$(node .github/scripts/latest-release.mjs now)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Release
         id: nx_release
         env:
@@ -82,15 +90,16 @@ jobs:
 
       # `nx release` marks it as the latest at once, up to an hour before its
       # files are there. The last step of release-desktop.yml marks it for good.
-      - name: Keep the release before as the latest for now
+      - name: Keep the latest release as it was for now
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREVIOUS: ${{ steps.latest.outputs.tag }}
         run: |
           set -euo pipefail
           if git log -1 --pretty=%s | grep -qE '^chore\(release\): publish'; then
             VERSION=$(node -p "require('./packages/desktop/package.json').version")
             # The release is out, and its files still have to be built.
-            node .github/scripts/latest-release.mjs hold "v${VERSION}" ||
+            node .github/scripts/latest-release.mjs hold "v${VERSION}" "$PREVIOUS" ||
               echo "::warning::v${VERSION} is marked as the latest before its files are there"
           fi
 

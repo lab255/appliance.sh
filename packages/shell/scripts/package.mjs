@@ -18,8 +18,8 @@
 // `--identity`  what to sign with. Without it the app runs on this computer
 //               only. It is never looked up, so no key is used by accident
 // `--release`   has Apple check the app, and leaves what people download in this
-//               folder: a disk image and the archive for updates. It needs an
-//               identity, and APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID
+//               new or empty folder: a disk image and the archive for updates.
+//               It needs an identity, and APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID
 // `--or-older`  for tests only: right after a release its app is not there yet,
 //               and the newest one that is there goes in instead. With
 //               `--inside`, that one may be of another version
@@ -31,6 +31,7 @@ import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -138,6 +139,14 @@ for (const from of [options.app, options.inside].filter(Boolean))
   if (isIn(place, from) || [bundle, join(place, 'dmg'), join(place, 'unpacked')].some((each) => isIn(from, each)))
     fail(`${from} is where this app is made, so that would change it`);
 mkdirSync(cache, { recursive: true });
+// What people download is written last, and all that is in the folder is published.
+if (options.release !== undefined) {
+  const folder = options.release;
+  if ([place, options.inside].some((each) => isIn(folder, each)))
+    fail(`${folder} is where this app or what goes into it is, so that would change it`);
+  const its = lstatSync(folder, { throwIfNoEntry: false });
+  if (its && (!its.isDirectory() || readdirSync(folder).length)) fail(`${folder} is not a new or an empty folder`);
+}
 
 /** Into the cache. With `optional`, nothing if it is not there. */
 async function download(url, file, { sha256, optional = false } = {}) {

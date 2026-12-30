@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { before, compare, FILES, missing } from './latest-release.mjs';
+import { compare, FILES, hold, missing } from './latest-release.mjs';
 
 test('versions are compared by number', () => {
   assert.ok(compare('v1.10.0', 'v1.9.9') > 0);
@@ -9,19 +9,35 @@ test('versions are compared by number', () => {
   assert.throws(() => compare('v1.75.0-rc.1', 'v1.75.0'), /not a version/);
 });
 
-test('the mark goes back to the newest one before, that people can get', () => {
-  const release = (tagName, more) => ({ tagName, isDraft: false, isPrerelease: false, ...more });
-  const list = [
-    release('v1.76.0'),
-    release('v1.9.0'),
-    release('v1.75.1', { isDraft: true }),
-    release('v1.75.0'),
-    release('v1.75.2', { isPrerelease: true }),
-    release('v1.77.0'),
-    release('preview'),
-  ];
-  assert.equal(before('v1.76.0', list), 'v1.75.0');
-  assert.equal(before('v1.9.0', list), undefined);
+/** GitHub with this release as the latest, and what it was asked to change. */
+const github = (latest) => {
+  const changes = [];
+  const ask = (...args) => {
+    if (args[1] === 'view') return JSON.stringify({ tagName: latest });
+    changes.push(args.join(' '));
+    return '';
+  };
+  return { ask, changes };
+};
+
+test('the mark goes back to the release that had it, not to one whose files are missing', () => {
+  // 1.76.0 is there, but its build failed, so 1.75.0 was still the latest.
+  const { ask, changes } = github('v1.77.0');
+  assert.match(hold('v1.77.0', 'v1.75.0', ask), /^v1\.75\.0 stays the latest/);
+  assert.deepEqual(changes, ['release edit v1.75.0 --latest']);
+});
+
+test('the mark stays where someone else put it meanwhile', () => {
+  const { ask, changes } = github('v1.76.0');
+  assert.match(hold('v1.77.0', 'v1.75.0', ask), /^v1\.76\.0 stays the latest/);
+  assert.deepEqual(changes, []);
+});
+
+test('without the release that had the mark nothing is changed', () => {
+  const { ask, changes } = github('v1.77.0');
+  for (const previous of [undefined, '', 'v1.77.0', '--draft'])
+    assert.throws(() => hold('v1.77.0', previous, ask), /is not a version|was the latest already/);
+  assert.deepEqual(changes, []);
 });
 
 test('a release without one of its files is not complete', () => {

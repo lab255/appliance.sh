@@ -3,10 +3,12 @@
 // the command line and the download page all go by that mark, so a release only
 // gets it once all its files are there.
 //
-//   latest-release.mjs hold v1.2.3   right after `nx release` made it, which marks
-//                                    it at once: gives the mark back to the one before
-//   latest-release.mjs mark v1.2.3   the last step of all: waits for its files, then
-//                                    marks it, unless a newer one has the mark
+//   latest-release.mjs now                  says which one has the mark
+//   latest-release.mjs hold v1.2.3 v1.2.2   right after `nx release` made the first, which
+//                                           marks it at once: gives the mark back to the
+//                                           second, which had it
+//   latest-release.mjs mark v1.2.3          the last step of all: waits for its files, then
+//                                           marks it, unless a newer one has the mark
 
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -48,15 +50,6 @@ export function compare(one, other) {
   return at < 0 ? 0 : a[at] - b[at];
 }
 
-/** The newest release that people can already get before this one, from what GitHub lists. */
-export const before = (tag, releases) =>
-  releases
-    .filter((each) => !each.isDraft && !each.isPrerelease && /^v\d+\.\d+\.\d+$/.test(each.tagName))
-    .map((each) => each.tagName)
-    .filter((each) => compare(each, tag) < 0)
-    .sort(compare)
-    .at(-1);
-
 export const missing = (assets) => {
   const there = new Set(assets.filter((each) => each.state === 'uploaded' && each.size > 0).map((each) => each.name));
   return FILES.filter((name) => !there.has(name));
@@ -64,16 +57,24 @@ export const missing = (assets) => {
 
 const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 
-async function main([what, tag]) {
+const latest = (ask) => JSON.parse(ask('release', 'view', '--json', 'tagName')).tagName;
+
+/** Gives the mark back to the release that had it. That is not always the one before: its files may be missing too. */
+export function hold(tag, previous, ask = gh) {
   numbers(tag);
-  if (what === 'hold') {
-    const list = JSON.parse(gh('release', 'list', '--limit', '50', '--json', 'tagName,isDraft,isPrerelease'));
-    const last = before(tag, list);
-    if (!last) return console.log(`There is no release before ${tag}.`);
-    gh('release', 'edit', last, '--latest');
-    return console.log(`${last} stays the latest until ${tag} has its files.`);
-  }
-  if (what !== 'mark') throw new Error('it is `hold` or `mark`');
+  numbers(previous);
+  if (tag === previous) throw new Error(`${tag} was the latest already`);
+  const now = latest(ask);
+  if (now !== tag && now !== previous) return `${now} stays the latest.`;
+  ask('release', 'edit', previous, '--latest');
+  return `${previous} stays the latest until ${tag} has its files.`;
+}
+
+async function main([what, tag, previous]) {
+  if (what === 'now') return console.log(latest(gh));
+  if (what === 'hold') return console.log(hold(tag, previous));
+  if (what !== 'mark') throw new Error('it is `now`, `hold` or `mark`');
+  numbers(tag);
   // The other workflows of the release usually end long before this one.
   for (const end = Date.now() + 30 * 60_000; ; await new Promise((resolve) => setTimeout(resolve, 30_000))) {
     const left = missing(JSON.parse(gh('release', 'view', tag, '--json', 'assets')).assets);
@@ -82,7 +83,7 @@ async function main([what, tag]) {
     console.log(`Waiting for ${left.join(', ')}`);
   }
   // Someone can also publish an older one again.
-  const now = JSON.parse(gh('release', 'view', '--json', 'tagName')).tagName;
+  const now = latest(gh);
   if (compare(tag, now) < 0) return console.log(`${now} stays the latest. It is newer than ${tag}.`);
   gh('release', 'edit', tag, '--latest');
   console.log(`${tag} is the latest.`);

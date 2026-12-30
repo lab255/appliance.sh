@@ -11,7 +11,7 @@ on:
         required: false
         default: ''
       unsigned:
-        description: Build UNSIGNED, un-notarized macOS bundles (skips the Developer ID keychain import + notarization). Updater .sig generation via TAURI_SIGNING_PRIVATE_KEY is unaffected for Intel and Windows. Nothing is published.
+        description: Build UNSIGNED, un-notarized macOS bundles (skips the Developer ID keychain import + notarization). Updater .sig generation via TAURI_SIGNING_PRIVATE_KEY is unaffected. Only with publish and rehearsal off.
         type: boolean
         required: false
         default: false
@@ -34,8 +34,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Before anything is built.
+  inputs:
+    name: Check what was asked for
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Refuse to publish or try out what is not signed
+        if: ${{ inputs.unsigned && (inputs.publish || inputs.rehearsal) }}
+        run: |
+          echo "::error::unsigned goes only with publish and rehearsal off"
+          exit 1
+
   credential-helper:
     if: ${{ !inputs.rehearsal }}
+    needs: inputs
     uses: ./.github/workflows/credential-helper.yml
 
   # ----------------------------------------------------------------------
@@ -48,6 +62,7 @@ jobs:
   # ----------------------------------------------------------------------
   build:
     if: ${{ !inputs.rehearsal }}
+    needs: inputs
     name: Build ${{ matrix.arch }} bundle
     strategy:
       fail-fast: false
@@ -313,6 +328,7 @@ jobs:
   # ----------------------------------------------------------------------
   package:
     name: Package for Apple silicon
+    needs: inputs
     runs-on: macos-26
     timeout-minutes: 90
     # As for the bundles above. A rehearsal signs too, so it needs it as well.
@@ -423,7 +439,7 @@ jobs:
   # or tested. Nothing else of the package is signed with it.
   sign-update:
     name: Sign the update for Apple silicon
-    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish) && !inputs.unsigned && !inputs.rehearsal }}
+    if: ${{ inputs.publish && !inputs.rehearsal }}
     needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -964,7 +980,7 @@ jobs:
   # ----------------------------------------------------------------------
   publish:
     name: Publish bundles + updater manifest
-    if: ${{ inputs.publish && !inputs.rehearsal && !inputs.unsigned }}
+    if: ${{ inputs.publish && !inputs.rehearsal }}
     needs: [build, build-windows, sign-update]
     runs-on: ubuntu-latest
     steps:

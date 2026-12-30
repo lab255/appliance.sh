@@ -49,10 +49,13 @@ AP-226 provisioning checklist (production public key pinned and signature defaul
 
 The desktop's updater, the command line and the download page go by the release that GitHub calls the latest.
 `nx release` gives a new one that mark at once, up to an hour before its files are there. So `release.yml` gives the mark
-back to the release before, and the last step of `release-desktop.yml` moves it once every file of
+back to the release that had it, and the last step of `release-desktop.yml` moves it once every file of
 `.github/scripts/latest-release.mjs` is there. That is also where a file is added or left out.
 
-If that step stops, the release before stays the latest. Look at which files are missing, run their workflow again for
+If giving it back fails, the run of `release.yml` only shows a warning, as the files still have to be built. Then the new
+release is the latest without them. To give the mark back by hand: `gh release edit <the one that had it> --latest`.
+
+If the last step stops, the other release stays the latest. Look at which files are missing, run their workflow again for
 the same tag, and then the desktop's.
 
 ## The server image

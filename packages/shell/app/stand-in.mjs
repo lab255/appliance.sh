@@ -24,6 +24,7 @@ run('cp', '-Rc', existsSync(inside) ? inside : released, app);
 rmSync(join(app, 'Contents/CodeResources'), { force: true });
 const source = fileURLToPath(new URL('stand-in/main.swift', import.meta.url));
 run('swiftc', '-target', 'arm64-apple-macos11.0', source, '-o', join(app, 'Contents/MacOS/appliance-desktop'));
-run('plutil', '-insert', 'ApplianceInside', '-bool', 'true', join(app, 'Contents/Info.plist'));
+// The one that is inside a released app has it already.
+run('plutil', '-replace', 'ApplianceInside', '-bool', 'true', join(app, 'Contents/Info.plist'));
 run('codesign', '--force', '--options', 'runtime', '--sign', '-', '--identifier', 'sh.appliance.desktop', app);
 console.log(app);

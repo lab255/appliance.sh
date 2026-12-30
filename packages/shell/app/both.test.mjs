@@ -210,6 +210,32 @@ test('only an earlier desktop that was made for it goes in', () => {
     assert.equal(status, 1);
     assert.match(stderr, why);
   }
+  // Nothing is signed or sent: it ends before that.
+  const apple = { ...process.env, APPLE_ID: 'nobody', APPLE_PASSWORD: 'none', APPLE_TEAM_ID: 'CPSYSMAZTA' };
+  rmSync(copy, { recursive: true, force: true });
+  mkdirSync(join(home, 'changed'), { recursive: true });
+  run('cp', '-Rc', earlier, copy);
+  const link = join(home, 'link');
+  symlinkSync(copy, link);
+  const taken = /is where this app or what goes into it is/;
+  for (const [why, folder] of [
+    [taken, join(copy, 'Contents/Resources/download')],
+    [taken, join(link, 'Contents/Resources/download')],
+    [taken, here('../.package/unpacked')],
+    [taken, join(app, 'Contents/download')],
+    [/is not a new or an empty folder/, home],
+    [taken, link],
+    [/is not a new or an empty folder/, here('both.json')],
+  ]) {
+    const args = ['--build', here('appliance.json'), '--inside', copy, '--identity', 'nobody', '--release', folder];
+    const { status, stderr } = spawnSync(process.execPath, [here('../scripts/package.mjs'), ...args], {
+      encoding: 'utf8',
+      env: apple,
+    });
+    assert.equal(status, 1);
+    assert.match(stderr, why, folder);
+  }
+  assert.ok(!existsSync(join(copy, 'Contents/Resources/download')));
   // What people get has one that Appliance signed. The identity is not looked for before that.
   // One that is signed would go in, in the place of the app that is checked here.
   const isSignedHere = /^Signature=adhoc$/m.test(spawnSync('codesign', ['-dv', earlier], { encoding: 'utf8' }).stderr);
