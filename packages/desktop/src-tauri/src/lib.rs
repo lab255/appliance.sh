@@ -976,9 +976,16 @@ fn runtime_app_window_label(app_id: &str) -> Result<String, String> {
     Ok(format!("app-{safe}-{hash:08x}"))
 }
 
+/// The name that people see. Inside a package there is another desktop app beside this one.
+const SHOWN_NAME: &str = if cfg!(feature = "inside") {
+    "Appliance Classic"
+} else {
+    "Appliance"
+};
+
 fn runtime_app_window_title(name: &str) -> String {
     format!(
-        "{} — Appliance",
+        "{} — {SHOWN_NAME}",
         if name.trim().is_empty() {
             "App"
         } else {
@@ -8149,6 +8156,17 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    // For the menu and the window. The name in Info.plist is in Info.inside.plist.
+    #[cfg(feature = "inside")]
+    {
+        context.package_info_mut().name = SHOWN_NAME.into();
+        for window in &mut context.config_mut().app.windows {
+            window.title = SHOWN_NAME.into();
+        }
+    }
+
     builder
         .setup(|app| {
             // A private loopback rendezvous lets `appliance runtime open`
@@ -8281,7 +8299,7 @@ pub fn run() {
             terminal_sessions,
             terminal_kill_session
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 

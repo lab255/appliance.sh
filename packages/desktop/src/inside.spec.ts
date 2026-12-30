@@ -1,6 +1,9 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 
+// @ts-expect-error a script without types
+import { DIFFERENT, differences } from '../scripts/check-inside.mjs';
+
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), Channel: class {} }));
 // Without the browser router that the package starts.
 vi.mock('@appliance.sh/app', () => import('../../app/src/lib/app-window'));
@@ -37,4 +40,18 @@ it('names the updater only where a build without it does not look', () => {
   const { bundle, plugins } = JSON.parse(read('tauri.inside.conf.json'));
   expect(plugins).toEqual({ updater: null });
   expect(bundle).toMatchObject({ targets: ['app'], createUpdaterArtifacts: false });
+});
+
+it('changes nothing in Info.plist but the shown name and its own mark', () => {
+  const keys = [...read('Info.inside.plist').matchAll(/<key>(.+)<\/key>/g)].map(([, key]) => key);
+  expect(keys.sort()).toEqual(DIFFERENT);
+  const ordinary = { CFBundleName: 'Appliance', CFBundleIdentifier: 'a', NSAppTransportSecurity: { b: { c: true } } };
+  const inside = { ...ordinary, CFBundleName: 'Appliance Classic', ApplianceInside: true };
+  expect(differences(inside, ordinary)).toEqual(['ApplianceInside', 'CFBundleName']);
+  const others = { CFBundleURLTypes: [], CFBundleIdentifier: 'z', NSAppTransportSecurity: { b: { c: false } } };
+  expect(differences({ ...ordinary, ...others }, ordinary)).toEqual([
+    'CFBundleIdentifier',
+    'CFBundleURLTypes',
+    'NSAppTransportSecurity',
+  ]);
 });

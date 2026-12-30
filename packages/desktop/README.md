@@ -102,11 +102,14 @@ An app inside a package that is updated as a whole must not look for updates, no
 - The updater is not in the program, in what its page may ask for, in the page, or in its settings. That is the Cargo
   feature `updater`, which is on by default, and Vite's mode `inside`.
 - Settings says that updates come with the package.
+- The menu bar, the Dock and the windows call it Appliance Classic. The file and the identifier keep their names.
 - `ApplianceInside` is `true` in its `Info.plist`, so that a packager can tell the two apart.
 
 It opens only from its package: see the next section. Only the `.app` is made, without a disk image or an archive for updates, and it needs no key for updates. It is signed
 as a release is when a Developer ID is there, and not notarised: that is for the whole package.
-`scripts/check-inside.mjs` checks it at the end.
+`scripts/check-inside.mjs` checks it at the end. Run it again with the ordinary app of the same version as a second
+path, both signed by the same team: then it also checks that macOS takes the two for the same app, so that saved keys
+and permissions fit both.
 
 ### One desktop app at a time
 
