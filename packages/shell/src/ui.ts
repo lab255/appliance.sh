@@ -138,14 +138,13 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
           .justify('end');
     return strip.padding([12, 6]).gap(8);
   };
-  // Settings says it, too. Closed, it is there again in the next window, or for the next version.
-  const newer = computed(() => {
-    const version = desk.newer.get();
-    return version !== desk.newerClosed.get() && desk.place.get() !== SETTINGS ? version : null;
-  });
-  tells(() => (desk.newer.get() ? words.settings.newer(desk.newer.get()!) : ''));
+  // Closed, it is there again in the next window, or for the next version. Settings says it, too.
+  const newer = computed(() => (desk.newer.get() === desk.newerClosed.get() ? null : desk.newer.get()));
+  tells(() => (newer.get() ? words.settings.newer(newer.get()!) : ''));
+  // Computed, or another version would draw its buttons anew, and lose Return on the one that has the keyboard.
+  const says = computed(() => newer.get() !== null && desk.place.get() !== SETTINGS);
   const update = Show(
-    () => newer.get() !== null,
+    () => says.get(),
     () =>
       Row(
         caption(() => words.settings.newer(newer.get() ?? ''))

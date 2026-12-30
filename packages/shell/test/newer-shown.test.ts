@@ -38,7 +38,7 @@ registerHooks({
     name === 'aluminium' ? { url: aluminium, shortCircuit: true } : next(name, context),
 });
 const { app } = await import('../src/ui.ts');
-const { BROWSE, INSTALLED, SETTINGS } = await import('../src/applets.ts');
+const { BROWSE, BUILD, INSTALLED, SETTINGS } = await import('../src/applets.ts');
 
 const settle = () => new Promise((done) => setTimeout(done, 20));
 let version: string | null = null;
@@ -70,6 +70,13 @@ const go = async (place: string) => {
   desk.go(place);
   await settle();
 };
+/** As in a new window. */
+const fresh = async (place: string) => {
+  desk.newerClosed.set(null);
+  await comes(null);
+  await go(place);
+  said.length = 0;
+};
 const comes = async (next: string | null) => {
   version = next;
   changed!();
@@ -84,8 +91,7 @@ test('without one, or after a look that failed, there is nothing', async () => {
 });
 
 test('one that comes is a line on every page, and in Settings with the version that is here', async () => {
-  await go(BROWSE);
-  said.length = 0;
+  await fresh(BROWSE);
   await comes('1.77.0');
   assert.deepEqual(shows(), [true, false]);
   assert.match(texts(), /Appliance 1\.77\.0 is available/);
@@ -99,6 +105,9 @@ test('one that comes is a line on every page, and in Settings with the version t
 });
 
 test('both lead to the page, and nothing else is done', async () => {
+  await fresh(BROWSE);
+  await comes('1.77.0');
+  opened = 0;
   await press('newer.open');
   assert.equal(opened, 1);
   await go(SETTINGS);
@@ -107,8 +116,15 @@ test('both lead to the page, and nothing else is done', async () => {
 });
 
 test('the line can be closed until the next version, and Settings goes on saying it', async () => {
-  await go(BROWSE);
+  await fresh(BROWSE);
+  await comes('1.77.0');
   await press('newer.close');
+  // The same one is not said again, either.
+  said.length = 0;
+  await comes(null);
+  await comes('1.77.0');
+  assert.deepEqual(shows(), [false, false]);
+  assert.deepEqual(said, []);
   await go(INSTALLED);
   assert.deepEqual(shows(), [false, false]);
   await go(SETTINGS);
@@ -119,6 +135,33 @@ test('the line can be closed until the next version, and Settings goes on saying
   assert.match(texts(), /Appliance 1\.78\.0 is available/);
   await comes(null);
   assert.deepEqual(shows(), [false, false]);
+});
+
+test('a button that has the keyboard keeps it, and Return, when another version comes', async () => {
+  const role = (id: number) => drawn.get(id)!.ButtonRole;
+  const focus = (id: number, focused: boolean) =>
+    runtime.dispatch([{ Node: { id, seq: 0, kind: { FocusChanged: focused } } }]);
+  // This page has a default button of its own.
+  await fresh(BUILD);
+  await comes('1.77.0');
+  const close = find('newer.close')!;
+  focus(close, true);
+  await settle();
+  assert.equal(role(close), 'Default');
+  await comes('1.78.0');
+  assert.match(texts(), /Appliance 1\.78\.0 is available/);
+  assert.deepEqual([find('newer.close'), role(close)], [close, 'Default']);
+  focus(close, false);
+  for (const [place, id] of [
+    [BROWSE, 'newer.open'],
+    [SETTINGS, 'settings.newer'],
+  ]) {
+    await go(place);
+    const button = find(id);
+    await comes('1.79.0');
+    await comes('1.80.0');
+    assert.equal(find(id), button, id);
+  }
 });
 
 test('a window that closes stops listening', () => {

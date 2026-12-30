@@ -673,6 +673,7 @@ function build(desk: Desk) {
 
 export function settingsPage(desk: Desk): Child {
   const { release } = desk.host;
+  const newer = computed(() => desk.newer.get() !== null);
   return own(
     'settings',
     Dyn(() => {
@@ -774,7 +775,7 @@ export function settingsPage(desk: Desk): Child {
                   // To be copied when asking for help.
                   caption(words.settings.version(release.version)).selectable().testId('settings.version'),
                   Show(
-                    () => desk.newer.get() !== null,
+                    () => newer.get(),
                     () =>
                       Column(
                         Text(() => words.settings.newer(desk.newer.get() ?? '')).wrap(),
