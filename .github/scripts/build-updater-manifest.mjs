@@ -17,7 +17,7 @@
 // Reads:  dist-artifacts/desktop-<arch>/Appliance_<arch>.app.tar.gz.sig
 // Writes: latest.json (cwd)
 //
-// Fails if a platform has no file or no .sig in this run. It replaces the
+// Fails if a platform has no file or no .sig in this run, or an empty one. It replaces the
 // feed that is there, so that platform would get no more updates.
 
 import * as fs from 'node:fs';
@@ -52,8 +52,11 @@ for (const { artifactDir, asset, key } of PLATFORMS) {
   const dir = path.join(artifactsRoot, artifactDir);
   const sigPath = path.join(dir, `${asset}.sig`);
   const signature = fs.existsSync(sigPath) ? fs.readFileSync(sigPath, 'utf8').trim() : '';
-  if (!signature || !fs.existsSync(path.join(dir, asset))) {
-    console.error(`[updater-manifest] ${asset} or its signature is not in ${dir}, so there is no update for ${key}.`);
+  const file = fs.statSync(path.join(dir, asset), { throwIfNoEntry: false });
+  if (!signature || !file?.isFile() || !file.size) {
+    console.error(
+      `[updater-manifest] ${asset} or its signature is missing or empty in ${dir}, so there is no update for ${key}.`
+    );
     process.exit(1);
   }
   // The updater downloads from the release's asset URL. The artifact is

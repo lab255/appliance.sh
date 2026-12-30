@@ -218,14 +218,18 @@ test('only an earlier desktop that was made for it goes in', () => {
   const link = join(home, 'link');
   symlinkSync(copy, link);
   const taken = /is where this app or what goes into it is/;
+  const full = join(home, 'full');
+  mkdirSync(full);
+  writeFileSync(join(full, 'Appliance_aarch64.dmg'), 'from before');
   for (const [why, folder] of [
     [taken, join(copy, 'Contents/Resources/download')],
     [taken, join(link, 'Contents/Resources/download')],
     [taken, here('../.package/unpacked')],
     [taken, join(app, 'Contents/download')],
-    [/is not a new or an empty folder/, home],
+    [/is not a new or an empty folder/, full],
+    [/is not a new or an empty folder/, `${home}/missing/../full`],
     [taken, link],
-    [/is not a new or an empty folder/, here('both.json')],
+    [/is not a new or an empty folder/, here('appliance.json')],
   ]) {
     const args = ['--build', here('appliance.json'), '--inside', copy, '--identity', 'nobody', '--release', folder];
     const { status, stderr } = spawnSync(process.execPath, [here('../scripts/package.mjs'), ...args], {
@@ -236,6 +240,7 @@ test('only an earlier desktop that was made for it goes in', () => {
     assert.match(stderr, why, folder);
   }
   assert.ok(!existsSync(join(copy, 'Contents/Resources/download')));
+  assert.equal(readFileSync(join(full, 'Appliance_aarch64.dmg'), 'utf8'), 'from before');
   // What people get has one that Appliance signed. The identity is not looked for before that.
   // One that is signed would go in, in the place of the app that is checked here.
   const isSignedHere = /^Signature=adhoc$/m.test(spawnSync('codesign', ['-dv', earlier], { encoding: 'utf8' }).stderr);

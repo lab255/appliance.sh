@@ -94,6 +94,8 @@ const { values: options } = parseArgs({
     'or-older': { type: 'boolean', default: false },
   },
 });
+// What is checked is then also what is used: `missing/../folder` is there for some calls and not for others.
+for (const each of ['app', 'inside', 'release']) if (options[each]) options[each] = resolve(options[each]);
 const { version } = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
 const build = JSON.parse(readFileSync(options.build, 'utf8'));
 const { name, identifier, icon, updates, changeable, both = false } = build;
@@ -183,7 +185,7 @@ async function olderReleases() {
 /** The released app of this version, once it is known to be that, and its version. */
 async function released() {
   let wanted = version;
-  let app = options.app && resolve(options.app);
+  let app = options.app;
   let archive;
   // One that is no good is got again the next time.
   const refuse = (why) => {
@@ -256,7 +258,7 @@ const hasExactly = (folder, rights) => {
 
 /** The earlier desktop for this app, once it is known to be that, and its version. */
 function earlier() {
-  const app = resolve(options.inside);
+  const app = options.inside;
   const info = JSON.parse(run('plutil', '-convert', 'json', '-o', '-', join(app, 'Contents/Info.plist')));
   // The released one would replace itself in here, and so break the signature of the whole.
   if (info.ApplianceInside !== true) fail(`${app} is not made to be in another app`);
@@ -529,7 +531,7 @@ if (options.dmg || options.release !== undefined) {
   console.log(`${image}\n  to download: ${megabytes(size(image))}`);
   if (options.release !== undefined) {
     notarize(image);
-    const folder = resolve(options.release);
+    const folder = options.release;
     mkdirSync(folder, { recursive: true });
     // The download page and the updater of the app before know them by these names.
     cpSync(image, join(folder, 'Appliance_aarch64.dmg'));
