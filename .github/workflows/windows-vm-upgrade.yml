@@ -11,7 +11,7 @@ on:
       - 'packages/vm/src/backend/wsl/**'
       - 'packages/vm/src/wsl_*.rs'
       - 'packages/vm/src/alpine.rs'
-      - 'packages/vm/scripts/windows-upgrade.mjs'
+      - 'packages/vm/scripts/windows-upgrade*.mjs'
       - '.github/workflows/windows-vm-upgrade.yml'
 permissions:
   contents: read
