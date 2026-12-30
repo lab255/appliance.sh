@@ -17,6 +17,9 @@ do {
   case "start":
     // Starts the rest of the words with the lock, ends, and leaves it with that.
     guard let lock = try Folder(in: words[1]).lock() else { say("busy"); break }
+    // Such as the system's own libraries leave open: nothing says that it is only for here.
+    // Not with the number of the lock, which would hide it.
+    guard fcntl(open("/etc/hosts", O_RDONLY), F_DUPFD, 20) >= 20 else { exit(65) }
     let variables = environment(from: ProcessInfo.processInfo.environment, home: words[1])
     let itself = words[2] == "itself"
     let started = try run(words[3], Array(words.dropFirst(4)), variables, lock: lock, itself: itself)

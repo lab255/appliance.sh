@@ -100,8 +100,17 @@ final class Launcher: NSObject, NSApplicationDelegate {
       signals.append(source)
     }
     guard hasBoth else { return soon { self.start(.new) } }
-    // Without it nothing was chosen, and the earlier desktop does not open.
-    folder = try? Folder(in: home)
+    do {
+      folder = try Folder(in: home)
+    } catch let failure as Failure where isFull(failure) {
+      // Nothing was chosen then, and the earlier desktop does not open.
+    } catch {
+      // Appliance Classic would not open with such a folder either.
+      return soon {
+        self.tell("\(name) can’t open", (error as? Failure)?.why ?? "")
+        exit(1)
+      }
+    }
     soon {
       self.takeTurn(until: Date() + 10) {
         guard asked else { return self.start(self.chosen()) }
@@ -110,6 +119,9 @@ final class Launcher: NSObject, NSApplicationDelegate {
       }
     }
   }
+
+  /// Nothing can be written there, by nobody.
+  private func isFull(_ failure: Failure) -> Bool { [ENOSPC, EDQUOT, EROFS].contains(failure.number) }
 
   private func chosen() -> Desktop { Desktop.opens(folder?.read() ?? .new, newRunsHere: newRunsHere) }
 
@@ -123,7 +135,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
       do {
         lock = try folder.lock()
         isFree = lock != nil
-      } catch let failure as Failure where [ENOSPC, EDQUOT, EROFS].contains(failure.number) {
+      } catch let failure as Failure where isFull(failure) {
         // Nobody can have it then. The new desktop opens without, the earlier one not.
       } catch let failure as Failure {
         tell("\(name) can’t open", failure.why)
@@ -243,8 +255,8 @@ final class Launcher: NSObject, NSApplicationDelegate {
     }
     if open.desktop == .new {
       kill(open.process, SIGTERM)
-      // It gives the windows three seconds. They close without it too.
-      after(6, SIGKILL)
+      // It gives the windows three seconds, and then the server for browsers three.
+      after(8, SIGKILL)
     } else {
       // As when a person quits it.
       let isAsked = NSRunningApplication(processIdentifier: open.process)?.terminate() ?? false

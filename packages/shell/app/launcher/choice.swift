@@ -17,6 +17,10 @@ struct Failure: Error {
     why = "\(what): \(String(cString: strerror(number)))"
     self.number = number
   }
+  init(saying why: String, _ number: Int32) {
+    self.why = why
+    self.number = number
+  }
 }
 
 /// The folder `.appliance` of the person, which can be a link, to another disk for
@@ -40,7 +44,7 @@ final class Folder {
     var its = stat()
     guard fstat(folder, &its) == 0, its.st_uid == getuid(), its.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
       close(folder)
-      throw Failure(path, EPERM)
+      throw Failure(saying: "Other people can change the folder \(path).", EPERM)
     }
   }
   deinit { close(folder) }

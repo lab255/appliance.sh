@@ -10,8 +10,9 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -127,27 +128,40 @@ test('each program is in it once, signed, with only the rights it needs', () => 
     );
 });
 
-test('the earlier desktop that goes in is not deleted by making the app', () => {
-  // It would be where the new one goes, or in there. Not in the place of the app that is checked here.
-  const folder = here('../.package/Overlap.app');
-  const file = join(home, 'overlap.json');
-  writeFileSync(file, JSON.stringify({ ...build, name: 'Overlap', identifier: 'sh.appliance.overlap' }));
-  const nested = join(folder, 'Contents/Helpers/Appliance.app');
-  const link = join(home, 'overlap');
-  symlinkSync(folder, link);
+test('the earlier desktop that goes in is not changed by making the app', () => {
+  const refuses = (name, given) => {
+    const file = join(home, 'overlap.json');
+    writeFileSync(file, JSON.stringify({ ...build, name, identifier: 'sh.appliance.overlap' }));
+    const args = [here('../scripts/package.mjs'), '--build', file, '--inside', given, '--or-older'];
+    const { status, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8' });
+    assert.equal(status, 1, given);
+    assert.match(stderr, /is where this app is made/, given);
+  };
+  // Where the new one goes, or in there. Not in the place of the app that is checked here.
+  const name = `Overlap ${randomUUID().replaceAll('-', '')}`;
+  const folder = here(`../.package/${name}.app`);
+  assert.ok(!existsSync(folder));
+  refuses(name, here('..'));
+  assert.ok(!existsSync(folder), 'what has the place in it is refused before anything is there');
+  // From here on it is this test's own: this fails if it is there.
+  mkdirSync(folder);
   try {
+    const link = join(home, 'overlap');
+    symlinkSync(folder, link);
+    const nested = join(folder, 'Contents/Helpers/Appliance.app');
+    const { ino } = statSync(folder);
+    // The same one on most disks, but not on all.
+    const capitals = here(`../.package/${name.toUpperCase()}.app`);
+    const isSame = existsSync(capitals) && statSync(capitals).ino === ino;
     for (const [there, given] of [
-      [folder, [folder, link, here('../.package/OVERLAP.app')]],
       [nested, [nested, join(link, 'Contents/Helpers/Appliance.app')]],
+      [folder, [folder, link, ...(isSame ? [capitals] : [])]],
     ]) {
-      rmSync(folder, { recursive: true, force: true });
-      mkdirSync(join(there, '..'), { recursive: true });
-      run('cp', '-Rc', earlier, there);
+      rmSync(join(folder, 'Contents'), { recursive: true, force: true });
+      mkdirSync(there, { recursive: true });
+      run('cp', '-Rc', join(earlier, 'Contents'), there);
       for (const each of given) {
-        const args = [here('../scripts/package.mjs'), '--build', file, '--inside', each, '--or-older'];
-        const { status, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8' });
-        assert.equal(status, 1, each);
-        assert.match(stderr, /is where this app goes/, each);
+        refuses(name, each);
         run('codesign', '--verify', '--deep', '--strict', there);
       }
     }
@@ -162,12 +176,12 @@ test('only an earlier desktop that was made for it goes in', () => {
       encoding: 'utf8',
     });
   const copy = join(home, 'changed/Appliance.app');
-  const refused = (what, change) => {
+  const refused = (what, change, ...how) => {
     rmSync(copy, { recursive: true, force: true });
     mkdirSync(join(home, 'changed'), { recursive: true });
     run('cp', '-Rc', earlier, copy);
     change();
-    const { status, stderr } = make('--inside', copy, '--or-older');
+    const { status, stderr } = make('--inside', copy, ...(how.length ? how : ['--or-older']));
     assert.equal(status, 1);
     assert.match(stderr, what);
   };
@@ -195,11 +209,13 @@ test('only an earlier desktop that was made for it goes in', () => {
   }
   // What people get has one that Appliance signed. The identity is not looked for before that.
   if (info(earlier).CFBundleShortVersionString === version)
-    assert.match(make('--inside', earlier, '--identity', 'nobody').stderr, /is not signed by Appliance/);
+    refused(/is not signed by Appliance/, () => {}, '--identity', 'nobody');
   assert.deepEqual(all(), first, 'the one that was made is still as it was');
 });
 
 const forget = () => rmSync(join(homedir(), '.appliance/desktop-choice.json'), { force: true });
+/** What is offered when the new desktop did not open. */
+const AGAIN = ['Try Again', 'Open Appliance Classic', 'Close'];
 const seen = { skip: !screens && 'SCREENS is not set' };
 let tool;
 /** How it is opened: with what any program can set for the apps that are opened later, also another home. */
@@ -486,7 +502,7 @@ test('while a program of the new desktop is left, the earlier one does not start
     file,
     `import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-const left = spawn('/bin/sleep', ['120'], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 4] });
+const left = spawn('/bin/sleep', ['120'], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 5] });
 left.unref();
 writeFileSync(${JSON.stringify(left)}, String(left.pid));
 ${readFileSync(file, 'utf8')}`
@@ -511,6 +527,66 @@ ${readFileSync(file, 'utf8')}`
   }
 });
 
+test('while the server for browsers is still closing, the earlier one does not start', seen, async () => {
+  // Each takes long to close, and what started it is gone.
+  const changed = join(home, 'With a server/Appliance.app');
+  mkdirSync(join(home, 'With a server'));
+  run('cp', '-Rc', app, changed);
+  const file = join(changed, 'Contents/Resources/shell/bin/serve.mjs');
+  const itself = readFileSync(file, 'utf8');
+  const ends = 'const end = () => close()';
+  assert.equal(itself.split(ends).length, 2);
+  const late = 'const end = () => new Promise((done) => setTimeout(done, 120_000)).then(close)';
+  writeFileSync(file, itself.replace(ends, late));
+  run('codesign', '--force', '--options', 'runtime', '--sign', '-', '--identifier', 'sh.appliance.app', changed);
+  mkdirSync(join(homedir(), '.appliance'), { recursive: true });
+  const prefs = join(homedir(), '.appliance/shell-window.json');
+  assert.ok(!existsSync(prefs));
+  writeFileSync(prefs, '{"browser":"on"}');
+  where = changed;
+  try {
+    open(changed);
+    const [{ pid }] = await until('the new desktop', () => news().length && news());
+    await settled();
+    const keeper = parent(pid);
+    const server = await until('the server for browsers', () => {
+      const found = spawnSync('pgrep', ['-P', String(keeper), '-f', 'bin/serve\\.mjs'], { encoding: 'utf8' });
+      return Number(found.stdout.trim());
+    });
+    // It only has to have begun: then it has the lock, and has taken the variable away.
+    await settled();
+    signal(keeper, 'SIGKILL');
+    await question(AGAIN, 'with a server left');
+    assert.ok(isThere(server));
+    press('Open Appliance Classic');
+    await question(['Try Again', 'Close'], 'the server is still there', 30);
+    assert.equal(running(CLASSIC).length, 0);
+    signal(server, 'SIGKILL');
+    press('Try Again');
+    await until('the earlier desktop', () => classics().length);
+    await quit(CLASSIC);
+  } finally {
+    where = app;
+    rmSync(prefs, { force: true });
+  }
+});
+
+test('with a folder that others can change neither of the two opens', seen, async () => {
+  const folder = join(homedir(), '.appliance');
+  mkdirSync(folder, { recursive: true });
+  const { mode } = statSync(folder);
+  chmodSync(folder, 0o777);
+  try {
+    open();
+    await question(['OK'], 'others can change it');
+    assert.equal(news().length + running(CLASSIC).length, 0);
+    press('OK');
+    await nothing();
+  } finally {
+    chmodSync(folder, mode & 0o7777);
+  }
+});
+
 test('an earlier desktop that reads another choice is not started twice', seen, async () => {
   // It says so with an end of its own.
   writeFileSync(join(homedir(), 'stand-in-fails'), '83');
@@ -529,7 +605,6 @@ test('an earlier desktop that reads another choice is not started twice', seen, 
   await quit(build.identifier);
 });
 
-const AGAIN = ['Try Again', 'Open Appliance Classic', 'Close'];
 test('a new desktop that fails is asked about, and never left by itself', seen, async () => {
   // It can't make a folder for itself, and ends at once.
   const broken = { TMPDIR: join(home, 'nowhere') };

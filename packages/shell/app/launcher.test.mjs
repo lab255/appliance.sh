@@ -241,6 +241,20 @@ test('the earlier desktop answers for its own permissions', onMac, () => {
   assert.equal(says('start', home, 'not', check, 'responsible'), 'another', 'as it would be otherwise');
 });
 
+test(
+  'a lock file of someone else is refused',
+  { skip: !isHosted(process.env) && 'only an administrator can make one' },
+  () => {
+    assert.equal(says('lock', home), 'held');
+    const file = join(home, '.appliance/desktop.lock');
+    execFileSync('sudo', ['-n', 'chown', 'root', file]);
+    execFileSync('sudo', ['-n', 'chmod', '666', file]);
+    const { status, stderr } = run(['lock', home]);
+    assert.equal(status, 1);
+    assert.match(stderr, /desktop\.lock/);
+  }
+);
+
 test('these tests send signals to one program only, and open the app only on GitHub’s own computers', () => {
   // The last does nothing if it is sent after all.
   for (const nobody of [0, 1, -1, -process.pid, NaN, 1.5, undefined, '', '0'])

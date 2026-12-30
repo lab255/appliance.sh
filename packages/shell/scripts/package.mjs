@@ -115,6 +115,11 @@ const place = join(here, '.package');
 const cache = join(place, 'cache');
 const bundle = join(place, `${name}.app`);
 const inside = (...path) => join(bundle, 'Contents', ...path);
+// Before anything is made or got. Whatever goes in stays as it is: it may neither
+// be deleted with the app of the last time, nor have this folder in it.
+for (const from of [options.app, options.inside].filter(Boolean))
+  if (isIn(place, from) || [bundle, join(place, 'dmg')].some((each) => isIn(from, each)))
+    fail(`${from} is where this app is made, so that would change it`);
 mkdirSync(cache, { recursive: true });
 
 /** Into the cache. With `optional`, nothing if it is not there. */
@@ -189,11 +194,16 @@ async function released() {
   return { app, programs: wanted };
 }
 
-/** Whether this is that folder or in it. By what is there, as its name can be written in several ways. */
+/**
+ * Whether this is that folder or in it, or would be once it is there. By what is
+ * there, as its name can be written in several ways.
+ */
 function isIn(path, folder) {
-  if (!existsSync(path) || !existsSync(folder)) return false;
+  if (!existsSync(folder)) return false;
   const its = statSync(folder);
-  for (let at = realpathSync(path); ; at = dirname(at)) {
+  let is = resolve(path);
+  while (!existsSync(is)) is = dirname(is);
+  for (let at = realpathSync(is); ; at = dirname(at)) {
     const { dev, ino } = statSync(at);
     if (dev === its.dev && ino === its.ino) return true;
     if (at === dirname(at)) return false;
@@ -263,8 +273,6 @@ const plist = (path, value) => {
 };
 
 const { app: from, programs } = both ? earlier() : await released();
-for (const each of [bundle, join(place, 'dmg')])
-  if (isIn(from, each) || isIn(each, from)) fail(`${from} is where this app goes, so making it would delete that`);
 const runtime = await node();
 // Not from .aluminium: what CI keeps of that is only what is needed to run it.
 const license = await download(

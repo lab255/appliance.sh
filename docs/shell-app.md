@@ -94,9 +94,10 @@ updater. The released one is refused. With `--identity` it has to be signed by A
 
 `desktop` is `new` or `classic`. Exactly these two fields count, in a regular file of the person, of at most 4 KB. For
 anything else, and without the file, the new desktop opens. `~/.appliance` can be a link to another place, but has to
-belong to the person, and nobody else may write in it. The home folder is the one that the computer knows for the person,
-whatever `HOME` says. Only the launcher writes it, and only after a person pressed
-a button in a question that it showed itself: always in a new file that then takes the name.
+belong to the person, and nobody else may write in it: otherwise neither desktop opens, and the launcher says why. The
+home folder is the one that the computer knows for the person, whatever `HOME` says. Only the launcher writes the file,
+and only after a person pressed a button in a question that it showed itself: always in a new file that then takes the
+name.
 
 | When it asks                                                            | What is offered                           |
 | ----------------------------------------------------------------------- | ----------------------------------------- |
@@ -110,7 +111,7 @@ opens the other one.
 On a macOS before 13.5, which the new desktop needs, the earlier one always opens.
 
 **Never both.** `~/.appliance/desktop.lock` is locked (`flock`) from the launcher's start until the last program of the
-open desktop has ended. The programs of a desktop get the open file handed down, check that it is the lock, and only
+open desktop has ended. The programs of a desktop, also the server for browsers, get the open file handed down, check that it is the lock, and only
 keep it; what they start does not get it. Before the other desktop starts, the launcher takes the lock anew, which only
 works once all of them have ended. The file is never deleted. An Appliance that was installed by itself does not know the lock:
 if one is open, the launcher says so and brings it to the front.
