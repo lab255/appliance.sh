@@ -64,6 +64,8 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | `src/windows.ts`            | What a window asks of `bin/appliance-shell.mjs`                  |
 | `src/browser-use.ts`        | Starts the server for browsers, and knows that it answers        |
 | `src/browser-asks.ts`       | Which window asks the person when a browser wants something      |
+| `src/browsers.ts`           | Use from a browser, in a window; `browsers-ui.ts` draws it       |
+| `src/desktop-browsers.ts`   | How a window reaches the program that starts that server         |
 | `src/talk.ts`               | How these programs ask each other things                         |
 | `src/serve/`                | That server: `bin/serve.mjs` runs `main.ts`                      |
 | `src/parts.ts`              | Icons, state chips, logs, alerts and commands, over Aluminium    |
@@ -128,7 +130,8 @@ has port 43105 of this computer for as long as Appliance is open. `on`, it hands
 out the page for a browser. `off`, it holds the port, so that no other program can
 be at that address, and nothing is there. The server has no window. What a person
 has to decide goes over a pipe to `bin/appliance-shell.mjs`, and from there to a
-window. Nothing sets this yet, and there is no such server on Windows.
+window. **Settings → Use from a Browser** sets this. There is no such server on
+Windows, and Settings does not offer it there.
 
 The Catalogue reads `appliance runtime search --json`, so the `appliance`
 command has to be at least as new as this package. If there is no list, that

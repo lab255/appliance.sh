@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Changed, Unavailable, Unreachable, Unverified } from '../src/host.ts';
 import { check, fits, calls as shapes, type Call, type CallName } from '../src/serve/api.ts';
-import { Calls, isApp, LISTED, MAX_WAITING } from '../src/serve/calls.ts';
+import { Calls, isApp, LISTED, MAX_WAITING, type CallsOptions } from '../src/serve/calls.ts';
 import { KEPT, MOST_KEPT } from '../src/serve/ops.ts';
 import type { Owned } from '../src/shelf.ts';
 import { op, journal, own, Recorder } from './serving.ts';
@@ -15,13 +15,14 @@ const { digest } = journal;
 const seen = ({ license: _license, digest: _digest, ...its }: Owned) => its;
 const install = { id: journal.id, version: journal.version, digest };
 
-function start(store = new Recorder()) {
+function start(store = new Recorder(), sure: CallsOptions['sure'] = async () => undefined) {
   const told: unknown[][] = [];
   const broken: unknown[][] = [];
   const clock = { now: 0 };
   const calls = new Calls({
     store,
     port: PORT,
+    sure,
     tell: (...its) => void told.push(its),
     now: () => clock.now,
   });

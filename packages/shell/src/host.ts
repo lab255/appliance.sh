@@ -1,5 +1,6 @@
 import type { AgentId, AgentSettings, AgentState } from './agents.ts';
 import type { Applet, Prefs } from './applets.ts';
+import type { Shows } from './browser-asks.ts';
 import type { Connection } from './connection.ts';
 import type { Edit } from './diff.ts';
 import type { Start } from './extend.ts';
@@ -9,6 +10,8 @@ import type { Store } from './shelf.ts';
 
 /** This computer can't do it at all, whatever is tried. */
 export class Unavailable extends Error {}
+/** Somebody is signed in, but the command is too old to say which sign-in it is. */
+export class Unsure extends Unavailable {}
 
 /** What came is not from whom it should be, or is older than what was seen before. It was not used. */
 export class Unverified extends Error {}
@@ -143,6 +146,26 @@ export interface Release {
   version: string;
 }
 
+/** Using Appliance from a browser, which comes to this computer’s own address. */
+export interface Browsers {
+  /** Hear from now on how it is, and be asked for the person. */
+  begin(shows: Shows): void;
+  /** Turn it on or off, also for the next time. */
+  choose(on: boolean): Promise<void>;
+  /** For a browser to begin at, or null if another program may answer there. It is a secret, and for once. */
+  address(): Promise<string | null>;
+  /** Nothing was opened with it. */
+  takeBack(address: string): Promise<void>;
+  /** Send one browser away by its code, or all of them without one. */
+  end(code: string | null): Promise<void>;
+  /** Whether this computer is signed in. A browser signs in as the same account. */
+  isSignedIn(): Promise<boolean>;
+  /** Until the person has signed in on the account site. */
+  signIn(): Promise<void>;
+  /** They don’t want to. */
+  stopSignIn(): Promise<void>;
+}
+
 /**
  * What the shell can reach. The desktop and the web differ only here.
  *
@@ -230,6 +253,8 @@ export interface Host {
   reach(name: string): string;
   /** Give the task to a program on this computer. `done` is when its agent finished. */
   handOff(name: string, agent: AgentId, pick: string, title: string, task: string): Promise<{ done: Promise<void> }>;
+  /** Without it, no browser can come in here. */
+  readonly browsers?: Browsers;
   /** Without it, Appliance itself can't be changed from here. */
   readonly self?: Self;
   /** End everything this host started. Appliances keep running. */

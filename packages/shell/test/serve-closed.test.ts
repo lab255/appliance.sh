@@ -9,7 +9,7 @@ import { calls, check } from '../src/serve/api.ts';
 import { Calls } from '../src/serve/calls.ts';
 import { Sessions } from '../src/serve/sessions.ts';
 import { thisComputer } from '../src/serve/ways.ts';
-import { freePort, get, hello, journal, Key, nobody, op, Page, Recorder, serve } from './serving.ts';
+import { freePort, get, hello, journal, Key, nobody, op, Page, Recorder, serve, signedIn } from './serving.ts';
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
 
@@ -164,7 +164,7 @@ test('a page that asks for anything else gets nothing, and nothing is done', asy
   const { way } = await serve(t, {
     welcome: (_hello, _nonce, line) => {
       const { port } = way;
-      const all = new Calls({ store, port, tell: () => undefined });
+      const all = new Calls({ store, port, tell: () => undefined, sure: async () => undefined });
       return {
         call: (id, asked) =>
           void all
@@ -218,7 +218,17 @@ test('a browser cannot have a ticket made, only Appliance can', async (t) => {
   const signIn = { begin: async () => null, finish: async () => 'not good' as const, forget: () => [] };
   const { broke } = nobody;
   const [ask, tell, log] = [async () => false, async () => undefined, () => undefined];
-  const sessions = new Sessions({ way, store: new Recorder(), signIn, ask, tell, log, broke });
+  const sessions = new Sessions({
+    way,
+    store: new Recorder(),
+    signIn,
+    account: signedIn(),
+    changed() {},
+    ask,
+    tell,
+    log,
+    broke,
+  });
   const make = t.mock.method(sessions, 'ticket');
   await serve(t, { way, welcome: sessions.welcome, planted: sessions.planted });
   for (const path of ['/ticket', '/tickets', '/open', '/api/v1/ticket', '/api/v1/open'])
@@ -233,7 +243,7 @@ test('a browser cannot have a ticket made, only Appliance can', async (t) => {
 
 test('nor does a call that is there take more than it should', async () => {
   const store = new Recorder();
-  const all = new Calls({ store, port: 1, tell: () => undefined });
+  const all = new Calls({ store, port: 1, tell: () => undefined, sure: async () => undefined });
   let n = 0;
   const ask = (name: string, args: unknown) =>
     all.answer('one', check({ is: 'call', id: 1, name, args: args as object, op: op(++n) }), assert.fail);

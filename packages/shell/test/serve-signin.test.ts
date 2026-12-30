@@ -7,7 +7,7 @@ import { Sessions } from '../src/serve/sessions.ts';
 import { ABOUT, AccountSignIn, CLIENT, ISSUER, KEYS, MOST_WAITING, WITHIN } from '../src/serve/signin.ts';
 import { thisComputer } from '../src/serve/ways.ts';
 import { ed25519, FakeAccount, seconds, write, type Claims, type Person } from './fake-account.ts';
-import { freePort, get, goes, Key, Page, Recorder, serve, token } from './serving.ts';
+import { freePort, get, goes, Key, Page, Recorder, serve, signedIn, token } from './serving.ts';
 
 const HOUR = 60 * 60;
 const BROWSER = 'key-1';
@@ -17,7 +17,11 @@ async function start(t: TestContext) {
   const site = await FakeAccount.start(t);
   /** Who this computer is signed in as. */
   const computer = { subject: 'person-1' as string | null };
-  const signIn = new AccountSignIn({ way: thisComputer(), computer: async () => computer.subject, fetch: site.fetch });
+  const signIn = new AccountSignIn({
+    way: thisComputer(),
+    computer: async () => (computer.subject === null ? null : { subject: computer.subject, signIn: 'first' }),
+    fetch: site.fetch,
+  });
   /** From the first to the last, as one browser. */
   const all = async (person?: Person) => {
     const { code, state } = site.visit((await signIn.begin(BROWSER))!.url, person);
@@ -361,9 +365,15 @@ test('over the wires: a person signs in, and the log holds no secret', async (t)
   const sessions = new Sessions({
     way,
     store: new Recorder(),
-    signIn: new AccountSignIn({ way, computer: async () => 'person-1', fetch: site.fetch }),
+    signIn: new AccountSignIn({
+      way,
+      computer: async () => ({ subject: 'person-1', signIn: 'first' }),
+      fetch: site.fetch,
+    }),
+    account: signedIn(),
     ask: async () => true,
     tell: async () => undefined,
+    changed: () => undefined,
     log: (entry) => log.push(lineOf(entry, new Date())),
     broke: (error) => errors.push((error as Error).message),
   });

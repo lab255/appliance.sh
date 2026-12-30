@@ -80,9 +80,12 @@ export function whenToEnd(close: () => void): void {
   pipe.unref();
 }
 
+/** Whether a browser can come in, and somebody is there to talk with about it. */
+export const takesBrowsers = () => !!keeperOf() && !!process.env.APPLIANCE_SHELL_ASKS;
+
 /** Talk with it. `shows` is what it can ask of this window. Null if no browser can come in, or nobody is there. */
 export function talkWithKeeper(shows: Shows): Talk<Shows, Keeps> | null {
-  if (!keeperOf() || !process.env.APPLIANCE_SHELL_ASKS) return null;
+  if (!takesBrowsers()) return null;
   const pipe = new Socket({ fd: ASK, readable: true, writable: true });
   const talk = talkOver<Shows, Keeps>(pipe, shows);
   pipe.unref();

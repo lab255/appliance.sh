@@ -7,14 +7,26 @@ import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { Applet } from '../src/applets.ts';
-import { BrowserAsks, type Keeps, type Shows } from '../src/browser-asks.ts';
+import type { Applet, Prefs } from '../src/applets.ts';
+import { BrowserAsks, type Does, type Keeps, type Shows, type State } from '../src/browser-asks.ts';
 import { PORT, thisComputer } from '../src/serve/ways.ts';
 import { talkOver } from '../src/talk.ts';
 import { freePort, get, writePage } from './serving.ts';
 
 const question = { browser: 'Chrome', code: 'K7QM-2XTR' } as const;
 const settle = () => new Promise((done) => setTimeout(done, 20));
+
+const state: State = { on: false, isTooOld: false, use: 'off', guests: [], problems: [] };
+/** What it does for a window that asks for nothing. */
+const nothing = (): Does => ({
+  ...{
+    state: () => state,
+    choose: () => assert.fail(),
+    address: assert.fail,
+    takeBack: assert.fail,
+    end: () => assert.fail(),
+  },
+});
 
 /** A window that says yes, and keeps what it was asked. */
 function window(asks: BrowserAsks, applet: Applet | null, shows: Partial<Shows> = {}) {
@@ -24,13 +36,14 @@ function window(asks: BrowserAsks, applet: Applet | null, shows: Partial<Shows> 
   const talk = talkOver<Shows, Keeps>(here, {
     yes: (its, over) => (asked.push(its), shows.yes ? shows.yes(its, over) : true),
     tell: (its) => (asked.push(its), shows.tell?.(its)),
+    now: (its) => shows.now?.(its),
   });
   const close = () => (here.destroy(), there.destroy());
   return { asked, talk, close, here };
 }
 
 test('a window with the Catalogue asks, and no other', async () => {
-  const asks = new BrowserAsks(() => assert.fail('there is one'));
+  const asks = new BrowserAsks(() => assert.fail('there is one'), nothing);
   const all = [window(asks, 'workspace'), window(asks, null)];
   for (const { talk } of all) await talk.ask('ready');
   assert.equal(await asks.yes(question), true);
@@ -43,7 +56,7 @@ test('a window with the Catalogue asks, and no other', async () => {
 
 test('if there is none it is opened, and asked once it is there', async () => {
   let opened = 0;
-  const asks = new BrowserAsks(() => void opened++);
+  const asks = new BrowserAsks(() => void opened++, nothing);
   await window(asks, 'workspace').talk.ask('ready');
   const [answer, told] = [asks.yes(question), asks.tell('Chrome')];
   const one = window(asks, 'catalogue');
@@ -66,7 +79,7 @@ test('if there is none it is opened, and asked once it is there', async () => {
 });
 
 test('a message can come in pieces, and two at once', async () => {
-  const asks = new BrowserAsks(() => undefined);
+  const asks = new BrowserAsks(() => undefined, nothing);
   const [here, there] = duplexPair();
   asks.add(there, () => null);
   let said = '';
@@ -75,11 +88,15 @@ test('a message can come in pieces, and two at once', async () => {
   await settle();
   here.write('dy","id":1}\n{"ask":"ready","id":2}\n');
   await settle();
-  assert.equal(said, '{"said":1}\n{"said":2}\n');
+  const lines = said.trimEnd().split('\n');
+  assert.deepEqual(
+    lines.filter((line) => !line.includes('"ask"')),
+    ['{"said":1}', '{"said":2}']
+  );
 });
 
 test('it is no yes if no window comes, or it goes away', async () => {
-  const asks = new BrowserAsks(() => undefined, 50);
+  const asks = new BrowserAsks(() => undefined, nothing, 50);
   await assert.rejects(asks.yes(question), { message: 'no window is there to ask in' });
 
   const never = () => new Promise<never>(() => {});
@@ -102,7 +119,7 @@ test('it is no yes if no window comes, or it goes away', async () => {
 test('a question that is over goes from the window, and no window is opened for it', async () => {
   let isOver = false;
   let opened = 0;
-  const asks = new BrowserAsks(() => void opened++);
+  const asks = new BrowserAsks(() => void opened++, nothing);
   const over = new AbortController();
   const early = asks.yes(question, over.signal);
   over.abort();
@@ -119,6 +136,45 @@ test('a question that is over goes from the window, and no window is opened for 
   await assert.rejects(asked);
   await settle();
   assert.equal(isOver, true);
+});
+
+test('every window hears how it is, once it is there and each time that this changes', async () => {
+  let now = state;
+  const asks = new BrowserAsks(assert.fail, () => ({ ...nothing(), state: () => now }));
+  const heard: unknown[][] = [[], []];
+  const [one, other] = heard.map((all, n) =>
+    window(asks, n ? 'workspace' : null, { now: (its) => void all.push(its) })
+  );
+  await one.talk.ask('ready');
+  now = { ...state, on: true, isTooOld: false, use: 'on' };
+  asks.changed();
+  await settle();
+  assert.deepEqual(heard, [[state, now], []]);
+  await other.talk.ask('ready');
+  await settle();
+  assert.deepEqual(heard[1], [now]);
+});
+
+test('what a window asks for is done, and it hears if that did not work', async () => {
+  const done: unknown[] = [];
+  const asks = new BrowserAsks(assert.fail, () => ({
+    ...nothing(),
+    choose(on) {
+      if (on) throw new Error('it can’t be kept');
+      done.push('off');
+    },
+    address: async () => 'http://localhost:1/?open=x',
+    takeBack: (address) => void done.push(address),
+    end: (code) => void done.push(code),
+  }));
+  const { talk } = window(asks, null);
+  assert.equal(await talk.ask('address'), 'http://localhost:1/?open=x');
+  await talk.ask('takeBack', 'http://localhost:1/?open=x');
+  await talk.ask('end', 'K7QM-2XTR');
+  await talk.ask('end', null);
+  await talk.ask('choose', false);
+  await assert.rejects(talk.ask('choose', true), { message: 'it can’t be kept' });
+  assert.deepEqual(done, ['http://localhost:1/?open=x', 'K7QM-2XTR', null, 'off']);
 });
 
 /** All of it, as a person opens it, with a window that does `script`. The port is another one, only in this copy. */
@@ -155,7 +211,7 @@ ${script}`
   writeFileSync(join(home, '.appliance/shell-window.json'), JSON.stringify(prefs));
   const child = spawn(process.execPath, [join(root, 'bin/appliance-shell.mjs'), ...args], {
     env: { ...process.env, HOME: home, USERPROFILE: home, APPLIANCE_CLI: '["not-there"]', ...env },
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['pipe', 'pipe', 'inherit'],
   });
   t.after(() => child.kill('SIGKILL'));
   let out = '';
@@ -167,7 +223,8 @@ ${script}`
   const reaches = async (wanted: number | null) => {
     while ((await status()) !== wanted) await settle();
   };
-  return { child, way, until, status, reaches, out: () => out };
+  const kept = () => JSON.parse(readFileSync(join(home, '.appliance/shell-window.json'), 'utf8')) as Prefs;
+  return { child, way, until, status, reaches, kept, out: () => out };
 }
 const unix = { skip: process.platform === 'win32' && 'it is not there on Windows' };
 
@@ -200,6 +257,34 @@ test('if the program that started it is gone by then, it opens no window and sta
   const it = await launch(t, { browser: 'on' }, `say('is open');`, [], { APPLIANCE_SHELL_LAUNCHER: '1' });
   await once(it.child, 'close');
   assert.deepEqual([it.child.exitCode, it.out()], [0, '']);
+});
+
+test('a window turns it on and off, for the next time too', unix, async (t) => {
+  const it = await launch(
+    t,
+    { workspace: true },
+    `const heard = [];
+const talk = talkWithKeeper({ now: (its) => heard.push(its.on + ' ' + its.use) });
+await talk.ask('ready');
+const hears = async (what) => {
+  while (heard.at(-1) !== what) await new Promise((done) => setTimeout(done, 5));
+};
+await hears('false off');
+await talk.ask('choose', true);
+await hears('true on');
+say('got ' + (await talk.ask('address')));
+await new Promise((done) => process.stdin.once('data', done));
+await talk.ask('choose', false);
+await hears('false holding');
+say('got ' + (await talk.ask('address')));`
+  );
+  await it.until(`got ${it.way.origin}/?open=`);
+  assert.deepEqual([it.kept().browser, it.kept().workspace], ['on', true]);
+  assert.equal(await it.status(), 200);
+  it.child.stdin!.write('on\n');
+  await it.until('got null');
+  await it.reaches(404);
+  assert.equal(it.kept().browser, 'off');
 });
 
 test('its pipe is for the window alone, and not for what that starts', unix, async (t) => {

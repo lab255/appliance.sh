@@ -18,7 +18,7 @@ import { readFiles, type Files } from '../src/serve/files.ts';
 import { Sessions, type SessionsOptions, type SignIn } from '../src/serve/sessions.ts';
 import { thisComputer } from '../src/serve/ways.ts';
 import { browsers, type Tab } from './browser.ts';
-import { freePort, get, journal, own, Recorder, token } from './serving.ts';
+import { freePort, get, journal, own, Recorder, signedIn, token } from './serving.ts';
 
 const REQUIRED = !!process.env.SHELL_REQUIRED && process.platform === 'linux';
 const chrome = browsers.Chrome as (typeof browsers)[string] | undefined;
@@ -71,7 +71,7 @@ async function start(t: TestContext, options: Partial<SessionsOptions> = {}) {
   };
   const asked: { code: string; say(is: boolean): void }[] = [];
   const sessions = new Sessions({
-    ...{ way, store, signIn },
+    ...{ way, store, signIn, account: signedIn(), changed: () => undefined },
     ask: ({ code }) => new Promise((say) => asked.push({ code, say })),
     log: () => undefined,
     tell: async () => undefined,

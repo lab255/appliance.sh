@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { accountOf } from '../src/desktop-account.ts';
 import { DesktopStore } from '../src/desktop-store.ts';
+import { Account } from '../src/serve/account.ts';
 import { readFiles } from '../src/serve/files.ts';
 import { main } from '../src/serve/main.ts';
 import { AccountSignIn } from '../src/serve/signin.ts';
@@ -14,11 +15,12 @@ import { thisComputer } from '../src/serve/ways.ts';
 const { on, port, folder } = JSON.parse(process.argv[2]);
 const cli = JSON.parse(process.env.APPLIANCE_CLI ?? '["appliance"]');
 const way = thisComputer(port);
+const account = new Account(() => accountOf(cli));
 const { opened, hear, close } = main({
-  ...{ way, on },
+  ...{ way, on, account },
   files: () => readFiles(folder ?? fileURLToPath(new URL('../dist/desktop', import.meta.url))),
   store: new DesktopStore(cli, join(homedir(), '.appliance/shell-catalogue-refused')),
-  signIn: new AccountSignIn({ way, computer: () => accountOf(cli) }),
+  signIn: new AccountSignIn({ way, computer: () => account.read() }),
   // Whoever started it can be gone before that is heard here.
   send: (message) => process.connected && process.send(message, () => undefined),
   write: (line) => console.error(line),

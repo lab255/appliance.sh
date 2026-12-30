@@ -23,6 +23,7 @@ const ELSEWHERE = [
   'demo-store.ts',
   'desktop-account.ts',
   'desktop-agents.ts',
+  'desktop-browsers.ts',
   'desktop-host.ts',
   'desktop-pages.ts',
   'desktop-plugins.ts',

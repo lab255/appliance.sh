@@ -85,6 +85,32 @@ working, and adding from a file does too.
   bad connection. A list from before stays in view, and nothing can be got from it.
 - **It can't be shown.** Anything else. It is not guessed which of the two it is.
 
+### Use from a browser
+
+**Settings → Use from a Browser** lets a browser on this computer use the
+Catalogue and its apps. It is off until somebody turns it on, and it is not there on
+Windows. The computer has to be signed in to an account: if it is not, turning it
+on starts that, and nothing is turned on if the person stops.
+
+- **Open in Browser** and **Copy Address** make a new address each time. It works
+  for one browser, within ten minutes. If Appliance is not sure that it is the one
+  who answers there, it opens and copies nothing, and says so.
+- **A new browser is asked about** in an alert of the system, over whatever is in
+  the window. It shows the code that the browser shows too. Return and Escape
+  answer with no. An **Allow** in the first second does not count, and the alert
+  comes again: nobody read it yet. After a minute, or if the browser is gone, the
+  alert goes by itself.
+- **Who is let in** is listed with its code and since when, and **End** and
+  **End All** end that at once. The row for Settings in the sidebar says how many
+  there are.
+- **Signed out**, the computer lets nobody in, and Settings says so and offers to
+  sign in.
+- **An `appliance` command that is too old** can't say which sign-in it has, so
+  this can't be turned on. If it was on, it goes off by itself. Settings says why.
+- **The port is taken** if another program has it. Browsers can't be let in until
+  it is free. An alert says so if a browser met that program, and it stays until
+  the person closes it.
+
 ### States
 
 Every place says what is going on in the same five ways, drawn by `states.ts`:

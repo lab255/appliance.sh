@@ -9,6 +9,7 @@ import { DEFAULTS, parseSettings, type AgentId, type AgentSettings, type AgentSt
 import { mayChange, type Applet, type Prefs } from './applets.ts';
 import type { Build } from './build.ts';
 import { DesktopAgents } from './desktop-agents.ts';
+import { DesktopBrowsers } from './desktop-browsers.ts';
 import { direct, Page, published, type Upstream } from './desktop-pages.ts';
 import { DesktopPlugins } from './desktop-plugins.ts';
 import { DesktopSelf } from './desktop-self.ts';
@@ -33,7 +34,7 @@ import { spawnProblem } from './problem.ts';
 import { quoted, Session, spawnCli } from './session.ts';
 import type { Marks } from './tokens.ts';
 import { Tunnel } from './tunnel.ts';
-import { readPrefs, request, writePrefs } from './windows.ts';
+import { readPrefs, request, takesBrowsers, writePrefs } from './windows.ts';
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -65,6 +66,7 @@ export class DesktopHost implements Host {
   private readonly helpers: DesktopAgents;
   readonly plugins: DesktopPlugins;
   readonly self?: DesktopSelf;
+  readonly browsers?: DesktopBrowsers;
   readonly store: DesktopStore;
   readonly only = (process.env.APPLIANCE_SHELL_APPLET || null) as Applet | null;
   private readonly user: string;
@@ -87,6 +89,7 @@ export class DesktopHost implements Host {
     this.user = home;
     this.store = new DesktopStore(this.cli, join(this.home, 'shell-catalogue-refused'));
     this.helpers = new DesktopAgents(this.cli, home);
+    if (takesBrowsers()) this.browsers = new DesktopBrowsers(this.cli);
     const { changeable = 'always' } = options;
     this.asksChanges = changeable === 'asked';
     const may = mayChange(changeable, readPrefs(home));
@@ -446,6 +449,7 @@ export class DesktopHost implements Host {
   close(): void {
     this.plugins.close();
     this.helpers.close();
+    this.browsers?.close();
     for (const page of this.pages.values()) page.close();
     for (const tunnel of this.tunnels.values()) tunnel.close();
     for (const session of [...this.shells.values(), ...this.blocks.values()]) session.kill();

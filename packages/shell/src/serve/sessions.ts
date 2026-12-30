@@ -6,7 +6,9 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
+import { Unavailable } from '../host.ts';
 import type { Store } from '../shelf.ts';
+import type { Account } from './account.ts';
 import type { Asked, CallError, CallName, EndWhy, FromServer, Hello, NotAsked } from './api.ts';
 import { Calls } from './calls.ts';
 import { fingerprintOf, provenKey, type Browser } from './key.ts';
@@ -59,12 +61,16 @@ export interface SessionsOptions {
   way: Way;
   store: Store;
   signIn: SignIn;
+  /** Of this computer. */
+  account: Account;
   ask: Ask;
   /**
    * Tell the person that another program was in this browser, in our own words only. It is done once they have seen it.
    * Until then nobody is let in.
    */
   tell(browser: Browser): Promise<void>;
+  /** Others are let in now than before. */
+  changed(): void;
   log: Log;
   /**
    * Something went wrong. The error is for the person at the computer, and not to be written down:
@@ -101,6 +107,8 @@ interface Visitor {
   readonly browser: Browser;
   /** What its page was opened with, if that was good. */
   ticket?: string;
+  /** Somebody signed in with it, as the account of this computer. */
+  isKnown?: boolean;
   /** It is closed, or about to be. */
   readonly gone: AbortController;
   session: Session | null;
@@ -122,6 +130,8 @@ const hash = (token: string) => createHash('sha256').update(token).digest('base6
 export class Sessions {
   private readonly way: Way;
   private readonly signIn: SignIn;
+  private readonly account: Account;
+  private readonly changed: () => void;
   private readonly log: Log;
   private readonly broke: SessionsOptions['broke'];
   private readonly yes: Yes;
@@ -138,9 +148,12 @@ export class Sessions {
   private isSighted = false;
   private isTelling = false;
 
-  constructor({ way, store, signIn, ask, tell, log, broke }: SessionsOptions) {
+  constructor({ way, store, signIn, account, ask, tell, changed, log, broke }: SessionsOptions) {
     this.way = way;
     this.signIn = signIn;
+    this.account = account;
+    account.over = () => this.signedOut();
+    this.changed = changed;
     this.tell = tell;
     this.broke = safely(broke);
     // What has to end ends, also if it can't be written down.
@@ -155,6 +168,7 @@ export class Sessions {
     this.calls = new Calls({
       store,
       port: way.port,
+      sure: (id) => this.sure(id),
       tell: (id, name, data) => {
         for (const session of id === null ? [...this.byId.values()] : [this.byId.get(id)])
           if (session && this.lasts(session))
@@ -186,9 +200,30 @@ export class Sessions {
   end(code: string): void {
     for (const key of this.keys()) if (fingerprintOf(key) === code) this.sendAway(key, 'ended');
   }
-  /** Send all of them away: the person does, or the computer signed out, or this is turned off. */
-  endAll(why: 'ended' | 'signed-out' | 'off' | 'new-key'): void {
-    for (const key of this.keys())
+  /** Send all of them away: the person does, or this is turned off. */
+  endAll(why: 'ended' | 'off' | 'new-key'): void {
+    this.sendAll(this.keys(), why);
+  }
+  /**
+   * This computer is signed in as somebody else by now, or as nobody, or again. All that came of the sign-in before is
+   * over with it. Who is at a sign-in with the browser is not known yet, and begins again.
+   */
+  private signedOut(): void {
+    this.signIn.forget();
+    const known = [...this.visitors].filter(({ isKnown }) => isKnown);
+    this.sendAll(new Set([...this.yes.keys(), ...this.byKey.keys(), ...known.map(({ key }) => key)]), 'signed-out');
+  }
+  /** Nothing is changed for a browser before it is certain that this computer is still signed in as it was. */
+  private async sure(id: string): Promise<void> {
+    try {
+      await this.account.read();
+    } catch (error) {
+      throw new Unavailable((error as Error).message);
+    }
+    if (!this.byId.has(id)) throw new Unavailable('its session is over');
+  }
+  private sendAll(keys: Iterable<string>, why: EndWhy): void {
+    for (const key of keys)
       try {
         this.sendAway(key, why);
       } catch (error) {
@@ -233,7 +268,7 @@ export class Sessions {
     const session = this.byKey.get(key);
     if (session) this.close(session, why);
     // Those that wait for something, too.
-    for (const one of this.visitors) if (one.key === key) this.leave(one, why);
+    for (const one of this.visitors) if (one.key === key && (why !== 'signed-out' || one.isKnown)) this.leave(one, why);
   }
 
   /** A page said hello. */
@@ -320,6 +355,7 @@ export class Sessions {
       this.note('sign-in not good', visitor);
       return this.leave(visitor, 'try-later');
     }
+    visitor.isKnown = true;
     if (!this.hasRoom(visitor)) return;
     if (!this.yes.has(key) && !(await this.asked(visitor))) return;
     // Others came in while the person was thinking, or it was sent away.
@@ -337,7 +373,9 @@ export class Sessions {
     this.byKey.set(key, session);
     this.note('session', visitor);
     this.watch(session);
+    this.account.watch(() => this.byKey.size > 0);
     this.attach(visitor, session, token);
+    this.changed();
   }
 
   /** The sign-in went wrong, which says nothing of who it is. */
@@ -393,6 +431,7 @@ export class Sessions {
     session.line?.end(why);
     session.line = null;
     this.note('session over', session, why);
+    this.changed();
   }
 
   /** When it ends, unless it is used before, and why. */

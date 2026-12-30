@@ -14,6 +14,7 @@ import {
   type Applet,
   type Prefs,
 } from './applets.ts';
+import { BrowserDesk } from './browsers.ts';
 import type { Edit } from './diff.ts';
 import { Extensions, type Reach, type View } from './extend.ts';
 import { Failures, type Ways, withWhy } from './failures.ts';
@@ -136,6 +137,8 @@ export class Desk {
   private readonly left: Record<Applet, string> = { catalogue: BROWSE, workspace: NEW };
   readonly shelf: Shelf;
   readonly failures: Failures;
+  /** Null where no browser can come in. */
+  readonly browsers: BrowserDesk | null;
   /** It says what this is, until that is closed. */
   readonly welcome = signal(false);
   /** Who this is for has nothing here yet, no app and no project, as is known now, and there is a Catalogue to look at. */
@@ -193,10 +196,12 @@ export class Desk {
     );
     effect(() => this.failures.see(this.place.get()));
     this.shelf = new Shelf(host.store, this.failures);
+    this.browsers = host.browsers ? new BrowserDesk(host.browsers, this.failures) : null;
     this.extensions = new Extensions(this.reach());
   }
 
   async begin(): Promise<void> {
+    this.browsers?.begin();
     const prefs = await this.host.prefs().catch(() => PREFS);
     const only = this.host.only ?? (prefs.workspace && !prefs.together ? 'catalogue' : null);
     // Asked for by name, it is there, whatever was chosen.
