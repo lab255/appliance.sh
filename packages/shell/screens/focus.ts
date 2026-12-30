@@ -214,7 +214,11 @@ async function open(url: string, system: keyof typeof SYSTEMS, [width, height]: 
     source: `{ const shadow = Element.prototype.attachShadow;
       Element.prototype.attachShadow = function () { return shadow.call(this, { mode: 'open' }); }; }`,
   });
-  if (url) await send('Page.navigate', { url: `${base}/${url}` });
+  if (url) {
+    await send('Page.navigate', { url: `${base}/${url}` });
+    // That is answered when the page begins to come, and it may have no body yet.
+    await run(`document.readyState === 'complete' || new Promise((done) => addEventListener('load', () => done()))`);
+  }
   return { send, run, close: () => call('Target.closeTarget', { targetId }) };
 }
 
