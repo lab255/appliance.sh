@@ -11,7 +11,7 @@ on:
         required: false
         default: ''
       unsigned:
-        description: Build UNSIGNED, un-notarized macOS bundles (skips the Developer ID keychain import + notarization). Updater .sig generation via TAURI_SIGNING_PRIVATE_KEY is unaffected.
+        description: Build UNSIGNED, un-notarized macOS bundles (skips the Developer ID keychain import + notarization). Updater .sig generation via TAURI_SIGNING_PRIVATE_KEY is unaffected for Intel and Windows. Nothing is published.
         type: boolean
         required: false
         default: false
@@ -322,6 +322,8 @@ jobs:
     env:
       SIGNED: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish || inputs.rehearsal) && !inputs.unsigned }}
       KEYCHAIN: ${{ github.workspace }}/../appliance-signing.keychain-db
+      # Nothing of the build goes on in the background once the certificate is there.
+      NX_DAEMON: 'false'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -367,7 +369,8 @@ jobs:
           certificate=$(mktemp)
           trap 'rm -f "$certificate"' EXIT
           base64 --decode <<< "$APPLE_CERTIFICATE" > "$certificate"
-          security import "$certificate" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$KEYCHAIN"
+          # -x: what runs in this job can sign with the key, but not take it out.
+          security import "$certificate" -x -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$KEYCHAIN"
           security list-keychain -d user -s "$KEYCHAIN" login.keychain
           security set-key-partition-list -S apple-tool:,apple: -k "$password" "$KEYCHAIN" > /dev/null
 
@@ -397,10 +400,62 @@ jobs:
         working-directory: packages/shell
         run: node --test app/rights.test.mjs app/launcher.test.mjs app/both.test.mjs
 
-      # For the updater of the app that people have now: it takes this archive.
-      # Nothing else is signed with that key, and a rehearsal does not get it.
+      - name: Write the checksums
+        if: env.SIGNED == 'true'
+        working-directory: ${{ runner.temp }}/release-assets
+        run: |
+          set -euo pipefail
+          # Not with a pipe into the folder: then the list could be in itself.
+          sums=$(shasum -a 256 ./*)
+          echo "$sums" | tee checksums-aarch64.txt
+
+      - name: Upload what people download
+        if: ${{ env.SIGNED == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.rehearsal && 'rehearsal' || 'package-aarch64' }}
+          path: ${{ runner.temp }}/release-assets
+          if-no-files-found: error
+          retention-days: ${{ inputs.rehearsal && 1 || 90 }}
+
+  # For the updater of the app that people have now: it takes this archive.
+  # On a computer of its own, so that the key is never where something was built
+  # or tested. Nothing else of the package is signed with it.
+  sign-update:
+    name: Sign the update for Apple silicon
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish) && !inputs.unsigned && !inputs.rehearsal }}
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: publish
+    permissions:
+      contents: read # for checkout
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+      # No cache here either.
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Install Tauri's command
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter @appliance.sh/desktop
+      - name: Download the package
+        uses: actions/download-artifact@v4
+        with:
+          name: package-aarch64
+          path: ${{ runner.temp }}/release-assets
+      - name: Compare it with its checksums
+        working-directory: ${{ runner.temp }}/release-assets
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict checksums-aarch64.txt
+          grep -qF ' ./Appliance_aarch64.app.tar.gz' checksums-aarch64.txt
       - name: Sign the archive for updates
-        if: ${{ env.SIGNED == 'true' && !inputs.rehearsal }}
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -409,18 +464,15 @@ jobs:
           test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is not there"; exit 1; }
           pnpm --filter @appliance.sh/desktop exec tauri signer sign "$RUNNER_TEMP/release-assets/Appliance_aarch64.app.tar.gz" > /dev/null
           test -s "$RUNNER_TEMP/release-assets/Appliance_aarch64.app.tar.gz.sig"
-      - name: Write the checksums
-        if: env.SIGNED == 'true'
-        run: cd "$RUNNER_TEMP/release-assets" && shasum -a 256 ./* | tee checksums-aarch64.txt
-
+      - name: Add the signature to the checksums
+        working-directory: ${{ runner.temp }}/release-assets
+        run: sha256sum ./Appliance_aarch64.app.tar.gz.sig >> checksums-aarch64.txt
       - name: Upload what people download
-        if: ${{ env.SIGNED == 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.rehearsal && 'rehearsal' || 'desktop-aarch64' }}
+          name: desktop-aarch64
           path: ${{ runner.temp }}/release-assets
           if-no-files-found: error
-          retention-days: ${{ inputs.rehearsal && 1 || 90 }}
 
   # ----------------------------------------------------------------------
   # Windows x86_64 bundle. Produces the NSIS installer (the artifact a
@@ -912,8 +964,8 @@ jobs:
   # ----------------------------------------------------------------------
   publish:
     name: Publish bundles + updater manifest
-    if: ${{ inputs.publish && !inputs.rehearsal }}
-    needs: [build, build-windows, package]
+    if: ${{ inputs.publish && !inputs.rehearsal && !inputs.unsigned }}
+    needs: [build, build-windows, sign-update]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

@@ -113,6 +113,9 @@ if (options.identity !== undefined && !options.identity.trim()) fail('--identity
 if (options['or-older'] && (options.identity || options.dmg))
   fail('--or-older is for tests: not with --identity or --dmg');
 const { APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID } = process.env;
+// None of the programs started from here gets them on its own.
+delete process.env.APPLE_ID;
+delete process.env.APPLE_PASSWORD;
 if (options.release !== undefined) {
   if (!options.release) fail('--release needs a folder');
   if (!both || changeable) fail('only the app with both desktops is released, and people can’t change that itself');
