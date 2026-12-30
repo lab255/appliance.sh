@@ -86,25 +86,34 @@ export function runtimePsRows(
   return rows;
 }
 
-/** `ps` keeps other commands waiting while it asks, so an engine that hangs is one that did not answer. */
-const PATIENCE = 15_000;
-
-export const engineRuntimeStatusBackend: RuntimeStatusBackend = {
-  poolRunning(poolVm) {
-    const status = runEngineJson(['status', poolVm], PATIENCE);
-    return typeof status?.running === 'boolean' ? status.running : null;
-  },
-  appStatus(poolVm, appId) {
-    return runEngineJson(['runtime', 'status', poolVm, appId], PATIENCE);
-  },
-};
+/**
+ * For one `ps`, which keeps other commands waiting while it asks. All of its questions together, finding the engine
+ * too, take no longer than `patience`. An engine that hangs is one that did not answer.
+ */
+export function engineRuntimeStatusBackend(patience = 15_000): RuntimeStatusBackend {
+  const end = performance.now() + patience;
+  const timeLeft = () => Math.ceil(end - performance.now());
+  let binary: string | null | undefined;
+  const ask = (args: string[]) => {
+    if (binary === undefined) binary = resolveVmBinary(timeLeft);
+    const timeout = timeLeft();
+    return timeout > 0 ? runEngineJson(binary, args, timeout) : null;
+  };
+  return {
+    poolRunning(poolVm) {
+      const status = ask(['status', poolVm]);
+      return typeof status?.running === 'boolean' ? status.running : null;
+    },
+    appStatus: (poolVm, appId) => ask(['runtime', 'status', poolVm, appId]),
+  };
+}
 
 /** Whether it runs, or `unknown` if the engine does not say. */
 export function askEngine({ poolVm, appId }: Pick<RuntimeRecord, 'poolVm' | 'appId'>): 'up' | 'down' | 'unknown' {
-  const pool = runEngineJson(['status', poolVm]);
+  const pool = runEngineJson(resolveVmBinary(), ['status', poolVm]);
   if (typeof pool?.running !== 'boolean') return 'unknown';
   if (!pool.running) return 'down';
-  const state = runtimeState(runEngineJson(['runtime', 'status', poolVm, appId])?.state);
+  const state = runtimeState(runEngineJson(resolveVmBinary(), ['runtime', 'status', poolVm, appId])?.state);
   if (!state) return 'unknown';
   return state !== 'missing' && isWarmRuntimeState(state) ? 'up' : 'down';
 }
@@ -124,15 +133,17 @@ function numberOrUndefined(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function runEngineJson(args: string[], timeout?: number): RuntimeSupervisorStatus | null {
-  const binary = resolveVmBinary();
+function runEngineJson(binary: string | null, args: string[], timeout?: number): RuntimeSupervisorStatus | null {
   if (!binary) return null;
   const result = spawnSync(binary, args, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
     timeout,
+    // One that hangs may not end when it is asked to.
+    killSignal: 'SIGKILL',
   });
-  if (result.status !== 0) return null;
+  // One that ran out of time can have ended with 0 all the same.
+  if (result.error || result.status !== 0) return null;
   try {
     const parsed = JSON.parse(result.stdout) as unknown;
     return parsed && typeof parsed === 'object' ? (parsed as RuntimeSupervisorStatus) : null;

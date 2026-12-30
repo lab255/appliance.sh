@@ -125,10 +125,11 @@ appliance runtime stop my-app
 ```
 
 `ps` shows app state and published host ports. It only reports them, and does
-not check or open an app. Compound apps also show their
-services, health, and restart counts. If the engine does not answer, `ps` shows
-the last state that was known, and `ps --json` says `"confirmed": false`. `stop`
-removes the running instance while keeping the installed bundle and pooled VM.
+not check or open an app. Compound apps also show their services, health, and
+restart counts. If the engine does not answer within 15 seconds, for all apps
+together, `ps` shows the last state that was known, and `ps --json` says
+`"confirmed": false`. `stop` removes the running instance while keeping the
+installed bundle and pooled VM.
 
 Commands that install, start, stop, or remove an app take turns. One that has to
 wait says for which, and gives up after five minutes. So `stop` first waits for a
