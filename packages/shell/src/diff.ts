@@ -89,4 +89,4 @@ export const plainly = (line: string) =>
   line.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => (c === '\t' ? c : `\\u{${c.codePointAt(0)!.toString(16)}}`));
 
 /** The same for a text whose own backslashes are to be told from those: before such a code they are doubled. */
-export const spelled = (line: string) => plainly(line.replace(/\\+(?=u\{)/g, '$&$&'));
+export const spelled = (line: string) => plainly(line.replace(/\\+(?=u\{|(?!\t)[\p{Cc}\p{Cf}\u2028\u2029])/gu, '$&$&'));

@@ -109,6 +109,8 @@ export interface Sending {
   pick: string;
   text: string;
   notes: Note[];
+  /** The command of an agent from a plugin. */
+  run?: string;
 }
 
 /** An appliance and its board. It outlives its views, and so does its output. */
@@ -143,8 +145,25 @@ export interface Live {
 interface Asks {
   unused: number;
   closed: number;
-  /** What was begun in another box before, which is not for this one. */
-  draft: string;
+}
+
+/**
+ * Where a comment is written, from when it is opened until it is closed. What is written goes by these rules:
+ *
+ * 1. The boxes that the person opens have one draft, which stays when one is closed. A box that a page had opened
+ *    has its own, which begins empty and ends with it. Neither ever shows up in the other.
+ * 2. One comment at a time is kept from a box. It can be written in meanwhile, and be closed.
+ * 3. Once the comment is kept its words are gone and the box closes, unless something else is written there by then:
+ *    that stays, and the box with it. No other box and no other draft is touched.
+ * 4. A box that is closed while its words are being kept leaves none of them as a draft.
+ * 5. If the comment can't be kept, its words are in the box or the draft that they came from. Where that has other
+ *    words by then, or is gone, the message has them.
+ * 6. Going to another page ends the draft, but not what is being kept.
+ */
+export interface Box {
+  draft: Signal<string>;
+  /** The words that are being kept. */
+  keeps: Signal<string | null>;
 }
 
 /** A part's comments, open: at a point in the window, or in their own place without one. */
@@ -160,6 +179,8 @@ export interface Thread {
   source?: string;
   asks?: Asks;
   at?: { x: number; y: number };
+  /** It stays the same one when what the comment is for changes. */
+  box: Box;
 }
 
 /** The page that makes an appliance, and the one that connects agents. */
@@ -213,8 +234,12 @@ export class Desk {
   /** The next press picks what to comment on. */
   readonly picking = signal(false);
   readonly thread = signal<Thread | null>(null);
-  /** What is being written. It is kept when the comment is closed. */
-  readonly words = signal('');
+  /** What is being written in the boxes that the person opens. See `Box`. */
+  private readonly draft = signal('');
+  /** What is being written in the one that is open, or would be in the next that the person opens. */
+  get words(): Signal<string> {
+    return this.thread.peek()?.box.draft ?? this.draft;
+  }
   /** The list of every comment is open. */
   readonly listing = signal(false);
   readonly agents = signal<AgentState[] | null>(null);
@@ -510,7 +535,7 @@ export class Desk {
       if (place === AGENTS_PAGE) void this.findAgents();
     }
     batch(() => {
-      this.words.set('');
+      this.draft.set('');
       this.applet.set(applet);
       this.place.set(place);
       if (place !== SETTINGS && place !== PLUGINS) this.left[applet] = place;
@@ -812,7 +837,7 @@ export class Desk {
     run.status.set({ is: 'running' });
     const on = `block.${id}`;
     try {
-      const asks: Asks = { unused: 0, closed: -Infinity, draft: '' };
+      const asks: Asks = { unused: 0, closed: -Infinity };
       const comments: PageComments = installedApp(address)
         ? {
             point: (spot) => this.commentOnPage(live, id, { place: spot, source: address, asks }),
@@ -879,18 +904,23 @@ export class Desk {
   // -------------------------------------------------------------------------
   // Comments: point at the UI, say what should change, and have it changed.
 
-  /** Those whose words are being kept now. */
-  private readonly adding = new Set<Thread | null>();
   closeComments(): void {
     this.pick(false);
-    const asks = this.thread.peek()?.asks;
-    if (asks) {
-      Object.assign(asks, { unused: asks.unused + 1, closed: performance.now() });
-      this.words.set(asks.draft);
-    } else if (this.adding.has(this.thread.peek())) this.words.set('');
+    const { asks, box } = this.thread.peek() ?? {};
+    if (asks) Object.assign(asks, { unused: asks.unused + 1, closed: performance.now() });
+    if (box && box.draft.peek().trim() === box.keeps.peek()) box.draft.set('');
     batch(() => {
       this.thread.set(null);
       this.listing.set(false);
+    });
+  }
+
+  /** Open a box, and close the one that is open. */
+  open(thread: Omit<Thread, 'box'>): void {
+    this.closeComments();
+    this.thread.set({
+      ...thread,
+      box: { draft: thread.asks ? signal('') : this.draft, keeps: signal<string | null>(null) },
     });
   }
 
@@ -943,8 +973,7 @@ export class Desk {
     const place = this.place.peek().replace(/^appliance:.*/, this.customizing.peek() ? 'customize' : 'board');
     const spot = this.host.self ? spotAt(path, place) : null;
     if (!part && !spot) return false;
-    this.closeComments();
-    this.thread.set({ part, spot, about: part && (part !== 'shell' || !spot) ? 'part' : 'spot', at });
+    this.open({ part, spot, about: part && (part !== 'shell' || !spot) ? 'part' : 'spot', at });
     return true;
   }
 
@@ -955,10 +984,7 @@ export class Desk {
     if (this.thread.peek() || this.listing.peek() || this.customizing.peek()) return false;
     // It may ask without a person.
     if (asks.unused >= 3 || performance.now() - asks.closed < 2000) return false;
-    this.closeComments();
-    asks.draft = this.words.peek();
-    this.words.set('');
-    this.thread.set({ part: `app.${id}`, spot: null, about: 'part', ...its });
+    this.open({ part: `app.${id}`, spot: null, about: 'part', ...its });
     return true;
   }
 
@@ -992,40 +1018,50 @@ export class Desk {
     return this.addSelf(board);
   }
 
-  /** Returns whether it was kept, which closes it. */
+  /** Returns whether it was kept, which closes it. The rules are at `Box`. */
   async addComment(live: Live | null, thread: Thread): Promise<boolean> {
-    const text = this.words.peek().trim();
-    this.adding.add(thread);
-    const kept = await this.keepComment(live, thread);
-    this.adding.delete(thread);
-    // It was closed meanwhile, and the words are nowhere else.
-    if (!kept && text && this.thread.peek() !== thread && !this.words.peek()) this.words.set(text);
-    return kept;
+    const { box, asks } = thread;
+    const { draft } = box;
+    const text = draft.peek().trim();
+    if (!text || box.keeps.peek() !== null) return false;
+    const from = this.failures.from();
+    box.keeps.set(text);
+    const to = await this.keepComment(live, thread, text);
+    // That may take a while, and the person may be at something else by now.
+    const open = this.thread.peek()?.box === box;
+    const now = draft.peek().trim();
+    if (to && open && (!now || now === text)) {
+      draft.set('');
+      this.leaveComments();
+    }
+    box.keeps.set(null);
+    if (!to) {
+      if (open || !asks) {
+        if (!now) draft.set(text);
+        if (!now || now === text) return false;
+      }
+      this.failures.attempt(from)(words.comments.notKept, words.comments.wrote(text));
+      return false;
+    }
+    if (asks) asks.unused = 0;
+    if (thread.about === 'spot' && this.now() !== to) {
+      toast(words.self.kept, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
+    }
+    return true;
   }
-  private async keepComment(live: Live | null, thread: Thread): Promise<boolean> {
+  /** Returns the project that has it now, or null. */
+  private async keepComment(live: Live | null, thread: Thread, text: string): Promise<Live | null> {
     const { part, spot, about, place, source } = thread;
-    const text = this.words.peek().trim();
-    if (!text) return false;
     const own = about === 'spot';
     const to = own ? await this.makeSelf() : live;
-    if (!to) return false;
+    if (!to) return null;
     const add = (b: Board) => {
       if (own) return void addNote(b, 'desktop', text, spot!);
       // Another window may have taken the card away, or had it show another app.
       if (place && cardOf(b, part!)?.source.trim() !== source) throw new Error(words.comments.cardChanged);
       addNote(b, part!, text, place);
     };
-    if (!(await this.edit(add, to))) return false;
-    // That may take a while, and the person may be at something else by now.
-    if (this.thread.peek() === thread) {
-      if (this.words.peek().trim() === text) this.words.set('');
-      this.leaveComments();
-    }
-    if (thread.asks) thread.asks.unused = 0;
-    if (own && this.now() !== to) {
-      toast(words.self.kept, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
-    }
-    return true;
+    return (await this.edit(add, to)) ? to : null;
   }
   async resolve(live: Live, id: string): Promise<void> {
     await this.edit((b) => void (b.notes = b.notes.filter((n) => n.id !== id)), live);
@@ -1233,10 +1269,15 @@ export class Desk {
     const reach = inside ? undefined : this.host.reach(live.name);
     const text = shown?.text ?? (own ? selfBrief(said, own.named, reach) : brief(said, reach));
     live.trouble.set(null);
+    // Its plugin may have been changed while that was read.
+    if (shown && shown.run !== run) {
+      toast(words.agents.changed);
+      return live.sending.set({ ...shown, run });
+    }
     if (own && !shown) {
       this.closeComments();
       this.customizing.set(false);
-      return live.sending.set({ use, pick: picks[use] ?? '', text, notes });
+      return live.sending.set({ use, pick: picks[use] ?? '', text, notes, run });
     }
     live.sending.set(null);
     live.asked.set(name);

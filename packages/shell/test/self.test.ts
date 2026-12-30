@@ -188,6 +188,8 @@ test('a difference keeps what did not change, and hides nothing', () => {
   assert.equal(plainly('a\u202eb\tc\u200b'), 'a\\u{202e}b\tc\\u{200b}');
   // Typed as such a code, it does not read as the character.
   assert.equal(spelled('\u200d \\u{200d} \\n'), '\\u{200d} \\\\u{200d} \\n');
+  const both = ['\\\u200d', '\\u{200d}', '\\\\u{200d}', '\u200d', '\\\\\u200d'];
+  assert.equal(new Set(both.map(spelled)).size, both.length);
 });
 
 const PACKAGED: Record<string, string> = {

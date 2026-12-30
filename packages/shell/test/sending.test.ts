@@ -47,3 +47,30 @@ test('a comment that the agent never saw stays, also under the id of one that it
   );
   desk.close();
 });
+
+test('a command that changed while it was read is shown before it runs', async () => {
+  const host = new DemoHost();
+  const own = newBoard('Appliance Desktop');
+  addNote(own, 'desktop', 'Larger', SPOT);
+  await host.save(SELF, own);
+  const desk = new Desk(host);
+  await desk.begin();
+  const plugin = (run: string) => {
+    const agents = [{ id: 'scribe', name: 'Scribe', about: '', run }];
+    desk.plugins.set([
+      { id: 'tools', on: true, plugin: { id: 'tools', name: 'Tools', about: '', buttons: [], blocks: [], agents } },
+    ]);
+  };
+  plugin('echo {task}');
+  desk.settings.set({ use: 'tools/scribe', picks: {} });
+  desk.go(`appliance:${SELF}`);
+  const live = desk.current()!;
+  await desk.send(live);
+  assert.equal(live.sending.peek()!.run, 'echo {task}');
+  plugin('other {task}');
+  await desk.send(live, live.sending.peek()!);
+  assert.deepEqual([live.sending.peek()?.run, live.asked.peek(), live.sent], ['other {task}', null, []]);
+  await desk.send(live, live.sending.peek()!);
+  assert.equal(live.sent.length, 1);
+  desk.close();
+});

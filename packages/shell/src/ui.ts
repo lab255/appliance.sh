@@ -1043,7 +1043,7 @@ const code = ({ is, lines }: Run) => {
 
 /** Comments on Appliance itself, as the agent gets them, before they go anywhere. */
 function reviewSending(desk: Desk, live: Live, sending: Sending) {
-  const { use, pick, text } = sending;
+  const { use, pick, text, run } = sending;
   const kind = desk.kinds.get().find((a) => a.id === use);
   // What came with a plugin, or from another program, is not to read otherwise than it is.
   const name = plainly(kind?.name ?? use);
@@ -1060,7 +1060,7 @@ function reviewSending(desk: Desk, live: Live, sending: Sending) {
           ? words.agents.goesToBb(picked)
           : words.agents.goesToHerdr(picked);
   const lines = text.split('\n');
-  const command = kind?.run ? commandFor(kind.run, TASK) : '';
+  const command = run ? commandFor(run, TASK) : '';
   const codes = [...lines, command].some((line) => spelled(line) !== line);
   return scroll(
     title(words.agents.askSend(name)),

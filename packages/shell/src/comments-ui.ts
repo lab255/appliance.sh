@@ -15,7 +15,7 @@ import {
   ui,
   type Child,
 } from 'aluminium';
-import { AGENTS_PAGE, LIST, type Desk, type Live, type Thread } from './desk.ts';
+import { AGENTS_PAGE, LIST, type Box, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
 import { isOn, writer, type Board, type Note } from './model.ts';
@@ -375,8 +375,13 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
         .align('stretch')
         .minHeight(0)
         .margin({ bottom: some ? GAP : 0 }),
-      composer(desk, focus, own ? words.comments.asksAppliance : words.comments.asks, mac, !place, () =>
-        desk.addComment(live, thread)
+      composer(
+        thread.box,
+        focus,
+        own ? words.comments.asksAppliance : words.comments.asks,
+        mac,
+        !place,
+        () => void desk.addComment(live, thread)
       )
     )
       .align('stretch')
@@ -388,19 +393,12 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
  * Where a comment is written. ⌘ or Ctrl with Return adds it; Return alone starts a line. `takes`: it has the
  * keyboard at once. One that a page had opened has not, as a person may be typing somewhere else.
  */
-function composer(desk: Desk, focus: Focus, asks: string, mac: boolean, takes: boolean, add: () => Promise<boolean>) {
+function composer({ draft, keeps }: Box, focus: Focus, asks: string, mac: boolean, takes: boolean, add: () => void) {
   const focused = signal(false);
-  const empty = computed(() => desk.words.get().trim() === '');
-  const busy = signal(false);
-  const submit = async () => {
-    if (empty.peek() || busy.peek()) return;
-    busy.set(true);
-    // It closes when it was kept, and stays with the words when it was not.
-    if (!(await add())) busy.set(false);
-  };
+  const empty = computed(() => draft.get().trim() === '');
   const keys = words.comments.addKeys;
   const area = TextArea()
-    .bind(desk.words)
+    .bind(draft)
     .borderless()
     .accessibilityLabel(asks)
     .testId('comments.text')
@@ -412,7 +410,7 @@ function composer(desk: Desk, focus: Focus, asks: string, mac: boolean, takes: b
     // Over the empty field, which has no placeholder of its own.
     Column(
       Show(
-        () => desk.words.get() === '',
+        () => draft.get() === '',
         () => Text(asks).color(colors.secondaryLabel).accessibilityHidden().margin({ top: -66, left: 5 })
       )
     ).height(0),
@@ -421,9 +419,9 @@ function composer(desk: Desk, focus: Focus, asks: string, mac: boolean, takes: b
         .grow()
         .minWidth(0)
         .margin([4, 0]),
-      iconButton('arrow-up', words.comments.add, () => void submit(), {
+      iconButton('arrow-up', words.comments.add, add, {
         on: () => !empty.get(),
-        enabled: () => !empty.get() && !busy.get(),
+        enabled: () => !empty.get() && keeps.get() === null,
         hint: () => words.comments.hint(keys),
         round: true,
         reached: focus.on('add'),

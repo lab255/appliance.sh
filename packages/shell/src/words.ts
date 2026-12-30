@@ -557,6 +557,7 @@ export function wordsFor(system: System) {
         `This agent is from the plugin “${plugin}”. The command below runs in the project’s machine with this text, and where the text goes is up to it.`,
       codes:
         'Characters that can’t be seen are shown by a code, like \\u{200d}. Where such a code was typed, its backslash is doubled.',
+      changed: 'The agent’s command has changed. Read it before you send your comments.',
       andLine: (line: string) => `And this line: ${line}`,
       connectFirst: 'Connect it in Agents, then send your comments again.',
       notStarted: 'it did not start',
@@ -634,6 +635,8 @@ export function wordsFor(system: System) {
       sendAll: (n: number) => `${t('Send all')} ${n}`,
       place: (page: string, element: string) => `On ${page}, at ${element}`,
       cardChanged: 'The card shows something else now. Copy what you wrote if you still need it.',
+      notKept: 'Your comment wasn’t kept',
+      wrote: (text: string) => `You wrote: “${text}”`,
       byPage: 'Written by the page',
       maybeByPage: 'May be written by the page',
       claim: t('I wrote this'),

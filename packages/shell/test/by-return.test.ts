@@ -337,11 +337,12 @@ test('a comment that takes a while to keep closes only its own panel', async () 
     await settle();
     assert.deepEqual([desk.listing.peek(), desk.words.peek(), given], [true, '', []]);
     // The box was a page's, and another one was begun before with the same words.
-    const asks = { unused: 0, closed: 0, draft: 'Same' };
+    const asks = { unused: 0, closed: 0 };
     const place = { page: '/', element: 'p', shows: '' };
     const source = live.board.peek().blocks.find((b) => b.id === 'tests')!.source;
     desk.closeComments();
-    desk.thread.set({ part: 'app.tests', spot: null, about: 'part', place, source, asks });
+    desk.words.set('Same');
+    desk.open({ part: 'app.tests', spot: null, about: 'part', place, source, asks });
     desk.words.set('Same');
     await settle();
     const page = desk.addComment(live, desk.thread.peek()!);
@@ -398,11 +399,54 @@ test('a comment that takes a while to keep closes only its own panel', async () 
   );
 });
 
+test('what was written while a comment was kept can be added too', async () => {
+  const live = await board();
+  desk.closeComments();
+  live.board.set({ ...live.board.peek(), notes: [] });
+  const { save } = host;
+  let keep = () => {};
+  host.save = async (...its) => {
+    await new Promise<void>((done) => (keep = done));
+    return save.apply(host, its);
+  };
+  const add = () => runtime.dispatch([{ Node: { id: called('comments.add'), seq: 0, kind: 'Clicked' } }]);
+  try {
+    desk.comment(['block.tests']);
+    desk.words.set('First');
+    await settle();
+    add();
+    await settle();
+    desk.words.set('Second');
+    await settle();
+    // Not before the first one is there.
+    const off = () => drawn.get(called('comments.add'))!.Enabled === false;
+    assert.ok(off());
+    add();
+    keep();
+    await settle();
+    assert.ok(!off());
+    assert.equal(desk.words.peek(), 'Second');
+    add();
+    await settle();
+    keep();
+    await settle();
+    assert.equal(desk.thread.peek(), null);
+  } finally {
+    host.save = save;
+    keep();
+    desk.closeComments();
+  }
+  assert.deepEqual(
+    live.board.peek().notes.map((note) => note.text),
+    ['First', 'Second']
+  );
+});
+
 test('Return that is still held from the first Send does not answer the second', async () => {
   await board();
+  desk.open({ part: null, spot: { page: 'board', element: 'shell', shows: '' }, about: 'spot' });
   desk.words.set('Larger');
-  const spot = { page: 'board', element: 'shell', shows: '' };
-  assert.equal(await desk.addComment(null, { part: null, spot, about: 'spot' }), true);
+  assert.equal(await desk.addComment(null, desk.thread.peek()!), true);
   desk.go('appliance:appliance-desktop');
   desk.listing.set(true);
   await settle();
