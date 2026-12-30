@@ -41,6 +41,7 @@ import {
   profilesForVm,
   shownAddress,
 } from './vm-login.js';
+import { engineAgain } from './engine-missing.js';
 import { guestAssetsDir, releaseTrustFromEnvironment } from './api-server-artifact.js';
 
 // Runtime doctor: "why doesn't my ALREADY-SET-UP runtime work?" — the
@@ -972,8 +973,7 @@ export async function runRuntimeDoctor(opts: RuntimeDoctorOptions = {}): Promise
       ...(resolveVmBinary()
         ? {
             detail: 'the clock and the api-server in the VM were not checked: the VM engine did not answer',
-            remediation:
-              'Run this again. If it stays, open the Appliance desktop app and start the Sandbox, which updates the engine.',
+            remediation: `Run this again. If it stays, ${engineAgain()}, which updates the engine.`,
           }
         : { detail: 'the clock and the api-server in the VM were not checked: there is no VM engine (see above)' }),
     });

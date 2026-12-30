@@ -90,6 +90,8 @@ fn vz_state(entitled: Option<bool>, supported: bool) -> Result<Option<&'static s
     if entitled == Some(false) {
         let next = if is_own_build(&std::env::current_exe().unwrap_or_default()) {
             "Sign it with packages/vm/scripts/sign-dev.sh"
+        } else if cfg!(target_arch = "aarch64") {
+            "Quit the Appliance desktop app and open it again, which installs the app's own engine"
         } else {
             "Open the Appliance desktop app and start the Sandbox, which installs the app's own engine"
         };

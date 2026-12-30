@@ -33,19 +33,35 @@ final class Folder {
   /// More than any choice has.
   static let most = 4096
   private let folder: Int32
+  private let path: String
 
-  init(in home: String) throws {
-    let path = home + "/.appliance"
-    if mkdir(path, 0o700) != 0 && errno != EEXIST { throw Failure(path) }
-    guard let real = realpath(path, nil) else { throw Failure(path) }
-    defer { free(real) }
-    folder = open(real, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-    guard folder >= 0 else { throw Failure(path) }
+  /// Nothing in it, and nothing that it is, is changed if it does not pass.
+  private init(opened folder: Int32, at path: String) throws {
     var its = stat()
     guard fstat(folder, &its) == 0, its.st_uid == getuid(), its.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
       close(folder)
       throw Failure(saying: "Other people can change the folder \(path).", EPERM)
     }
+    self.folder = folder
+    self.path = path
+  }
+
+  convenience init(in home: String) throws {
+    let path = home + "/.appliance"
+    if mkdir(path, 0o700) != 0 && errno != EEXIST { throw Failure(path) }
+    guard let real = realpath(path, nil) else { throw Failure(path) }
+    defer { free(real) }
+    let folder = open(real, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard folder >= 0 else { throw Failure(path) }
+    try self.init(opened: folder, at: String(cString: real))
+  }
+
+  /// A folder in it, which may not be a link. It is made if it is not there.
+  func inner(_ name: String) throws -> Folder {
+    if mkdirat(folder, name, 0o700) != 0 && errno != EEXIST { throw Failure(name) }
+    let inner = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard inner >= 0 else { throw Failure(name) }
+    return try Folder(opened: inner, at: "\(path)/\(name)")
   }
   deinit { close(folder) }
 
@@ -87,19 +103,42 @@ final class Folder {
     return text.contains(#""classic""#) ? .classic : .new
   }
 
-  /// In a new file that then takes the name, so that nothing is ever written through what is there.
   func write(_ desktop: Desktop) throws {
-    let made = ".\(Folder.choice).\(UUID().uuidString)"
-    let file = openat(folder, made, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-    guard file >= 0 else { throw Failure(Folder.choice) }
-    let bytes = Array("{\"version\":1,\"desktop\":\"\(desktop.rawValue)\"}\n".utf8)
-    var failure: Failure?
-    if Darwin.write(file, bytes, bytes.count) != bytes.count || fsync(file) != 0 { failure = Failure(Folder.choice) }
-    close(file)
-    if failure == nil && renameat(folder, made, folder, Folder.choice) != 0 { failure = Failure(Folder.choice) }
-    guard let failure else { return }
-    unlinkat(folder, made, 0)
-    throw failure
+    let text = "{\"version\":1,\"desktop\":\"\(desktop.rawValue)\"}\n"
+    try replace(Folder.choice, with: Array(text.utf8), mode: 0o600)
+  }
+
+  /// In a new file that then takes the name, so that nothing is ever written through
+  /// what is there. Who has that open keeps it. `check` gets the path of the new file
+  /// before it takes the name.
+  func replace(_ name: String, with bytes: [UInt8], mode: mode_t, check: (String) throws -> Void = { _ in }) throws {
+    let made = ".\(name).\(UUID().uuidString)"
+    let file = openat(folder, made, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
+    guard file >= 0 else { throw Failure(name) }
+    var isPlaced = false
+    defer { if !isPlaced { unlinkat(folder, made, 0) } }
+    do {
+      defer { close(file) }
+      var count = 0
+      while count < bytes.count {
+        let more = bytes.withUnsafeBytes { Darwin.write(file, $0.baseAddress! + count, $0.count - count) }
+        guard more > 0 else { throw Failure(name) }
+        count += more
+      }
+      guard fsync(file) == 0 else { throw Failure(name) }
+    }
+    try check("\(path)/\(made)")
+    guard renameat(folder, made, folder, name) == 0 else { throw Failure(name) }
+    isPlaced = true
+  }
+
+  /// Whether this is a regular file of this person with just these bytes, which they
+  /// can run and nobody else can change.
+  func has(_ name: String, with bytes: [UInt8]) -> Bool {
+    guard let (file, its) = file(name, O_RDONLY) else { return false }
+    defer { close(file) }
+    guard its.st_mode & (S_IXUSR | S_IWGRP | S_IWOTH) == S_IXUSR, its.st_size == bytes.count else { return false }
+    return (try? contents(of: file, name)) == bytes
   }
 
   /// The lock that says one of the desktops is open, or nil while another has it.
@@ -112,5 +151,17 @@ final class Folder {
     close(file)
     if number == EWOULDBLOCK { return nil }
     throw Failure(Folder.lock, number)
+  }
+}
+
+/// All of an open file.
+func contents(of file: Int32, _ name: String) throws -> [UInt8] {
+  var all: [UInt8] = []
+  var part = [UInt8](repeating: 0, count: 1 << 20)
+  while true {
+    let more = read(file, &part, part.count)
+    if more < 0 { throw Failure(name) }
+    if more == 0 { return all }
+    all += part[..<more]
   }
 }

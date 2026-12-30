@@ -459,6 +459,41 @@ test('it opens the new desktop, and goes to the earlier one and back only on a y
   assert.ok(!existsSync(join(home, '.appliance')), 'the home that was set is not used');
 });
 
+test('the engine is where an installed command looks, whichever of the two opens', seen, async () => {
+  const bin = join(homedir(), '.appliance/bin');
+  const engine = join(bin, 'appliance-vm');
+  const released = readFileSync(join(earlier, 'Contents/Resources/vm-bin/appliance-vm'));
+  const other = join(home, 'elsewhere');
+  mkdirSync(other);
+  rmSync(bin, { recursive: true, force: true });
+  try {
+    // Where none may be put, the desktop opens without a word.
+    symlinkSync(other, bin);
+    open();
+    await until('the new desktop', () => news().length);
+    assert.equal(buttons(), '');
+    assert.deepEqual(readdirSync(other), []);
+    await quit(build.identifier);
+
+    rmSync(bin);
+    open();
+    await until('the new desktop', () => news().length);
+    assert.ok(readFileSync(engine).equals(released));
+    assert.deepEqual(readdirSync(bin), ['appliance-vm']);
+    run('codesign', '--verify', '--strict', '-R=anchor apple generic', engine);
+    await quit(build.identifier);
+
+    writeFileSync(engine, 'another');
+    writeFileSync(join(homedir(), '.appliance/desktop-choice.json'), '{"version":1,"desktop":"classic"}');
+    open();
+    await until('the earlier desktop', () => classics().length);
+    assert.ok(readFileSync(engine).equals(released));
+    await quit(CLASSIC);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
 test('the earlier desktop does not run beside the new one, however it is opened', seen, async () => {
   open();
   const [window] = await until('the new desktop', () => news().length && news());

@@ -8,8 +8,8 @@ over HTTP (`packages/api-server/src/main.ts`, `routes/workloads/index.ts`).
 
 > **Prerequisites.** The [desktop app](desktop.md), also if you use only the
 > CLI: the engine that starts the VM comes with the app, and not with the CLI
-> from npm. Open the app once and choose **Set up hosting**. The VM also needs a
-> hypervisor: macOS uses
+> from npm. Open the app once. On a Mac with an Intel chip, and on Windows, also
+> choose **Set up hosting** in it. The VM also needs a hypervisor: macOS uses
 > Virtualization.framework (nothing to install). **Windows 11 with WSL2 — dev
 > machine + App Runtime** is the supported scope, pending the [owner-run
 > certification R01–R72](live-test-runbook-windows.md#results-record);

@@ -18,8 +18,13 @@ boundary; see the [Windows egress contract](docs/egress-firewall.md#windows-wsl-
 **1. Install the desktop app.** Appliance runs your apps in a VM, and the engine
 that starts it comes only with the [desktop app](docs/desktop.md). On a Mac, and
 on Windows, the CLI from npm alone can't start a VM. Get the app from the
-[latest release](https://github.com/lab255/appliance.sh/releases/latest), open it
-and choose **Set up hosting**. That puts the engine where the CLI finds it.
+[latest release](https://github.com/lab255/appliance.sh/releases/latest) and open
+it once. On a Mac with an Intel chip, and on Windows, also choose **Set up
+hosting** in it. That puts the engine where the CLI finds it.
+
+The app keeps its own engine there, in `~/.appliance/bin`: on Apple silicon it
+replaces any other each time you open it. To use an engine that you built
+yourself, set `APPLIANCE_VM` to its path.
 
 **2. Install the CLI**, with npm or with pnpm:
 

@@ -10,14 +10,19 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   chmodSync,
+  closeSync,
+  cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
+  statfsSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -38,7 +43,12 @@ before(() => {
   if (onMac.skip) return;
   folder = realpathSync(mkdtempSync(join(tmpdir(), 'appliance-launcher-')));
   check = join(folder, 'check');
-  const sources = ['launcher/choice.swift', 'launcher/start.swift', 'launcher-check/main.swift'].map(here);
+  const sources = [
+    'launcher/choice.swift',
+    'launcher/engine.swift',
+    'launcher/start.swift',
+    'launcher-check/main.swift',
+  ].map(here);
   execFileSync('swiftc', ['-module-cache-path', join(folder, 'cache'), ...sources, '-o', check]);
 });
 after(() => folder && rmSync(folder, { recursive: true, force: true }));
@@ -155,6 +165,179 @@ test('the folder can be a link, and has to be this person’s alone', onMac, () 
   assert.equal(statSync(join(home, '.appliance')).mode & 0o777, 0o700);
 });
 
+/** A program that is signed on this computer, by nobody. */
+const signed = (name, rights, identifier = 'appliance-vm') => {
+  const program = join(folder, name);
+  if (existsSync(program)) return program;
+  cpSync(check, program);
+  const its = join(folder, `${name}.plist`);
+  writeFileSync(its, JSON.stringify(rights));
+  execFileSync('plutil', ['-convert', 'xml1', its]);
+  const args = ['--force', '--sign', '-', '--identifier', identifier, '--entitlements', its, program];
+  execFileSync('codesign', args, { stdio: 'ignore' });
+  return program;
+};
+const right = 'com.apple.security.virtualization';
+const engine = () => signed('engine', { [right]: true });
+const inBin = (name = '') => join(home, '.appliance/bin', name);
+const place = () => inBin('appliance-vm');
+/** With another signature than a released one, which only the launcher asks for. */
+const put = (source = engine()) => run(['engine', home, source, 'identifier "appliance-vm"']);
+const isPut = (source) => {
+  const { status, stderr } = put(source);
+  assert.equal(status, 0, stderr);
+  assert.deepEqual(readFileSync(place()), readFileSync(engine()));
+  assert.deepEqual(readdirSync(inBin()), ['appliance-vm'], 'nothing else is left');
+  assert.ok(lstatSync(place()).isFile());
+};
+
+test('the engine is put where the command looks for it, once', onMac, () => {
+  const source = engine();
+  execFileSync('xattr', ['-w', 'com.apple.quarantine', '0081;00000000;Test;', source]);
+  isPut();
+  assert.equal(statSync(inBin()).mode & 0o777, 0o700);
+  assert.equal(statSync(place()).mode & 0o777, 0o755);
+  // macOS may add one that says which program made it.
+  assert.doesNotMatch(execFileSync('xattr', [place()], { encoding: 'utf8' }), /quarantine/);
+  execFileSync('codesign', ['--verify', '--strict', '-R=identifier "appliance-vm"', place()]);
+  assert.equal(execFileSync(place(), ['home'], { encoding: 'utf8' }).trim(), userInfo().homedir, 'it runs');
+
+  const { ino, mtimeMs } = statSync(place());
+  isPut();
+  const now = statSync(place());
+  assert.deepEqual([now.ino, now.mtimeMs], [ino, mtimeMs], 'the same one is not written again');
+});
+
+test('another engine is replaced, and who has it open keeps it', onMac, () => {
+  mkdirSync(inBin());
+  // As long as the new one, and different only at its end.
+  const old = readFileSync(engine());
+  old[old.length - 1] ^= 1;
+  writeFileSync(place(), old, { mode: 0o755 });
+  const open = openSync(place(), 'r');
+  isPut();
+  assert.deepEqual(readFileSync(open), old);
+  closeSync(open);
+
+  // The same bytes, but nobody can run it, or others can change it.
+  for (const mode of [0o644, 0o775, 0o757]) {
+    chmodSync(place(), mode);
+    isPut();
+    assert.equal(statSync(place()).mode & 0o777, 0o755);
+  }
+});
+
+test('the engine is never written through what is in its place', onMac, () => {
+  mkdirSync(inBin());
+  const other = join(home, 'other');
+  // Also if that is the very same.
+  for (const content of ['mine', readFileSync(engine())]) {
+    writeFileSync(other, content, { mode: 0o755 });
+    rmSync(place(), { force: true });
+    symlinkSync(other, place());
+    isPut();
+    assert.deepEqual(readFileSync(other), Buffer.from(content));
+  }
+  rmSync(place());
+  execFileSync('mkfifo', [place()]);
+  isPut();
+
+  rmSync(place());
+  mkdirSync(join(place(), 'full'), { recursive: true });
+  assert.equal(put().status, 1, 'a folder');
+  assert.deepEqual(readdirSync(inBin()), ['appliance-vm']);
+  assert.deepEqual(readdirSync(place()), ['full']);
+});
+
+test('no engine is put in a folder that is a link, or that others can change', onMac, () => {
+  const other = join(home, 'other');
+  mkdirSync(other);
+  symlinkSync(other, inBin());
+  assert.equal(put().status, 1);
+  assert.deepEqual(readdirSync(other), []);
+  rmSync(inBin());
+  writeFileSync(inBin(), 'mine');
+  assert.equal(put().status, 1, 'no folder at all');
+  assert.equal(readFileSync(inBin(), 'utf8'), 'mine');
+  rmSync(inBin());
+
+  mkdirSync(inBin());
+  for (const [which, path] of [
+    ['bin', inBin()],
+    ['.appliance', join(home, '.appliance')],
+  ])
+    for (const mode of [0o770, 0o702]) {
+      chmodSync(path, mode);
+      const { status, stderr } = put();
+      assert.equal(status, 1, which);
+      assert.match(stderr, /Other people can change/);
+      assert.equal(statSync(path).mode & 0o777, mode, 'it is left as it is');
+      assert.deepEqual(readdirSync(inBin()), []);
+      chmodSync(path, 0o700);
+    }
+  isPut();
+});
+
+test('only an engine that is signed as it has to be is put there', onMac, () => {
+  mkdirSync(inBin());
+  writeFileSync(place(), 'the one before', { mode: 0o755 });
+  const changed = join(folder, 'changed');
+  const bytes = readFileSync(engine());
+  // In its code, which the signature is about.
+  bytes[20_000] ^= 1;
+  writeFileSync(changed, bytes, { mode: 0o755 });
+  const link = join(folder, 'link');
+  if (!existsSync(link)) symlinkSync(engine(), link);
+  const plain = join(folder, 'plain');
+  writeFileSync(plain, 'no program');
+  for (const [what, args] of Object.entries({
+    'the launcher’s own words, which this one is not signed by': [engine()],
+    'changed later': [changed, 'identifier "appliance-vm"'],
+    'without a signature': [plain, 'identifier "appliance-vm"'],
+    'another program': [signed('other', { [right]: true }, 'other'), 'identifier "appliance-vm"'],
+    'without the right': [signed('none', {}), 'identifier "appliance-vm"'],
+    'with the right turned off': [signed('off', { [right]: false }), 'identifier "appliance-vm"'],
+    'with a text for the right': [signed('text', { [right]: 'true' }), 'identifier "appliance-vm"'],
+    'with one more': [
+      signed('more', { [right]: true, 'com.apple.security.cs.allow-jit': true }),
+      'identifier "appliance-vm"',
+    ],
+    'a link': [link, 'identifier "appliance-vm"'],
+    'nothing there': [join(folder, 'nowhere'), 'identifier "appliance-vm"'],
+  })) {
+    assert.equal(run(['engine', home, ...args]).status, 1, what);
+    assert.deepEqual(readdirSync(inBin()), ['appliance-vm'], what);
+    assert.equal(readFileSync(place(), 'utf8'), 'the one before', what);
+  }
+  isPut();
+});
+
+test('on a full disk the engine that was there stays', onMac, () => {
+  const image = join(home, 'small.dmg');
+  const disk = join(home, 'disk');
+  mkdirSync(disk);
+  const hdiutil = (...args) => execFileSync('hdiutil', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  hdiutil('create', '-size', '4m', '-fs', 'HFS+', '-volname', 'small', image);
+  hdiutil('attach', image, '-nobrowse', '-owners', 'on', '-mountpoint', disk);
+  try {
+    rmSync(join(home, '.appliance'), { recursive: true });
+    mkdirSync(join(disk, 'its/bin'), { recursive: true });
+    symlinkSync(join(disk, 'its'), join(home, '.appliance'));
+    writeFileSync(place(), 'the one before', { mode: 0o755 });
+    // Until less is free than the engine needs.
+    writeFileSync(join(disk, 'rest'), Buffer.alloc(statfsSync(disk).bavail * statfsSync(disk).bsize - 40_960));
+    const { status, stderr } = put();
+    assert.equal(status, 1);
+    assert.match(stderr, /No space left/);
+    assert.deepEqual(readdirSync(inBin()), ['appliance-vm']);
+    assert.equal(readFileSync(place(), 'utf8'), 'the one before');
+    rmSync(join(disk, 'rest'));
+    isPut();
+  } finally {
+    hdiutil('detach', '-force', disk);
+  }
+});
+
 test('on a macOS that is too old for the new desktop the earlier one opens', onMac, () => {
   for (const [choice, runs, opens] of [
     ['new', 'yes', 'new'],
@@ -242,7 +425,7 @@ test('the earlier desktop answers for its own permissions', onMac, () => {
 });
 
 test(
-  'a lock file of someone else is refused',
+  'what is of someone else is refused',
   { skip: !isHosted(process.env) && 'only an administrator can make one' },
   () => {
     assert.equal(says('lock', home), 'held');
@@ -252,6 +435,15 @@ test(
     const { status, stderr } = run(['lock', home]);
     assert.equal(status, 1);
     assert.match(stderr, /desktop\.lock/);
+
+    mkdirSync(inBin());
+    execFileSync('sudo', ['-n', 'chown', 'root', inBin()]);
+    assert.match(put().stderr, /Other people can change/, 'nor is an engine put in a folder of theirs');
+    execFileSync('sudo', ['-n', 'chown', String(userInfo().uid), inBin()]);
+    isPut();
+    execFileSync('sudo', ['-n', 'chown', 'root', place()]);
+    isPut();
+    assert.equal(statSync(place()).uid, userInfo().uid, 'one of theirs is replaced');
   }
 );
 

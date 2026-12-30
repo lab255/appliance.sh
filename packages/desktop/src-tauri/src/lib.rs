@@ -4440,6 +4440,11 @@ async fn microvm_install(app: AppHandle) -> Result<String, String> {
     let bin_dir = home.join(SHARED_PROFILES_DIR).join("bin");
     fs::create_dir_all(&bin_dir).map_err(|e| format!("create {}: {e}", bin_dir.display()))?;
     let dest = bin_dir.join(VM_BIN_NAME);
+    // In the app with both desktops the launcher has put it there, with the
+    // signature that it was released with, which one made here would replace.
+    if is_same_file(&source, &dest) {
+        return Ok(dest.to_string_lossy().to_string());
+    }
     // Unlink first: overwriting in place would truncate the inode a
     // still-running VM host process executes from.
     let _ = fs::remove_file(&dest);
@@ -4455,13 +4460,25 @@ async fn microvm_install(app: AppHandle) -> Result<String, String> {
     Ok(dest.to_string_lossy().to_string())
 }
 
+/// Whether both are there with the same bytes.
+fn is_same_file(one: &std::path::Path, other: &std::path::Path) -> bool {
+    // Cheap, before reading both in full.
+    let size = |path| {
+        fs::metadata(path)
+            .ok()
+            .filter(|its| its.is_file())
+            .map(|its| its.len())
+    };
+    size(one).is_some() && size(one) == size(other) && fs::read(one).ok() == fs::read(other).ok()
+}
+
 /// Ensure the managed engine binary in ~/.appliance/bin matches the one
 /// this build bundles, (re)installing when it's **missing or stale**.
 /// The engine reports a fixed `--version`, so a version string can't
 /// tell builds apart; we compare bytes against the bundled source
-/// instead — `microvm_install` copies that source and re-signs it with
-/// the same ad-hoc entitlement it already carries, so an up-to-date
-/// install is byte-identical. A no-op when the build ships no
+/// instead. The launcher of the app with both desktops, and `microvm_install`
+/// for a build that is signed ad hoc, leave a byte-identical one. Of a released
+/// app by itself it is signed again each time. A no-op when the build ships no
 /// installable source (we then use whatever is already on PATH/managed).
 ///
 /// This is what keeps `appliance vm dev up` (spawned via the bundled CLI,
@@ -4475,13 +4492,7 @@ async fn ensure_vm_installed(
         return Ok(());
     };
     let dest = home_dir().map(|h| h.join(SHARED_PROFILES_DIR).join("bin").join(VM_BIN_NAME));
-    let up_to_date = dest.as_ref().is_some_and(|dest| {
-        dest.is_file()
-            // Cheap length gate before reading both binaries in full.
-            && fs::metadata(&source).map(|m| m.len()).ok() == fs::metadata(dest).map(|m| m.len()).ok()
-            && fs::read(&source).ok() == fs::read(dest).ok()
-    });
-    if up_to_date {
+    if dest.is_some_and(|dest| is_same_file(&source, &dest)) {
         return Ok(());
     }
     let _ = on_event.send(serde_json::json!({
@@ -8356,6 +8367,24 @@ mod tests {
                 .collect();
             assert_eq!(serde_json::Value::Array(owners), login["of"], "{url}");
         }
+    }
+
+    #[test]
+    fn only_an_engine_with_the_same_bytes_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let (ours, there) = (dir.join("ours"), dir.join("there"));
+        std::fs::write(&ours, "engine 2").unwrap();
+        assert!(!is_same_file(&ours, &there), "none is there");
+        assert!(!is_same_file(&there, &there));
+        for other in ["engine 1", "engine 20", ""] {
+            std::fs::write(&there, other).unwrap();
+            assert!(!is_same_file(&ours, &there), "{other}");
+        }
+        std::fs::write(&there, "engine 2").unwrap();
+        assert!(is_same_file(&ours, &there));
+        assert!(!is_same_file(&dir, &dir), "folders");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// An engine from before a VM could have two systems. It writes down what

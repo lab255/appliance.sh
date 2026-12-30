@@ -18,10 +18,21 @@ export function sourcePackages(): string | null {
   return fs.existsSync(path.join(packages, 'vm', 'Cargo.toml')) ? packages : null;
 }
 
+/** Only the app for Apple silicon installs the engine each time that it is opened. */
+const installsWhenOpened = (platform: NodeJS.Platform, arch: NodeJS.Architecture) =>
+  platform === 'darwin' && arch === 'arm64';
+
+/** How the desktop app installs its engine in place of one that is there. */
+export const engineAgain = (platform = process.platform, arch = process.arch) =>
+  installsWhenOpened(platform, arch)
+    ? 'quit the Appliance desktop app and open it again'
+    : 'open the Appliance desktop app and start the Sandbox';
+
 /** Why no engine was found that runs, and the one thing to do. */
 export function missingEngine(
   platform: NodeJS.Platform = process.platform,
-  isSource = sourcePackages() !== null
+  isSource = sourcePackages() !== null,
+  arch: NodeJS.Architecture = process.arch
 ): MissingEngine {
   const chosen = process.env.APPLIANCE_VM;
   if (chosen) {
@@ -46,17 +57,21 @@ export function missingEngine(
   if (fs.existsSync(path.join(os.homedir(), '.appliance', 'bin', name))) {
     return {
       detail: 'the VM engine is installed, but it does not run. The file may be damaged',
-      remediation: 'Open the Appliance desktop app and start the Sandbox, which installs the engine again.',
+      remediation: `${capital(engineAgain(platform, arch))}, which installs the engine again.`,
     };
   }
   return {
     detail: 'the VM engine is not installed. It comes with the Appliance desktop app, and not with this command',
-    remediation: `Get the desktop app from ${RELEASES}, open it and choose "Set up hosting". Then run this command again.`,
+    remediation: `Get the desktop app from ${RELEASES} and ${
+      installsWhenOpened(platform, arch) ? 'open it once' : 'open it and choose "Set up hosting"'
+    }. Then run this command again.`,
   };
 }
 
 /** The same for a person whose command cannot go on. */
 export function missingEngineText(missing: MissingEngine = missingEngine()): string {
   const { detail, remediation } = missing;
-  return `${detail[0]!.toUpperCase()}${detail.slice(1)}.\nNext: ${remediation}`;
+  return `${capital(detail)}.\nNext: ${remediation}`;
 }
+
+const capital = (text: string) => `${text[0]!.toUpperCase()}${text.slice(1)}`;

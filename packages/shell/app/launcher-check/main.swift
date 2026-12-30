@@ -7,6 +7,10 @@ do {
   switch words[0] {
   case "read": say(try Folder(in: words[1]).read().rawValue)
   case "write": try Folder(in: words[1]).write(Desktop(rawValue: words[2])!)
+  case "engine":
+    // The launcher itself has only the one requirement. Here it can be another.
+    let requirement = words.count > 3 ? words[3] : Engine.released
+    try Engine.place(from: words[2], in: Folder(in: words[1]), requirement: requirement)
   case "opens": say(Desktop.opens(Desktop(rawValue: words[1])!, newRunsHere: words[2] == "yes").rawValue)
   case "lock":
     guard let _ = try Folder(in: words[1]).lock() else { say("busy"); break }
