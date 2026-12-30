@@ -18,6 +18,10 @@ let runtime: { loaded(): number; capabilities(json: string): void; start(): void
 const drawn = new Map<number, Op>();
 /** What each is in. What is taken away goes with all that is in it. */
 const parents = new Map<number, number>();
+/** What the app gave the keyboard to, in order. */
+const given: number[] = [];
+/** What messages keep above, as last said. */
+let above: number | null = null;
 const remove = (id: number) => {
   drawn.delete(id);
   parents.delete(id);
@@ -28,6 +32,8 @@ const remove = (id: number) => {
     for (const op of JSON.parse(some) as Op[]) {
       const put = op.InsertChild ?? op.InsertSlotChild;
       if (put) parents.set(put.child, put.parent);
+      if (op.Focus) given.push(op.Focus.id);
+      if (op.KeepToastsAbove) above = op.KeepToastsAbove.id;
       if (op.RemoveNode) remove(op.RemoveNode.id);
       if (op.SetProp) drawn.set(op.SetProp.id, { ...drawn.get(op.SetProp.id), ...op.SetProp.prop });
     }
@@ -42,7 +48,8 @@ registerHooks({
     name === 'aluminium' ? { url: aluminium, shortCircuit: true } : next(name, context),
 });
 const { app } = await import('../src/ui.ts');
-const desk = app(new DemoHost(), { mac: true });
+const host = new DemoHost();
+const desk = app(host, { mac: true });
 runtime!.loaded();
 runtime!.capabilities('{"announcements":true}');
 runtime!.start();
@@ -246,4 +253,118 @@ test('Escape closes the comments, also with the focus on Close', async () => {
   // It has one role at a time. On a Mac this is what is left for Escape, and GTK would not look at it.
   assert.equal(role(close), MAC ? 'Default' : 'Cancel');
   assert.equal(drawn.get(close)!.KeyEquivalent?.key, MAC ? 'Escape' : undefined);
+});
+
+test('what opened the comments has the keyboard again when the person closes them', async () => {
+  const live = await board();
+  desk.closeComments();
+  live.board.set({ ...live.board.peek(), notes: [{ id: 'n1', on: 'block.tests', text: 'Hello' }] });
+  await settle();
+  const press = (name: string) => runtime.dispatch([{ Node: { id: called(name), seq: 0, kind: 'Clicked' } }]);
+  for (const [open, opener] of [
+    [() => desk.comment(['block.tests']), 'block.tests.pin'],
+    [() => desk.listing.set(true), 'comments.list'],
+  ] as const) {
+    open();
+    await settle();
+    given.length = 0;
+    press('comments.close');
+    await settle();
+    assert.deepEqual(given, [called(opener)], opener);
+  }
+  // Where the pointer was, there is nothing that opened them.
+  desk.comment(['block.tests'], { x: 150, y: 310 });
+  await settle();
+  given.length = 0;
+  press('comments.close');
+  await settle();
+  assert.deepEqual(given, []);
+  // The person went elsewhere, and the keyboard with them.
+  desk.comment(['block.tests']);
+  await settle();
+  given.length = 0;
+  desk.go('installed');
+  await settle();
+  assert.deepEqual(given, []);
+});
+
+test('a comment that takes a while to keep closes only its own panel', async () => {
+  const live = await board();
+  desk.closeComments();
+  live.board.set({ ...live.board.peek(), notes: [{ id: 'n1', on: 'block.tests', text: 'Hello' }] });
+  const { save } = host;
+  let keep = () => {};
+  const add = async (text: string) => {
+    host.save = async (...its) => {
+      await new Promise<void>((done) => (keep = done));
+      return save.apply(host, its);
+    };
+    desk.comment(['block.tests']);
+    desk.words.set(text);
+    await settle();
+    const added = desk.addComment(live, desk.thread.peek()!);
+    await settle();
+    given.length = 0;
+    return added;
+  };
+  try {
+    // Nothing else happened meanwhile.
+    const first = add('One');
+    await settle();
+    await settle();
+    keep();
+    assert.equal(await first, true);
+    await settle();
+    assert.deepEqual([desk.thread.peek(), desk.words.peek(), given], [null, '', [called('block.tests.pin')]]);
+    // The person opened the list.
+    const second = add('Two');
+    await settle();
+    await settle();
+    desk.closeComments();
+    desk.listing.set(true);
+    await settle();
+    keep();
+    assert.equal(await second, true);
+    await settle();
+    assert.deepEqual([desk.listing.peek(), desk.words.peek(), given], [true, '', []]);
+    // The person writes another one, on another card.
+    const third = add('Three');
+    await settle();
+    await settle();
+    desk.comment(['block.lint']);
+    desk.words.set('Four');
+    await settle();
+    given.length = 0;
+    keep();
+    assert.equal(await third, true);
+    await settle();
+    assert.deepEqual([desk.thread.peek()?.part, desk.words.peek(), given], ['block.lint', 'Four', []]);
+  } finally {
+    host.save = save;
+    desk.words.set('');
+    desk.closeComments();
+  }
+  assert.deepEqual(
+    live.board.peek().notes.map((note) => note.text),
+    ['Hello', 'One', 'Two', 'Three']
+  );
+});
+
+test('messages keep above the switch at the end of a narrow window', async () => {
+  await board();
+  resize(1120, 760);
+  await settle();
+  above = null;
+  resize(380, 700);
+  await settle();
+  const inside = [...parents].filter(([, parent]) => parent === above).map(([child]) => child);
+  assert.deepEqual(
+    inside.map((id) => drawn.get(id)?.AccessibilityIdentifier),
+    ['switch']
+  );
+  const its = above;
+  // It is not there any more, so neither is what they keep above.
+  resize(1120, 760);
+  await settle();
+  assert.deepEqual([above, parents.has(its!)], [its, false]);
 });

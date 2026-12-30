@@ -775,8 +775,8 @@ export function switcher(desk: Desk, thumb = false): Child {
   const applets = ['catalogue', 'workspace'] as const;
   return Show(
     () => desk.both.get(),
-    () =>
-      Row(
+    () => {
+      const row = Row(
         ui.Segmented({
           items: applets.map((applet) => words[applet]),
           selected: () => applets.indexOf(desk.applet.get()),
@@ -786,7 +786,10 @@ export function switcher(desk: Desk, thumb = false): Child {
           grow: true,
           onSelect: (n) => desk.switchTo(applets[n]),
         })
-      ).padding([8, 8])
+      ).margin([8, 8]);
+      // At the bottom, messages would lie on it.
+      return thumb ? row.belowToasts() : row;
+    }
   ).shrink(0);
 }
 

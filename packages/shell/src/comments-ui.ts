@@ -15,7 +15,7 @@ import {
   ui,
   type Child,
 } from 'aluminium';
-import { AGENTS_PAGE, type Desk, type Live, type Thread } from './desk.ts';
+import { AGENTS_PAGE, LIST, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
 import type { Board, Note } from './model.ts';
@@ -43,6 +43,7 @@ const number = (count: () => number) =>
 /** How many comments a part has, on the part. It opens them. */
 export const pin = (desk: Desk, live: Live, part: string) => {
   const count = computed(() => notesOn(live, part).length);
+  const handle = desk.opener(part);
   return Show(
     () => count.get() > 0,
     () =>
@@ -67,6 +68,7 @@ export const pin = (desk: Desk, live: Live, part: string) => {
           )
           .accessibilityRole('button')
           .testId(`${part}.pin`)
+          .handledBy(handle)
           .onClick(() => void desk.comment([part]))
       )
   ).shrink(0);
@@ -191,6 +193,7 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
   ).testId('comments.pick');
   // Elsewhere the menu has it.
   if (keys) pick.keyEquivalent('a', mac ? { meta: true, shift: true } : { control: true, shift: true });
+  const opener = desk.opener(LIST);
   const toggle = () => {
     const open = desk.listing.peek();
     desk.closeComments();
@@ -225,7 +228,9 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
               size: 32,
               on: () => desk.listing.get(),
               quiet: true,
-            }).testId('comments.list'),
+            })
+              .testId('comments.list')
+              .handledBy(opener),
             Show(
               () => count() > 0,
               () => number(count).margin({ left: RING + 1, right: 8 })
@@ -299,7 +304,7 @@ export function popover(
         .shrink(0)
         .accessibilityHidden()
         .testId('comments.outside')
-        .onClick(() => desk.closeComments())
+        .onClick(() => desk.leaveComments())
         // Close and Escape do the same, so the keyboard has no need to stop here.
         .focusable(false),
       Column(
@@ -336,7 +341,7 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
     panelHead(
       focus,
       own ? spotName(spot!) : partName(board!, part!),
-      () => desk.closeComments(),
+      () => desk.leaveComments(),
       ...(item
         ? [
             iconButton('edit', words.comments.edit, () => desk.customize(item), { reached: focus.on('edit') }).testId(
@@ -467,7 +472,7 @@ function commentRows(desk: Desk, live: Live, focus: Focus, only?: (note: Note) =
 
 function list(desk: Desk, live: Live, width: number, focus: Focus) {
   return Dyn(() => {
-    const close = () => desk.closeComments();
+    const close = () => desk.leaveComments();
     const proposal = live.proposal.get();
     focus.drawn(JSON.stringify([live.name, !!proposal]));
     if (proposal)
