@@ -6,8 +6,6 @@ import { after, before, test } from 'node:test';
 import { systemOf } from '../src/tokens.ts';
 import { alert, button, click, finish, has, start, ui, until, widgets } from './driver.ts';
 
-const MAC = systemOf(navigator.platform) === 'mac';
-
 interface Search {
   id: string;
   text: string;
@@ -55,7 +53,7 @@ test('it is empty again once everything is shown, and gone from other pages', as
   assert.ok(!has('Recipe Box'));
 });
 
-test('in a narrow window the button for the sidebar has one place on a Mac, whatever else the toolbar holds', async () => {
+test('in a narrow window the button for the sidebar has one place on a Mac and Windows, whatever else the toolbar holds', async () => {
   const places = () => [
     ...(ui.command({ cmd: 'toolbar', window: 1 }) as unknown as { title: string }[])
       .filter(({ title }) => title === 'Show Sidebar')
@@ -70,9 +68,34 @@ test('in a narrow window the button for the sidebar has one place on a Mac, what
   assert.deepEqual(places(), ['toolbar']);
   go.postMessage('installed');
   await until('a page without one', () => !field() && has('Uninstall…'));
-  assert.deepEqual(places(), [MAC ? 'toolbar' : 'page']);
+  assert.deepEqual(places(), [systemOf(navigator.platform) === 'linux' ? 'page' : 'toolbar']);
   await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
   assert.deepEqual(places(), []);
+});
+
+test('the button for the terminal says what it does, in the toolbar and the menu, and is never one that is on', async () => {
+  interface Entry {
+    title: string;
+    checked: boolean | null;
+    items?: (Entry | null)[];
+  }
+  const all = (cmd: string) => ui.command({ cmd, window: 1 }) as unknown as Entry[];
+  const terminal = (of: (Entry | null)[]) => of.filter((one) => /^(show|hide) terminal$/i.test(one?.title ?? ''));
+  const both = () => {
+    const inMenus = terminal(all('menus').flatMap(({ items }) => items ?? []));
+    assert.deepEqual(
+      inMenus.map((one) => one!.checked),
+      [null]
+    );
+    return [...terminal(all('toolbar')), ...inMenus].map((one) => one!.title.toLowerCase());
+  };
+  go.postMessage('appliance:corner-shop');
+  await until('its board', () => has('pnpm run lint'));
+  assert.deepEqual(both(), ['hide terminal', 'hide terminal']);
+  await ui.act({ cmd: 'toolbarClick', window: 1, title: terminal(all('toolbar'))[0]!.title });
+  assert.deepEqual(both(), ['show terminal', 'show terminal']);
+  await ui.act({ cmd: 'toolbarClick', window: 1, title: terminal(all('toolbar'))[0]!.title });
+  assert.deepEqual(both(), ['hide terminal', 'hide terminal']);
 });
 
 test('what is taken back is gone, and the rest stays', async () => {

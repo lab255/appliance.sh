@@ -11,9 +11,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mayChange, windowsFor } from '../src/applets.ts';
+import { BrowserAsks } from '../src/browser-asks.ts';
+import { BrowserUse } from '../src/browser-use.ts';
 import { readBuild } from '../src/build.ts';
 import { copyIn, edited } from '../src/self-files.ts';
-import { LEAVE, readPrefs, writePrefs } from '../src/windows.ts';
+import { ASK, LEAVE, readPrefs, writePrefs } from '../src/windows.ts';
 import { takeLock } from './lock.mjs';
 import { whenGone } from './parent.mjs';
 
@@ -60,7 +62,12 @@ const lock = takeLock();
 const windows = new Map();
 const requests = mkdtempSync(join(tmpdir(), 'appliance-shell-'));
 let leaving = false;
+let isEnding = false;
 let worst = 0;
+
+/** For browsers. On Windows another program could have its port at the same time. With sample data there is nothing to use. */
+const asks = new BrowserAsks(() => leaving || open('catalogue'));
+const browsers = process.platform === 'win32' || args.includes('--demo') ? null : new BrowserUse({ asks, lock });
 
 /** `retry`: it is opened again after it crashed. */
 function open(applet, note, useCopy = true, retry = false) {
@@ -72,9 +79,9 @@ function open(applet, note, useCopy = true, retry = false) {
   const folder = copy?.folder ?? original;
   const began = Date.now();
   const child = spawn(process.execPath, [...process.execArgv, `${root}bin/window.mjs`, `${folder}/desktop.ts`], {
-    // The fourth is what it is told to end by: see `whenToEnd`. A window keeps the
-    // lock too, as it can be there a little longer than this.
-    stdio: ['inherit', 'inherit', 'inherit', 'pipe', ...(lock ? [lock] : [])],
+    // LEAVE is what it is told to end by: see `whenToEnd`. A window keeps the lock
+    // too, as it can be there a little longer than this.
+    stdio: ['inherit', 'inherit', 'inherit', 'pipe', browsers ? 'pipe' : 'ignore', ...(lock ? [lock] : [])],
     env: {
       ...process.env,
       APPLIANCE_SHELL_ROOT: root,
@@ -82,8 +89,9 @@ function open(applet, note, useCopy = true, retry = false) {
       APPLIANCE_SHELL_REQUESTS: requests,
       APPLIANCE_SHELL_APPLET: applet ?? '',
       APPLIANCE_SHELL_NOTE: note ?? '',
-      ...(lock ? { APPLIANCE_SHELL_LOCK: '4' } : {}),
+      ...(lock ? { APPLIANCE_SHELL_LOCK: '5' } : {}),
       ...(both && launcher ? { APPLIANCE_SHELL_SWITCH: '1' } : {}),
+      ...(browsers ? { APPLIANCE_SHELL_ASKS: '1' } : {}),
       ...(args.includes('--demo') ? { APPLIANCE_SHELL_DEMO: '1' } : {}),
       ...(args.includes('--no-plugins') ? { APPLIANCE_SHELL_PLAIN: '1' } : {}),
     },
@@ -92,6 +100,7 @@ function open(applet, note, useCopy = true, retry = false) {
   child.stdio[LEAVE].on('error', () => {});
   const window = { child, applet, again: false };
   windows.set(child.pid, window);
+  if (browsers) asks.add(child.stdio[ASK], () => window.applet);
   child.on('exit', (code, signal) => {
     windows.delete(child.pid);
     if (leaving) return finish();
@@ -112,9 +121,12 @@ function open(applet, note, useCopy = true, retry = false) {
 }
 
 /** Ends this too if no window is left. */
-function finish() {
-  if (windows.size) return;
+async function finish() {
+  if (windows.size || isEnding) return;
+  leaving = isEnding = true;
   rmSync(requests, { recursive: true, force: true });
+  // Its port is let go of by then, for when Appliance is opened again.
+  await browsers?.stop();
   process.exit(worst);
 }
 
@@ -167,4 +179,8 @@ if (launcher) {
   if (process.ppid !== launcher) leave();
   whenGone(launcher, leave);
 }
-for (const applet of wanted.length ? wanted : windowsFor(readPrefs())) open(applet);
+if (!leaving) {
+  const { browser } = readPrefs();
+  if (browser) browsers?.turn(browser === 'on');
+  for (const applet of wanted.length ? wanted : windowsFor(readPrefs())) open(applet);
+}

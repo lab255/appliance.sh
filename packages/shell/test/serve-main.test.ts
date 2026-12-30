@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { readFiles } from '../src/serve/files.ts';
+import { main, type Keeper, type MainOptions, type Server } from '../src/serve/main.ts';
+import type { SignIn } from '../src/serve/sessions.ts';
+import { thisComputer } from '../src/serve/ways.ts';
+import { Talk } from '../src/talk.ts';
+import { freePort, get, goes, Key, Page, Recorder, serve, token, writePage } from './serving.ts';
+
+/** Everybody is who they should be. */
+const good: SignIn = {
+  begin: async () => ({ url: 'https://account.example/', state: token('state') }),
+  finish: async () => 'good',
+  forget: () => [],
+};
+
+/** The server, and all that it asked of whoever started it. */
+async function run(t: TestContext, change: Partial<MainOptions> = {}, does: Partial<Keeper> = {}) {
+  const way = change.way ?? thisComputer(await freePort());
+  const asked: [string, unknown][] = [];
+  const lines: string[] = [];
+  const keeper = {} as Keeper;
+  for (const name of ['opened', 'closed', 'lost', 'yes', 'tell', 'broke'] as const)
+    keeper[name] = ((its: never, over: never) => {
+      asked.push([name, its]);
+      return (does[name] as ((...its: unknown[]) => unknown) | undefined)?.(its, over);
+    }) as never;
+  const talk: Talk<Keeper, Server> = new Talk<Keeper, Server>(
+    (message) => setImmediate(() => its.hear(message)),
+    keeper
+  );
+  const folder = writePage(t);
+  const its = main({
+    ...{ way, on: true, store: new Recorder(), signIn: good, files: () => readFiles(folder) },
+    send: (message) => setImmediate(() => talk.hear(message)),
+    write: (line) => lines.push(line),
+    ...change,
+  });
+  t.after(() => its.close());
+  const names = () => asked.map(([name]) => name);
+  return { way, talk, asked, names, lines, its, isOpen: await its.opened };
+}
+/** A page that was opened with this ticket, and comes back from the sign-in. */
+async function comes({ way, talk }: Pick<Awaited<ReturnType<typeof run>>, 'way' | 'talk'>, key = new Key()) {
+  const ticket = (await talk.ask('ticket'))!;
+  await get(way, `/?open=${ticket}`, goes);
+  const page = new Page(way);
+  const { nonce } = await page.next('challenge');
+  page.send(key.hello(nonce, { code: 'code', state: token('state') }, way.origin, ticket));
+  return { page, key, ticket };
+}
+
+test('whoever started it is asked whether a browser may come in, and can send it away', async (t) => {
+  const its = await run(t, {}, { yes: () => true });
+  assert.deepEqual(its.asked[0], ['opened', its.way.addresses.slice(0, (its.asked[0][1] as string[]).length)]);
+  const { page, key } = await comes(its);
+  await page.next('ready');
+  const [, question] = its.asked.find(([name]) => name === 'yes')!;
+  assert.equal((question as { code: string }).code, key.code);
+  const [guest, ...others] = await its.talk.ask('guests');
+  assert.deepEqual([guest.code, others.length], [key.code, 0]);
+  assert.ok(Math.abs(Date.now() - Date.parse(guest.since)) < 60_000);
+
+  await its.talk.ask('end', 'another code');
+  assert.equal((await its.talk.ask('guests')).length, 1);
+  await its.talk.ask('end', key.code);
+  assert.equal((await page.next('end')).why, 'ended');
+  assert.deepEqual(await its.talk.ask('guests'), []);
+});
+
+test('without a yes nobody comes in: a no, no answer, or nobody to ask', async (t) => {
+  const says: Keeper['yes'][] = [
+    () => false,
+    () => undefined as never,
+    () => 'yes' as never,
+    () => {
+      throw new Error('no window');
+    },
+  ];
+  for (const yes of says) {
+    const its = await run(t, {}, { yes });
+    const { page } = await comes(its);
+    assert.match((await page.next('end')).why, /^(refused|try-later)$/);
+    assert.deepEqual(await its.talk.ask('guests'), []);
+  }
+});
+
+test('every browser is sent away, and told why', async (t) => {
+  const ways: [(talk: Talk<Keeper, Server>) => Promise<unknown>, why: string][] = [
+    [(talk) => talk.ask('end', null), 'ended'],
+    [(talk) => talk.ask('signedOut'), 'signed-out'],
+    [(talk) => talk.ask('turn', false), 'off'],
+  ];
+  for (const [ends, why] of ways) {
+    const its = await run(t, {}, { yes: () => true });
+    const { page } = await comes(its);
+    await page.next('ready');
+    await ends(its.talk);
+    assert.equal((await page.next('end')).why, why);
+    assert.deepEqual(await its.talk.ask('guests'), []);
+  }
+});
+
+test('off, the port is held and nothing is there, until it is turned on', async (t) => {
+  const { way, talk, isOpen } = await run(t, { on: false });
+  assert.equal(isOpen, true);
+  assert.equal((await get(way, '/'))!.status, 404);
+  await talk.ask('turn', true);
+  assert.equal((await get(way, '/'))!.status, 200);
+});
+
+test('it can be turned while it opens', async (t) => {
+  for (const on of [true, false]) {
+    const way = thisComputer(await freePort());
+    const folder = writePage(t);
+    const files = () => readFiles(folder);
+    const its = main({ way, on: !on, store: new Recorder(), signIn: good, files, send() {}, write() {} });
+    t.after(() => its.close());
+    its.hear({ ask: 'turn', id: 1, its: on });
+    let said;
+    while (!(said = await get(way, '/'))) await new Promise((done) => setTimeout(done, 5));
+    assert.equal(said.status, on ? 200 : 404);
+  }
+});
+
+test('a ticket that nothing was opened with is not good any more', async (t) => {
+  const its = await run(t, {}, { yes: () => true });
+  const { way, talk } = its;
+  const [one, other] = [(await talk.ask('ticket'))!, (await talk.ask('ticket'))!];
+  await talk.ask('takeBack', one);
+  for (const [ticket, is] of [
+    [one, 'end'],
+    [other, 'signin'],
+  ] as const) {
+    await get(way, `/?open=${ticket}`, goes);
+    const page = new Page(way);
+    const { nonce } = await page.next('challenge');
+    page.send(new Key().hello(nonce, undefined, way.origin, ticket));
+    await page.next(is);
+  }
+});
+
+test('when an address is lost, no ticket is good and there is no other', async (t) => {
+  const { Server: HttpServer } = await import('node:http');
+  const servers: InstanceType<typeof HttpServer>[] = [];
+  const { listen } = HttpServer.prototype;
+  const way = thisComputer(await freePort());
+  t.mock.method(
+    HttpServer.prototype,
+    'listen',
+    function (this: (typeof servers)[0], ...its: Parameters<typeof listen>) {
+      servers.push(this);
+      return listen.apply(this, its);
+    }
+  );
+  const { talk, names } = await run(t, { way });
+  const ticket = (await talk.ask('ticket'))!;
+  const last = servers.pop()!;
+  await new Promise((done) => last.close(done));
+  assert.equal(await talk.ask('ticket'), null);
+  assert.ok(names().includes('lost'));
+  if (!servers.length) return;
+  await get(way, `/?open=${ticket}`, goes);
+  const page = new Page(way, 4);
+  const { nonce } = await page.next('challenge');
+  page.send(new Key().hello(nonce, undefined, way.origin, ticket));
+  assert.equal((await page.next('end')).why, 'open-from-app');
+});
+
+test('it says that the port is taken, or what else is wrong, and does not start', async (t) => {
+  const { way } = await serve(t);
+  const taken = await run(t, { way });
+  assert.deepEqual([taken.isOpen, taken.asked], [false, [['closed', { taken: true }]]]);
+  assert.equal(await taken.talk.ask('ticket'), null);
+  const files = () => {
+    throw new Error('files.json is not there');
+  };
+  const failed = await run(t, { files });
+  assert.deepEqual([failed.isOpen, failed.asked], [false, [['closed', { why: 'files.json is not there' }]]]);
+});
+
+test('what went wrong is for the person at the computer, and not for the log', async (t) => {
+  const signIn = {
+    ...good,
+    begin: async () => {
+      throw new Error('/a/folder/of/theirs');
+    },
+  };
+  const { way, talk, asked, lines } = await run(t, { signIn });
+  const ticket = (await talk.ask('ticket'))!;
+  await get(way, `/?open=${ticket}`, goes);
+  const page = new Page(way);
+  const { nonce } = await page.next('challenge');
+  page.send(new Key().hello(nonce, undefined, way.origin, ticket));
+  assert.equal((await page.next('end')).why, 'try-later');
+  assert.deepEqual(asked.at(-1), ['broke', { why: '/a/folder/of/theirs' }]);
+  assert.doesNotMatch(lines.join('\n'), /folder/);
+  assert.ok(!lines.join('\n').includes(ticket));
+});

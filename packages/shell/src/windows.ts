@@ -8,6 +8,8 @@ import { Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parsePrefs, type Applet, type Prefs } from './applets.ts';
+import type { Keeps, Shows } from './browser-asks.ts';
+import { talkOver, type Talk } from './talk.ts';
 
 const file = (home: string) => join(home, '.appliance', 'shell-window.json');
 
@@ -38,6 +40,9 @@ export function writePrefs(change: Partial<Prefs>, home = homedir()): void {
 
 /** The number of that pipe in a window, after the three that every program has. */
 export const LEAVE = 3;
+
+/** The number of the pipe over which a window and the program that opened it ask each other things. */
+export const ASK = 4;
 
 /** What a window asks of the program that opened it. */
 export interface Request {
@@ -73,6 +78,15 @@ export function whenToEnd(close: () => void): void {
   });
   pipe.resume();
   pipe.unref();
+}
+
+/** Talk with it. `shows` is what it can ask of this window. Null if no browser can come in, or nobody is there. */
+export function talkWithKeeper(shows: Shows): Talk<Shows, Keeps> | null {
+  if (!keeperOf() || !process.env.APPLIANCE_SHELL_ASKS) return null;
+  const pipe = new Socket({ fd: ASK, readable: true, writable: true });
+  const talk = talkOver<Shows, Keeps>(pipe, shows);
+  pipe.unref();
+  return talk;
 }
 
 /** Ask it. Returns whether anyone is there to hear. */

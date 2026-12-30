@@ -108,7 +108,8 @@ export class Connection {
   /** Something that is installed changed, here or in another window. */
   changed = (): void => undefined;
   private readonly open: () => Socket;
-  private readonly key: Key | null;
+  /** Null until `start`, or if this browser can't keep one. */
+  private key: Key | null = null;
   readonly around: Around;
   /** What the next `hello` brings. */
   private its: Hello['with'];
@@ -125,18 +126,17 @@ export class Connection {
   /** What went over this connection and has no answer yet. `asks`: what became of it, and not to do it. */
   private readonly sent = new Map<number, { one: Waiting; asks: boolean }>();
 
-  /** `key`: null if this browser can't keep one. */
-  constructor(open: () => Socket, key: Key | null, around: Around) {
+  constructor(open: () => Socket, around: Around) {
     this.open = open;
-    this.key = key;
     this.around = around;
     this.its = around.its;
     this.wasThere = !!around.isBack;
   }
 
-  /** Get in for the first time. */
-  start(): void {
-    if (!this.key) this.stand.set({ is: 'over', why: 'no-key' });
+  /** Get in for the first time. `key`: null if this browser can't keep one. */
+  start(key: Key | null): void {
+    this.key = key;
+    if (!key) this.stand.set({ is: 'over', why: 'no-key' });
     else if (this.around.refused) this.stand.set({ is: 'over', why: 'not-signed-in' });
     else this.connect();
   }

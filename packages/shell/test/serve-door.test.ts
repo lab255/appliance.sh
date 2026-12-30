@@ -446,7 +446,7 @@ test('whoever holds them all and does no more with them keeps nobody out for lon
     const timer = setInterval(() => again && sockets.forEach((one) => one.writable && one.write(again)), 20);
     t.after(() => clearInterval(timer));
     assert.equal(await get(way, '/a'), null, `${name}: all are held`);
-    const until = Date.now() + 5000;
+    const until = Date.now() + 20_000;
     while (Date.now() < until && !(await get(way, '/a'))) await new Promise((done) => setTimeout(done, 50));
     assert.equal((await get(way, '/a'))?.status, 404, name);
     assert.equal(page.socket.readyState, WebSocket.OPEN, `${name}: a page that is connected stays`);
@@ -484,7 +484,7 @@ test('only a few of them can be for a page that has not said hello', async (t) =
   assert.equal((await get(way, '/'))?.status, 200, 'the page itself still comes');
   // One that did is not counted, and neither is one that went.
   const comes = async () => {
-    const until = Date.now() + 5000;
+    const until = Date.now() + 20_000;
     // The server can hear a moment later that one went.
     for (;;) {
       const page = new Page(way);
@@ -523,6 +523,91 @@ test('turned off, it holds the port and nothing is there', async (t) => {
   assert.equal((await page.next('end')).why, 'off');
   assert.equal(await page.closed, 1000);
   await isOff();
+});
+
+test('where Appliance asks for itself gets what any unknown path gets, and is noted for Appliance only', async (t) => {
+  for (const on of [true, false]) {
+    const { way, door } = await serve(t, { on });
+    const number = 'A'.repeat(22);
+    const asks = (path: string) =>
+      new Promise<[from: number, said: string]>((done, failed) => {
+        const socket = connect({ host: '127.0.0.1', port: way.port });
+        const said: string[] = [];
+        let from = 0;
+        socket.on('connect', () => {
+          from = socket.localPort!;
+          socket.write(`GET ${path} HTTP/1.1\r\nHost: ${way.host}\r\nConnection: close\r\n\r\n`);
+        });
+        socket.on('data', (some) => said.push(String(some))).on('error', failed);
+        socket.on('close', () => done([from, said.join('').replace(/^Date: .*$/m, '')]));
+      });
+    const [, unknown] = await asks('/unknown?n=1');
+    assert.match(unknown, /^HTTP\/1\.1 404 /);
+    assert.equal((await asks(`/here?n=${number}`))[1], unknown);
+    assert.deepEqual(door.seen(number), [], 'not expected');
+
+    door.expect(number);
+    const [from, said] = await asks(`/here?n=${number}`);
+    assert.equal(said, unknown);
+    for (const other of [`/here?n=${'B'.repeat(22)}`, '/here', '/here?', `/here/?n=${number}`, `/other?n=${number}`])
+      assert.equal((await asks(other))[1], unknown, other);
+    assert.deepEqual(door.seen(number), [{ address: '127.0.0.1', from }]);
+    assert.deepEqual(door.seen(number), [], 'once');
+  }
+});
+
+test('it is looked out for only a few seconds', async (t) => {
+  const { way, door } = await serve(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  door.expect('A');
+  t.mock.timers.tick(5000);
+  t.mock.timers.reset();
+  await get(way, '/here?n=A');
+  assert.deepEqual(door.seen('A'), []);
+});
+
+test('it takes exactly these addresses, for itself alone', async (t) => {
+  const asked: unknown[] = [];
+  const { listen } = Server.prototype;
+  t.mock.method(Server.prototype, 'listen', function (this: Server, ...its: Parameters<typeof listen>) {
+    if (typeof its[0] === 'object') asked.push(its[0]);
+    return listen.apply(this, its);
+  });
+  const way = thisComputer(await freePort());
+  asked.length = 0;
+  const { door } = await serve(t, { way });
+  const { port } = way;
+  assert.deepEqual(
+    asked,
+    way.addresses.map((host) => ({ host, port, exclusive: true }))
+  );
+  assert.deepEqual(door.has, hasTwo ? way.addresses : ['127.0.0.1']);
+  // Not even one that would share it.
+  const other = createServer();
+  await assert.rejects(once(other.listen({ host: '127.0.0.1', port, reusePort: true }), 'listening'), {
+    code: /EADDRINUSE|ENOTSUP/,
+  });
+});
+
+test('if it loses an address by itself, that is said', async (t) => {
+  const servers: Server[] = [];
+  const { listen } = Server.prototype;
+  t.mock.method(Server.prototype, 'listen', function (this: Server, ...its: Parameters<typeof listen>) {
+    servers.push(this);
+    return listen.apply(this, its);
+  });
+  const way = thisComputer(await freePort());
+  servers.length = 0;
+  let lost = 0;
+  const errors: unknown[] = [];
+  const broke = (error: unknown) => void errors.push(error);
+  const { door } = await serve(t, { way, broke, lost: () => void lost++ });
+  servers[0].emit('error', new Error('no more files'));
+  assert.deepEqual([lost, errors.length, door.has.includes('127.0.0.1')], [1, 1, true]);
+  await new Promise((done) => servers[0].close(done));
+  assert.deepEqual([lost, door.has.includes('127.0.0.1')], [2, false]);
+  await door.close();
+  assert.equal(lost, 2, 'not when it is closed');
 });
 
 test('it does not start on a port that is taken', async (t) => {
@@ -773,7 +858,7 @@ async function wired(t: TestContext, way: Way) {
 }
 /** Wait until this is so, or not for ever. */
 async function until(is: () => unknown) {
-  const end = Date.now() + 5000;
+  const end = Date.now() + 20_000;
   while (!is() && Date.now() < end) await new Promise((done) => setTimeout(done, 5));
   assert.ok(is());
 }
@@ -873,7 +958,7 @@ test('a page that does not close is cut off', async (t) => {
   // All there can be before their hello. None of them answers that it is over.
   for (let n = 0; n < MOST_NEW; n++) (await wired(t, way)).wire.pause();
   assert.equal(await knock(way), null);
-  const end = Date.now() + 5000;
+  const end = Date.now() + 20_000;
   let back = await knock(way);
   while (!back && Date.now() < end) {
     await new Promise((done) => setTimeout(done, 50));

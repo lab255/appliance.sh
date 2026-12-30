@@ -62,6 +62,10 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | `src/app-ui.ts`             | The page about an app, and what it may do                        |
 | `src/desktop-store.ts`      | Installed apps, over `appliance runtime`; `demo-store.ts`        |
 | `src/windows.ts`            | What a window asks of `bin/appliance-shell.mjs`                  |
+| `src/browser-use.ts`        | Starts the server for browsers, and knows that it answers        |
+| `src/browser-asks.ts`       | Which window asks the person when a browser wants something      |
+| `src/talk.ts`               | How these programs ask each other things                         |
+| `src/serve/`                | That server: `bin/serve.mjs` runs `main.ts`                      |
 | `src/parts.ts`              | Icons, state chips, logs, alerts and commands, over Aluminium    |
 | `src/states.ts`             | Loading, empty, failed, offline and not available                |
 | `src/words.ts`              | Every word the window shows, with its capitals. Only here        |
@@ -118,6 +122,13 @@ Without that file the Workspace is on if there are boards already. Each window
 is a process, as Aluminium opens windows only at startup.
 `bin/appliance-shell.mjs` starts them and stays: a window asks it to open or
 close another by leaving a file for it and sending `SIGUSR2`.
+
+With `"browser": "on"` or `"off"` there, it also starts `bin/serve.mjs`, which
+has port 43105 of this computer for as long as Appliance is open. `on`, it hands
+out the page for a browser. `off`, it holds the port, so that no other program can
+be at that address, and nothing is there. The server has no window. What a person
+has to decide goes over a pipe to `bin/appliance-shell.mjs`, and from there to a
+window. Nothing sets this yet, and there is no such server on Windows.
 
 The Catalogue reads `appliance runtime search --json`, so the `appliance`
 command has to be at least as new as this package. If there is no list, that

@@ -4,7 +4,7 @@
  */
 
 import type { Note, Spot } from './model.ts';
-import { cssRoles, PALETTES, systemOf, TARGETS, type System } from './tokens.ts';
+import { cssRoles, PALETTES, systemOf, TARGETS, type Marks, type System } from './tokens.ts';
 
 /** How the page and the shell talk. The page can add a comment and see them; no more. */
 export interface Bridge {
@@ -421,12 +421,15 @@ export function commentLayer(bridge: Bridge, roles: string): void {
 
 // The page may be on another system than the one that made the script, so it chooses.
 // They are on an element of ours, not on `:host`, which a page's own style comes before.
-const ROLES = Object.fromEntries(
-  (Object.keys(PALETTES) as System[]).map((on) => [on, `${cssRoles('.ours', on)}.ours{--target:${TARGETS[on]}px}`])
-);
-const roles = `(${JSON.stringify(ROLES)})[(${systemOf})(navigator.platform)]`;
+const roles = (own: Marks = {}) => {
+  const all = (Object.keys(PALETTES) as System[]).map((on) => [
+    on,
+    `${cssRoles('.ours', on, own)}.ours{--target:${TARGETS[on]}px}`,
+  ]);
+  return `(${JSON.stringify(Object.fromEntries(all))})[(${systemOf})(navigator.platform)]`;
+};
 
-export const sampleScript = () => `(${commentLayer})((${frameBridge})(), ${roles});`;
+export const sampleScript = () => `(${commentLayer})((${frameBridge})(), ${roles()});`;
 /** The script for a page that came through the proxy. It leaves no tag behind. */
-export const proxyScript = () =>
-  `document.currentScript.remove();\n(${commentLayer})((${proxyBridge})(${JSON.stringify(HERE)}), ${roles});`;
+export const proxyScript = (marks?: Marks) =>
+  `document.currentScript.remove();\n(${commentLayer})((${proxyBridge})(${JSON.stringify(HERE)}), ${roles(marks)});`;

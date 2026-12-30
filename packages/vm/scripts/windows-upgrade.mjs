@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   closeSync,
   copyFileSync,
   existsSync,
@@ -23,6 +24,7 @@ import {
 import { get } from 'node:http';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { LOG, logIn, startReleased, wait } from './windows-upgrade-docker.mjs';
 
 if (process.platform !== 'win32' || !process.env.GITHUB_ACTIONS) {
   console.error('This ends WSL as a whole and deletes distros, so it runs only on a throwaway machine.');
@@ -121,7 +123,6 @@ RUN mkdir /d && touch /d/a
 RUN rm -rf /d && mkdir /d && touch /d/b
 `;
 const MAKE_DOCKER = `set -e
-for i in $(seq 120); do docker info >/dev/null 2>&1 && break; sleep 1; done
 mkdir -p /tmp/c; echo ${Buffer.from(DOCKERFILE).toString('base64')} | base64 -d > /tmp/c/Dockerfile
 docker build -q -t own:1 /tmp/c
 docker volume create keep; docker run --rm -v keep:/v own:1 sh -c 'echo in-volume > /v/note'
@@ -140,19 +141,44 @@ fact 'login user' "su appliance -c 'id -un; docker ps -q | wc -l'"
 `;
 const release = (distro) => inside(distro, 'cat /etc/alpine-release').out.trim();
 const encoded = (script) => `echo ${Buffer.from(script).toString('base64')} | base64 -d | sh`;
-const factsOf = (engine, name) =>
-  factsIn(run(engine, ['shell', name, '--root', '--', encoded(FILES + DOCKER)], { seconds: 300 }).out);
+/** Runs a script that uses Docker, and shows Docker's log when it does not answer after that. */
+function withDocker(engine, name, script) {
+  const shell = (text, options) => run(engine, ['shell', name, '--root', '--', encoded(text)], options);
+  try {
+    return shell(script, { seconds: 300 }).out;
+  } finally {
+    // A call of its own: the script may hang, or end early.
+    const { code, out, err } = shell(LOG, { seconds: 60, code: 'any' });
+    if (code !== 0 || logIn(out)) quote(logIn(out) ?? `The VM did not say how Docker is (${code}): ${out}${err}`);
+  }
+}
+const factsOf = (engine, name) => factsIn(withDocker(engine, name, FILES + DOCKER));
+/** For every VM with Docker that 1.70.0 starts. */
+const startOld = (name, start = () => up(OLD, name)) =>
+  startReleased({
+    start,
+    stop: () => stop(OLD, name),
+    ask() {
+      const { out, err } = run(OLD, ['shell', name, '--root', '--', encoded(wait())], { seconds: 300, code: 'any' });
+      return out || err;
+    },
+    show: quote,
+    note(text) {
+      say(name, text);
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${scenario}: ${text}\n`);
+    },
+  });
 
 /** A VM with Docker, files of all kinds and a container that starts by itself. */
 function madeByOld(name) {
   run(OLD, ['create', name, '--dev', '--docker']);
-  up(OLD, name);
+  startOld(name);
   fill(name);
 }
 function fill(name) {
   assert.match(release(distroOf(name)), /^3\.21\./);
   inside(distroOf(name), MAKE_FILES);
-  run(OLD, ['shell', name, '--root', '--', encoded(MAKE_DOCKER)], { seconds: 300 });
+  withDocker(OLD, name, MAKE_DOCKER);
 }
 const upgrade = (name, args = [], options = {}) =>
   run(cli, ['vm', 'upgrade', '--name', name, ...args], { seconds: 900, ...options });
@@ -234,7 +260,7 @@ async function cluster() {
       cwd: resolve('examples', 'demo-node-container'),
     });
   run(OLD, ['create', name, '--dev', '--docker']);
-  start(OLD);
+  startOld(name, () => start(OLD));
   fill(name);
   deploy(OLD);
   const before = await facts(OLD);
@@ -290,7 +316,7 @@ grep -e '^fish=' -e '^[.]mine' /etc/apk/world`
   stop(NEW, name);
 
   // An older Appliance knows only the old system, which is as it was.
-  start(OLD);
+  startOld(name, () => start(OLD));
   assert.match(release(distroOf(name)), /^3\.21\./);
   compare('1.70.0 after the upgrade', before, await facts(OLD));
   stop(OLD, name);
@@ -588,7 +614,8 @@ async function cuts() {
     say(`${what}: ${phase}`, text.trim().split('\n').at(-1));
     await allQuiet(name);
     assert.ok(!existsSync(join(folderOf(name), 'wsl-system')));
-    up(phase.startsWith('Making') ? NEW : OLD, name);
+    if (phase.startsWith('Making')) up(NEW, name);
+    else startOld(name);
     assert.match(release(distroOf(name)), /^3\.21\./);
     compare('the VM after that', before, factsOf(NEW, name));
     stop(NEW, name);
@@ -791,7 +818,7 @@ async function disk() {
   rmSync(filler);
   await allQuiet(name);
   assert.deepEqual(systems(name), [distroOf(name)]);
-  up(OLD, name);
+  startOld(name);
   compare('the VM after a disk that was full', before, factsOf(OLD, name));
   stop(OLD, name);
   upgrade(name, ['--yes']);

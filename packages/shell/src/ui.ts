@@ -3,7 +3,6 @@
 import {
   batch,
   Button,
-  Checkbox,
   Column,
   computed,
   Divider,
@@ -19,7 +18,6 @@ import {
   Show,
   signal,
   SecureInput,
-  Select,
   Surface,
   Text,
   TextArea,
@@ -48,6 +46,7 @@ import {
 } from './model.ts';
 import {
   caption,
+  checkbox,
   chip,
   dealRows,
   NARROW,
@@ -64,6 +63,7 @@ import {
   mono,
   own,
   scroll,
+  select,
   setCommands,
   setCommandState,
   setToolbar,
@@ -319,7 +319,10 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     const file = !building && native ? [openFile] : [];
     // Who only uses apps finds them in Settings.
     const more = builds === 'true' ? [settings, plugins] : [settings];
-    const own = [...(building ? workspace : comment), ...file, ...both, ...more];
+    // Says what it does, as in the web version, so it is not a command that is on or off.
+    const hides = desk.shellShown.get();
+    const now = workspace.map((c) => (c.id === 'shell' && hides ? { ...c, title: words.window.hideTerminal } : c));
+    const own = [...(building ? now : comment), ...file, ...both, ...more];
     // Appliance's own shortcuts stay as they are, whatever a plugin asks for.
     const taken = new Set(own.map((c) => `${c.key}${!!c.shift}`));
     const added = (building ? desk.extensions.commands.get() : []).map((command) => {
@@ -355,7 +358,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     const board = !!live && !live.problem.get();
     state('customize', board, desk.customizing.get());
     state('comment', board || !!desk.host.self, desk.picking.get());
-    state('shell', board, desk.shellShown.get());
+    state('shell', board);
     state('stop', live?.status.get().is === 'running');
     state('clear', board);
     state('shut-down', live?.machine.power.get() === 'running');
@@ -540,7 +543,7 @@ function newAppliance(desk: Desk) {
         .gap(6)
         .align('stretch'),
       Column(
-        Checkbox(words.project.isolated).bind(isolated).testId('new.isolated'),
+        checkbox({ label: words.project.isolated, checked: isolated, testId: 'new.isolated' }),
         caption(words.project.isolatedHelp).wrap()
       )
         .gap(6)
@@ -1144,15 +1147,17 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
     rows.push(
       Row(
         caption(pick),
-        Select([words.agents.pick, ...picks.map((c) => c.title)])
-          .selected(() => picked() + 1)
-          .accessibilityLabel(words.agents.pickFor(pick, name))
-          .testId(`agents.${id}.pick`)
-          .onSelect((n) => {
+        select({
+          items: [words.agents.pick, ...picks.map((c) => c.title)],
+          selected: () => picked() + 1,
+          a11yLabel: words.agents.pickFor(pick, name),
+          testId: `agents.${id}.pick`,
+          grow: true,
+          onSelect: (n) => {
             const { [id]: _, ...others } = desk.settings.peek().picks;
             void desk.saveSettings({ picks: n > 0 ? { ...others, [id]: picks[n - 1].id } : others });
-          })
-          .grow()
+          },
+        })
       )
         .gap(8)
         .align('center')
@@ -1372,7 +1377,7 @@ function editor(desk: Desk, live: Live, action?: Action, block?: Block) {
         ? Row(TextArea().bind(source).accessibilityLabel(label).testId('edit.source').height(120).grow())
         : Row(TextInput().bind(source).accessibilityLabel(label).testId('edit.source').onSubmit(save).grow())
     ),
-    ...(action ? [Checkbox(words.customize.ask).bind(confirm).testId('edit.confirm')] : []),
+    ...(action ? [checkbox({ label: words.customize.ask, checked: confirm, testId: 'edit.confirm' })] : []),
     ...(field === 'url' ? [caption(words.customize.addressHelp).wrap()] : []),
     message(error, 'edit.error'),
     Row(

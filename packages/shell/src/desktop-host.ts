@@ -29,7 +29,9 @@ import { boardJson, installedApp, isLocal, newBoard, parseBoard, type Board } fr
 import { Plain } from './output.ts';
 import { CODE_OFF, HAS_CODE } from './plugins.ts';
 import { edited } from './self-files.ts';
-import { quoted, Session, spawnCli, spawnProblem } from './session.ts';
+import { spawnProblem } from './problem.ts';
+import { quoted, Session, spawnCli } from './session.ts';
+import type { Marks } from './tokens.ts';
 import { Tunnel } from './tunnel.ts';
 import { readPrefs, request, writePrefs } from './windows.ts';
 
@@ -72,8 +74,11 @@ export class DesktopHost implements Host {
   readonly release?: Release;
   readonly asksChanges: boolean;
 
-  /** `packaged`, `changeable` and `release`: see build.ts. */
-  constructor(options: { cli?: string[]; home?: string } & Partial<Build> = {}) {
+  private readonly marks?: () => Marks;
+
+  /** `marks`: what the window draws marks with now. `packaged`, `changeable` and `release`: see build.ts. */
+  constructor(options: { cli?: string[]; home?: string; marks?: () => Marks } & Partial<Build> = {}) {
+    this.marks = options.marks;
     this.packaged = options.packaged ?? false;
     this.release = options.release;
     this.cli = options.cli ?? ['appliance'];
@@ -326,7 +331,7 @@ export class DesktopHost implements Host {
     const upstream: Upstream = app ? published(port) : { host: url.host, connect: () => this.reachPort(machine, port) };
     const key = `${name}/${block}`;
     this.closePage(key);
-    const page = new Page(upstream, comments);
+    const page = new Page(upstream, comments, this.marks);
     this.pages.set(key, page);
     return page.start(url.pathname + url.search + url.hash, name);
   }

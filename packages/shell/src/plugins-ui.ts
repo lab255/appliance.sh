@@ -3,11 +3,9 @@
 import {
   batch,
   Button,
-  Checkbox,
   Column,
   Dyn,
   Row,
-  Select,
   signal,
   Surface,
   Text,
@@ -19,7 +17,7 @@ import {
 import { SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { plainly } from './diff.ts';
-import { caption, formError, heading, message, mono, scroll, title } from './parts.ts';
+import { caption, checkbox, formError, heading, message, mono, scroll, select, title } from './parts.ts';
 import {
   contents,
   CODE_OFF,
@@ -133,11 +131,13 @@ function parts(desk: Desk): Child {
     return [
       Row(
         Text(PARTS[part]).grow(),
-        Select([words.product, ...able.map((p) => p.name)])
-          .selected(() => at + 1)
-          .accessibilityLabel(words.plugins.whoLabel(PARTS[part]))
-          .testId(`plugins.part.${part}`)
-          .onSelect((n) => void desk.pickPart(part, n ? able[n - 1].id : ''))
+        select({
+          items: [words.product, ...able.map((p) => p.name)],
+          selected: at + 1,
+          a11yLabel: words.plugins.whoLabel(PARTS[part]),
+          testId: `plugins.part.${part}`,
+          onSelect: (n) => void desk.pickPart(part, n ? able[n - 1].id : ''),
+        })
       )
         .gap(8)
         .align('center'),
@@ -162,11 +162,13 @@ function pluginCard(desk: Desk, { id, on, plugin, problem, ended }: Installed, e
       heading(plainly(name)).truncation('end').grow().minWidth(0),
       ...(plugin
         ? [
-            Checkbox(words.plugins.on)
-              .bind(using)
-              .accessibilityLabel(words.plugins.use(name))
-              .testId(`plugins.${id}.on`)
-              .onToggle((now) => void desk.turnPlugin(id, now)),
+            checkbox({
+              label: words.plugins.on,
+              checked: using,
+              a11yLabel: words.plugins.use(name),
+              testId: `plugins.${id}.on`,
+              onToggle: (now) => void desk.turnPlugin(id, now),
+            }),
           ]
         : [])
     )
@@ -285,12 +287,14 @@ function adding(desk: Desk, { draft, name, folder, error }: Fields, read: Read, 
     ...(boards.length
       ? [
           Row(
-            Select([words.plugins.fromBoardPick, ...boards.map((live) => live.board.peek().name)])
-              .selected(() => 0)
-              .accessibilityLabel(words.plugins.fromBoard)
-              .testId('plugins.board')
-              .onSelect((n) => n > 0 && edit(pluginFrom(boards[n - 1].board.peek())))
-              .grow()
+            select({
+              items: [words.plugins.fromBoardPick, ...boards.map((live) => live.board.peek().name)],
+              selected: 0,
+              a11yLabel: words.plugins.fromBoard,
+              testId: 'plugins.board',
+              grow: true,
+              onSelect: (n) => void (n > 0 && edit(pluginFrom(boards[n - 1].board.peek()))),
+            })
           ),
         ]
       : []),

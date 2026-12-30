@@ -19,6 +19,40 @@ index c35cfef..91f30e3 100644
              })
          })
          .collect()
+diff --git a/crates/aluminium-capi/src/platform.rs b/crates/aluminium-capi/src/platform.rs
+index 5ee59df..51151dd 100644
+--- a/crates/aluminium-capi/src/platform.rs
++++ b/crates/aluminium-capi/src/platform.rs
+@@ -67,6 +67,29 @@ pub fn capabilities_json(capabilities: &Capabilities) -> String {
+     serde_json::to_string(capabilities).expect("Capabilities serialises")
+ }
+ 
++/// What the system's colour `name` is now, as `#rrggbbaa`, in a dark window or
++/// a light one. `None` where a backend can't say it from any thread, which is
++/// everywhere but Windows, and for a name that is no colour's.
++pub fn system_color(name: &str, dark: bool) -> Option<String> {
++    use aluminium_core::protocol::{Appearance, SystemColor};
++    let color: SystemColor = serde_json::from_value(name.into()).ok()?;
++    let appearance = if dark {
++        Appearance::Dark
++    } else {
++        Appearance::Light
++    };
++    #[cfg(target_os = "windows")]
++    {
++        let c = aluminium_windows::WindowsBackend::system_color(color, appearance);
++        Some(format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a))
++    }
++    #[cfg(not(target_os = "windows"))]
++    {
++        let _ = (color, appearance);
++        None
++    }
++}
++
+ type Started = Box<dyn FnOnce(Capabilities)>;
+ 
+ thread_local! {
 diff --git a/crates/aluminium-capi/src/ui.rs b/crates/aluminium-capi/src/ui.rs
 index fea497c..5e5431e 100644
 --- a/crates/aluminium-capi/src/ui.rs
@@ -488,6 +522,58 @@ index 3bcd238..5cbebd7 100644
          .expect("the Inbox row");
      let f = ui.absolute_frame(inbox);
      let pill = pills
+diff --git a/crates/aluminium-core/src/controls/indicator.rs b/crates/aluminium-core/src/controls/indicator.rs
+index c63b370..9a68df2 100644
+--- a/crates/aluminium-core/src/controls/indicator.rs
++++ b/crates/aluminium-core/src/controls/indicator.rs
+@@ -305,7 +305,7 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
+     let mut content: Vec<View> = vec![part.into()];
+     let label = props.label.map(reader);
+     if let Some(label) = &label {
+-        let label = label.clone();
++        let (label, shown) = (label.clone(), label.clone());
+         let m = machine.clone();
+         let text = label_text(Text::dynamic(move || label()), props.size, &common.style)
+             .dynamic_color(move || {
+@@ -315,6 +315,8 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
+                     crate::theme::ColorToken::TertiaryLabel
+                 }
+             })
++            // Without a word it takes no room, and the ring is the box's.
++            .hidden(move || shown().is_empty())
+             .a11y_hidden(true);
+         content.push(text.into());
+     }
+diff --git a/crates/aluminium-core/src/controls/tests.rs b/crates/aluminium-core/src/controls/tests.rs
+index 3e7e260..fcb3284 100644
+--- a/crates/aluminium-core/src/controls/tests.rs
++++ b/crates/aluminium-core/src/controls/tests.rs
+@@ -585,6 +585,25 @@ fn a_themed_checkbox_toggles_by_click_and_space() {
+     assert!(ui.a11y_tree().contains("checkbox \"Notify\" focused"));
+ }
+ 
++/// One whose words are beside it, as a label of their own.
++#[test]
++fn a_themed_checkbox_without_words_is_as_wide_as_its_box() {
++    let ui = ui(|| {
++        crate::view::Row::new()
++            .child(
++                Checkbox::new("")
++                    .a11y_label("Notify")
++                    .control_style(ControlStyle::Themed),
++            )
++            .into()
++    });
++    let id = by_role(&ui, AccessibilityRole::Checkbox);
++    let row = ui.widget(id).frame;
++    let inside = ui.native_children(crate::protocol::NativeParent::SurfaceContent(id));
++    let part = ui.widget(inside[0]).frame;
++    assert_eq!((row.width, part.x), (part.width, 0.0));
++}
++
+ #[test]
+ fn a_themed_switch_reports_its_state() {
+     let on = signal(true);
 diff --git a/crates/aluminium-core/src/runtime/client.rs b/crates/aluminium-core/src/runtime/client.rs
 index 74c7d2f..47bcf13 100644
 --- a/crates/aluminium-core/src/runtime/client.rs
@@ -599,6 +685,50 @@ index 866f8b3..eb825ce 100644
          let old_scope = {
              let mut inner = rc.borrow_mut();
              let Some(h) = inner.hosts.get_mut(&host) else {
+diff --git a/crates/aluminium-core/src/theme/defaults_tests.rs b/crates/aluminium-core/src/theme/defaults_tests.rs
+index 5f010f0..b021713 100644
+--- a/crates/aluminium-core/src/theme/defaults_tests.rs
++++ b/crates/aluminium-core/src/theme/defaults_tests.rs
+@@ -182,6 +182,11 @@ fn fluent_preset_matches_wave4b_2_4() {
+     assert_eq!(t.metrics.focus_ring_width, 2.0);
+     assert_eq!(t.metrics.focus_ring_offset, 1.0);
+     assert_eq!(t.metrics.focus_ring_style, FocusRingStyle::TwoTone);
++    // Appliance's gray in dark, where WinUI's is white.
++    assert_eq!(
++        c.focus_ring,
++        adaptive(rgba(0, 0, 0, 228), rgb(160, 161, 159))
++    );
+     // High contrast adds GroupBorder → Label, AccentText → Link.
+     assert_eq!(
+         high(&t, ColorToken::GroupBorder),
+diff --git a/crates/aluminium-core/src/theme/palettes.golden.txt b/crates/aluminium-core/src/theme/palettes.golden.txt
+index 49a7144..c0c12d8 100644
+--- a/crates/aluminium-core/src/theme/palettes.golden.txt
++++ b/crates/aluminium-core/src/theme/palettes.golden.txt
+@@ -52,7 +52,7 @@ preset Windows
+   FillHover: #00000009, #FFFFFF0F | #00000009, #FFFFFF0F
+   FillPressed: #00000006, #FFFFFF0A | #00000006, #FFFFFF0A
+   FillDisabled: #F9F9F94D, #FFFFFF0B | #F9F9F94D, #FFFFFF0B
+-  FocusRing: #000000E4, #FFFFFF | Label, Label
++  FocusRing: #000000E4, #A0A19F | Label, Label
+   Danger: #C42B1C, #FF99A4 | Label, Label
+   Warning: #9D5D00, #FCE100 | Label, Label
+   Success: #0F7B0F, #6CCB5F | Label, Label
+diff --git a/crates/aluminium-core/src/theme/presets.rs b/crates/aluminium-core/src/theme/presets.rs
+index 13910c3..ce1524e 100644
+--- a/crates/aluminium-core/src/theme/presets.rs
++++ b/crates/aluminium-core/src/theme/presets.rs
+@@ -259,8 +259,8 @@ pub(crate) const fn fluent_palette() -> Palette {
+         fill_hover: adaptive(rgba(0, 0, 0, 9), rgba(255, 255, 255, 15)),
+         fill_pressed: adaptive(rgba(0, 0, 0, 6), rgba(255, 255, 255, 10)),
+         fill_disabled: adaptive(rgba(249, 249, 249, 77), rgba(255, 255, 255, 11)),
+-        // FocusStrokeColorOuter.
+-        focus_ring: adaptive(rgba(0, 0, 0, 228), WHITE),
++        // FocusStrokeColorOuter; in dark, Appliance's gray.
++        focus_ring: adaptive(rgba(0, 0, 0, 228), rgb(160, 161, 159)),
+         // SystemFillColorCritical / Caution / Success.
+         danger: adaptive(rgb(196, 43, 28), rgb(255, 153, 164)),
+         warning: adaptive(rgb(157, 93, 0), rgb(252, 225, 0)),
 diff --git a/crates/aluminium-core/src/tree/composite/host.rs b/crates/aluminium-core/src/tree/composite/host.rs
 index a58afea..f7bdcea 100644
 --- a/crates/aluminium-core/src/tree/composite/host.rs
@@ -865,8 +995,1211 @@ index 0cfdd28..977f90b 100644
              }
          }
      }
+diff --git a/crates/aluminium-node/src/lib.rs b/crates/aluminium-node/src/lib.rs
+index dbef2e6..edf00fb 100644
+--- a/crates/aluminium-node/src/lib.rs
++++ b/crates/aluminium-node/src/lib.rs
+@@ -165,6 +165,13 @@ pub fn capabilities(headless: bool) -> String {
+     aluminium_capi::platform::capabilities_json(&capabilities)
+ }
+ 
++/// What the system's colour `name` is now, as `#rrggbbaa`, or `null` where the
++/// platform can't say. Any thread can ask.
++#[napi]
++pub fn system_color(name: String, dark: bool) -> Option<String> {
++    aluminium_capi::platform::system_color(&name, dark)
++}
++
+ /// Create an app with no windows on the calling thread (which must later
+ /// call [`run`]: on macOS, the main thread) and return its id, which is
+ /// also its handle id.
+diff --git a/crates/aluminium-windows/src/lib.rs b/crates/aluminium-windows/src/lib.rs
+index ac41082..8629135 100644
+--- a/crates/aluminium-windows/src/lib.rs
++++ b/crates/aluminium-windows/src/lib.rs
+@@ -143,6 +143,17 @@ impl WindowsBackend {
+     pub fn capabilities() -> aluminium_core::Capabilities {
+         capabilities::declared(true, true, true)
+     }
++
++    /// What `color` is in a window of `appearance` now, with the user's accent
++    /// and contrast theme: for what an app draws where the backend does not (a
++    /// page in a web view). It only asks the system, so any thread can call it.
++    #[cfg(target_os = "windows")]
++    pub fn system_color(
++        color: aluminium_core::protocol::SystemColor,
++        appearance: aluminium_core::protocol::Appearance,
++    ) -> aluminium_core::protocol::Rgba {
++        win32::system_color_now(color, appearance)
++    }
+ }
+ 
+ impl Default for WindowsBackend {
+diff --git a/crates/aluminium-windows/src/win32/appearance.rs b/crates/aluminium-windows/src/win32/appearance.rs
+index 2962f2d..e220ff1 100644
+--- a/crates/aluminium-windows/src/win32/appearance.rs
++++ b/crates/aluminium-windows/src/win32/appearance.rs
+@@ -70,7 +70,9 @@ use windows::Win32::Graphics::Gdi::{
+     COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_INACTIVECAPTIONTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+     RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SYS_COLOR_INDEX,
+ };
+-use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
++use windows::Win32::System::Registry::{
++    RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
++};
+ use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+ use windows::Win32::UI::Controls::{SetWindowTheme, CLR_DEFAULT, PBM_SETBARCOLOR, PBM_SETBKCOLOR};
+ use windows::Win32::UI::WindowsAndMessaging::{
+@@ -204,12 +206,40 @@ pub(super) fn accent() -> Rgba {
+ }
+ 
+ /// WinUI's `AccentFillColorDefault` in the dark theme: the accent's light
+-/// shade (40% white over the accent), which takes black text. Every accent
++/// shade, which takes black text. It is the one Windows made of the accent
++/// (`SystemAccentColorLight2`), which its own apps are drawn with, or 40%
++/// white over the accent if that can't be read. Every accent
+ /// fill in a dark window uses it (the drawn alert's Default button, the
+ /// core's prominent buttons, selection and badges through
+ /// `SystemColor::Accent`), so dark has one accent treatment (R5-W17).
+ pub(super) fn dark_accent_fill() -> Rgba {
+-    super::widgets::composite(Rgba::new(255, 255, 255, 102), accent())
++    let made = || super::widgets::composite(Rgba::new(255, 255, 255, 102), accent());
++    #[cfg(test)]
++    if ACCENT_OVERRIDE.with(|a| a.get()).is_some() {
++        return made();
++    }
++    user_accent_light2().unwrap_or_else(made)
++}
++
++/// `SystemAccentColorLight2`, if the registry has it.
++fn user_accent_light2() -> Option<Rgba> {
++    // From Light3 to Dark3, each as R, G, B and a byte that says nothing.
++    let mut shades = [[0u8; 4]; 8];
++    let mut size = std::mem::size_of_val(&shades) as u32;
++    // SAFETY: shades and size are valid for writes; the strings are static.
++    let status = unsafe {
++        RegGetValueW(
++            HKEY_CURRENT_USER,
++            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent"),
++            w!("AccentPalette"),
++            RRF_RT_REG_BINARY,
++            None,
++            Some(shades.as_mut_ptr().cast()),
++            Some(&mut size),
++        )
++    };
++    let [r, g, b, _] = shades[1];
++    (status.is_ok() && size as usize == std::mem::size_of_val(&shades)).then(|| Rgba::rgb(r, g, b))
+ }
+ 
+ /// The user's accent colour as the registry has it, if it does.
+@@ -340,6 +370,18 @@ pub(super) fn system_rgba(color: SystemColor, palette: Palette) -> Rgba {
+     }
+ }
+ 
++/// [`WindowsBackend::system_color`](crate::WindowsBackend::system_color).
++pub(crate) fn system_color_now(color: SystemColor, appearance: Appearance) -> Rgba {
++    let palette = if high_contrast() {
++        Palette::HighContrast
++    } else if appearance == Appearance::Dark {
++        Palette::Dark
++    } else {
++        Palette::Light
++    };
++    system_rgba(color, palette)
++}
++
+ /// Resolve a protocol colour for a window with `palette`: concrete colours
+ /// as given, system colours to the palette's, composited over the window
+ /// colour when translucent (GDI text and lines are opaque).
+diff --git a/crates/aluminium-windows/src/win32/behind.rs b/crates/aluminium-windows/src/win32/behind.rs
+index f61dd7d..221b55a 100644
+--- a/crates/aluminium-windows/src/win32/behind.rs
++++ b/crates/aluminium-windows/src/win32/behind.rs
+@@ -923,7 +923,7 @@ pub(super) fn set_shadowed(st: &mut State, parent: NativeParent, id: WidgetId, o
+ }
+ 
+ /// Surface `id`'s shadow, in its parent's client pixels, if it is shown.
+-fn shadow_of(st: &State, id: u64) -> Option<ChildShadow> {
++pub(super) fn shadow_of(st: &State, id: u64) -> Option<ChildShadow> {
+     let w = st.widgets.get(&id).filter(|w| !w.hidden)?;
+     let shadow = w.shadow?;
+     let (x, y, width, height) = rect_px(st, w);
+@@ -959,6 +959,12 @@ pub(super) fn shadows_in(
+         .collect()
+ }
+ 
++/// The shadows that fall on widget `id` from outside it, in its client pixels.
++pub(super) fn shadows_across(st: &State, id: WidgetId) -> Vec<ChildShadow> {
++    let layers = behind(st, id).layers.into_iter();
++    layers.flat_map(|l| l.shadows).collect()
++}
++
+ /// Whether sibling `other` lies over surface `id`.
+ fn lies_over(st: &State, other: u64, id: WidgetId) -> bool {
+     let (Some(o), Some(w)) = (st.widgets.get(&other), st.widgets.get(&id.0)) else {
+diff --git a/crates/aluminium-windows/src/win32/draw.rs b/crates/aluminium-windows/src/win32/draw.rs
+index 7733272..41b186b 100644
+--- a/crates/aluminium-windows/src/win32/draw.rs
++++ b/crates/aluminium-windows/src/win32/draw.rs
+@@ -71,7 +71,9 @@ use windows::Win32::Graphics::Direct2D::{
+     D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+ };
+ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+-use windows::Win32::Graphics::Gdi::{InvalidateRect, HDC};
++use windows::Win32::Graphics::Gdi::{
++    RedrawWindow, HDC, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
++};
+ use windows::Win32::UI::WindowsAndMessaging::{
+     CreateWindowExW, DestroyWindow, GetParent, GetWindowLongPtrW, SetLayeredWindowAttributes,
+     SetWindowLongPtrW, GWL_EXSTYLE, LWA_ALPHA, WINDOW_EX_STYLE, WS_CHILD, WS_EX_LAYERED, WS_POPUP,
+@@ -580,6 +582,17 @@ impl ChildShadow {
+         self.rect.bottom += y;
+     }
+ 
++    /// The same shadow of the surface at `(x, y, width, height)`.
++    fn at(self, (x, y, width, height): (i32, i32, i32, i32)) -> Self {
++        let rect = D2D_RECT_F {
++            left: x as f32,
++            top: y as f32,
++            right: (x + width) as f32,
++            bottom: (y + height) as f32,
++        };
++        ChildShadow { rect, ..self }
++    }
++
+     /// The rectangle the shadow may draw in.
+     pub(super) fn reach(&self) -> D2D_RECT_F {
+         let spread = self.blur / 2.0;
+@@ -1184,29 +1197,62 @@ fn shape_geometry_at(
+     }
+ }
+ 
+-/// Surface `id`'s shadow, or where it falls, changed: repaint what it
+-/// falls on, its parent and the siblings it lies over.
++/// Surface `id`'s shadow changes, or did: repaint where it falls on screen,
++/// if it has one and is shown. Before a change that takes it away, and after
++/// one that brings it. That is where its window is: in a batch its frame may
++/// be a newer one, to which the window moves after the batch.
+ pub(super) fn repaint_shadow(st: &State, id: u64) {
+     let Some(w) = st.widgets.get(&id) else {
+         return;
+     };
+-    // SAFETY: plain window-manager calls on live windows.
+-    unsafe {
+-        if let Ok(parent) = GetParent(w.hwnd) {
+-            let _ = InvalidateRect(Some(parent), None, true);
+-        }
+-        for below in super::behind::siblings_below(st, WidgetId(id)) {
+-            if let Some(b) = st.widgets.get(&below.0) {
+-                let _ = InvalidateRect(Some(b.hwnd), None, false);
+-            }
++    if let (Some(shadow), Ok(parent)) = (
++        super::behind::shadow_of(st, id),
++        // SAFETY: a plain query on a live window.
++        unsafe { GetParent(w.hwnd) },
++    ) {
++        if let Some(at) = super::frames::rect_in_parent(w.hwnd, parent) {
++            repaint_with_children(parent, &shadow.at(at).reach());
+         }
+     }
+ }
+ 
+-/// After a change that moves or reshapes widget `id`'s shadow.
+-pub(super) fn shadow_changed(st: &State, id: u64) {
+-    if st.widgets.get(&id).is_some_and(|w| w.shadow.is_some()) {
+-        repaint_shadow(st, id);
++/// Surface `id` was at `was` in its parent (left, top, width, height) and is
++/// somewhere else now: repaint where its shadow fell, and where it falls.
++pub(super) fn shadow_moved(st: &State, id: u64, was: Option<(i32, i32, i32, i32)>) {
++    let Some(w) = st.widgets.get(&id) else {
++        return;
++    };
++    let Some(shadow) = super::behind::shadow_of(st, id) else {
++        return;
++    };
++    // SAFETY: a plain query on a live window.
++    let Ok(parent) = (unsafe { GetParent(w.hwnd) }) else {
++        return;
++    };
++    repaint_with_children(parent, &shadow.reach());
++    if let Some(was) = was {
++        repaint_with_children(parent, &shadow.at(was).reach());
++    }
++}
++
++/// Repaint `part` of `hwnd` and of all that is in it there. A shadow shows
++/// through whatever has no fill of its own, or one that is not opaque, however
++/// deep that is in what the shadow falls on.
++pub(super) fn repaint_with_children(hwnd: HWND, part: &D2D_RECT_F) {
++    let part = RECT {
++        left: part.left.floor() as i32,
++        top: part.top.floor() as i32,
++        right: part.right.ceil() as i32,
++        bottom: part.bottom.ceil() as i32,
++    };
++    // SAFETY: a live window of this thread, and a rectangle of our own.
++    unsafe {
++        let _ = RedrawWindow(
++            Some(hwnd),
++            Some(&part),
++            None,
++            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
++        );
+     }
+ }
+ 
+@@ -1332,9 +1378,10 @@ fn focus_colors(palette: Palette) -> (Rgba, Rgba) {
+     use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT};
+     let sys = super::appearance::sys_color;
+     match palette {
+-        // FocusStrokeColorOuter / Inner (Windows 11 light and dark).
++        // FocusStrokeColorOuter / Inner (Windows 11 light and dark), the outer
++        // one in dark as gray as Appliance's rings are everywhere.
+         Palette::Light => (Rgba::new(0, 0, 0, 228), Rgba::new(255, 255, 255, 179)),
+-        Palette::Dark => (Rgba::rgb(255, 255, 255), Rgba::new(0, 0, 0, 179)),
++        Palette::Dark => (Rgba::rgb(160, 161, 159), Rgba::new(0, 0, 0, 179)),
+         Palette::HighContrast => (sys(COLOR_WINDOWTEXT), sys(COLOR_WINDOW)),
+     }
+ }
+@@ -1779,12 +1826,28 @@ mod tests {
+     //! Drawing into a bitmap in memory: no window, and nothing on screen.
+ 
+     use super::*;
++    use aluminium_core::protocol::Appearance;
+     use aluminium_core::protocol::GradientStop;
++    use aluminium_core::theme::ColorToken;
+     use windows::Win32::Graphics::Gdi::{
+         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject,
+         BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+     };
+ 
++    /// What Fluent draws itself has the ring of the preset, so that a button
++    /// of the system and one of the app are ringed alike.
++    #[test]
++    fn a_native_control_has_the_ring_colour_of_the_preset() {
++        let theme = Theme::fluent();
++        for (palette, appearance) in [
++            (Palette::Light, Appearance::Light),
++            (Palette::Dark, Appearance::Dark),
++        ] {
++            let token = theme.resolve(ColorToken::FocusRing, appearance);
++            assert_eq!(focus_colors(palette).0, resolve(token, palette));
++        }
++    }
++
+     /// `gradient` filling a white `w` by `h` bitmap: its `[r, g, b]`s.
+     fn filled(gradient: &LinearGradient, w: i32, h: i32) -> Vec<[u8; 3]> {
+         let info = BITMAPINFO {
+diff --git a/crates/aluminium-windows/src/win32/field_frame.rs b/crates/aluminium-windows/src/win32/field_frame.rs
+index 239a7bb..32b1bd6 100644
+--- a/crates/aluminium-windows/src/win32/field_frame.rs
++++ b/crates/aluminium-windows/src/win32/field_frame.rs
+@@ -33,8 +33,8 @@ use windows::core::{w, PCWSTR};
+ use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
+ use windows::Win32::Graphics::Gdi::{
+     ClientToScreen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, ExcludeClipRect, FillRect,
+-    FillRgn, GetSysColorBrush, GetWindowDC, RedrawWindow, ReleaseDC, COLOR_WINDOW, HBRUSH,
+-    RDW_FRAME, RDW_INVALIDATE, RDW_NOCHILDREN,
++    FillRgn, GetSysColorBrush, GetWindowDC, RedrawWindow, ReleaseDC, RestoreDC, SaveDC,
++    COLOR_WINDOW, HBRUSH, HDC, RDW_FRAME, RDW_INVALIDATE, RDW_NOCHILDREN,
+ };
+ use windows::Win32::UI::Controls::STATE_SYSTEM_INVISIBLE;
+ use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
+@@ -248,9 +248,33 @@ pub(super) fn redraw(edit: HWND) {
+     }
+ }
+ 
+-/// `WM_NCPAINT` for an editor with a drawn frame: what is behind it at the
+-/// corners, the field's fill, then the strokes.
++/// `WM_NCPAINT` for an editor with a drawn frame.
+ pub(super) fn nc_paint(shared: &Shared, edit: HWND) {
++    // SAFETY: the DC of a live window of this thread, released here.
++    unsafe {
++        let hdc = GetWindowDC(Some(edit));
++        if !hdc.is_invalid() {
++            paint(shared, edit, hdc);
++            ReleaseDC(Some(edit), hdc);
++        }
++    }
++}
++
++/// `WM_PRINT` with `PRF_NONCLIENT` for an editor with a drawn frame, after
++/// the EDIT's own handling, which knows of no frame: a picture of the window
++/// (`behind.rs`, under a dialog or a popover) has it too.
++pub(super) fn nc_print(shared: &Shared, edit: HWND, hdc: HDC) {
++    // SAFETY: the message's own DC, whose clip is put back.
++    unsafe {
++        let saved = SaveDC(hdc);
++        paint(shared, edit, hdc);
++        let _ = RestoreDC(hdc, saved);
++    }
++}
++
++/// The frame of `edit`, on `hdc`, whose origin is the window's corner: what is
++/// behind it at the corners, the field's fill, then the strokes.
++fn paint(shared: &Shared, edit: HWND, hdc: HDC) {
+     let (behind, palette) = {
+         let st = shared.state.borrow();
+         (
+@@ -261,7 +285,7 @@ pub(super) fn nc_paint(shared: &Shared, edit: HWND) {
+     let enabled = unsafe { IsWindowEnabled(edit) }.as_bool();
+     let focused = unsafe { GetFocus() } == edit;
+     let dpi = dpi_of(edit);
+-    // SAFETY: the DC is released and every GDI object made here deleted;
++    // SAFETY: the caller's DC; every GDI object made here is deleted;
+     // the fill brush is the parent's answer (or the system's).
+     unsafe {
+         let (mut window, mut client) = (RECT::default(), RECT::default());
+@@ -271,10 +295,6 @@ pub(super) fn nc_paint(shared: &Shared, edit: HWND) {
+         let _ = ClientToScreen(edit, &mut origin);
+         let (w, h) = (window.right - window.left, window.bottom - window.top);
+         let (cx, cy) = (origin.x - window.left, origin.y - window.top);
+-        let hdc = GetWindowDC(Some(edit));
+-        if hdc.is_invalid() {
+-            return;
+-        }
+         let ask = if enabled {
+             WM_CTLCOLOREDIT
+         } else {
+@@ -341,7 +361,6 @@ pub(super) fn nc_paint(shared: &Shared, edit: HWND) {
+             Some((s.rest, (dpi as f32 / 96.0).round().max(1.0))),
+             (bottom, (width * dpi as f32 / 96.0).round().max(1.0)),
+         );
+-        ReleaseDC(Some(edit), hdc);
+     }
+ }
+ 
+diff --git a/crates/aluminium-windows/src/win32/frames.rs b/crates/aluminium-windows/src/win32/frames.rs
+index 3e0f6c6..6506e50 100644
+--- a/crates/aluminium-windows/src/win32/frames.rs
++++ b/crates/aluminium-windows/src/win32/frames.rs
+@@ -73,7 +73,7 @@ struct Move {
+ }
+ 
+ /// Where `hwnd` is in `parent`'s client pixels.
+-fn rect_in_parent(hwnd: HWND, parent: HWND) -> Option<(i32, i32, i32, i32)> {
++pub(super) fn rect_in_parent(hwnd: HWND, parent: HWND) -> Option<(i32, i32, i32, i32)> {
+     let mut r = windows::Win32::Foundation::RECT::default();
+     // SAFETY: plain queries on live windows; the points are valid for
+     // writes.
+@@ -165,7 +165,9 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
+                     id,
+                     hwnd: w.hwnd,
+                     still: was == Some(rect),
+-                    was: was.filter(|_| w.backdrop || super::behind::has_outline(w)),
++                    was: was.filter(|_| {
++                        w.backdrop || w.shadow.is_some() || super::behind::has_outline(w)
++                    }),
+                     parent,
+                     rect,
+                 })
+@@ -263,7 +265,9 @@ fn defer_moves(group: &[&Move]) {
+ /// Kind-specific work after a widget's native window moved.
+ fn after_move(shared: &Rc<Shared>, m: &Move) {
+     let (id, hwnd, was) = (m.id, m.hwnd, m.was);
+-    super::draw::shadow_changed(&shared.state.borrow(), id.0);
++    if !m.still {
++        super::draw::shadow_moved(&shared.state.borrow(), id.0, was);
++    }
+     {
+         let mut st = shared.state.borrow_mut();
+         super::behind::changed(&mut st, Some(id));
+@@ -428,6 +432,15 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
+         }
+     }
+     super::behind::changed(&mut shared.state.borrow_mut(), Some(id));
++    // The shadow of what lies over the view (a toast) is painted on what is in
++    // it, and went along. It belongs where it was, and nowhere else.
++    for shadow in super::behind::shadows_across(&shared.state.borrow(), id) {
++        let mut part = shadow.reach();
++        super::draw::repaint_with_children(hwnd, &part);
++        part.top += (old - new) as f32;
++        part.bottom += (old - new) as f32;
++        super::draw::repaint_with_children(hwnd, &part);
++    }
+     super::clipping::scrolled(shared, id, old - new);
+     super::clipping::cut_editors(shared);
+     super::list_focus::update(shared);
+diff --git a/crates/aluminium-windows/src/win32/keyboard.rs b/crates/aluminium-windows/src/win32/keyboard.rs
+index 4ed2b32..d4d286c 100644
+--- a/crates/aluminium-windows/src/win32/keyboard.rs
++++ b/crates/aluminium-windows/src/win32/keyboard.rs
+@@ -670,18 +670,21 @@ pub(super) fn next_stop(shared: &Shared, root: HWND, from: HWND, backwards: bool
+     stop_after(&order, Some(from), backwards)
+ }
+ 
+-/// Tab or Shift+Tab, where the dialog manager does not move the focus as it
+-/// should: while the top-level window itself has it (no control focused), in a
+-/// window with a focusable surface ([`tab_order`]), and behind a modal one,
+-/// whose stops are the only ones. Returns whether the key was handled.
++/// Tab or Shift+Tab, also with Ctrl, which leaves a terminal's grid too, where
++/// the dialog manager does not move the focus as it should: while the
++/// top-level window itself has it (no control focused), in a window with a
++/// focusable surface ([`tab_order`]), and behind a modal one, whose stops are
++/// the only ones. Returns whether the key was handled.
+ pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
+     if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
+         return false;
+     }
+     let modifiers = modifiers_now();
+-    if !(modifiers.is_empty() || modifiers == Modifiers::SHIFT) {
++    if (modifiers | Modifiers::CONTROL | Modifiers::SHIFT) != Modifiers::CONTROL | Modifiers::SHIFT
++    {
+         return false;
+     }
++    let backwards = modifiers.contains(Modifiers::SHIFT);
+     // SAFETY: plain query.
+     let focus = unsafe { GetFocus() };
+     let modal = modal_scope(shared, root);
+@@ -699,7 +702,7 @@ pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
+         }
+     }
+     let from = (focus != root).then_some(focus);
+-    let Some(target) = stop_after(&order, from, modifiers == Modifiers::SHIFT) else {
++    let Some(target) = stop_after(&order, from, backwards) else {
+         // The only stop keeps the focus.
+         return focus != root;
+     };
+diff --git a/crates/aluminium-windows/src/win32/log_view.rs b/crates/aluminium-windows/src/win32/log_view.rs
+index c2a442c..250e980 100644
+--- a/crates/aluminium-windows/src/win32/log_view.rs
++++ b/crates/aluminium-windows/src/win32/log_view.rs
+@@ -58,8 +58,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
+     CreateWindowExW, DestroyWindow, GetParent, GetScrollInfo, GetWindowLongW, GetWindowRect,
+     SendMessageW, SetWindowPos, ES_AUTOHSCROLL, GWL_STYLE, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS,
+     SIF_RANGE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
+-    WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETFONT, WM_SETREDRAW,
+-    WM_SETTEXT, WM_VSCROLL, WS_BORDER, WS_CLIPSIBLINGS, WS_DISABLED, WS_TABSTOP, WS_VISIBLE,
++    WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETFONT,
++    WM_SETREDRAW, WM_SETTEXT, WM_SIZE, WM_VSCROLL, WS_BORDER, WS_CLIPSIBLINGS, WS_DISABLED,
++    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+ };
+ 
+ /// Every log view of one session, by widget id.
+@@ -166,7 +167,7 @@ pub(super) fn wraps(props: &[aluminium_core::protocol::Prop]) -> bool {
+ /// scrolls sideways instead.
+ pub(super) fn style(wrap: bool) -> WINDOW_STYLE {
+     use windows::Win32::UI::WindowsAndMessaging::{
+-        ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, WS_CHILD, WS_HSCROLL, WS_VSCROLL,
++        ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, WS_CHILD, WS_HSCROLL,
+     };
+     let base = WS_CHILD
+         | WS_VISIBLE
+@@ -230,6 +231,7 @@ pub(super) fn props_applied(shared: &Shared, id: WidgetId) {
+     let mut logs = shared.appliance.logs.borrow_mut();
+     if let Some(log) = logs.map.get_mut(&id.0) {
+         log.building = false;
++        fit_bar(log.hwnd);
+         if log.follow_tail && log.following {
+             scroll_to_end(log.hwnd);
+         }
+@@ -288,6 +290,10 @@ pub(super) fn apply_font(shared: &Shared, id: WidgetId, size: f32, dpi: u32) {
+                 let _ = DeleteObject(old.into());
+             }
+         }
++        // Other lines fit now (`keep_at_end` can't: the logs are borrowed).
++        if log.follow_tail && log.following && !log.building {
++            scroll_to_end(log.hwnd);
++        }
+     }
+ }
+ 
+@@ -440,6 +446,7 @@ fn carry_over(log: &LogData, old: HWND) {
+         send(new, WM_SETREDRAW, 0, 0);
+         send(new, WM_SETFONT, log.font.0 as usize, 0);
+         send(new, WM_SETTEXT, 0, text.as_ptr() as isize);
++        fit_bar(new); // the font came while it was empty, and hid it
+         send(new, EM_SETSEL, start as usize, end as isize);
+         if log.follow_tail && log.following {
+             scroll_to_end(new);
+@@ -553,6 +560,7 @@ pub(super) fn set_text(shared: &Shared, id: WidgetId, text: &str) {
+             Some(LPARAM(text_w.as_ptr() as isize)),
+         );
+     }
++    fit_bar(log.hwnd);
+     // A reset log shows its end if it follows (a prefilled one waits for
+     // the rest of its props: `props_applied`).
+     if log.follow_tail && log.following && !log.building {
+@@ -642,6 +650,54 @@ fn edit(log: &mut LogData, insert: Option<&str>, drop: usize, units: usize) {
+         }
+         send(WM_SETREDRAW, 1, 0);
+         let _ = InvalidateRect(Some(hwnd), None, true);
++        if fit_bar(hwnd) && follow {
++            scroll_to_end(hwnd);
++        }
++    }
++}
++
++/// Show the scroll bar while there is something to scroll to, and not a dead
++/// one otherwise. Returns whether that changed, and the wrapping with it.
++fn fit_bar(hwnd: HWND) -> bool {
++    use windows::Win32::UI::Controls::{
++        SetScrollInfo, ShowScrollBar, EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_GETRECT,
++    };
++    // SAFETY: plain queries and messages to a live EDIT of this thread.
++    unsafe {
++        let line = super::subclass::line_height(hwnd).unwrap_or(0);
++        if line <= 0 {
++            return false;
++        }
++        let mut text = RECT::default();
++        SendMessageW(
++            hwnd,
++            EM_GETRECT,
++            None,
++            Some(LPARAM(&mut text as *mut RECT as isize)),
++        );
++        let count = SendMessageW(hwnd, EM_GETLINECOUNT, None, None).0;
++        // Without the bar lines are longer, so there are no more of them: what
++        // fits beside it fits without it too, and this comes to rest.
++        let fit = ((text.bottom - text.top) / line).max(1);
++        let more = count > fit as isize;
++        let shown = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VSCROLL.0 != 0;
++        if more == shown || ShowScrollBar(hwnd, SB_VERT, more).is_err() {
++            return false;
++        }
++        if more {
++            // The control set no range while the bar was hidden, and sets one
++            // now only if the lines are laid out anew, which wrapping does.
++            let info = SCROLLINFO {
++                cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
++                fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
++                nMax: SendMessageW(hwnd, EM_GETLINECOUNT, None, None).0 as i32 - 1,
++                nPage: fit as u32,
++                nPos: SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, None, None).0 as i32,
++                ..Default::default()
++            };
++            SetScrollInfo(hwnd, SB_VERT, &info, true);
++        }
++        true
+     }
+ }
+ 
+@@ -686,6 +742,18 @@ fn user_scrolled(shared: &Shared, id: WidgetId) {
+     }
+ }
+ 
++/// The lines were laid out anew: a view that follows is at its end still.
++fn keep_at_end(shared: &Shared, id: WidgetId) {
++    let Ok(logs) = shared.appliance.logs.try_borrow() else {
++        return; // whoever has it is changing the log, and scrolls it after
++    };
++    if let Some(log) = logs.map.get(&id.0).filter(|log| !log.building) {
++        if log.follow_tail && log.following {
++            scroll_to_end(log.hwnd);
++        }
++    }
++}
++
+ /// The log control's `WM_CTLCOLORSTATIC` (a read-only `EDIT` asks for
+ /// that, not `WM_CTLCOLOREDIT`): the edit background, so a log reads as
+ /// a text field. Dark windows get the dark control colours.
+@@ -751,6 +819,12 @@ unsafe extern "system" fn log_proc(
+         if panicked(&shared) {
+             return result;
+         }
++        if msg == WM_GETDLGCODE {
++            return super::subclass::multiline_code(result, lparam);
++        }
++        if matches!(msg, WM_SIZE | WM_SETFONT) && fit_bar(hwnd) {
++            keep_at_end(&shared, WidgetId(uidsubclass as u64));
++        }
+         let user_scroll = match msg {
+             WM_VSCROLL | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR | WM_LBUTTONUP => true,
+             // A selection drag past the edge scrolls.
+diff --git a/crates/aluminium-windows/src/win32/mod.rs b/crates/aluminium-windows/src/win32/mod.rs
+index 69335f1..fd0f002 100644
+--- a/crates/aluminium-windows/src/win32/mod.rs
++++ b/crates/aluminium-windows/src/win32/mod.rs
+@@ -190,6 +190,8 @@ mod util;
+ mod web_view;
+ mod widgets;
+ 
++pub(crate) use appearance::system_color_now;
++
+ use std::cell::{Cell, RefCell};
+ use std::collections::{HashMap, VecDeque};
+ use std::ffi::c_void;
+diff --git a/crates/aluminium-windows/src/win32/subclass.rs b/crates/aluminium-windows/src/win32/subclass.rs
+index 04e1c7b..35f1878 100644
+--- a/crates/aluminium-windows/src/win32/subclass.rs
++++ b/crates/aluminium-windows/src/win32/subclass.rs
+@@ -18,7 +18,8 @@
+ //! would otherwise turn Enter into a default-button command for the window
+ //! and never deliver it to the EDIT. Answering `WM_GETDLGCODE` with
+ //! `DLGC_WANTMESSAGE` for Enter keeps it; Tab and the other navigation keys
+-//! still go to the dialog manager.
++//! still go to the dialog manager. From a `TextArea` too, whose EDIT would
++//! keep Tab ([`multiline_code`]).
+ 
+ use std::rc::Rc;
+ 
+@@ -33,23 +34,24 @@ use super::widgets::{commit_number_edit, get_window_text};
+ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+ use windows::Win32::Graphics::Gdi::{
+     ClientToScreen, FillRect, GetDC, GetSysColorBrush, GetTextMetricsW, GetWindowDC, ReleaseDC,
+-    SelectObject, COLOR_WINDOW, HBRUSH, HGDIOBJ, TEXTMETRICW,
++    SelectObject, COLOR_WINDOW, HBRUSH, HDC, HGDIOBJ, TEXTMETRICW,
+ };
+ use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_UNDO};
+ use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR};
+ use windows::Win32::UI::Input::KeyboardAndMouse::{
+     GetKeyState, IsWindowEnabled, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
++    VK_TAB,
+ };
+ use windows::Win32::UI::Shell::SUBCLASSPROC;
+ use windows::Win32::UI::WindowsAndMessaging::{
+     GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect, SendMessageW, SetWindowPos,
+-    DLGC_WANTMESSAGE, ES_MULTILINE, GWL_STYLE, HTBORDER, HTCLIENT, HTNOWHERE, MSG,
+-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CHAR, WM_CLEAR,
+-    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE, WM_GETDLGCODE, WM_GETFONT,
+-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
+-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
+-    WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT,
+-    WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
++    DLGC_HASSETSEL, DLGC_WANTALLKEYS, DLGC_WANTMESSAGE, DLGC_WANTTAB, ES_MULTILINE, GWL_STYLE,
++    HTBORDER, HTCLIENT, HTNOWHERE, MSG, PRF_NONCLIENT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
++    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CHAR, WM_CLEAR, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
++    WM_CUT, WM_ENABLE, WM_GETDLGCODE, WM_GETFONT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
++    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
++    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE,
++    WM_PRINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
+ };
+ 
+ /// Whether widget `id`'s input method has marked text.
+@@ -75,6 +77,25 @@ fn queries_enter(lparam: LPARAM) -> bool {
+         || (msg.message == WM_CHAR && msg.wParam.0 == '\r' as usize)
+ }
+ 
++/// What a multi-line EDIT answers to `WM_GETDLGCODE`, given its own `code`.
++///
++/// It wants every key (`DLGC_WANTALLKEYS`), and gives Tab back to its dialog
++/// (`WM_NEXTDLGCTL`), which our windows are not: the focus never left it. So
++/// it does not want Tab, which then moves the focus as from any other control.
++/// Nor is its text selected when Tab comes to it (`DLGC_HASSETSEL`), as the
++/// next key typed would replace all of it.
++pub(super) fn multiline_code(code: LRESULT, lparam: LPARAM) -> LRESULT {
++    let msg = lparam.0 as *const MSG;
++    // SAFETY: for WM_GETDLGCODE, a non-null lParam points at a live MSG.
++    let is_tab = !msg.is_null() && unsafe { (*msg).wParam.0 as u16 == VK_TAB.0 };
++    let keys = if is_tab {
++        DLGC_WANTTAB | DLGC_WANTALLKEYS
++    } else {
++        0
++    };
++    LRESULT(code.0 & !((keys | DLGC_HASSETSEL) as isize))
++}
++
+ /// Whether any modifier key is held with the key being processed.
+ fn modifier_held() -> bool {
+     [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+@@ -167,7 +188,7 @@ unsafe fn edit_subclass(
+             // (`field_frame.rs`): the frame is its non-client area, a single
+             // line is centred, and the text is padded as WinUI pads it.
+             WM_NCCALCSIZE | WM_NCPAINT | WM_NCHITTEST | WM_SETFONT | WM_SIZE | WM_SETFOCUS
+-            | WM_KILLFOCUS | WM_ENABLE
++            | WM_KILLFOCUS | WM_ENABLE | WM_PRINT
+                 if super::field_frame::drawn_frame(hwnd) =>
+             {
+                 // SAFETY: standard forwarding along the subclass chain.
+@@ -203,6 +224,12 @@ unsafe fn edit_subclass(
+                         super::field_frame::redraw(hwnd);
+                         result
+                     }
++                    WM_PRINT if lparam.0 & PRF_NONCLIENT as isize != 0 => {
++                        if let Some(shared) = &shared {
++                            super::field_frame::nc_print(shared, hwnd, HDC(wparam.0 as *mut _));
++                        }
++                        result
++                    }
+                     _ => result,
+                 }
+             }
+@@ -242,6 +269,11 @@ unsafe fn edit_subclass(
+                 wheel_lines(hwnd, wparam);
+                 LRESULT(0)
+             }
++            WM_GETDLGCODE if is_multiline(hwnd) => {
++                // SAFETY: standard forwarding along the subclass chain.
++                let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
++                multiline_code(code, lparam)
++            }
+             WM_GETDLGCODE if enter.is_some() => {
+                 // SAFETY: standard forwarding along the subclass chain.
+                 let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+diff --git a/crates/aluminium-windows/src/win32/tests_appearance.rs b/crates/aluminium-windows/src/win32/tests_appearance.rs
+index 0635fc7..0b8d3df 100644
+--- a/crates/aluminium-windows/src/win32/tests_appearance.rs
++++ b/crates/aluminium-windows/src/win32/tests_appearance.rs
+@@ -535,3 +535,30 @@ fn text_on_accent_and_selected_content_text_read_on_their_fills() {
+         }
+     }
+ }
++
++/// What an app is told of the system's colours is what its windows are drawn
++/// with: the user's accent, and a contrast theme's own pair.
++#[test]
++fn an_app_is_told_the_colours_that_its_windows_have() {
++    use super::appearance::{system_color_now, ACCENT_OVERRIDE};
++    // An accent no user picks, so it differs from the real one.
++    ACCENT_OVERRIDE.with(|a| a.set(Some(Rgba::rgb(200, 2, 3))));
++    for (appearance, palette) in [
++        (Appearance::Dark, Palette::Dark),
++        (Appearance::Light, Palette::Light),
++    ] {
++        let palette = if high_contrast() {
++            Palette::HighContrast
++        } else {
++            palette
++        };
++        for color in [SystemColor::Accent, SystemColor::TextOnAccent] {
++            assert_eq!(
++                system_color_now(color, appearance),
++                system_rgba(color, palette),
++                "{color:?} in {palette:?}"
++            );
++        }
++    }
++    ACCENT_OVERRIDE.with(|a| a.set(None));
++}
+diff --git a/crates/aluminium-windows/src/win32/tests_drawing.rs b/crates/aluminium-windows/src/win32/tests_drawing.rs
+index c40aed2..e6030f1 100644
+--- a/crates/aluminium-windows/src/win32/tests_drawing.rs
++++ b/crates/aluminium-windows/src/win32/tests_drawing.rs
+@@ -433,6 +433,42 @@ fn a_dialog_shows_its_panel_over_the_dimmed_content() {
+     }
+ }
+ 
++/// The frame of a native field is not of its client area. What a dialog
++/// covers is a picture of the window, and the frame is in it.
++#[test]
++fn a_field_keeps_its_frame_under_a_dialog() {
++    let _serial = serial();
++    let mut driver = start_themed(WindowAppearance::Dark, || {
++        Column::new()
++            .padding(8.0)
++            .gap(8.0)
++            .child(TextInput::new().control_style(ControlStyle::Native))
++            .child(opener("Open", || {
++                Dialog::new("A question", || Text::new("Inside the panel")).show();
++            }))
++            .into()
++    });
++    let field = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
++    // The bottom edge, which is the bright one, and the fill above it.
++    let edge = |driver: &Win32TestDriver| {
++        let shot = Shot::take(driver);
++        let r = shot.rect(field);
++        let x = r.left + 20;
++        let light = |(r, g, b): (u8, u8, u8)| i32::from(r) + i32::from(g) + i32::from(b);
++        light(shot.at(x, r.bottom - 1)) - light(shot.at(x, r.bottom - 5))
++    };
++    let alone = edge(&driver);
++    assert!(alone > 60, "the field's bottom edge: {alone}");
++    let button = nth(&driver, WidgetKind::Button, 0);
++    driver.perform(button, NativeAction::Click);
++    driver.pump(SETTLE);
++    let covered = edge(&driver);
++    assert!(
++        covered > alone / 3,
++        "under the scrim: {covered}, was {alone}"
++    );
++}
++
+ /// A toast lies above the window's content, whose controls used to paint
+ /// over it.
+ #[test]
+@@ -1619,3 +1655,164 @@ fn a_classic_scroll_view_keeps_its_bar_and_gutter() {
+     driver.pump(SETTLE);
+     check(&driver, false);
+ }
++
++/// What the window shows is what it shows once all of it is painted anew:
++/// nothing is left of what was there before.
++fn assert_nothing_is_left(driver: &mut Win32TestDriver, what: &str) {
++    use super::tests_buttons::{on_screen, repaint_all};
++    let hwnd = driver.window_hwnd(W).unwrap();
++    let now = on_screen(hwnd);
++    repaint_all(hwnd);
++    driver.pump(SETTLE);
++    let anew = on_screen(hwnd);
++    let left = now.iter().zip(&anew).filter(|(a, b)| a != b).count();
++    assert_eq!(left, 0, "{what}: pixels of before are left");
++}
++
++/// Its fill is not opaque, so what is painted behind it shows through.
++fn a_card(child: impl Into<View>) -> Surface {
++    Surface::new()
++        .background(ColorToken::GroupBackground)
++        .corner_radius(8.0)
++        .border_color(ColorToken::Separator)
++        .border_width(1.0)
++        .padding(12.0)
++        .child(child)
++}
++
++/// The content under a toast moves and the toast does not: neither does its
++/// shadow, which is painted on that content.
++#[test]
++fn a_toasts_shadow_does_not_scroll_with_what_it_falls_on() {
++    let _serial = serial();
++    for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
++        let mut driver = start_themed(appearance, || {
++            let toasts = use_toasts();
++            let mut column = Column::new().padding(16.0).gap(16.0);
++            for i in 0..12 {
++                column = column.child(a_card(
++                    Column::new()
++                        .child(Text::new(format!("Card {i} of the content")))
++                        .child(Text::new("and more")),
++                ));
++            }
++            Column::new()
++                .child(opener("Tell", move || {
++                    toasts.show(Toast::new("It is done"));
++                }))
++                .child(Scroll::new(column).grow())
++                .into()
++        });
++        let button = nth(&driver, WidgetKind::Button, 0);
++        driver.perform(button, NativeAction::Click);
++        driver.pump(SETTLE);
++        assert_nothing_is_left(&mut driver, &format!("{appearance:?} toast"));
++        let id = nth(&driver, WidgetKind::Scroll, 0);
++        for step in [30, 75, 40] {
++            let shared = driver.session().shared.clone();
++            super::frames::scroll_to(&shared, id, step);
++            {
++                let st = shared.state.borrow();
++                let view = &st.widgets[&id.0];
++                assert_eq!(view.scroll.as_ref().unwrap().offset_px, step);
++                let height = screen_rect(view.hwnd).bottom - screen_rect(view.hwnd).top;
++                let falls_on_it = super::behind::shadows_across(&st, id)
++                    .iter()
++                    .any(|s| s.reach().top < height as f32 && s.reach().bottom > 0.0);
++                assert!(falls_on_it, "the toast's shadow is on the view");
++            }
++            driver.pump(SETTLE);
++            assert_nothing_is_left(&mut driver, &format!("{appearance:?} at {step}"));
++        }
++    }
++}
++
++/// It moves and loses its shadow in one batch. The window itself moves only at
++/// the end of that, whichever of the two comes first.
++#[test]
++fn nothing_is_left_of_the_shadow_of_what_moves_and_loses_it_at_once() {
++    use aluminium_core::protocol::{Mutation, Prop, Rect};
++    let _serial = serial();
++    for moved_first in [true, false] {
++        let mut driver = start_themed(WindowAppearance::Light, || {
++            let card = Surface::new()
++                .background(ColorToken::ElevatedBackground)
++                .shadow(Shadow::new(Rgba::new(0, 0, 0, 150), 0.0, 24.0, 0.0))
++                .width(80.0)
++                .height(16.0)
++                .margin(20.0);
++            Column::new().align(Align::Start).child(card).into()
++        });
++        let card = nth(&driver, WidgetKind::Surface, 0);
++        let frame = driver.snapshot(card).unwrap().frame;
++        assert_eq!((frame.width, frame.height), (80.0, 16.0), "it is the card");
++        let x = frame.x + 200.0;
++        let mut batch = vec![
++            Mutation::SetFrame {
++                id: card,
++                frame: Rect { x, ..frame },
++            },
++            Mutation::SetProp {
++                id: card,
++                prop: Prop::Shadow(None),
++            },
++        ];
++        if !moved_first {
++            batch.reverse();
++        }
++        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
++        driver.pump(SETTLE);
++        assert_nothing_is_left(&mut driver, &format!("moved first: {moved_first}"));
++    }
++}
++
++/// A floating bar goes, and what is below its page grows into its place.
++#[test]
++fn nothing_is_left_of_a_floating_bars_shadow_when_it_goes() {
++    let _serial = serial();
++    for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
++        let on = signal(true);
++        let mut driver = start_themed(appearance, move || {
++            let bar = Dyn::new(move || {
++                if !on.get() {
++                    return Column::new().into();
++                }
++                Surface::new()
++                    .background(ColorToken::ElevatedBackground)
++                    .corner_radius(20.0)
++                    .shadow(Shadow::new(Rgba::new(0, 0, 0, 150), 0.0, 12.0, 32.0))
++                    .padding(12.0)
++                    .margin(11.0)
++                    .child(Text::new("A bar"))
++                    .into()
++            });
++            let below = Dyn::new(move || {
++                let mut column = Column::new().padding(8.0);
++                for i in 0..if on.get() { 5 } else { 2 } {
++                    column = column.child(Text::new(format!("Below {i}")));
++                }
++                a_card(column).into()
++            });
++            Column::new()
++                .child(opener("Go", move || on.update(|on| *on = !*on)))
++                .child(Scroll::new(Column::new().child(a_card(Text::new("Card")))).grow())
++                // No height: it floats over the end of what is above it.
++                .child(
++                    Column::new()
++                        .height(0.0)
++                        .justify(Justify::End)
++                        .align(Align::Center)
++                        .child(bar),
++                )
++                .child(Divider::new())
++                .child(below)
++                .into()
++        });
++        let button = nth(&driver, WidgetKind::Button, 0);
++        for what in ["gone", "back", "gone again"] {
++            driver.perform(button, NativeAction::Click);
++            driver.pump(SETTLE);
++            assert_nothing_is_left(&mut driver, &format!("{appearance:?} {what}"));
++        }
++    }
++}
+diff --git a/crates/aluminium-windows/src/win32/tests_interaction.rs b/crates/aluminium-windows/src/win32/tests_interaction.rs
+index 90929fd..e45288f 100644
+--- a/crates/aluminium-windows/src/win32/tests_interaction.rs
++++ b/crates/aluminium-windows/src/win32/tests_interaction.rs
+@@ -340,6 +340,62 @@ fn tab_from_the_window_itself_enters_the_first_control() {
+     assert_eq!(focus_events(&driver.take_events()), vec![(first, true)]);
+ }
+ 
++/// Tab and Shift+Tab leave a text area and a log view, in a window with a
++/// focusable surface (`keyboard::tab`) and in one without (the dialog
++/// manager), and none of Tab's combinations types a tab. An EDIT with several
++/// lines wants every key, and hands Tab to a dialog that is not there.
++#[test]
++fn tab_leaves_a_control_with_several_lines() {
++    let _serial = serial();
++    for surface in [false, true] {
++        let mut driver = start(window(move || {
++            let log = LogHandle::new();
++            log.append("a line\n");
++            Column::new()
++                .child(TextInput::new())
++                .child(TextArea::new().bind(signal("kept".to_string())))
++                .child(LogView::new(&log))
++                .child(TextInput::new())
++                .child(Surface::new().focusable(surface))
++                .into()
++        }));
++        let stops = [
++            nth(&driver, WidgetKind::TextInput, 0),
++            nth(&driver, WidgetKind::TextArea, 0),
++            nth(&driver, WidgetKind::LogView, 0),
++            nth(&driver, WidgetKind::TextInput, 1),
++        ];
++        let area = stops[1];
++        driver.perform(stops[0], NativeAction::Focus);
++        driver.pump(SETTLE);
++        let mut press = |key, modifiers| {
++            driver.key_press(WindowId(1), key, modifiers).unwrap();
++            driver.pump(SETTLE);
++            let text = driver.snapshot(area).unwrap().text.unwrap();
++            (driver.focused().unwrap(), text)
++        };
++        let (none, shift, control) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::CONTROL);
++        let both = control | shift;
++        let there = [(1, none), (2, none), (3, none)];
++        let back = [(2, shift), (1, shift), (0, shift)];
++        let held = [(1, none), (2, control), (3, control)];
++        let held_back = [(2, both), (1, both), (0, both), (1, none)];
++        let steps = there.into_iter().chain(back).chain(held).chain(held_back);
++        for (n, held) in steps {
++            let (now, text) = press(Key::Tab, held);
++            assert_eq!(now, stops[n], "with {held:?}, surface: {surface}");
++            assert_eq!(text, "kept");
++        }
++        // Its text is not selected on the way in: the next key would replace it.
++        let (_, text) = press(Key::Character('x'), none);
++        assert!(
++            text.contains('x') && text.replace('x', "") == "kept",
++            "{text:?}"
++        );
++        assert!(driver.take_error().is_none());
++    }
++}
++
+ // ---- tooltips --------------------------------------------------------------
+ 
+ #[test]
+diff --git a/crates/aluminium-windows/src/win32/tests_log_view.rs b/crates/aluminium-windows/src/win32/tests_log_view.rs
+index 801faed..12ca40f 100644
+--- a/crates/aluminium-windows/src/win32/tests_log_view.rs
++++ b/crates/aluminium-windows/src/win32/tests_log_view.rs
+@@ -26,7 +26,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+ use windows::Win32::UI::WindowsAndMessaging::{
+     GetScrollInfo, GetWindowLongW, IsWindow, SendMessageW, ES_AUTOHSCROLL, ES_MULTILINE,
+     ES_READONLY, GWL_STYLE, SB_HORZ, SB_LINERIGHT, SCROLLINFO, SIF_POS, WM_GETFONT, WM_HSCROLL,
+-    WS_HSCROLL,
++    WS_HSCROLL, WS_VSCROLL,
+ };
+ 
+ type Action = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
+@@ -341,6 +341,67 @@ fn layout(driver: &Win32TestDriver, id: WidgetId) -> (u32, isize) {
+     }
+ }
+ 
++/// A bar with nothing to scroll to is a dead one beside the text.
++#[test]
++fn the_scroll_bar_is_there_only_while_there_is_more_than_fits() {
++    let _serial = serial();
++    let (mut driver, action, log, id) = setup(LogView::new);
++    let bar = |driver: &Win32TestDriver| layout(driver, id).0 & WS_VSCROLL.0 != 0;
++    assert!(!bar(&driver), "an empty log");
++    append(&mut driver, &action, &log, numbered(0, 2));
++    assert!(!bar(&driver), "two lines");
++    append(&mut driver, &action, &log, numbered(2, 200));
++    assert!(bar(&driver), "two hundred lines");
++    assert_eq!(driver.log_at_end(id), Some(true), "and it still follows");
++    let cleared = log.clone();
++    run(&mut driver, &action, move || cleared.clear());
++    assert!(!bar(&driver), "cleared, and nothing written since");
++    append(&mut driver, &action, &log, numbered(0, 1));
++    assert!(!bar(&driver), "one line after it was cleared");
++}
++
++/// Fewer lines fit in a larger font: the log goes on showing the last one.
++#[test]
++fn a_log_that_follows_is_at_its_end_in_another_font() {
++    let _serial = serial();
++    let (mut driver, action, log, id) = setup(LogView::new);
++    let bar = |driver: &Win32TestDriver| layout(driver, id).0 & WS_VSCROLL.0 != 0;
++    // As many lines as fit, and not one more.
++    let mut lines = 0;
++    while !bar(&driver) {
++        lines += 1;
++        append(&mut driver, &action, &log, numbered(lines - 1, lines));
++        assert!(lines < 200, "no bar for {lines} lines");
++    }
++    let cleared = log.clone();
++    run(&mut driver, &action, move || cleared.clear());
++    append(&mut driver, &action, &log, numbered(0, lines - 1));
++    assert!(!bar(&driver), "{} lines fit", lines - 1);
++    let shared = driver.session().shared.clone();
++    super::log_view::apply_font(&shared, id, 26.0, 96);
++    driver.pump(Duration::from_millis(60));
++    assert!(bar(&driver), "they don't in a larger font");
++    assert_eq!(driver.log_at_end(id), Some(true), "it shows the last line");
++}
++
++/// The control sets its bar's range as its text changes, but not while the bar
++/// is hidden: one that is shown knows how much there is all the same.
++#[test]
++fn a_scroll_bar_that_is_shown_again_has_the_range_of_the_text() {
++    let _serial = serial();
++    for wrap in [true, false] {
++        let (mut driver, action, log, id) = setup(move |h| LogView::new(h).wrap(wrap));
++        append(&mut driver, &action, &log, numbered(0, 200));
++        assert_eq!(driver.log_at_end(id), Some(true), "wrap {wrap}: follows");
++        driver.log_scroll_wheel(id, 10).unwrap();
++        assert_eq!(driver.log_at_end(id), Some(false), "wrap {wrap}: went up");
++        append(&mut driver, &action, &log, numbered(200, 201));
++        assert_eq!(driver.log_at_end(id), Some(false), "wrap {wrap}: stays");
++        driver.log_scroll_wheel(id, -20).unwrap();
++        assert_eq!(driver.log_at_end(id), Some(true), "wrap {wrap}: is back");
++    }
++}
++
+ #[test]
+ fn without_wrap_a_long_line_stays_one_line_and_scrolls_sideways() {
+     let _serial = serial();
+diff --git a/crates/aluminium-windows/src/win32/widgets.rs b/crates/aluminium-windows/src/win32/widgets.rs
+index 5f3a3de..d4a5af4 100644
+--- a/crates/aluminium-windows/src/win32/widgets.rs
++++ b/crates/aluminium-windows/src/win32/widgets.rs
+@@ -1063,13 +1063,14 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+         Prop::Shadow(shadow) => {
+             if kind == K::Surface {
+                 let mut st = shared.state.borrow_mut();
+-                if let Some(w) = st.widgets.get_mut(&id.0) {
+-                    if w.shadow != shadow {
++                if st.widgets.get(&id.0).is_some_and(|w| w.shadow != shadow) {
++                    super::draw::repaint_shadow(&st, id.0);
++                    if let Some(w) = st.widgets.get_mut(&id.0) {
+                         w.shadow = shadow;
+                         let parent = w.parent;
+                         super::behind::set_shadowed(&mut st, parent, id, shadow.is_some());
+-                        super::draw::repaint_shadow(&st, id.0);
+                     }
++                    super::draw::repaint_shadow(&st, id.0);
+                 }
+             }
+         }
+@@ -1161,8 +1162,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+             }
+         }
+         Prop::Hidden(hidden) => {
++            super::draw::repaint_shadow(&shared.state.borrow(), id.0);
+             set_hidden(shared, id, hidden);
+-            super::draw::shadow_changed(&shared.state.borrow(), id.0);
++            super::draw::repaint_shadow(&shared.state.borrow(), id.0);
+             super::behind::repaint_over(&shared.state.borrow(), id, None);
+             hover_prop_changed(shared, id);
+             if hidden {
+@@ -2164,7 +2166,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
+     super::table::slider_goes(shared, id);
+     super::table::destroyed(shared, id);
+     super::cell_grid::destroyed(shared, id);
+-    super::draw::shadow_changed(&shared.state.borrow(), id.0);
++    super::draw::repaint_shadow(&shared.state.borrow(), id.0);
+     super::menus::widget_destroyed(shared, id);
+     let (hwnd, image_bitmap, updown, brush, indicator) = {
+         let mut st = shared.state.borrow_mut();
+@@ -2267,7 +2269,7 @@ fn set_radii(shared: &Rc<Shared>, id: WidgetId, radii: CornerRadii) {
+     }
+     w.radii = radii;
+     outline_changed(w.hwnd);
+-    super::draw::shadow_changed(&st, id.0);
++    super::draw::repaint_shadow(&st, id.0);
+ }
+ 
+ /// Repaint a surface whose outline changed, and what is in it: that cuts
+diff --git a/packages/aluminium-node/worker-native.js b/packages/aluminium-node/worker-native.js
+index eeea58b..3d11caf 100644
+--- a/packages/aluminium-node/worker-native.js
++++ b/packages/aluminium-node/worker-native.js
+@@ -12,6 +12,7 @@ export default {
+   listen: (handle, callback) => native.listen(handle, callback),
+   unlisten: (handle) => native.unlisten(handle),
+   quit: (handle) => native.quit(handle),
++  systemColor: (name, dark) => native.systemColor(name, dark),
+   devAsk: (dev, json) => native.devAsk(dev, json),
+   devReply: (dev, json) => native.devReply(dev, json),
+ };
+diff --git a/packages/aluminium-ts/host/worker.js b/packages/aluminium-ts/host/worker.js
+index 9fb7058..1a9546c 100644
+--- a/packages/aluminium-ts/host/worker.js
++++ b/packages/aluminium-ts/host/worker.js
+@@ -238,6 +238,7 @@ Object.defineProperty(globalThis, Symbol.for('aluminium.host'), {
+       runtime = r;
+     },
+     platform: { darwin: 'macos', win32: 'windows' }[process.platform] ?? 'linux',
++    systemColor: (name, dark) => native.systemColor?.(name, dark) ?? null,
+     teardown() {
+       // The last window closed: the core quits, and the runner stops this
+       // worker once the backend returns.
 diff --git a/packages/aluminium-ts/index.d.ts b/packages/aluminium-ts/index.d.ts
-index ac7592d..99f338b 100644
+index ac7592d..efe0d9d 100644
 --- a/packages/aluminium-ts/index.d.ts
 +++ b/packages/aluminium-ts/index.d.ts
 @@ -641,6 +641,8 @@ export interface ViewMethods extends View {
@@ -891,13 +2224,20 @@ index ac7592d..99f338b 100644
  }
  
  /** A `Shape`: an outline with a fill, a stroke or a gradient. */
-@@ -1187,3 +1195,25 @@ export interface RunOptions {
+@@ -1187,3 +1195,32 @@ export interface RunOptions {
   * (from a handler or effect) throws.
   */
  export function run(options: RunOptions, root: () => Child): void;
 +
 +/** Send one shell op, as wire.d.ts has it. */
 +export function sendOp(op: Record<string, unknown>): void;
++
++/**
++ * What a system colour is now in a dark window, or a light one, for what the
++ * app draws itself, as a page in a WebView: `#rrggbbaa`. `null` where the
++ * platform can't say: everywhere but on Windows.
++ */
++export function systemColor(name: SystemColorName, appearance: 'light' | 'dark'): HexColor | null;
 +
 +/** Hear every app event that is not a node's, a window's or a timer's. */
 +export function onAppEvent(f: (event: Record<string, any>) => void): () => void;
@@ -918,10 +2258,19 @@ index ac7592d..99f338b 100644
 + */
 +export function onContextClick(f: ((path: string[], at: { x: number; y: number }) => void) | null): void;
 diff --git a/packages/aluminium-ts/index.js b/packages/aluminium-ts/index.js
-index f15c716..89e2c47 100644
+index f15c716..98da322 100644
 --- a/packages/aluminium-ts/index.js
 +++ b/packages/aluminium-ts/index.js
-@@ -448,6 +448,23 @@ function emit(op) {
+@@ -18,6 +18,8 @@
+ //                                              // relative to the entry
+ //     attach(runtime: Runtime): void;          // called once, on load
+ //     teardown(): void;                        // the app's last window closed
++//     systemColor?(name: string, dark: boolean): string | null; // what a
++//                                              // system colour is now
+ //     platform: 'macos' | 'windows' | 'linux'; // whose keyboard it has
+ //   }
+ //   interface Runtime {
+@@ -448,6 +450,32 @@ function emit(op) {
    schedule();
  }
  
@@ -935,6 +2284,15 @@ index f15c716..89e2c47 100644
 +  else emit(op);
 +}
 +
++/**
++ * What a system colour is now in a dark window, or a light one, for what the
++ * app draws itself, as a page in a WebView: `#rrggbbaa`. `null` where the
++ * platform can't say: everywhere but on Windows.
++ */
++export function systemColor(name, appearance) {
++  return host().systemColor?.(name[0].toUpperCase() + name.slice(1), appearance === 'dark') ?? null;
++}
++
 +const appEvents = new Set();
 +/** Hear every app event that is not a node's, a window's or a timer's. */
 +export function onAppEvent(f) {
@@ -945,7 +2303,7 @@ index f15c716..89e2c47 100644
  /** An op that is written as JSON already. */
  class RawOp {
    constructor(json) {
-@@ -1274,6 +1291,8 @@ class V {
+@@ -1274,6 +1302,8 @@ class V {
    pointerEvents(m) {
      return this._set('PointerEvents', m, (v) => (v.press ? 1 : 0) | (v.drag ? 2 : 0) | (v.hover ? 4 : 0));
    }
@@ -954,7 +2312,7 @@ index f15c716..89e2c47 100644
    contextMenu(menu = true) {
      if (typeof menu === 'boolean') return this._set('ContextMenu', menu, (v) => !!v);
      if (NO_TARGET.has(this.kind)) throw noTarget(this, 'contextMenu()');
-@@ -2630,6 +2649,9 @@ class M {
+@@ -2630,6 +2660,9 @@ class M {
      this.id = id;
      this.view = view;
      this.children = [];
@@ -964,7 +2322,7 @@ index f15c716..89e2c47 100644
      this.seq = 0;
      this.on = view.on;
      this.keys = NONE; // its own part of the path of its keys (see `keysOf`)
-@@ -2686,6 +2708,7 @@ function mountInto(parent, view, before, win, content) {
+@@ -2686,6 +2719,7 @@ function mountInto(parent, view, before, win, content) {
  
  /** Put `child` (or move it) in `parent`: a node, or a component's slot. */
  function insert(parent, child, before) {
@@ -972,7 +2330,7 @@ index f15c716..89e2c47 100644
    emit(
      parent.slot === undefined
        ? { InsertChild: { parent: parent.id, child: child.id, before } }
-@@ -2740,6 +2763,9 @@ function configureTheme(m, view) {
+@@ -2740,6 +2774,9 @@ function configureTheme(m, view) {
  
  function sendProp(m, name, value) {
    if (name === 'AccessibilityLabel') m.label = value;
@@ -982,7 +2340,7 @@ index f15c716..89e2c47 100644
    emit({ SetProp: { id: m.id, prop: { [name]: value } } });
  }
  
-@@ -2817,6 +2843,92 @@ function configure(m, view, win, fresh, content) {
+@@ -2817,6 +2854,92 @@ function configure(m, view, win, fresh, content) {
    } else {
      reconcile(m, view.children, win);
    }
@@ -1075,7 +2433,7 @@ index f15c716..89e2c47 100644
  }
  
  /**
-@@ -3427,6 +3539,7 @@ function nodeEvent({ id, seq, subject, kind }) {
+@@ -3427,6 +3550,7 @@ function nodeEvent({ id, seq, subject, kind }) {
    if (!m) return;
    if (subject === m.subject) heard(m);
    handlerWindow = m.win;
@@ -1083,7 +2441,7 @@ index f15c716..89e2c47 100644
    if (m.view instanceof Component) return componentEvent(m, seq, kind, subject);
    if (kind === 'Clicked') return call(m, 'click');
    if (kind === 'Submitted') return call(m, 'submit');
-@@ -3452,6 +3565,9 @@ function nodeEvent({ id, seq, subject, kind }) {
+@@ -3452,6 +3576,9 @@ function nodeEvent({ id, seq, subject, kind }) {
        return call(m, 'pointer', pointerEvent(value));
      case 'AccessibilityAdjusted':
        return call(m, 'adjust', value);
@@ -1093,7 +2451,7 @@ index f15c716..89e2c47 100644
      default:
        return undefined;
    }
-@@ -3512,6 +3628,7 @@ function dispatch(events) {
+@@ -3512,6 +3639,7 @@ function dispatch(events) {
          report('an event from the core was lost (a bug in aluminium)', `${name}: ${error}`);
        } else if (!event.Rejected) {
          shell.shellEvent(event);

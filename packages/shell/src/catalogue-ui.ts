@@ -9,7 +9,6 @@ import {
   effect,
   onCleanup,
   Row,
-  Select,
   Show,
   signal,
   Surface,
@@ -31,6 +30,7 @@ import {
   own,
   pressedByReturn,
   scroll,
+  select,
   tell,
   tells,
   tile,
@@ -251,11 +251,13 @@ function narrower(desk: Desk, width: () => number, checked: Date | null) {
               }),
             ]
           : [
-              Select(all)
-                .selected(now)
-                .accessibilityLabel(words.browse.category)
-                .testId('browse.category')
-                .onSelect(choose),
+              select({
+                items: all,
+                selected: now,
+                a11yLabel: words.browse.category,
+                testId: 'browse.category',
+                onSelect: choose,
+              }),
             ]),
       Column().grow(),
       ...(checked && beside.get()

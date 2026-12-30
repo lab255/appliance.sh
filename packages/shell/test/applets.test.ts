@@ -16,6 +16,7 @@ import { newBoard, addAction } from '../src/model.ts';
 import { Changed, troubleOf, Unavailable, type Trouble } from '../src/host.ts';
 import type { Unvouched } from '../src/shelf.ts';
 import { readPrefs, writePrefs } from '../src/windows.ts';
+import { LOADS } from './keeper.ts';
 import { errorsIn, failsOn, NO_SIGNAL, UNKNOWN_SIGNAL } from './known.ts';
 
 const cli = [process.execPath, fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url))];
@@ -40,6 +41,11 @@ test('who only uses appliances gets the Catalogue, and who has built gets both',
   assert.deepEqual(readPrefs(home), { ...PREFS, changes: true });
   await writeFile(join(home, '.appliance/shell-window.json'), 'not json');
   assert.deepEqual(readPrefs(home), { workspace: true, together: true, changes: false });
+  assert.deepEqual(
+    [true, 'yes', 'off', 'on'].map((browser) => parsePrefs(JSON.stringify({ browser })).browser),
+    [...[undefined, undefined], ...['off', 'on']]
+  );
+  assert.ok(!('browser' in parsePrefs('{}')), 'it was never used');
   assert.deepEqual(parsePrefs('{"workspace":"yes","changes":"yes"}'), {
     workspace: false,
     together: true,
@@ -407,10 +413,7 @@ async function launch(
     'bin/parent.mjs',
     'bin/keeper-gone.mjs',
     'bin/lock.mjs',
-    'src/build.ts',
-    'src/self-files.ts',
-    'src/applets.ts',
-    'src/windows.ts',
+    ...LOADS.map((name) => `src/${name}`),
   ]) {
     await cp(join(source, file), join(root, file));
   }
@@ -660,8 +663,7 @@ test('nothing opens if what asked for it ended before', unix, async () => {
   const root = await mkdtemp(join(home, 'root-'));
   const source = fileURLToPath(new URL('..', import.meta.url));
   await cp(join(source, 'bin'), join(root, 'bin'), { recursive: true });
-  for (const file of ['build', 'self-files', 'applets', 'windows'])
-    await cp(join(source, `src/${file}.ts`), join(root, `src/${file}.ts`));
+  for (const file of LOADS) await cp(join(source, 'src', file), join(root, 'src', file));
   await mkdir(join(root, '.aluminium/packages/aluminium-node'), { recursive: true });
   await writeFile(
     join(root, '.aluminium/packages/aluminium-node/index.js'),

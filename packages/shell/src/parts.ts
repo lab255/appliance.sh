@@ -315,6 +315,15 @@ export function iconButton(
   return pressedByReturn(button, cancels ? 'cancel' : 'normal', reached);
 }
 
+/**
+ * In a browser, the browser's own checkboxes: it draws a ring round the box. Round
+ * one that Aluminium draws there, the ring has an empty place in it too. And its
+ * own lists, which a phone shows in its way.
+ */
+const controlStyle = typeof document === 'undefined' ? 'auto' : 'native';
+export const checkbox = (of: ui.CheckboxProps) => ui.Checkbox({ ...of, controlStyle });
+export const select = (of: ui.SelectProps) => ui.Select({ ...of, controlStyle });
+
 /** A view that takes the space left over, however tall its content is. */
 export const fill = (child: Child) => Column(child).grow().height(0).minHeight(0).alignSelf('stretch');
 export const scroll = (...children: Child[]) =>
@@ -597,9 +606,9 @@ export function setToolbar(ids: string[], search?: ToolbarSearch): void {
     roles.push({ Search: { id: `search-${nextId++}`, placeholder, text } });
   }
   const items = roles.map((role) => ({ role, placement: null }));
-  // A Mac's window has a toolbar either way. With nothing in it, the button for
+  // Its row is there either way on a Mac and Windows. With nothing in it, the button for
   // the sidebar in a narrow window would be in the page, and elsewhere in the toolbar.
-  if (!items.length && systemOf(navigator.platform) === 'mac') items.push({ role: 'FlexibleSpace', placement: null });
+  if (!items.length && systemOf(navigator.platform) !== 'linux') items.push({ role: 'FlexibleSpace', placement: null });
   sendOp({ SetToolbar: { window: 1, items } });
 }
 
