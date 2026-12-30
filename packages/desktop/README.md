@@ -110,7 +110,7 @@ updates, and it needs no key for updates. When a Developer ID is there, Tauri si
 image and in our updates. It is not notarised: that is for the whole package.
 
 `scripts/check-inside.mjs` checks it at the end. Run it again with the app from the disk image of the same version as a
-second path, signed by the same team: then it also checks that macOS takes the two for the same app, so that saved keys
+second path, and with the team that signed both as a third word: then it also checks that macOS takes the two for the same app, so that saved keys
 and permissions fit both. The app that a release build leaves in `bundle/macos` is not the one to compare with:
 `notarize-macos.mjs` signs that one once more, with other entitlements, after it was packed.
 

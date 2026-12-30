@@ -1,8 +1,9 @@
 // Checks an app that build-inside.mjs made: node scripts/check-inside.mjs <Appliance.app>
-// With the ordinary app of the same version, signed by the same team, as a second
-// path, it also checks that macOS takes the two for the same app.
+// With the app from the disk image of the same version as a second path, and the
+// team that has signed both, it also checks that macOS takes the two for the same app:
+//   node scripts/check-inside.mjs <Appliance.app> <the other Appliance.app> <team>
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { accessSync, constants, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,45 +24,54 @@ export const differences = (one, other) =>
     .filter((key) => !isDeepStrictEqual(one[key], other[key]))
     .sort();
 
-/** The programs of the app, and who they say they are. The package uses all but the first from inside it. */
+/** The programs of the app: who they say they are, and all entitlements that they have. */
 const PROGRAMS = {
-  'MacOS/appliance-desktop': 'sh.appliance.desktop',
-  'MacOS/appliance': 'appliance',
-  'MacOS/appliance-credhelper': 'appliance-credhelper',
-  'Resources/vm-bin/appliance-vm': 'appliance-vm',
+  'MacOS/appliance-desktop': ['sh.appliance.desktop'],
+  'MacOS/appliance': ['appliance'],
+  'MacOS/appliance-credhelper': ['appliance-credhelper'],
+  'Resources/vm-bin/appliance-vm': ['appliance-vm', 'com.apple.security.virtualization'],
 };
 
-const read = (...command) => execFileSync(command[0], command.slice(1), { encoding: 'utf8', stdio: 'pipe' });
+/** What a program says. codesign says some of it as if it were an error. */
+const read = (command, ...options) => {
+  const { status, stdout, stderr } = spawnSync(command, options, { encoding: 'utf8' });
+  assert.equal(status, 0, `${command} ${options.join(' ')}: ${stderr}`);
+  return options[0] === '-dv' ? stderr : stdout;
+};
 const infoOf = (app) => JSON.parse(read('plutil', '-convert', 'json', '-o', '-', join(app, 'Contents/Info.plist')));
+
+const requirementOf = (id, team) =>
+  new RegExp(`^designated => identifier "?${id}"? and anchor apple generic and .* = "?${team}"?\\s*$`);
 
 /**
  * What saved keys and permissions depend on is the same as in the ordinary app.
- * `codesign` also succeeds when it has nothing to say, so each answer must have
- * what it is known to have.
+ * `codesign` also succeeds when it has nothing to say, so each answer is compared
+ * with what is known, and not only the two with each other.
  */
-export function checkLike(app, ordinary, ask = read) {
+export function checkLike(app, ordinary, team, ask = read) {
+  assert.match(team ?? '', /^[A-Z0-9]{10}$/, 'name the team that signed both');
   const info = (one) => JSON.parse(ask('plutil', '-convert', 'json', '-o', '-', join(one, 'Contents/Info.plist')));
   assert.deepEqual(differences(info(app), info(ordinary)), DIFFERENT);
-  const teams = new Set();
-  for (const [program, id] of [['', 'sh.appliance.desktop'], ...Object.entries(PROGRAMS)]) {
-    const same = (...what) => {
-      const [one, other] = [app, ordinary].map((path) =>
-        ask('codesign', '-d', ...what, program ? join(path, 'Contents', program) : path)
+  for (const [program, [id, ...rights]] of [['', PROGRAMS['MacOS/appliance-desktop']], ...Object.entries(PROGRAMS)]) {
+    const requirements = [app, ordinary].map((one) => {
+      const path = program ? join(one, 'Contents', program) : one;
+      const say = (what) => `${path}: ${what}`;
+      const requirement = ask('codesign', '-d', '-r-', path);
+      assert.match(requirement, requirementOf(id.replaceAll('.', '\\.'), team), say('another requirement'));
+      const keys = (text, key) => [...text.matchAll(key)].map(([, name]) => name).sort();
+      assert.deepEqual(
+        keys(ask('codesign', '-d', '--entitlements', '-', path), /\[Key\] (\S+)/g),
+        rights,
+        say('entitlements')
       );
-      assert.equal(one, other, `${program || 'the app'} differs: ${what.join(' ')}`);
-      return one;
-    };
-    const requirement = same('-r-');
-    const known = /^designated => identifier "?([\w.-]+)"? and .*certificate leaf\[subject\.OU\] = "?(\w{10})"?$/m;
-    const [, name, team] = known.exec(requirement) ?? [];
-    assert.equal(name, id, `no such requirement for ${program || 'the app'}: ${requirement}`);
-    teams.add(team);
-    const entitlements = [same('--entitlements', '-'), same('--entitlements', '-', '--xml')];
-    // The only program that needs one. The others have none.
-    if (id === 'appliance-vm') assert.match(entitlements[0], /com\.apple\.security\.virtualization/);
-    else assert.deepEqual(entitlements, ['', ''], `${program || 'the app'} has entitlements`);
+      // The older form. A program may have only the newer one.
+      const older = keys(ask('codesign', '-d', '--entitlements', '-', '--xml', path), /<key>([^<]+)<\/key>/g);
+      if (older.length) assert.deepEqual(older, rights, say('entitlements in the older form'));
+      assert.match(ask('codesign', '-dv', path), /flags=0x\w+\([^)]*\bruntime\b/, say('no hardened runtime'));
+      return requirement;
+    });
+    assert.equal(...requirements);
   }
-  assert.equal(teams.size, 1, 'more than one team');
 }
 
 /** The page is packed inside the program, so it is looked at where it was built. */
@@ -88,6 +98,6 @@ export function checkInside(app, version, pages = page) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   checkInside(process.argv[2]);
-  if (process.argv[3]) checkLike(process.argv[2], process.argv[3]);
+  if (process.argv[3]) checkLike(process.argv[2], process.argv[3], process.argv[4]);
   console.log('No updater, and all that the package needs.');
 }

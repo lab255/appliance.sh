@@ -59,28 +59,51 @@ it('changes nothing in Info.plist but the shown name and its own mark', () => {
 it('compares what macOS knows the app by, and takes no empty answer', () => {
   const ordinary = { CFBundleName: 'Appliance', CFBundleDisplayName: 'Appliance' };
   const inside = { CFBundleName: 'Classic', CFBundleDisplayName: 'Classic', ApplianceInside: true };
-  /** Stands in for the two system programs. `answer` may change what one says. */
-  const compare = (answer: (app: string, what: string, right: string) => string) => () =>
-    checkLike('/in', '/out', (program: string, ...args: string[]) => {
-      const path = args.at(-1)!;
+  const virtualization = 'com.apple.security.virtualization';
+  /** Stands in for the system's programs. `change` may change what one says of a program. */
+  const compare = (change: (right: string, asked: string, app: string) => string, team: string | null = 'ABCDE12345') =>
+    checkLike('/in', '/out', team, (program: string, ...options: string[]) => {
+      const path = options.at(-1)!;
       const app = path.startsWith('/in') ? 'in' : 'out';
       if (program === 'plutil') return JSON.stringify(app === 'in' ? inside : ordinary);
       const file = path.split('/').at(-1)!;
-      const id = file === 'in' || file === 'out' || file === 'appliance-desktop' ? 'sh.appliance.desktop' : file;
-      if (args.includes('-r-')) {
-        const right = `designated => identifier "${id}" and anchor apple generic and certificate leaf[subject.OU] = ABCDE12345\n`;
-        return answer(app, `requirement ${id}`, right);
-      }
-      const right = id === 'appliance-vm' ? '[Key] com.apple.security.virtualization' : '';
-      return answer(app, `entitlements ${id}`, right);
+      const id = ['in', 'out', 'appliance-desktop'].includes(file) ? 'sh.appliance.desktop' : file;
+      const vm = file === 'appliance-vm';
+      const answers: Record<string, string> = {
+        '-d -r-': `designated => identifier "${id}" and anchor apple generic and certificate leaf[subject.OU] = ABCDE12345\n`,
+        '-d --entitlements -': vm ? `[Dict]\n\t[Key] ${virtualization}\n\t[Value]\n\t\t[Bool] true\n` : '',
+        '-d --entitlements - --xml': vm ? `<dict><key>${virtualization}</key><true/></dict>` : '',
+        '-dv': 'CodeDirectory v=20500 flags=0x10000(runtime) hashes=1',
+      };
+      const what = options.slice(0, -1).join(' ');
+      return change(answers[what], `${file} ${what}`, app);
     });
-  expect(compare((_app, _what, right) => right)).not.toThrow();
-  expect(compare(() => '')).toThrow(/no such requirement/);
-  expect(compare((_app, what, right) => (what.startsWith('entitlements') ? '' : right))).toThrow();
-  // Alike, and wrong all the same.
-  expect(compare((_app, what, right) => (what === 'entitlements appliance' ? 'allow-jit' : right))).toThrow(/has ent/);
-  expect(compare((_app, what, right) => (what.endsWith('-vm') ? right.replace('ABC', 'XYZ') : right))).toThrow(/team/);
-  // Only one of them.
-  for (const what of ['requirement appliance-credhelper', 'entitlements sh.appliance.desktop'])
-    expect(compare((app, asked, right) => (app === 'in' && asked === what ? `${right}x` : right))).toThrow(/differs/);
+  const only = (asked: string, answer: (right: string) => string) => () =>
+    compare((right, what) => (what === asked ? answer(right) : right));
+
+  compare((right) => right);
+  // A released program has no older form.
+  compare((right, what) => (what.endsWith('--xml') ? '' : right));
+
+  expect(() => compare(() => '')).toThrow(/another requirement/);
+  expect(only('appliance-vm -d --entitlements -', () => '')).toThrow(/entitlements/);
+  expect(only('appliance-vm -dv', () => '')).toThrow(/no hardened runtime/);
+  expect(only('appliance -dv', (right) => right.replace('0x10000(runtime)', '0x0(none)'))).toThrow(
+    /no hardened runtime/
+  );
+  // The same in both apps, and wrong.
+  for (const what of ['appliance', 'appliance-vm'])
+    expect(only(`${what} -d --entitlements -`, (right) => `${right}[Key] com.apple.security.cs.allow-jit\n`)).toThrow(
+      /entitlements/
+    );
+  expect(only('appliance -d --entitlements - --xml', () => '<key>x</key>')).toThrow(/older form/);
+  expect(only('appliance -d -r-', (right) => right.replace('"appliance"', '"appliance-vm"'))).toThrow(/requirement/);
+  expect(only('appliance-vm -d -r-', (right) => right.replace('ABCDE', 'XYZAB'))).toThrow(/another requirement/);
+  // Only one of the two.
+  expect(() =>
+    compare((right, what, app) =>
+      app === 'in' && what.includes('-r-') ? right.replace('generic', 'generic and x') : right
+    )
+  ).toThrow();
+  for (const team of [null, '', 'ABCDE1234.']) expect(() => compare((right) => right, team)).toThrow(/name the team/);
 });
