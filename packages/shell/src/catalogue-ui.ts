@@ -3,7 +3,6 @@
 import {
   Button,
   Column,
-  Composite,
   computed,
   Divider,
   Dyn,
@@ -14,12 +13,26 @@ import {
   Surface,
   Text,
   TextInput,
+  ui,
   type Child,
 } from 'aluminium';
 import { appPage, asks, byline, day, sameAs, vouched, wayTo } from './app-ui.ts';
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { buttons, caption, card, chip, fill, heading, own, pressedByReturn, scroll, tile, title } from './parts.ts';
+import {
+  buttons,
+  caption,
+  card,
+  chip,
+  fill,
+  heading,
+  own,
+  pressedByReturn,
+  scroll,
+  tile,
+  title,
+  type Rows,
+} from './parts.ts';
 import type { Listing, Owned } from './shelf.ts';
 import { opened } from './remote-ui.ts';
 import { atComputer, banner, details, empty, failed, loading, offline, trouble } from './states.ts';
@@ -191,9 +204,13 @@ function narrower(desk: Desk, width: () => number, checked: Date | null) {
         ? []
         : fits.get()
           ? [
-              Composite('Segmented', { items: all, selected: now, a11yLabel: words.browse.category })
-                .onSelect(choose)
-                .testId('browse.category'),
+              ui.Segmented({
+                items: all,
+                selected: now,
+                a11yLabel: words.browse.category,
+                testId: 'browse.category',
+                onSelect: choose,
+              }),
             ]
           : [
               Select(all)
@@ -579,7 +596,7 @@ function player(desk: Desk, id: string) {
         }
         const { remote } = desk.host;
         if (remote) return opened(name(), () => remote.around.openTab(url));
-        return Composite('WebView', { url }).grow().alignSelf('stretch');
+        return ui.WebView({ url, onDownload: () => 'refuse', grow: true, alignSelf: 'stretch' });
       }).grow()
     )
   )
@@ -713,29 +730,31 @@ export function switcher(desk: Desk, thumb = false): Child {
     () => desk.both.get(),
     () =>
       Row(
-        Composite('Segmented', {
+        ui.Segmented({
           items: applets.map((applet) => words[applet]),
           selected: () => applets.indexOf(desk.applet.get()),
           a11yLabel: words.window.switch,
-          controlSize: thumb ? 'Large' : 'Regular',
+          controlSize: thumb ? 'large' : 'regular',
+          testId: 'switch',
+          grow: true,
+          onSelect: (n) => desk.switchTo(applets[n]),
         })
-          .onSelect((n) => desk.switchTo(applets[n]))
-          .testId('switch')
-          .grow()
       ).padding([8, 8])
   ).shrink(0);
 }
 
-export const catalogueRows = (desk: Desk) => ({
+export const catalogueRows = (desk: Desk): Rows => ({
   items: [
     { key: BROWSE, title: words.browse.row, icon: 'search', section: words.catalogue },
     { key: INSTALLED, title: words.installed.title, icon: 'grid', section: words.catalogue },
     ...(desk.shelf.owned.get() ?? [])
       .filter((o) => o.opens)
-      .map((o) => ({ key: PLAYER + o.id, title: o.name, icon: 'globe', section: words.installed.myApps })),
+      .map((o) => ({ key: PLAYER + o.id, title: o.name, icon: 'globe' as const, section: words.installed.myApps })),
   ],
   footer: [
-    ...(desk.prefs.get()?.workspace || desk.host.remote ? [] : [{ key: BUILD, title: words.build.title, icon: 'add' }]),
+    ...(desk.prefs.get()?.workspace || desk.host.remote
+      ? []
+      : [{ key: BUILD, title: words.build.title, icon: 'add' as const }]),
     { key: SETTINGS, title: words.window.settings, icon: 'settings' },
   ],
 });

@@ -3,17 +3,11 @@
  * browser: nothing can read it out, this page neither, only sign with it.
  */
 
-import { broughtBy, KEPT_IN, toProve, written, type Hello } from '../src/serve/api.ts';
+import type { Key } from '../src/connection.ts';
+import { broughtBy, KEPT_IN, toProve, written } from '../src/serve/api.ts';
 
 const KIND = { name: 'ECDSA', namedCurve: 'P-256' };
 const [KEYS, OWN] = ['keys', 'own'];
-
-export interface Key {
-  /** The half that everybody may have. */
-  readonly jwk: Hello['key'];
-  /** That this browser is the one that talks to `origin`, on the connection that was sent this `nonce`. */
-  prove(origin: string, nonce: string, its: Pick<Hello, 'build' | 'with'>): Promise<string>;
-}
 
 export async function keyOf({ publicKey, privateKey }: CryptoKeyPair): Promise<Key> {
   const { subtle } = crypto;

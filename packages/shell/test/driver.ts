@@ -24,14 +24,15 @@ interface Widget {
   /** The id of what it is in, unless that is the window. */
   parent: { surface?: number; scroll?: number; split?: number };
 }
+type Role = 'Normal' | 'Default' | 'Cancel' | 'Destructive';
 interface Alert {
   title: string;
   message: string;
-  buttons: { title: string; role: 'Normal' | 'Default' | 'Cancel' | 'Destructive' }[];
+  buttons: { title: string; role: Role }[];
 }
 interface Session {
   errors: number;
-  command(command: object): { widgets: Widget[]; windows: { title: string }[]; alerts: Alert[] };
+  command(command: object): { widgets: Widget[]; windows: { title: string }[] };
   act(command: object): Promise<unknown>;
   settle(): Promise<void>;
   close(): Promise<void>;
@@ -47,10 +48,12 @@ export let home: string;
 export let ui: Session;
 
 export const widgets = () => ui.command({ cmd: 'dump' }).widgets;
+const asked = () =>
+  ui.command({ cmd: 'alerts' }) as unknown as { title: string; message: string; buttons: string[]; roles: Role[] }[];
 /** The question on screen, with its buttons in Title Case. */
 export const alert = (): Alert | undefined => {
-  const [now] = ui.command({ cmd: 'dump' }).alerts;
-  return now && { ...now, buttons: now.buttons.map(({ title, role }) => ({ title: titled(title), role })) };
+  const [now] = asked();
+  return now && { ...now, buttons: now.buttons.map((title, n) => ({ title: titled(title), role: now.roles[n] })) };
 };
 /** The button that says this. */
 export const button = (label: string) => widgets().find((w) => w.kind === 'Button' && says(w.text, label));
@@ -129,8 +132,13 @@ export function around(label: string): [number, number] {
   return [top, top + box.frame[3]];
 }
 /** Press a key as a person would, wherever the focus is, or in the question that is up. */
-export const press = (key: string | { Character: string }, modifiers = 0) =>
-  ui.act({ cmd: 'key', window: 1, key, modifiers });
+export const press = (key: string | { Character: string }, modifiers = 0) => {
+  const [now] = asked();
+  // An alert knows only these two, and no others reach the window it blocks.
+  if (!now) return ui.act({ cmd: 'key', window: 1, key, modifiers });
+  assert.ok(!modifiers && (key === 'Enter' || key === 'Escape'), `a question is up: ${now.title}`);
+  return ui.act({ cmd: 'alertKey', title: now.title, key });
+};
 /** Command, or Control where that is what shortcuts use. */
 export const COMMAND = process.platform === 'darwin' ? 8 : 2;
 export const input = (n = 0) => widgets().filter((w) => w.kind === 'TextInput')[n];

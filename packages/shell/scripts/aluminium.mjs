@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const REV = '405fbe53f51792317c96f13b3e52fa40261fd483';
+export const REV = '5b9a8dd05beb142faf967fdcfc920ef6855a50a2';
 export const here = fileURLToPath(new URL('..', import.meta.url));
 export const root = join(here, '.aluminium');
 export const patch = join(here, 'aluminium', 'aluminium.patch');

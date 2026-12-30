@@ -5,7 +5,6 @@ import {
   Button,
   Checkbox,
   Column,
-  Composite,
   computed,
   Divider,
   List,
@@ -25,6 +24,7 @@ import {
   Text,
   TextArea,
   TextInput,
+  ui,
   useWindowSize,
   type Child,
 } from 'aluminium';
@@ -67,6 +67,7 @@ import {
   stateWord,
   title,
   type Command,
+  type Rows,
   type State,
 } from './parts.ts';
 import { active, BUILT_IN, type Plugin } from './plugins.ts';
@@ -81,7 +82,7 @@ const BESIDE = 860;
 /** Below this height there is little room between the terminal and the top of the window. */
 const LOW = 750;
 const GAP = 12;
-const KIND_ICON: Record<BlockKind, string> = {
+const KIND_ICON: Record<BlockKind, ui.IconName> = {
   command: 'terminal',
   service: 'bolt',
   preview: 'globe',
@@ -107,14 +108,13 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
   const made = signal(0);
   const chosen = () => narrow.peek() && made.set(made.peek() + 1);
   const split = () =>
-    Composite(
-      'NavigationSplit',
-      { collapseBelow: NARROW, autosave: 'main.split' },
-      {
-        sidebar: sidebar(desk, () => !narrow.get(), chosen),
-        content: page(desk, () => width.get(), small, mac, drawToolbar),
-      }
-    ).grow();
+    ui.NavigationSplit({
+      collapseBelow: NARROW,
+      autosave: 'main.split',
+      sidebar: sidebar(desk, () => !narrow.get(), chosen),
+      content: page(desk, () => width.get(), small, mac, drawToolbar),
+      grow: true,
+    });
   // By key, as anything else would be updated in place and stay open.
   const both = List(() => [made.get()], split, String)
     .grow()
@@ -374,18 +374,18 @@ function sidebar(desk: Desk, wide: () => boolean, chosen: () => void) {
   });
   effect(() => desk.rows.set([...rows.get().items, ...rows.get().footer].map(({ key, title }) => ({ key, title }))));
   const list = () =>
-    Composite('Sidebar', {
+    ui.Sidebar({
       label: () => words[desk.applet.get()],
       items: () => rows.get().items,
       footer: () => rows.get().footer,
       selected: () => desk.row(),
-    })
-      .onChoose(([key]) => {
+      onSelect: (key) => {
         if (!key) return;
         desk.go(key);
         chosen();
-      })
-      .grow();
+      },
+      grow: true,
+    });
   return Surface(Show(wide, () => switcher(desk)).shrink(0), Dyn(() => desk.extensions.part('sidebar', list)).grow())
     .align('stretch')
     .grow()
@@ -398,7 +398,7 @@ const projectState = ({ machine }: Live): State => {
   return machine.error.get() && power !== 'running' ? 'failed' : power;
 };
 
-function workspaceRows(desk: Desk) {
+function workspaceRows(desk: Desk): Rows {
   // A row has room for a word only, and most of them run.
   const badge = (state: State) => (state === 'running' ? undefined : stateWord(state));
   return {
@@ -657,7 +657,7 @@ function power(desk: Desk, live: Live) {
   // What it does, or what led to the error: in the room that is left, or below the rest where that is too little.
   const size = useWindowSize();
   const low = computed(() => size.get().height < LOW);
-  const progress = () => Column(log(live.machine.setup, 2000, words.project.progress).grow()).align('stretch');
+  const progress = () => Column(log(live.machine.setup, 2000).grow()).align('stretch');
   const said = moves || !!error;
   return Column(
     Scroll(
@@ -834,8 +834,8 @@ function body(desk: Desk, live: Live, { id, kind, title: name, source }: Block):
     return Dyn(() => {
       const url = now.page.get();
       if (url) {
-        const view = Composite('WebView', { url }).alignSelf('stretch');
-        return desk.enlarged.get() === id ? view.grow() : view.height(264);
+        const size = desk.enlarged.get() === id ? { grow: true } : { height: 264 };
+        return ui.WebView({ url, onDownload: () => 'refuse', alignSelf: 'stretch', ...size });
       }
       const status = now.status.get();
       if (status.is === 'running') return loading(words.board.loadingPage(name));
@@ -854,7 +854,7 @@ function body(desk: Desk, live: Live, { id, kind, title: name, source }: Block):
     started.get()
       ? Column(
           ...(why.get() ? [banner('failed', { id: `block.${id}.problem`, message: why.get() })] : []),
-          log(now.out, 2000, words.board.output).grow()
+          log(now.out, 2000).grow()
         )
           .gap(8)
           .height(132)
@@ -974,7 +974,7 @@ function shell(desk: Desk, live: Live) {
   return Surface(
     Divider(),
     head.gap(8).align('center').padding([12, 6]),
-    log(live.shell, 5000, words.terminal.title).grow(),
+    log(live.shell, 5000).grow(),
     Row(input.grow()).padding([12, 8])
   )
     .height(220)
@@ -1227,7 +1227,7 @@ function customize(desk: Desk, live: Live) {
         desk.editing.set(made);
     };
     // What is added is a copy: the board does not need the plugin after that.
-    const offer = (title: string, does: string, picture: string, id: string, onAdd: () => void) =>
+    const offer = (title: string, does: string, picture: ui.IconName, id: string, onAdd: () => void) =>
       Row(
         icon(picture),
         Column(Text(plainly(title)).truncation('end'), caption(plainly(does)).truncation('end'))
@@ -1293,7 +1293,7 @@ function customize(desk: Desk, live: Live) {
 }
 
 /** Rows to open, reorder and remove what the board has. */
-function items(desk: Desk, live: Live, name: string, all: { id: string; title: string; icon: string }[]) {
+function items(desk: Desk, live: Live, name: string, all: { id: string; title: string; icon: ui.IconName }[]) {
   const small = (label: string, what: string, id: string, item: { id: string; title: string }) =>
     Button(label)
       .controlSize('small')

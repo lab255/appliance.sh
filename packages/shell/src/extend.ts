@@ -70,7 +70,7 @@ export interface Page {
   /** Its place: `ext:<applet>:<plugin>/<id>`. */
   place: string;
   title: string;
-  icon: string;
+  icon: aluminium.ui.IconName;
   applet: Applet;
   view: () => Child;
 }
@@ -180,9 +180,9 @@ export class Extensions {
       ...reach,
       id: plugin.id,
       ui: aluminium,
-      page: ({ id, title, icon = 'document', in: applet = 'workspace', view }) => {
+      page: ({ id, title, icon, in: applet = 'workspace', view }) => {
         ids.page.push({ id: named(id, ids.page) });
-        added.pages.push({ place: `ext:${applet}:${plugin.id}/${id}`, title, icon, applet, view });
+        added.pages.push({ place: `ext:${applet}:${plugin.id}/${id}`, title, icon: iconOf(icon), applet, view });
       },
       command: ({ id, title, key, shift, run }) => {
         ids.command.push({ id: named(id, ids.command) });
@@ -255,6 +255,17 @@ export class Extensions {
       .find((a) => a.plugin.id === drawer.id)!
       .parts.get(part)!;
     return this.draw(drawer.id, () => view(original), original);
+  }
+}
+
+/** An icon by its name. A name that Aluminium does not know would cost the sidebar all its rows. */
+function iconOf(name?: string): aluminium.ui.IconName {
+  try {
+    const icon = name as aluminium.ui.IconName;
+    aluminium.ui.Icon({ icon });
+    return icon;
+  } catch {
+    return 'document';
   }
 }
 

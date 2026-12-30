@@ -2,9 +2,10 @@
 // edits, and runs only when it was read, starts, and fits this version.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -45,6 +46,17 @@ test('its source goes in whole, and comes back unchanged', async () => {
   assert.equal(await readFile(there('ui.ts'), 'utf8'), await readFile(join(package_, 'src/ui.ts'), 'utf8'));
   await stat(join(folder, 'aluminium/index.d.ts'));
   assert.deepEqual(await host.self!.changes(SELF), []);
+});
+
+test('it can be checked where it is changed, as the project’s own check does', () => {
+  // What the project installs for itself is taken from here.
+  const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
+  const types = join(package_, 'node_modules/@types');
+  const { status, stdout } = spawnSync(process.execPath, [tsc, '-p', folder, '--typeRoots', types], {
+    encoding: 'utf8',
+  });
+  assert.equal(stdout, '');
+  assert.equal(status, 0);
 });
 
 test('an agent’s edits come back as edits, and are kept until they are read', async () => {

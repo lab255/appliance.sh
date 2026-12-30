@@ -83,12 +83,12 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | `aluminium/web/`            | A browser backend for Aluminium                                  |
 
 The patch and the browser backend know nothing about Appliance and are meant to
-move upstream. The patch exposes what Aluminium's core can already do but its
-TypeScript package does not: its own components (sidebar, split view, log, web
-view, icons), alerts, toasts, menus and window toolbars. Comments are built on
-its other additions: Return with Command or Control reaching shortcuts from a
-text area, `onContextClick`, for which the core now reports a right
-click on a node that has no menu, `inspectPresses` and `autofocus`.
+move upstream. `sendOp` and `onAppEvent` in the patch pass the core's own
+messages on, which is how alerts, toasts, menus and the window's toolbar are
+made here. Comments are built on its other additions: `onContextClick`, for
+which the core reports a right click on a node that has no menu,
+`inspectPresses` and `autofocus`. The test driver also says what role each
+button of an alert has.
 
 To change the patch, edit `.aluminium` and write it out again:
 
@@ -311,7 +311,6 @@ draft: marking it as ready runs it.
   another part of the window and say so.
 - On Windows, stopping a command may do nothing until it ends by itself. The tests
   show this over a stand-in; it was not tried with a real machine.
-- On Linux, Ctrl+Enter does not add a comment. Press the button.
 - On the web, changing Appliance itself is shown with sample data only.
 - Signing in with a Claude account needs a terminal:
   `appliance agent login --oauth`.

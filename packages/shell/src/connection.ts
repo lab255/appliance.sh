@@ -5,7 +5,6 @@
  */
 
 import { signal, type Signal } from 'aluminium';
-import type { Key } from '../web/key.ts';
 import {
   API,
   calls,
@@ -43,6 +42,14 @@ export type Stand =
   /** `was`: this page is in, and goes on where it was once there is a connection. `tries`: so many failed. */
   | { is: 'lost'; was: boolean; tries: number }
   | { is: 'over'; why: Over };
+
+/** The key of the browser, by which Appliance knows it again. */
+export interface Key {
+  /** The half that everybody may have. */
+  readonly jwk: Hello['key'];
+  /** That this browser is the one that talks to `origin`, on the connection that was sent this `nonce`. */
+  prove(origin: string, nonce: string, its: Pick<Hello, 'build' | 'with'>): Promise<string>;
+}
 
 /** What the page around it does. */
 export interface Around {
