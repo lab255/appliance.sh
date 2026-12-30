@@ -315,6 +315,13 @@ export function iconButton(
   return pressedByReturn(button, cancels ? 'cancel' : 'normal', reached);
 }
 
+/**
+ * In a browser, the browser's own checkboxes: it draws a ring round the box. Round
+ * one that Aluminium draws there, the ring has an empty place in it too.
+ */
+const controlStyle = typeof document === 'undefined' ? 'auto' : 'native';
+export const checkbox = (of: ui.CheckboxProps) => ui.Checkbox({ ...of, controlStyle });
+
 /** A view that takes the space left over, however tall its content is. */
 export const fill = (child: Child) => Column(child).grow().height(0).minHeight(0).alignSelf('stretch');
 export const scroll = (...children: Child[]) =>

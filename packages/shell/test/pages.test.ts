@@ -14,6 +14,7 @@ import { DesktopHost } from '../src/desktop-host.ts';
 import { direct, Injector } from '../src/desktop-pages.ts';
 import type { PageComments } from '../src/host.ts';
 import { newBoard, type Note, type Spot } from '../src/model.ts';
+import { REFERENCE, type Marks } from '../src/tokens.ts';
 
 const cli = [process.execPath, fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url))];
 const BIG = 'é'.repeat(300_000);
@@ -27,6 +28,7 @@ let heard: IncomingMessage['headers'];
 const kept: { text: string; spot: Spot }[] = [];
 let tell: (notes: Note[]) => void = () => undefined;
 let watching = 0;
+let marks: Marks = {};
 const comments: PageComments = {
   add: async (text, spot) => kept.push({ text, spot }) > 0,
   watch(heard) {
@@ -67,7 +69,7 @@ before(async () => {
   at = `http://localhost:${(app.address() as AddressInfo).port}`;
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-pages-')));
   process.env.HOME = process.env.USERPROFILE = home;
-  host = new DesktopHost({ cli, home });
+  host = new DesktopHost({ cli, home, marks: () => marks });
   await host.save('shop', newBoard('Corner Shop'));
   await new Promise<void>((resolve) =>
     host.start('shop', { write: () => undefined, status: (s) => s.is === 'done' && resolve() })
@@ -93,6 +95,26 @@ test('a page comes from inside the appliance, with our script first in its head'
   const script = await (await fetch(new URL('/.appliance/comments.js', page))).text();
   // It stands alone: what it needs is in it.
   assert.doesNotThrow(() => new Function(script));
+});
+
+test('the marks in a page are as blue as the ones on its card, also after another accent is chosen', async () => {
+  const drawn = async () => {
+    const script = await (await fetch(new URL('/.appliance/comments.js', page))).text();
+    return ['mark', 'on-mark'].map((role) => new Set(script.match(new RegExp(`--alu-${role}:#[\\da-f]+`, 'g'))));
+  };
+  // Windows as it comes, then an accent of the person's own.
+  const accents: Marks[] = [
+    { mark: '#4cc2ffff', onMark: '#000000ff' },
+    { mark: '#7a1f3dff', onMark: '#ffffffff' },
+  ];
+  for (marks of accents)
+    assert.deepEqual(await drawn(), [
+      new Set([`--alu-mark:${marks.mark}`]),
+      new Set([`--alu-on-mark:${marks.onMark}`]),
+    ]);
+  // Where the system can't be asked, each has its own, as the web version does.
+  marks = {};
+  assert.ok((await drawn())[0].has(`--alu-mark:${REFERENCE.windows.accent}`));
 });
 
 test('everything else passes unchanged, large or both ways', async () => {

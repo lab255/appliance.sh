@@ -157,6 +157,7 @@
 }
 .alu-checkbox,
 .alu-switch {
+  accent-color: var(--alu-mark);
   font:
     var(--alu-body-size) / 1.4 system-ui,
     sans-serif;

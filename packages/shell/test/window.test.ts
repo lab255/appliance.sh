@@ -73,6 +73,31 @@ test('in a narrow window the button for the sidebar has one place on a Mac and W
   assert.deepEqual(places(), []);
 });
 
+test('the button for the terminal says what it does, in the toolbar and the menu, and is never one that is on', async () => {
+  interface Entry {
+    title: string;
+    checked: boolean | null;
+    items?: (Entry | null)[];
+  }
+  const all = (cmd: string) => ui.command({ cmd, window: 1 }) as unknown as Entry[];
+  const terminal = (of: (Entry | null)[]) => of.filter((one) => /^(show|hide) terminal$/i.test(one?.title ?? ''));
+  const both = () => {
+    const inMenus = terminal(all('menus').flatMap(({ items }) => items ?? []));
+    assert.deepEqual(
+      inMenus.map((one) => one!.checked),
+      [null]
+    );
+    return [...terminal(all('toolbar')), ...inMenus].map((one) => one!.title.toLowerCase());
+  };
+  go.postMessage('appliance:corner-shop');
+  await until('its board', () => has('pnpm run lint'));
+  assert.deepEqual(both(), ['hide terminal', 'hide terminal']);
+  await ui.act({ cmd: 'toolbarClick', window: 1, title: terminal(all('toolbar'))[0]!.title });
+  assert.deepEqual(both(), ['show terminal', 'show terminal']);
+  await ui.act({ cmd: 'toolbarClick', window: 1, title: terminal(all('toolbar'))[0]!.title });
+  assert.deepEqual(both(), ['hide terminal', 'hide terminal']);
+});
+
 test('what is taken back is gone, and the rest stays', async () => {
   go.postMessage('app:journal');
   await until('what it can do', () => has('Connect to weather.example.com'));
