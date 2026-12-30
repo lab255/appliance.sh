@@ -9,6 +9,8 @@ const page = join(dirname(fileURLToPath(import.meta.url)), '../dist/assets');
 
 /** What only an app with an updater has in its program, or in its page. */
 export const TRACES = ['tauri-plugin-updater', 'tauri_plugin_updater', 'plugin:updater', 'latest.json'];
+/** What the app says when it is not in its package: see src-tauri/src/start.rs. */
+export const ONLY_INSIDE = 'This app starts only as part of its package';
 export const tracesIn = (bytes) => TRACES.filter((trace) => bytes.includes(trace));
 
 /** The page is packed inside the program, so it is looked at where it was built. */
@@ -31,6 +33,8 @@ export function checkInside(app, version, pages = page) {
   assert.ok(scripts.length, `no page in ${pages}`);
   for (const file of [join(app, 'Contents/MacOS/appliance-desktop'), ...scripts.map((name) => join(pages, name))])
     assert.deepEqual(tracesIn(readFileSync(file)), [], `an updater is in ${file}`);
+  const program = readFileSync(join(app, 'Contents/MacOS/appliance-desktop'));
+  assert.ok(program.includes(ONLY_INSIDE), 'the app also starts by itself');
   execFileSync('codesign', ['--verify', '--deep', '--strict', app], { stdio: 'inherit' });
 }
 

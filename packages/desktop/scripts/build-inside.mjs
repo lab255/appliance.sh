@@ -32,7 +32,7 @@ export function buildInside({ desktop, run, identity, check, env = process.env }
     JSON.stringify({ version }),
   ];
   const options = configs.flatMap((config) => ['--config', config]);
-  const cargo = ['--locked', '--no-default-features', '--target-dir', target];
+  const cargo = ['--locked', '--no-default-features', '--features', 'inside', '--target-dir', target];
   // Without the app of an earlier build, what is there afterwards is the new one.
   rmSync(app, { recursive: true, force: true });
   step('pnpm', 'exec', 'tauri', 'build', ...options, '--', ...cargo);

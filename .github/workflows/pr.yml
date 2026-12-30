@@ -137,6 +137,7 @@ jobs:
           workspaces: |
             packages/credential-store
             packages/credhelper
+            packages/desktop/src-tauri
             packages/vm
       - name: cargo build / test / clippy (credential store)
         working-directory: packages/credential-store
@@ -156,6 +157,16 @@ jobs:
           cargo build
           cargo test
           cargo clippy -- -D warnings
+      # Tauri's build script needs only that these files are there.
+      - name: Test when the Mac app starts
+        working-directory: packages/desktop/src-tauri
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          mkdir -p binaries vm-bin apiserver-bin ../dist
+          touch binaries/appliance-{,credhelper-}aarch64-apple-darwin vm-bin/appliance-vm
+          cargo test --locked --lib -- start::
+          cargo check --locked --no-default-features --features inside
 
   windows:
     name: Windows desktop + CLI

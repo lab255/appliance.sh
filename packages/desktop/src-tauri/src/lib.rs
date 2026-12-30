@@ -61,6 +61,10 @@ mod cluster_gc;
 // ---- Inspection (W3): host-only baseline and read-only snapshot API ----
 mod inspection;
 mod new_key;
+#[cfg(target_os = "macos")]
+mod start;
+#[cfg(all(feature = "inside", feature = "updater"))]
+compile_error!("The app inside a package has no updater: build with --no-default-features.");
 mod terminal;
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -8121,6 +8125,9 @@ async fn able_account(action: String, switch_account: bool) -> Result<appliance_
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // First of all: one desktop app at a time.
+    #[cfg(target_os = "macos")]
+    start::check();
     // Order matters: user paths are added first, then managed bins are
     // prepended so helpers win on PATH. `vm_binary()` independently prefers
     // its HOME-managed engine before consulting PATH.
