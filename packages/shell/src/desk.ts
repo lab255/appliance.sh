@@ -1,6 +1,16 @@
 /** What is open and what it has run. No views here. */
 
-import { batch, computed, effect, inspectPresses, signal, type Signal } from 'aluminium';
+import {
+  batch,
+  computed,
+  createHandle,
+  effect,
+  inspectPresses,
+  onCleanup,
+  signal,
+  type Handle,
+  type Signal,
+} from 'aluminium';
 import { AGENTS, DEFAULTS, type AgentId, type AgentKind, type AgentSettings, type AgentState } from './agents.ts';
 import {
   ABOUT,
@@ -123,6 +133,8 @@ export interface Thread {
 /** The page that makes an appliance, and the one that connects agents. */
 export const NEW = 'new';
 export const AGENTS_PAGE = 'agents';
+/** The list of all comments, which is of no part. See `opener`. */
+export const LIST = 'list';
 /** As many comments as a page may fill a board with. */
 const MOST = 200;
 const idle = (): Signal<Status> => signal<Status>({ is: 'idle' });
@@ -810,6 +822,31 @@ export class Desk {
     });
   }
 
+  /** What opens comments and is drawn now: the mark of each part, and the button for the list. */
+  private readonly openers = new Map<string, Handle>();
+  /** Call it while building what opens the comments of `part`, or the list. It is given what is returned. */
+  opener(part: string): Handle {
+    const handle = createHandle();
+    this.openers.set(part, handle);
+    onCleanup(() => void (this.openers.get(part) === handle && this.openers.delete(part)));
+    return handle;
+  }
+  /** As the person is done with them: what opened them has the keyboard again. */
+  leaveComments(): void {
+    const [thread, listing] = [this.thread.peek(), this.listing.peek()];
+    this.closeComments();
+    if (!thread) return listing ? this.openers.get(LIST)?.focus() : undefined;
+    // Where a pointer opened them the keyboard was elsewhere.
+    const part = thread.at ? null : thread.part;
+    // Without a comment there is no mark, and one that comes later is not to take it.
+    const marked =
+      !!part &&
+      !!this.now()
+        ?.board.peek()
+        .notes.some((n) => n.on === part);
+    if (marked) this.openers.get(part)?.focus();
+  }
+
   /** Have the next press pick what to comment on, where there is no right click. */
   pick(on: boolean): void {
     if (on === this.picking.peek()) return;
@@ -874,7 +911,8 @@ export class Desk {
   }
 
   /** Returns whether it was kept, which closes it. */
-  async addComment(live: Live | null, { part, spot, about }: Thread): Promise<boolean> {
+  async addComment(live: Live | null, thread: Thread): Promise<boolean> {
+    const { part, spot, about } = thread;
     const text = this.words.peek().trim();
     if (!text) return false;
     const own = about === 'spot';
@@ -882,10 +920,9 @@ export class Desk {
     if (!to) return false;
     const add = (b: Board) => void (own ? addNote(b, 'desktop', text, spot!) : addNote(b, part!, text));
     if (!(await this.edit(add, to))) return false;
-    batch(() => {
-      this.words.set('');
-      this.thread.set(null);
-    });
+    // That may take a while, and the person may be at something else by now.
+    if (this.words.peek().trim() === text) this.words.set('');
+    if (this.thread.peek() === thread) this.leaveComments();
     if (own && this.now() !== to) {
       toast(words.self.kept, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
     }
