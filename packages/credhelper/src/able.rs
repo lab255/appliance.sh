@@ -13,6 +13,7 @@ use openidconnect::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
@@ -55,6 +56,9 @@ pub struct Status {
     pub signed_in: bool,
     pub email: Option<String>,
     pub subject: Option<String>,
+    /// Another one after each sign-in, also of the same account. A refresh keeps it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<String>,
     pub revocation_failed: bool,
 }
 #[derive(Serialize, Deserialize)]
@@ -81,11 +85,13 @@ impl Drop for Credential {
     }
 }
 impl Credential {
-    fn status(&self) -> Status {
+    /// `value`: what it was read from, or written to.
+    fn status(&self, value: &Value) -> Status {
         Status {
             signed_in: true,
             email: Some(self.email.clone()),
             subject: Some(self.subject.clone()),
+            sign_in: value["able_generation"].as_str().map(sign_in_id),
             revocation_failed: false,
         }
     }
@@ -224,10 +230,11 @@ impl Account {
     }
     pub fn status(&self) -> Result<Status> {
         let _lock = self.lock()?;
+        let value = self.read()?;
         Ok(self
-            .current(&self.read()?)?
+            .current(&value)?
             .filter(|c| c.refresh_expires_at > now())
-            .map(|c| c.status())
+            .map(|c| c.status(&value))
             .unwrap_or_default())
     }
     fn generation(&self) -> Result<Value> {
@@ -458,9 +465,9 @@ impl Account {
         {
             return Err("Account switch requires confirmation; sign out first or confirm switch");
         }
-        let status = credential.status();
-        value["able"] = serde_json::to_value(credential).map_err(|_| "Cannot encode account")?;
+        value["able"] = serde_json::to_value(&credential).map_err(|_| "Cannot encode account")?;
         value["able_generation"] = json!(CsrfToken::new_random().secret());
+        let status = credential.status(&value);
         self.write(&value)?;
         Ok(status)
     }
@@ -476,7 +483,7 @@ impl Account {
             return Ok(Status::default());
         }
         if credential.expires_at > now() + 60 {
-            return Ok(credential.status());
+            return Ok(credential.status(&value));
         }
         let http = http()?;
         let client = CoreClient::from_provider_metadata(
@@ -524,7 +531,7 @@ impl Account {
             return Err("Invalid access token expiry");
         }
         credential.expires_at = now() + ttl;
-        let status = credential.status();
+        let status = credential.status(&value);
         value["able"] = serde_json::to_value(credential).map_err(|_| "Cannot encode account")?;
         self.write(&value)?;
         Ok(status)
@@ -569,6 +576,11 @@ impl Account {
         }
         Ok(status)
     }
+}
+/// The generation itself stays in the file. With the label, this is no hash of it that is used anywhere else.
+fn sign_in_id(generation: &str) -> String {
+    let hash = Sha256::digest(format!("appliance account sign-in id: {generation}"));
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 fn clear(value: &mut Value) {
     value.as_object_mut().unwrap().remove("able");

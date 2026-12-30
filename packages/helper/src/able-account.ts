@@ -6,6 +6,8 @@ export interface AbleAccountStatus {
   signedIn: boolean;
   email: string | null;
   subject: string | null;
+  /** While signed in: an id that changes when the sign-in changes, also to the same account. */
+  signIn?: string;
   revocationFailed: boolean;
 }
 

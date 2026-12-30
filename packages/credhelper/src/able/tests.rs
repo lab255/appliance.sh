@@ -490,3 +490,43 @@ fn refresh_retains_previous_token_when_replacement_is_missing_or_empty() {
         );
     }
 }
+
+#[test]
+fn each_sign_in_has_an_id_of_its_own_that_a_refresh_keeps() {
+    let _ports = ports();
+    let (_home, account) = account();
+    let signed_out = serde_json::to_value(account.status().unwrap()).unwrap();
+    assert!(signed_out.get("signIn").is_none());
+
+    let first = login(&account, Port::Cli, "").unwrap().sign_in.unwrap();
+    assert_eq!(first.len(), 64);
+    assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(account.status().unwrap().sign_in.as_ref(), Some(&first));
+    expire(&account);
+    assert_eq!(account.refresh().unwrap().sign_in.as_ref(), Some(&first));
+    assert_eq!(account.status().unwrap().sign_in.as_ref(), Some(&first));
+
+    let status = serde_json::to_value(account.status().unwrap()).unwrap();
+    assert_eq!(status["signIn"], first.as_str());
+    let status = status.to_string();
+    let generation = account.read().unwrap()["able_generation"].clone();
+    let generation = generation.as_str().unwrap();
+    assert!(!status.contains(generation));
+    // Nor its plain hash, which says something to whoever sees that elsewhere.
+    let plain = Sha256::digest(generation);
+    let plain: String = plain.iter().map(|b| format!("{b:02x}")).collect();
+    assert_ne!(first, plain);
+
+    let second = login(&account, Port::Cli, "").unwrap();
+    assert_eq!(second.subject.as_deref(), Some("able-user"));
+    let second = second.sign_in.unwrap();
+    assert_ne!(second, first, "also without signing out in between");
+
+    account.sign_out().unwrap();
+    let signed_out = serde_json::to_value(account.status().unwrap()).unwrap();
+    assert!(signed_out.get("signIn").is_none());
+    let again = login(&account, Port::Cli, "").unwrap();
+    assert_eq!(again.subject.as_deref(), Some("able-user"));
+    let again = again.sign_in.unwrap();
+    assert!(again != first && again != second);
+}
