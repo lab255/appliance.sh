@@ -772,7 +772,22 @@ export function settingsPage(desk: Desk): Child {
                   'settings.about.card',
                   heading(release.name),
                   // To be copied when asking for help.
-                  caption(words.settings.version(release.version)).selectable().testId('settings.version')
+                  caption(words.settings.version(release.version)).selectable().testId('settings.version'),
+                  Show(
+                    () => desk.newer.get() !== null,
+                    () =>
+                      Column(
+                        Text(() => words.settings.newer(desk.newer.get() ?? '')).wrap(),
+                        Row(
+                          Button(words.settings.openDownload)
+                            .controlSize('small')
+                            .testId('settings.newer')
+                            .onClick(() => desk.host.newer!.openPage())
+                        )
+                      )
+                        .gap(8)
+                        .align('stretch')
+                  )
                 ),
               ]
             : [])

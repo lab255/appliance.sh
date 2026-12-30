@@ -205,6 +205,11 @@ export class Desk {
   private saving: Promise<unknown> = Promise.resolve();
   readonly host: Host;
 
+  /** A newer version that can be downloaded, and the one that the person closed the line about in this window. */
+  readonly newer = signal<string | null>(null);
+  readonly newerClosed = signal<string | null>(null);
+  private stopNewer = () => {};
+
   constructor(host: Host) {
     this.host = host;
     this.failures = new Failures(
@@ -215,6 +220,10 @@ export class Desk {
     effect(() => this.failures.see(this.place.get()));
     this.shelf = new Shelf(host.store, this.failures);
     this.extensions = new Extensions(this.reach());
+    const { newer } = host;
+    if (!newer) return;
+    this.newer.set(newer.version());
+    this.stopNewer = newer.onChange(() => this.newer.set(newer.version()));
   }
 
   async begin(): Promise<void> {
@@ -1232,6 +1241,7 @@ export class Desk {
   /** What it started ends with the window. */
   close(): void {
     this.stopGreeting();
+    this.stopNewer();
     this.extensions.close();
     this.host.close();
   }
