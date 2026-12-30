@@ -1,3 +1,13 @@
+## 1.77.0 (2026-12-30)
+
+### Features
+
+- **shell:** comment on Appliance itself in the released app ([#347](https://github.com/lab255/appliance.sh/pull/347))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.76.2 (2026-12-30)
 
 ### Bug Fixes

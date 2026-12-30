@@ -1,6 +1,6 @@
 {
   "name": "@appliance.sh/install-aws",
-  "version": "1.76.2",
+  "version": "1.77.0",
   "private": true,
   "type": "module",
   "main": "dist/index.js",
