@@ -29,8 +29,23 @@ afterEach(async () => {
   container.remove();
 });
 
+const pause = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+/** How long it takes depends on the computer, and a list that could not be read is read again first. */
+async function until(check: () => void) {
+  for (const end = Date.now() + 3000; ; ) {
+    await pause(20);
+    try {
+      return check();
+    } catch (error) {
+      if (Date.now() > end) throw error;
+    }
+  }
+}
+const alert = () => container.querySelector('main [role="alert"]')?.textContent ?? '';
+
 let queryClient: QueryClient;
-async function open(path: string, getConfig: () => Promise<HostConfig>, mode: AppMode = 'developer') {
+/** Opens a page, and waits until it says `text`. */
+async function open(path: string, text: string, getConfig: () => Promise<HostConfig>, mode: AppMode = 'developer') {
   const host = {
     platform: 'macos',
     desktop: true,
@@ -59,13 +74,15 @@ async function open(path: string, getConfig: () => Promise<HostConfig>, mode: Ap
       </HostProvider>
     )
   );
-  await act(() => new Promise((resolve) => setTimeout(resolve, 350)));
+  await until(() => expect(container.querySelector('main')?.textContent ?? '').toContain(text));
 }
 
 it.each(['/', '/projects', '/setup', '/cloud', '/cloud/work'])('says at %s why there is no list', async (path) => {
-  await open(path, () => Promise.reject(REASON));
-  expect(container.querySelector('main [role="alert"]')?.textContent).toContain(REASON);
-  expect(container.querySelector('header')?.textContent).toContain('Servers can’t be shown');
+  await open(path, REASON, () => Promise.reject(REASON));
+  expect(alert()).toContain(REASON);
+  await until(() => expect(container.querySelector('header')?.textContent).toContain('Servers can’t be shown'));
+  // Time for the page to say something else as well, which it must not.
+  await pause(150);
   for (const text of [
     'What do you want to do first?',
     'No cloud paired yet',
@@ -77,8 +94,8 @@ it.each(['/', '/projects', '/setup', '/cloud', '/cloud/work'])('says at %s why t
 });
 
 it('says it in user mode too', async () => {
-  await open('/', () => Promise.reject(REASON), 'user');
-  expect(container.querySelector('main [role="alert"]')?.textContent).toContain(REASON);
+  await open('/', REASON, () => Promise.reject(REASON), 'user');
+  expect(alert()).toContain(REASON);
 });
 
 it('shows the list again after a retry', async () => {
@@ -86,39 +103,37 @@ it('shows the list again after a retry', async () => {
     .fn(async () => empty)
     .mockRejectedValueOnce(REASON)
     .mockRejectedValueOnce(REASON);
-  await open('/cloud', getConfig);
+  await open('/cloud', REASON, getConfig);
   const retry = [...container.querySelectorAll('button')].find((button) => button.textContent?.includes('Retry'))!;
   await act(async () => retry.click());
-  await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  await until(() => {
+    expect(container.textContent).toContain('No cloud paired yet');
+    expect(container.textContent).not.toContain(REASON);
+  });
   expect(getConfig).toHaveBeenCalledTimes(3);
-  expect(container.textContent).toContain('No cloud paired yet');
-  expect(container.textContent).not.toContain(REASON);
 });
 
 it('shows the list that it has, and says that it could not be read again', async () => {
   const work = { id: 'work', name: 'Work', apiServerUrl: 'https://api.example.test', createdAt: '' };
   const getConfig = vi.fn(async (): Promise<HostConfig> => ({ ...empty, clusters: [work] }));
-  await open('/cloud', getConfig);
+  await open('/cloud', 'Work', getConfig);
   expect(container.querySelector('main [role="alert"]')).toBeNull();
-  const readAgain = async () => {
-    await act(async () => void queryClient.invalidateQueries({ queryKey: ['host', 'config'] }));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 500)));
-  };
+  const readAgain = () => act(async () => void queryClient.invalidateQueries({ queryKey: ['host', 'config'] }));
   getConfig.mockRejectedValue(REASON);
   await readAgain();
-  expect(container.querySelector('main [role="alert"]')?.textContent).toContain(REASON);
+  await until(() => expect(alert()).toContain(REASON));
   expect(container.querySelector('main')?.textContent).toContain('Work');
 
   getConfig.mockResolvedValue({ ...empty, clusters: [work] });
   await readAgain();
-  expect(container.textContent).not.toContain(REASON);
+  await until(() => expect(container.textContent).not.toContain(REASON));
+  expect(container.querySelector('main')?.textContent).toContain('Work');
 });
 
 it('says where the kept copy of a damaged settings file is, until it is dismissed', async () => {
   const notice = "The settings file '/a/config.json' was damaged. It is kept as '/a/config.damaged-1.json'";
-  await open('/cloud', async () => ({ ...empty, notice }));
-  expect(container.querySelector('main [role="alert"]')?.textContent).toContain(notice);
+  await open('/cloud', notice, async () => ({ ...empty, notice }));
+  expect(alert()).toContain(notice);
   await act(async () => container.querySelector<HTMLButtonElement>('main [role="alert"] button')!.click());
-  await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
-  expect(container.textContent).not.toContain(notice);
+  await until(() => expect(container.textContent).not.toContain(notice));
 });
