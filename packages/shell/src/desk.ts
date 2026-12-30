@@ -871,7 +871,7 @@ export class Desk {
     const asks = this.thread.peek()?.asks;
     if (asks) {
       Object.assign(asks, { unused: asks.unused + 1, closed: performance.now() });
-      if (!this.words.peek()) this.words.set(asks.draft);
+      this.words.set(asks.draft);
     }
     batch(() => {
       this.thread.set(null);

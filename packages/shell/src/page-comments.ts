@@ -3,7 +3,7 @@
  * text, so they use nothing from outside themselves.
  */
 
-import { TAGS, type Note, type Spot } from './model.ts';
+import { LONGEST_PATH, TAGS, type Note, type Spot } from './model.ts';
 import { cssRoles, PALETTES, systemOf, TARGETS, type Marks, type System } from './tokens.ts';
 
 /** How the page and the shell talk. The page can add a comment and see them; no more. */
@@ -51,7 +51,7 @@ export function frameBridge(): Bridge {
 }
 
 /** Right-click anything on the page to comment on it. `roles` is what `cssRoles` gives. */
-export function commentLayer(bridge: Bridge, roles: string, tags: string[] = []): void {
+export function commentLayer(bridge: Bridge, roles: string, tags: string[] = [], longest = Infinity): void {
   const MAX = 4000;
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, name = '', text = '') => {
     const made = document.createElement(tag);
@@ -171,7 +171,7 @@ export function commentLayer(bridge: Bridge, roles: string, tags: string[] = [])
     if (!bridge.point) return location.pathname + location.search;
     // What an address may have as it is, like @, Appliance takes only as a number.
     const plain = (sign: string) => `%${sign.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`;
-    return location.pathname.replace(/[^\w./~%-]/g, plain).slice(0, 201);
+    return location.pathname.replace(/[^\w./~%-]/g, plain);
   };
 
   /** The shortest path that finds only this element, by what HTML calls it and nothing that the page does. */
@@ -257,18 +257,20 @@ export function commentLayer(bridge: Bridge, roles: string, tags: string[] = [])
     close();
     setPicking(false);
     if (bridge.point) {
-      return void bridge.point({ page: page(), element: placeOf(element) }).then((opened) => {
-        if (opened) return;
+      const refuse = (why: string) => {
         const now = card('Comment', called(element));
-        now.append(
-          make(
-            'div',
-            'note',
-            'Appliance can’t open a comment here now. Close the one that is open, or wait a moment and try again. If that doesn’t help, stop this card and run it again.'
-          )
-        );
+        now.append(make('div', 'note', why));
         now.style.left = `${Math.max(12, Math.min(x, innerWidth - now.offsetWidth - 12))}px`;
         now.style.top = `${Math.max(12, Math.min(y + 8, innerHeight - now.offsetHeight - 12))}px`;
+      };
+      const at = page();
+      // A part of it could be the address of another page too.
+      if (at.length > longest) return refuse('This page’s address is too long for a comment here.');
+      return void bridge.point({ page: at, element: placeOf(element) }).then((opened) => {
+        if (!opened)
+          refuse(
+            'Appliance can’t open a comment here now. Close the one that is open, or wait a moment and try again. If that doesn’t help, stop this card and run it again.'
+          );
       });
     }
     back = document.activeElement;
@@ -468,4 +470,4 @@ const roles = (own: Marks = {}) => {
 export const sampleScript = () => `(${commentLayer})((${frameBridge})(), ${roles()});`;
 /** The script for a page that came through the proxy. It leaves no tag behind. */
 export const proxyScript = (marks?: Marks, points = false) =>
-  `document.currentScript.remove();\n(${commentLayer})((${proxyBridge})(${JSON.stringify(HERE)}, ${points}), ${roles(marks)}, ${JSON.stringify([...TAGS])});`;
+  `document.currentScript.remove();\n(${commentLayer})((${proxyBridge})(${JSON.stringify(HERE)}, ${points}), ${roles(marks)}, ${JSON.stringify([...TAGS])}, ${LONGEST_PATH});`;

@@ -58,6 +58,17 @@ test('it points at what is pressed, by its place alone', { skip: !chrome && 'the
   await tab.run(point());
   await until('a place there', () => pointed.length === 2);
   assert.equal(pointed.pop()!.page, '/%40me/a%2Bb');
+  // One that is too long is not cut: another page's could begin the same.
+  await tab.run(`history.pushState(null, '', '/' + 'a'.repeat(200))`);
+  await tab.run(point());
+  await until('the longest', () => pointed.length === 2);
+  assert.equal(pointed.pop()!.page.length, 201);
+  await tab.run(`history.pushState(null, '', '/' + 'a'.repeat(200) + '/first')`);
+  const posts = () => tab.run<number>(`performance.getEntriesByName(location.origin + '/.appliance/comments').length`);
+  const before = await posts();
+  await tab.run(point());
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual([pointed.length, await posts()], [1, before], 'it says so without asking');
   await tab.run(`history.pushState(null, '', '/entries/3')`);
   // It takes a mark there without a word of the comment.
   tell([{ id: 'note', on: 'app.journal', spot: place, text: '' }]);

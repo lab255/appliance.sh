@@ -106,6 +106,7 @@ test('the page’s box does not take the keyboard, nor what was begun in another
   assert.equal(focused(), 'comments.list');
   assert.equal(input().text, 'ls');
   assert.equal(area().text, '');
+  await type('Of the page');
   await close();
   await comment();
   assert.equal(area().text, 'Half a comm');

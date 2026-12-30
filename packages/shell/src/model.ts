@@ -64,6 +64,8 @@ export const TAGS = new Set(
     'tr u ul var video'
   ).split(' ')
 );
+/** The path of a page that can be commented on, with its first sign. */
+export const LONGEST_PATH = 201;
 const STEP = /^([a-z][a-z0-9-]*|\*)(:nth-child\([0-9]{1,5}\))?$/;
 
 /** What the page of an installed app may say: which element, by its place, and nothing in its own words. */
@@ -77,7 +79,7 @@ export function parsePoint(value: unknown): Spot {
     return (TAGS.has(tag) ? tag : '*') + nth;
   });
   // No query and nothing after a #, which may carry more than a place.
-  if (!/^\/[\w./~%-]{0,200}$/.test(page)) throw new Error('the page of a place is not one');
+  if (page.length > LONGEST_PATH || !/^\/[\w./~%-]*$/.test(page)) throw new Error('the page of a place is not one');
   return { page, element: steps.join(' > '), shows: '' };
 }
 
