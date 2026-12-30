@@ -33,7 +33,7 @@ import { spawnProblem } from './problem.ts';
 import { quoted, Session, spawnCli } from './session.ts';
 import type { Marks } from './tokens.ts';
 import { Tunnel } from './tunnel.ts';
-import { readPrefs, request, writePrefs } from './windows.ts';
+import { canSwitch, readPrefs, request, switchDesktop, writePrefs } from './windows.ts';
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -73,6 +73,7 @@ export class DesktopHost implements Host {
   readonly packaged: boolean;
   readonly release?: Release;
   readonly asksChanges: boolean;
+  readonly openClassic = canSwitch() ? switchDesktop : undefined;
 
   private readonly marks?: () => Marks;
 

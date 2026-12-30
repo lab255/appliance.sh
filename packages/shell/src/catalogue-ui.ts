@@ -751,6 +751,21 @@ export function settingsPage(desk: Desk): Child {
                 ),
               ]
             : []),
+          ...(desk.host.openClassic
+            ? [
+                card(
+                  'settings.classic.card',
+                  heading(words.settings.classic),
+                  caption(words.settings.classicHelp).wrap(),
+                  Row(
+                    Button(words.settings.openClassic)
+                      .controlSize('small')
+                      .testId('settings.classic')
+                      .onClick(() => desk.openClassic())
+                  )
+                ),
+              ]
+            : []),
           ...(release
             ? [
                 card(

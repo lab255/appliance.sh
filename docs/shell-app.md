@@ -122,7 +122,7 @@ the launcher around it. If not, it opens the app around it and ends. It also rea
 one, it ends with status 83, and the new desktop opens instead.
 
 **For the new desktop.** `canSwitch()` in `src/windows.ts` says whether there is an earlier one to go to, and
-`switchDesktop()` has the launcher ask.
+`switchDesktop()` has the launcher ask. Settings has a card for it where there is one.
 
 **A newer version.** While the new desktop is open, the app with both asks `https://www.appliance.sh/desktop/version.json` once a day. It says
 only which version it is itself, and takes only a version from the answer: `{"version":"1.77.0"}`, of at most 1 KB and
