@@ -1,24 +1,93 @@
 diff --git a/crates/aluminium-capi/src/driver.rs b/crates/aluminium-capi/src/driver.rs
-index c35cfef..91f30e3 100644
+index c35cfef..4d3c17b 100644
 --- a/crates/aluminium-capi/src/driver.rs
 +++ b/crates/aluminium-capi/src/driver.rs
-@@ -43,7 +43,7 @@
+@@ -34,6 +34,9 @@
+ //! | `submit` | `label` or `id` | presses Enter in an input | `null` |
+ //! | `key` | `window`, `key`, `modifiers` (as on the wire: `"Enter"` or `{"Character":"s"}`, shift 1, control 2, alt 4, meta 8) | presses a key in a window | `null` |
+ //! | `toggle` | `label` or `id` | flips the checkbox with this text or accessible name | `null` |
++//! | `showAlert` | `title` | says that this alert came on the screen | `null` |
++//! | `activate` | | brings the app to the front of the others | `null` |
++//! | `answerUrl` | `id`, `opened` | says whether the system took a URL to open | `null` |
+ //! | `flip` | `id` | flips a checkbox or switch | `null` |
+ //! | `slide` | `id`, `value` | moves a slider | `null` |
+ //! | `select` | `id`, `index` | picks an option | `null` |
+@@ -43,7 +46,7 @@
  //! | `close` | `window` | asks to close a window | `null` |
  //! | `nativeTables` | `on` | whether tables mounted from now on are the backend's (as at first) or composed, as on one without | `null` |
  //! | `timers` | `ms` | advances the core's timers | `null` |
 -//! | `alerts` | | | the alerts asked for and not answered: `[{ title, message, window, behavior, buttons }]` |
-+//! | `alerts` | | | the alerts asked for and not answered: `[{ title, message, window, behavior, buttons, roles }]` |
++//! | `alerts` | | | the alerts asked for and not answered: `[{ id, title, message, window, behavior, buttons, roles, onScreen }]` |
  //! | `alert` | `title`, `button` (an index, a title, or `null`) | answers the alert with this title | `null` |
  //! | `alertKey` | `title`, `key` (`Enter` or `Escape`) | presses a key in the alert | whether it ended it |
  //! | `alertSuppress` | `title` | flips the alert's "Don't ask again" checkbox | `null` |
-@@ -166,6 +166,7 @@ fn alerts(ui: &HeadlessUi) -> Value {
+@@ -159,13 +162,16 @@ fn alerts(ui: &HeadlessUi) -> Value {
+     alerts.sort_by_key(|(id, _)| **id);
+     alerts
+         .into_iter()
+-        .map(|(_, a)| {
++        .map(|(id, a)| {
+             json!({
++                "id": id,
+                 "title": a.title,
+                 "message": a.message,
                  "window": a.window.map(|w| w.0),
                  "behavior": format!("{:?}", a.behavior),
                  "buttons": a.buttons.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(),
 +                "roles": a.buttons.iter().map(|b| format!("{:?}", b.role)).collect::<Vec<_>>(),
++                "onScreen": ui.alert_is_on_screen(*id),
              })
          })
          .collect()
+@@ -316,6 +322,24 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
+             let value = w.checked;
+             ui.deliver(Event::Toggled { id, value });
+         }
++        "activate" => ui.activate_app(),
++        "showAlert" => {
++            let id = alert(ui, command)?;
++            if !ui.alert_is_on_screen(id) {
++                return Err(format!("alert {id} is not on the screen"));
++            }
++            ui.show_alert(id);
++        }
++        "answerUrl" => {
++            let id = field(command, "id")?
++                .as_u64()
++                .filter(|id| ui.chrome.asked_urls.contains_key(id))
++                .ok_or("`id` must be of a URL that is asked for")?;
++            let opened = field(command, "opened")?
++                .as_bool()
++                .ok_or("`opened` must be true or false")?;
++            ui.answer_url(id, opened);
++        }
+         "flip" => {
+             let id = widget(ui, command)?;
+             ui.flip(id);
+@@ -447,6 +471,8 @@ fn widget_json(id: WidgetId, w: &FakeWidget) -> Value {
+ /// frame, text, placeholder, state (enabled, hidden, checked, value, min,
+ /// max, step, items, selected), font size, weight, text and background
+ /// colour (`[r, g, b, a]` or `null`) and accessibility label.
++/// `urls` are those to open that wait for `answerUrl`: `{ id, url }`.
++/// `clipboard` is the text the app put there, if any.
+ pub fn dump(ui: &HeadlessUi) -> Value {
+     let mut windows: Vec<(&WindowId, _)> = ui.windows.iter().filter(|(_, w)| w.open).collect();
+     windows.sort_by_key(|(id, _)| **id);
+@@ -462,7 +488,13 @@ pub fn dump(ui: &HeadlessUi) -> Value {
+         .into_iter()
+         .map(|(id, w)| widget_json(*id, w))
+         .collect();
+-    json!({ "windows": windows, "widgets": widgets })
++    let urls: Vec<Value> = ui
++        .chrome
++        .asked_urls
++        .iter()
++        .map(|(id, url)| json!({ "id": id, "url": url }))
++        .collect();
++    json!({ "windows": windows, "widgets": widgets, "urls": urls, "clipboard": ui.chrome.clipboard })
+ }
+ 
+ #[cfg(test)]
 diff --git a/crates/aluminium-capi/src/platform.rs b/crates/aluminium-capi/src/platform.rs
 index 5ee59df..51151dd 100644
 --- a/crates/aluminium-capi/src/platform.rs
@@ -574,8 +643,125 @@ index 3e7e260..fcb3284 100644
  #[test]
  fn a_themed_switch_reports_its_state() {
      let on = signal(true);
+diff --git a/crates/aluminium-core/src/headless.rs b/crates/aluminium-core/src/headless.rs
+index 75cf251..58a9940 100644
+--- a/crates/aluminium-core/src/headless.rs
++++ b/crates/aluminium-core/src/headless.rs
+@@ -1220,6 +1220,10 @@ impl HeadlessUi {
+                         },
+                     );
+                 }
++                Mutation::CloseAlert { id } => {
++                    let closed = self.alerts.remove(&id);
++                    assert!(closed.is_some(), "CloseAlert for unknown alert {id}");
++                }
+                 Mutation::SetScrollContentSize { id, width, height } => {
+                     let w = self
+                         .widgets
+@@ -1509,6 +1513,31 @@ impl HeadlessUi {
+         self.event(Event::FileDialogCompleted { id, path });
+     }
+ 
++    /// Alert `id` comes on the screen. Nothing says so by itself here.
++    pub fn show_alert(&mut self, id: u64) {
++        assert!(self.alerts.contains_key(&id), "unknown alert {id}");
++        self.event(Event::AlertShown { id });
++    }
++
++    /// The app comes to the front of the others.
++    pub fn activate_app(&mut self) {
++        self.event(Event::AppActivated);
++    }
++
++    /// Say whether the system took the URL of request `id`, which then
++    /// counts as opened. Panics when there is none.
++    pub fn answer_url(&mut self, id: u64, opened: bool) {
++        let url = self
++            .chrome
++            .asked_urls
++            .remove(&id)
++            .unwrap_or_else(|| panic!("no URL is asked for by {id}"));
++        if opened {
++            self.chrome.opened_urls.push(url);
++        }
++        self.event(Event::UrlOpened { id, opened });
++    }
++
+     // ---- queries -------------------------------------------------------
+ 
+     /// Find a widget by its visible text (labels, buttons, checkboxes).
+diff --git a/crates/aluminium-core/src/headless/chrome.rs b/crates/aluminium-core/src/headless/chrome.rs
+index 052834e..992a97b 100644
+--- a/crates/aluminium-core/src/headless/chrome.rs
++++ b/crates/aluminium-core/src/headless/chrome.rs
+@@ -130,6 +130,9 @@ pub struct AppChrome {
+     pub clipboard: Option<String>,
+     /// URLs the core asked to open, in order.
+     pub opened_urls: Vec<String>,
++    /// URLs to open that are not answered yet, by request
++    /// ([`HeadlessUi::answer_url`]).
++    pub asked_urls: BTreeMap<u64, String>,
+     /// Messages the core asked assistive technology to read out, in
+     /// order, with their window.
+     pub announcements: Vec<(Option<WindowId>, String)>,
+@@ -509,6 +512,11 @@ impl HeadlessUi {
+                 assert!(!url.is_empty(), "OpenUrl without a URL");
+                 self.chrome.opened_urls.push(url);
+             }
++            Mutation::OpenUrlFor { id, url } => {
++                assert!(!url.is_empty(), "OpenUrlFor without a URL");
++                let before = self.chrome.asked_urls.insert(id, url);
++                assert!(before.is_none(), "OpenUrlFor {id} twice");
++            }
+             Mutation::FocusWindow { window } => {
+                 assert!(
+                     self.core.capabilities().window_focus,
+diff --git a/crates/aluminium-core/src/protocol.rs b/crates/aluminium-core/src/protocol.rs
+index 751d0bb..2ef9540 100644
+--- a/crates/aluminium-core/src/protocol.rs
++++ b/crates/aluminium-core/src/protocol.rs
+@@ -2385,6 +2385,18 @@ pub enum Mutation {
+         id: WidgetId,
+         navigation: u64,
+     },
++    /// Open `url` as `OpenUrl` does, and answer with `Event::UrlOpened`
++    /// for the same `id`. The URL may be a secret: a backend prints
++    /// nothing of it, also when it can't be opened.
++    OpenUrlFor {
++        id: u64,
++        url: String,
++    },
++    /// Take alert `id` down, or drop it if it still waits for its turn.
++    /// Its answer counts no more. The next in line shows.
++    CloseAlert {
++        id: u64,
++    },
+ }
+ 
+ /// A notification from the backend to the core.
+@@ -2782,6 +2794,20 @@ pub enum Event {
+     // Keep the strings for this rare event out of every input event.
+     WebDownloadRequested(Box<WebDownloadRequest>),
+     WebDownloadChanged(WebDownloadChange),
++    /// The answer to `Mutation::OpenUrlFor`, once: whether the system took
++    /// the URL. Not sent while a batch is applied.
++    UrlOpened {
++        id: u64,
++        opened: bool,
++    },
++    /// The app came to the front of the others, by the user or by itself.
++    /// Not sent while a batch is applied, and not by the Windows backend.
++    AppActivated,
++    /// Alert `id`, which blocks its window, came on the screen. Not sent while
++    /// a batch is applied, and not by the Windows backend.
++    AlertShown {
++        id: u64,
++    },
+ }
+ 
+ /// Font parameters that affect text measurement.
 diff --git a/crates/aluminium-core/src/runtime/client.rs b/crates/aluminium-core/src/runtime/client.rs
-index 74c7d2f..47bcf13 100644
+index 74c7d2f..c750c40 100644
 --- a/crates/aluminium-core/src/runtime/client.rs
 +++ b/crates/aluminium-core/src/runtime/client.rs
 @@ -3,9 +3,9 @@
@@ -590,7 +776,17 @@ index 74c7d2f..47bcf13 100644
  use crate::reactive::batch;
  use std::cell::RefCell;
  use std::rc::Rc;
-@@ -354,3 +354,26 @@ pub(super) fn spawn_task(
+@@ -276,6 +276,9 @@ impl UiCore {
+             | Event::ContextMenuClosed { .. }
+             | Event::AlertCompleted { .. }
+             | Event::EnvironmentChanged(_)
++            | Event::UrlOpened { .. }
++            | Event::AppActivated
++            | Event::AlertShown { .. }
+             | Event::Wake => false,
+             // Window chrome, split views, web views, status items and app
+             // lifecycle belong to the builder layer (WS-1 Phase D); the
+@@ -354,3 +357,26 @@ pub(super) fn spawn_task(
      first_poll.wake();
      Ok(())
  }
@@ -618,10 +814,40 @@ index 74c7d2f..47bcf13 100644
 +    }
 +}
 diff --git a/crates/aluminium-core/src/runtime/events.rs b/crates/aluminium-core/src/runtime/events.rs
-index e3916ac..b7a4361 100644
+index e3916ac..e095d15 100644
 --- a/crates/aluminium-core/src/runtime/events.rs
 +++ b/crates/aluminium-core/src/runtime/events.rs
-@@ -715,6 +715,8 @@ impl UiCore {
+@@ -273,6 +273,9 @@ impl UiCore {
+             | Event::StatusMenuShown { .. }
+             | Event::MenuBarShown { .. }
+             | Event::Reopen { .. }
++            | Event::UrlOpened { .. }
++            | Event::AppActivated
++            | Event::AlertShown { .. }
+             | Event::QuitRequested => None,
+             // A timer ticks in the window that was current when it was
+             // registered (M8).
+@@ -329,6 +332,19 @@ impl UiCore {
+             Event::FileDialogFinished(FileDialogResult { id, paths, .. }) => {
+                 self.file_dialog_finished(id, paths)
+             }
++            Event::UrlOpened { id, opened } => {
++                super::shell_ops::url_opened(&self.inner, id, opened);
++                Flow::Finish
++            }
++            Event::AlertShown { id } => {
++                super::shell_ops::alert_shown(&mut self.inner.borrow_mut(), id);
++                Flow::Finish
++            }
++            Event::AppActivated => {
++                let mut inner = self.inner.borrow_mut();
++                inner.app_events.push(crate::tree::AppEvent::Activated);
++                Flow::Finish
++            }
+             // Menus, alerts, pointer and environment (WS-1 Phase C): the
+             // logic is in `view::presentation`.
+             Event::MenuAction { item, .. } => self.menu_action(item),
+@@ -715,6 +731,8 @@ impl UiCore {
          if let Some(source) = source {
              let handle = super::context::host_handle(&self.inner);
              batch(|| presentation::context_menu_requested(&handle, id, kind, source, x, y));
@@ -685,6 +911,157 @@ index 866f8b3..eb825ce 100644
          let old_scope = {
              let mut inner = rc.borrow_mut();
              let Some(h) = inner.hosts.get_mut(&host) else {
+diff --git a/crates/aluminium-core/src/runtime/shell_ops.rs b/crates/aluminium-core/src/runtime/shell_ops.rs
+index 7f06213..96018ab 100644
+--- a/crates/aluminium-core/src/runtime/shell_ops.rs
++++ b/crates/aluminium-core/src/runtime/shell_ops.rs
+@@ -378,6 +378,11 @@ pub(crate) struct ShellOps {
+     /// Open dialogs, by request id: the window, the handle and the answer
+     /// owed, which `CloseDialog` or the window closing gives at once.
+     dialogs: HashMap<u64, OpenDialog>,
++    /// The alerts on screen or in line, by request id: the one in
++    /// `presentation`.
++    alerts: HashMap<u64, u64>,
++    /// The answers owed for URLs given to the backend, by request id.
++    urls: HashMap<u64, Once>,
+     /// Where `UpdateCells` goes, by node (W6-D registers each grid).
+     pub(crate) cell_grids: HashMap<NodeId, Rc<dyn CellGridOps>>,
+     /// The hosted cells' requests and factories.
+@@ -523,6 +528,7 @@ pub(crate) fn shutdown(rc: &Rc<RefCell<CoreInner>>) {
+             files,
+             std::mem::take(&mut ops.before_init),
+             std::mem::take(&mut ops.dialogs),
++            std::mem::take(&mut ops.urls),
+         )
+     };
+     for dialog in dropped.2.values() {
+@@ -598,6 +604,9 @@ pub(crate) fn handles(op: &Op) -> bool {
+             | Op::Announce { .. }
+             | Op::UpdateCells { .. }
+             | Op::AttachCell { .. }
++            | Op::OpenUrl { .. }
++            | Op::SetClipboardText { .. }
++            | Op::CloseAlert { .. }
+     )
+ }
+ 
+@@ -632,6 +641,21 @@ pub(crate) fn apply(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError>
+             Ok(())
+         }
+         Op::ShowToast { window, toast } => show_toast(rc, window, toast),
++        Op::OpenUrl { id, url } => open_url(rc, id, url),
++        Op::SetClipboardText { text } => {
++            once_initialized(rc, move |rc| {
++                let mut inner = rc.borrow_mut();
++                if inner.capabilities.clipboard_write {
++                    let set = Mutation::SetClipboardText { text };
++                    inner.tree.mutations.push(set);
++                }
++            });
++            Ok(())
++        }
++        Op::CloseAlert { id } => {
++            close_alert(rc, id);
++            Ok(())
++        }
+         Op::SetCommands {
+             commands,
+             groups,
+@@ -797,11 +821,17 @@ fn show_alert(
+         if window.is_some_and(|w| inner.tree.client_window(w).is_err()) {
+             return;
+         }
+-        crate::view::presentation::request_alert(
++        let weak = Rc::downgrade(rc);
++        let shown = crate::view::presentation::request_tracked_alert(
+             &mut *inner,
+             window,
+             options,
+             Box::new(move |answer: AlertAnswer| {
++                if let Some(rc) = weak.upgrade() {
++                    if let Ok(mut inner) = rc.try_borrow_mut() {
++                        inner.shell_ops.alerts.remove(&id);
++                    }
++                }
+                 once.answer(AppEvent::Alert {
+                     id,
+                     button: answer.button,
+@@ -809,10 +839,31 @@ fn show_alert(
+                 })
+             }),
+         );
++        if let Some(shown) = shown {
++            inner.shell_ops.alerts.insert(id, shown);
++        }
+     });
+     Ok(())
+ }
+ 
++fn close_alert(rc: &Rc<RefCell<CoreInner>>, id: u64) {
++    // After the `ShowAlert` that waits for the start, too.
++    once_initialized(rc, move |rc| {
++        let mut inner = rc.borrow_mut();
++        let Some(shown) = inner.shell_ops.alerts.remove(&id) else {
++            return;
++        };
++        let pending = crate::view::presentation::take_alert(&mut *inner, shown, None, false);
++        if pending.is_some() {
++            let close = Mutation::CloseAlert { id: shown };
++            inner.tree.mutations.push(close);
++        }
++        drop(inner);
++        // Its answer, as nobody gave one.
++        drop(pending);
++    });
++}
++
+ fn show_file_dialog(
+     rc: &Rc<RefCell<CoreInner>>,
+     id: u64,
+@@ -865,6 +916,43 @@ fn show_file_dialog(
+     Ok(())
+ }
+ 
++fn open_url(rc: &Rc<RefCell<CoreInner>>, id: u64, url: String) -> Result<(), OpError> {
++    let once = {
++        let mut inner = rc.borrow_mut();
++        claim_request(&mut inner, id)?;
++        Once {
++            outbox: inner.shell_ops.outbox(),
++            // The backend can't, or the app quit.
++            fallback: Some(AppEvent::UrlOpened { id, opened: false }),
++        }
++    };
++    once_initialized(rc, move |rc| {
++        let mut inner = rc.borrow_mut();
++        if inner.capabilities.open_url && !url.is_empty() {
++            inner.shell_ops.urls.insert(id, once);
++            inner.tree.mutations.push(Mutation::OpenUrlFor { id, url });
++        }
++    });
++    Ok(())
++}
++
++/// Alert `shown` is on the screen. The app hears of its own.
++pub(crate) fn alert_shown(inner: &mut CoreInner, shown: u64) {
++    let mut alerts = inner.shell_ops.alerts.iter();
++    let id = alerts.find(|(_, its)| **its == shown).map(|(id, _)| *id);
++    if let Some(id) = id {
++        inner.app_events.push(AppEvent::AlertShown { id });
++    }
++}
++
++/// The backend's answer to `Mutation::OpenUrlFor`.
++pub(crate) fn url_opened(rc: &Rc<RefCell<CoreInner>>, id: u64, opened: bool) {
++    let once = rc.borrow_mut().shell_ops.urls.remove(&id);
++    if let Some(once) = once {
++        once.answer(AppEvent::UrlOpened { id, opened });
++    }
++}
++
+ /// The action role a dialog or confirmation button's protocol role
+ /// stands for.
+ fn action_role(role: ButtonRole) -> crate::components::shell::ActionRole {
 diff --git a/crates/aluminium-core/src/theme/defaults_tests.rs b/crates/aluminium-core/src/theme/defaults_tests.rs
 index 5f010f0..b021713 100644
 --- a/crates/aluminium-core/src/theme/defaults_tests.rs
@@ -729,6 +1106,22 @@ index 13910c3..ce1524e 100644
          // SystemFillColorCritical / Caution / Success.
          danger: adaptive(rgb(196, 43, 28), rgb(255, 153, 164)),
          warning: adaptive(rgb(157, 93, 0), rgb(252, 225, 0)),
+diff --git a/crates/aluminium-core/src/tree/apply.rs b/crates/aluminium-core/src/tree/apply.rs
+index 7dfce43..8c3af15 100644
+--- a/crates/aluminium-core/src/tree/apply.rs
++++ b/crates/aluminium-core/src/tree/apply.rs
+@@ -54,7 +54,10 @@ impl Tree {
+             | Op::SetCommands { .. }
+             | Op::SetCommandState { .. }
+             | Op::SetToolbar { .. }
+-            | Op::SetContextMenu { .. }) => return Err(OpError::Unsupported(op.name().into())),
++            | Op::SetContextMenu { .. }
++            | Op::OpenUrl { .. }
++            | Op::SetClipboardText { .. }
++            | Op::CloseAlert { .. }) => return Err(OpError::Unsupported(op.name().into())),
+             Op::SetWindowTitle { window, title } => {
+                 self.client_window(window)?;
+                 self.mutations
 diff --git a/crates/aluminium-core/src/tree/composite/host.rs b/crates/aluminium-core/src/tree/composite/host.rs
 index a58afea..f7bdcea 100644
 --- a/crates/aluminium-core/src/tree/composite/host.rs
@@ -900,10 +1293,60 @@ index 05dfbe3..618520f 100644
  /// user's switch.
  #[test]
 diff --git a/crates/aluminium-core/src/tree/mod.rs b/crates/aluminium-core/src/tree/mod.rs
-index a4f7ddc..973b1a9 100644
+index a4f7ddc..7555da5 100644
 --- a/crates/aluminium-core/src/tree/mod.rs
 +++ b/crates/aluminium-core/src/tree/mod.rs
-@@ -1010,6 +1010,14 @@ pub enum NodeEventKind {
+@@ -730,6 +730,24 @@ pub enum Op {
+         message: String,
+         priority: AnnouncementPriority,
+     },
++    /// Open `url` in the user's default browser (or the app registered for
++    /// its scheme), and report exactly one [`AppEvent::UrlOpened`] with
++    /// this `id`, from the same ids as [`Op::ShowAlert`]'s. Nothing of the
++    /// URL is printed.
++    OpenUrl {
++        id: u64,
++        url: String,
++    },
++    /// Replace what is on the system clipboard.
++    SetClipboardText {
++        text: String,
++    },
++    /// Take the alert of [`Op::ShowAlert`] `id` away. It is answered as
++    /// when its window closes: as cancelled. Does nothing once it is
++    /// answered.
++    CloseAlert {
++        id: u64,
++    },
+ }
+ 
+ impl Op {
+@@ -770,6 +788,9 @@ impl Op {
+             Op::UpdateCells { .. } => "Op::UpdateCells",
+             Op::AttachCell { .. } => "Op::AttachCell",
+             Op::RegisterFont { .. } => "Op::RegisterFont",
++            Op::OpenUrl { .. } => "Op::OpenUrl",
++            Op::SetClipboardText { .. } => "Op::SetClipboardText",
++            Op::CloseAlert { .. } => "Op::CloseAlert",
+         }
+     }
+ }
+@@ -859,6 +880,14 @@ pub enum AppEvent {
+     /// (`"FileDialog"`, ...) and `error` says why. A binding should log it:
+     /// it is a bug in the core.
+     Undeliverable { event: String, error: String },
++    /// The URL of [`Op::OpenUrl`] `id` was given to the system, or could
++    /// not be opened.
++    UrlOpened { id: u64, opened: bool },
++    /// The app came to the front of the others.
++    Activated,
++    /// The alert of [`Op::ShowAlert`] `id` is on the screen: it waits while
++    /// another one is. Not told on Windows.
++    AlertShown { id: u64 },
+ }
+ 
+ impl AppEvent {
+@@ -1010,6 +1039,14 @@ pub enum NodeEventKind {
          download: u64,
          state: crate::protocol::WebDownloadState,
      },
@@ -919,10 +1362,30 @@ index a4f7ddc..973b1a9 100644
  
  /// What happened to a window. See the matching [`Event`] variants.
 diff --git a/crates/aluminium-core/src/tree/wire/tags.rs b/crates/aluminium-core/src/tree/wire/tags.rs
-index 620de98..33c5385 100644
+index 620de98..045713e 100644
 --- a/crates/aluminium-core/src/tree/wire/tags.rs
 +++ b/crates/aluminium-core/src/tree/wire/tags.rs
-@@ -105,6 +105,7 @@ pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
+@@ -50,6 +50,9 @@ pub(super) fn index_op(value: &Op) -> u8 {
+         Op::CancelDownload { .. } => 31,
+         Op::EndDownloads => 32,
+         Op::Announce { .. } => 33,
++        Op::OpenUrl { .. } => 34,
++        Op::SetClipboardText { .. } => 35,
++        Op::CloseAlert { .. } => 36,
+     }
+ }
+ 
+@@ -68,6 +71,9 @@ pub(super) fn index_app_event(value: &AppEvent) -> u8 {
+         AppEvent::ToolbarChoice { .. } => 10,
+         AppEvent::ToastAction { .. } => 11,
+         AppEvent::Undeliverable { .. } => 12,
++        AppEvent::UrlOpened { .. } => 13,
++        AppEvent::Activated => 14,
++        AppEvent::AlertShown { .. } => 15,
+     }
+ }
+ 
+@@ -105,6 +111,7 @@ pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
          NodeEventKind::RowMenuShown(..) => 29,
          NodeEventKind::DownloadRequested(..) => 30,
          NodeEventKind::DownloadChanged { .. } => 31,
@@ -930,7 +1393,60 @@ index 620de98..33c5385 100644
      }
  }
  
-@@ -1175,8 +1176,9 @@ fn every_variant_encodes_as_its_declaration_index() {
+@@ -227,6 +234,8 @@ pub(super) fn index_mutation(value: &Mutation) -> u8 {
+         Mutation::AnswerWebDownload { .. } => 49,
+         Mutation::CancelWebDownload { .. } => 50,
+         Mutation::DownloadNavigation { .. } => 51,
++        Mutation::OpenUrlFor { .. } => 52,
++        Mutation::CloseAlert { .. } => 53,
+     }
+ }
+ 
+@@ -295,6 +304,9 @@ pub(super) fn index_event(value: &Event) -> u8 {
+         Event::CellSelectRequested { .. } => 60,
+         Event::WebDownloadRequested(..) => 61,
+         Event::WebDownloadChanged(..) => 62,
++        Event::UrlOpened { .. } => 63,
++        Event::AppActivated => 64,
++        Event::AlertShown { .. } => 65,
+     }
+ }
+ 
+@@ -1031,8 +1043,16 @@ fn every_variant_encodes_as_its_declaration_index() {
+             message: String::new(),
+             priority: AnnouncementPriority::Polite,
+         },
++        Op::OpenUrl {
++            id: 0,
++            url: String::new(),
++        },
++        Op::SetClipboardText {
++            text: String::new(),
++        },
++        Op::CloseAlert { id: 0 },
+     ];
+-    assert_eq!(samples.len(), 34, "one sample per variant of Op");
++    assert_eq!(samples.len(), 37, "one sample per variant of Op");
+     for (i, value) in samples.iter().enumerate() {
+         assert_eq!(
+             index_op(value) as usize,
+@@ -1097,8 +1117,14 @@ fn every_variant_encodes_as_its_declaration_index() {
+             event: String::new(),
+             error: String::new(),
+         },
++        AppEvent::UrlOpened {
++            id: 0,
++            opened: false,
++        },
++        AppEvent::Activated,
++        AppEvent::AlertShown { id: 0 },
+     ];
+-    assert_eq!(samples.len(), 13, "one sample per variant of AppEvent");
++    assert_eq!(samples.len(), 16, "one sample per variant of AppEvent");
+     for (i, value) in samples.iter().enumerate() {
+         assert_eq!(
+             index_app_event(value) as usize,
+@@ -1175,8 +1201,9 @@ fn every_variant_encodes_as_its_declaration_index() {
              download: 1,
              state: WebDownloadState::Cancelled,
          },
@@ -941,6 +1457,508 @@ index 620de98..33c5385 100644
      for (i, value) in samples.iter().enumerate() {
          assert_eq!(
              index_node_event_kind(value) as usize,
+@@ -1538,8 +1565,13 @@ fn every_variant_encodes_as_its_declaration_index() {
+             id: WidgetId(1),
+             navigation: 1,
+         },
++        Mutation::OpenUrlFor {
++            id: 0,
++            url: String::new(),
++        },
++        Mutation::CloseAlert { id: 0 },
+     ];
+-    assert_eq!(samples.len(), 52, "one sample per variant of Mutation");
++    assert_eq!(samples.len(), 54, "one sample per variant of Mutation");
+     for (i, value) in samples.iter().enumerate() {
+         assert_eq!(
+             index_mutation(value) as usize,
+@@ -1792,8 +1824,14 @@ fn every_variant_encodes_as_its_declaration_index() {
+             download: 1,
+             state: WebDownloadState::Cancelled,
+         }),
++        Event::UrlOpened {
++            id: 0,
++            opened: false,
++        },
++        Event::AppActivated,
++        Event::AlertShown { id: 0 },
+     ];
+-    assert_eq!(samples.len(), 63, "one sample per variant of Event");
++    assert_eq!(samples.len(), 66, "one sample per variant of Event");
+     for (i, value) in samples.iter().enumerate() {
+         assert_eq!(
+             index_event(value) as usize,
+diff --git a/crates/aluminium-core/tests/wave6_ops.rs b/crates/aluminium-core/tests/wave6_ops.rs
+index 70cc760..3d6c057 100644
+--- a/crates/aluminium-core/tests/wave6_ops.rs
++++ b/crates/aluminium-core/tests/wave6_ops.rs
+@@ -1870,3 +1870,157 @@ fn a_range_adjusted_by_assistive_technology_is_told_to_its_node() {
+     let adjusted = NodeEventKind::AccessibilityAdjusted;
+     assert_eq!(told, [adjusted(0.75), adjusted(1.0)]);
+ }
++
++// ---- URLs ----------------------------------------------------------------
++
++#[test]
++fn a_url_to_open_gets_one_answer() {
++    let open = |id| Op::OpenUrl {
++        id,
++        url: "https://a.example".into(),
++    };
++    let (mut ui, heard) = client_with_sink();
++    ops(&mut ui, vec![open(1), open(2), open(3)]);
++    assert!(heard.borrow().is_empty(), "nobody knows yet");
++    ui.answer_url(1, true);
++    ui.answer_url(2, false);
++    ui.deliver(Event::UrlOpened {
++        id: 2,
++        opened: true,
++    });
++    ui.flush();
++    let answer = |id, opened| AppEvent::UrlOpened { id, opened };
++    assert_eq!(*heard.borrow(), [answer(1, true), answer(2, false)]);
++    assert_eq!(
++        ui.core().apply_ops(&[open(1)]),
++        Err(OpError::DuplicateRequest(1))
++    );
++    // The app quits before the third is answered.
++    ops(&mut ui, vec![Op::CloseWindow { window: W }]);
++    assert!(heard.borrow().contains(&answer(3, false)));
++}
++
++#[test]
++fn a_backend_that_opens_no_urls_says_so() {
++    let core = UiCore::new(App::new().name("Ops"));
++    let mut capabilities = headless_capabilities();
++    capabilities.open_url = false;
++    let mut ui = HeadlessUi::from_core(core, capabilities);
++    let batch = ui.core().init();
++    ui.apply_mutations(batch);
++    ops(
++        &mut ui,
++        vec![Op::OpenUrl {
++            id: 1,
++            url: "https://a.example".into(),
++        }],
++    );
++    assert_eq!(
++        events(&mut ui),
++        [AppEvent::UrlOpened {
++            id: 1,
++            opened: false
++        }]
++    );
++}
++
++#[test]
++fn text_goes_to_the_clipboard() {
++    let mut ui = client();
++    let text = "https://a.example".to_owned();
++    ops(&mut ui, vec![Op::SetClipboardText { text: text.clone() }]);
++    assert_eq!(ui.chrome.clipboard, Some(text));
++}
++
++// ---- Closing an alert ----------------------------------------------------
++
++#[test]
++fn an_alert_the_client_closes_is_cancelled_and_the_next_one_shows() {
++    let mut ui = client();
++    ops(&mut ui, vec![show_alert(1), show_alert(2)]);
++    let shown = |ui: &HeadlessUi| -> Vec<u64> {
++        let up = ui.alerts.keys().copied();
++        up.filter(|id| ui.alert_is_on_screen(*id)).collect()
++    };
++    let first = shown(&ui);
++    assert_eq!(first.len(), 1);
++    ops(&mut ui, vec![Op::CloseAlert { id: 1 }]);
++    let cancelled = |id| AppEvent::Alert {
++        id,
++        button: Some(1),
++        suppressed: false,
++    };
++    assert_eq!(events(&mut ui), [cancelled(1)]);
++    let second = shown(&ui);
++    assert_eq!(second.len(), 1);
++    assert_ne!(first, second);
++    // What the native one says as it goes counts no more, nor does closing it again.
++    ui.deliver(Event::AlertCompleted {
++        id: first[0],
++        button: Some(0),
++        suppressed: false,
++    });
++    ops(&mut ui, vec![Op::CloseAlert { id: 1 }]);
++    assert_eq!(events(&mut ui), []);
++    // Answered, there is nothing to close.
++    ui.complete_alert(second[0], Some(0));
++    ops(&mut ui, vec![Op::CloseAlert { id: 2 }]);
++    let answered = AppEvent::Alert {
++        id: 2,
++        button: Some(0),
++        suppressed: false,
++    };
++    assert_eq!(events(&mut ui), [answered]);
++}
++
++#[test]
++fn the_client_hears_that_its_own_alert_is_on_the_screen() {
++    let mut ui = client();
++    ops(&mut ui, vec![show_alert(7), show_alert(8)]);
++    let mut all: Vec<u64> = ui.alerts.keys().copied().collect();
++    all.sort_unstable();
++    ui.show_alert(all[0]);
++    assert_eq!(events(&mut ui), [AppEvent::AlertShown { id: 7 }]);
++    ops(&mut ui, vec![Op::CloseAlert { id: 7 }]);
++    events(&mut ui);
++    // It was on its way as the alert was closed, or is of no alert of the client.
++    ui.deliver(Event::AlertShown { id: all[0] });
++    ui.deliver(Event::AlertShown { id: 99 });
++    assert_eq!(events(&mut ui), []);
++    ui.show_alert(all[1]);
++    assert_eq!(events(&mut ui), [AppEvent::AlertShown { id: 8 }]);
++}
++
++#[test]
++fn an_alert_closed_before_the_app_runs_never_shows() {
++    let core = UiCore::new(App::new().name("Ops"));
++    core.apply_ops(&[
++        Op::CreateNode {
++            id: ROOT,
++            kind: NodeKind::Column,
++        },
++        Op::OpenWindow {
++            window: W,
++            options: WindowOptions::new("Ops"),
++            root: ROOT,
++        },
++        show_alert(1),
++        Op::CloseAlert { id: 1 },
++    ])
++    .expect("ops apply");
++    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
++    let batch = ui.core().init();
++    ui.apply_mutations(batch);
++    assert!(ui.alerts.is_empty());
++    assert!(matches!(
++        events(&mut ui)[..],
++        [AppEvent::Alert { id: 1, .. }]
++    ));
++}
++
++#[test]
++fn the_client_hears_that_the_app_came_to_the_front() {
++    let mut ui = client();
++    ui.activate_app();
++    assert_eq!(events(&mut ui), [AppEvent::Activated]);
++}
+diff --git a/crates/aluminium-gtk/src/linux/alerts.rs b/crates/aluminium-gtk/src/linux/alerts.rs
+index 729e82b..637817f 100644
+--- a/crates/aluminium-gtk/src/linux/alerts.rs
++++ b/crates/aluminium-gtk/src/linux/alerts.rs
+@@ -795,7 +795,20 @@ fn choose_adw(
+ /// while one waits gets it queued behind, never shown alongside.
+ pub(super) fn pump_all(shared: &Rc<Shared>) {
+     while let Some(request) = next(shared) {
++        let (id, blocks) = (request.id, request.blocks());
+         present(shared, request);
++        if !blocks {
++            continue;
++        }
++        // Not at once: a batch may be what asked for it.
++        let shared = Rc::downgrade(shared);
++        glib::idle_add_local_once(move || {
++            let shared = shared.upgrade();
++            let up = |s: &Rc<Shared>| s.alerts.borrow().shown.iter().any(|a| a.id == id);
++            if let Some(shared) = shared.filter(up) {
++                dispatch(&shared, Event::AlertShown { id });
++            }
++        });
+     }
+ }
+ 
+@@ -922,6 +935,24 @@ pub(super) fn close_window(shared: &Shared, window: WindowId) {
+     take_down(shared, shown);
+ }
+ 
++/// `Mutation::CloseAlert`: take alert `id` down or drop it from the queue,
++/// reporting nothing. The next one shows once this batch is applied.
++pub(super) fn close(shared: &Rc<Shared>, id: u64) {
++    let shown: Vec<ShownAlert> = {
++        let mut alerts = shared.alerts.borrow_mut();
++        alerts.queued.retain(|a| a.id != id);
++        let index = alerts.shown.iter().position(|a| a.id == id);
++        index.map(|i| alerts.shown.remove(i)).into_iter().collect()
++    };
++    take_down(shared, shown);
++    let shared = Rc::downgrade(shared);
++    glib::idle_add_local_once(move || {
++        if let Some(shared) = shared.upgrade() {
++            pump_all(&shared);
++        }
++    });
++}
++
+ /// Take every alert down (quitting), reporting nothing.
+ pub(super) fn close_all(shared: &Shared) {
+     let shown: Vec<ShownAlert> = {
+diff --git a/crates/aluminium-gtk/src/linux/focus.rs b/crates/aluminium-gtk/src/linux/focus.rs
+index 8689319..8bcd1f3 100644
+--- a/crates/aluminium-gtk/src/linux/focus.rs
++++ b/crates/aluminium-gtk/src/linux/focus.rs
+@@ -49,6 +49,13 @@ pub(super) fn watch(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
+     window.connect_is_active_notify(move |window| {
+         if let Some(shared) = weak.upgrade().filter(|_| window.is_active()) {
+             super::alerts::follow_active(&shared, window);
++            // Not at once: a batch may be what brought it to the front.
++            let shared = Rc::downgrade(&shared);
++            gtk4::glib::idle_add_local_once(move || {
++                if let Some(shared) = shared.upgrade() {
++                    dispatch(&shared, Event::AppActivated);
++                }
++            });
+         }
+         on_active()
+     });
+diff --git a/crates/aluminium-gtk/src/linux/mod.rs b/crates/aluminium-gtk/src/linux/mod.rs
+index 217529b..58c8cc8 100644
+--- a/crates/aluminium-gtk/src/linux/mod.rs
++++ b/crates/aluminium-gtk/src/linux/mod.rs
+@@ -1181,6 +1181,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
+             behavior,
+             suppression,
+         }),
++        Mutation::CloseAlert { id } => alerts::close(shared, id),
+         Mutation::ShowAppAlert {
+             id,
+             style,
+@@ -1232,6 +1233,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
+         Mutation::SetStatusItem { id, item } => status_item::set(shared, id, item),
+         Mutation::SetClipboardText { text } => services::set_clipboard_text(shared, text),
+         Mutation::OpenUrl { url } => services::open_url(shared, url),
++        Mutation::OpenUrlFor { id, url } => services::open_url_for(shared, id, url),
+         Mutation::UpdateCells { .. } | Mutation::PasteCells { .. } => {
+             cell_grid::apply_mutation(shared, &mutation);
+         }
+diff --git a/crates/aluminium-gtk/src/linux/services.rs b/crates/aluminium-gtk/src/linux/services.rs
+index 78c2179..56c86b1 100644
+--- a/crates/aluminium-gtk/src/linux/services.rs
++++ b/crates/aluminium-gtk/src/linux/services.rs
+@@ -9,8 +9,10 @@
+ //! driver's only in that last call: [`write_clipboard`] and [`launch`].
+ 
+ use super::Shared;
++use aluminium_core::protocol::Event;
+ use gtk4::gdk;
+ use gtk4::prelude::*;
++use std::rc::Rc;
+ 
+ /// Where clipboard writes and opened URLs go.
+ #[derive(Default)]
+@@ -55,15 +57,42 @@ pub(super) fn open_url(shared: &Shared, url: String) {
+         stub.opened.push(url);
+         return;
+     }
+-    // The active window, if any, parents the portal's app chooser.
+-    let parent = shared
++    launch(&url, active_window(shared).as_ref());
++}
++
++/// `Mutation::OpenUrlFor`: the answer comes later, from the main loop. Prints
++/// nothing: the URL may be a secret.
++pub(super) fn open_url_for(shared: &Rc<Shared>, id: u64, url: String) {
++    let answer = {
++        let shared = Rc::downgrade(shared);
++        move |opened| {
++            if let Some(shared) = shared.upgrade() {
++                super::dispatch(&shared, Event::UrlOpened { id, opened });
++            }
++        }
++    };
++    if let Some(stub) = shared.services.borrow_mut().stub.as_mut() {
++        stub.opened.push(url);
++        gtk4::glib::idle_add_local_once(move || answer(true));
++        return;
++    }
++    let parent = active_window(shared);
++    gtk4::UriLauncher::new(&url).launch(
++        parent.as_ref(),
++        None::<&gtk4::gio::Cancellable>,
++        move |result| answer(result.is_ok()),
++    );
++}
++
++/// The active window, if any, which parents the portal's app chooser.
++fn active_window(shared: &Shared) -> Option<gtk4::ApplicationWindow> {
++    shared
+         .state
+         .borrow()
+         .windows
+         .values()
+         .find(|w| w.window.is_active())
+-        .map(|w| w.window.clone());
+-    launch(&url, parent.as_ref());
++        .map(|w| w.window.clone())
+ }
+ 
+ /// Open `url` with the user's handler for its scheme. Nothing is reported
+diff --git a/crates/aluminium-macos/src/appkit/app.rs b/crates/aluminium-macos/src/appkit/app.rs
+index 90133d0..32067be 100644
+--- a/crates/aluminium-macos/src/appkit/app.rs
++++ b/crates/aluminium-macos/src/appkit/app.rs
+@@ -1116,6 +1116,7 @@ impl Shared {
+                 behavior,
+                 suppression,
+             }),
++            Mutation::CloseAlert { id } => self.close_alert(id),
+             Mutation::ShowAppAlert {
+                 id,
+                 style,
+@@ -1159,6 +1160,7 @@ impl Shared {
+             mutation @ (Mutation::SetClipboardText { .. }
+             | Mutation::OpenUrl { .. }
+             | Mutation::Announce { .. }
++            | Mutation::OpenUrlFor { .. }
+             | Mutation::SetActivationPolicy { .. }
+             | Mutation::AppendText { .. }
+             | Mutation::DecideNavigation { .. }
+diff --git a/crates/aluminium-macos/src/appkit/app_alert.rs b/crates/aluminium-macos/src/appkit/app_alert.rs
+index 6cb3b80..ed45fe7 100644
+--- a/crates/aluminium-macos/src/appkit/app_alert.rs
++++ b/crates/aluminium-macos/src/appkit/app_alert.rs
+@@ -423,7 +423,7 @@ impl Shared {
+     /// A button of alert `id` was pressed. While the whole app is blocked
+     /// none of a notice can be: an app alert disables them, and AppKit
+     /// refuses them under a modal panel (`setWorksWhenModal`).
+-    fn panel_button(self: &Rc<Self>, id: u64, response: NSModalResponse) {
++    pub(super) fn panel_button(self: &Rc<Self>, id: u64, response: NSModalResponse) {
+         let up = self.state.borrow().app_alert.as_ref().map(|up| up.id);
+         if up == Some(id) {
+             self.end_app_alert(response);
+diff --git a/crates/aluminium-macos/src/appkit/delegate.rs b/crates/aluminium-macos/src/appkit/delegate.rs
+index 52b394f..3cb9bcd 100644
+--- a/crates/aluminium-macos/src/appkit/delegate.rs
++++ b/crates/aluminium-macos/src/appkit/delegate.rs
+@@ -293,6 +293,9 @@ define_class!(
+         fn alu_active_changed(&self, _notification: &NSNotification) {
+             if let Some(shared) = self.ivars().shared.upgrade() {
+                 shared.level_notices();
++                if NSApplication::sharedApplication(self.mtm()).isActive() {
++                    shared.queue_event(Event::AppActivated);
++                }
+             }
+         }
+ 
+diff --git a/crates/aluminium-macos/src/appkit/dialog.rs b/crates/aluminium-macos/src/appkit/dialog.rs
+index e62a655..5d357be 100644
+--- a/crates/aluminium-macos/src/appkit/dialog.rs
++++ b/crates/aluminium-macos/src/appkit/dialog.rs
+@@ -407,6 +407,9 @@ impl Shared {
+             };
+             if sheet {
+                 self.begin_sheet(built, web, owner);
++                if let Some(SheetOwner::Alert(id)) = owner {
++                    self.dispatch(Event::AlertShown { id });
++                }
+                 continue;
+             }
+             if let Some(outcome) = self.run_modal(built) {
+@@ -964,6 +967,16 @@ impl Shared {
+         }
+     }
+ 
++    /// `Mutation::CloseAlert`, for one that is no sheet: `dismiss_obsolete_sheets`
++    /// ends those. The core has its answer, so what is reported then only has
++    /// the next one present.
++    pub(super) fn close_alert(self: &Rc<Self>, id: u64) {
++        self.state.borrow_mut().pending_dialogs.retain(
++            |request| !matches!(request, DialogRequest::Alert { id: other, .. } if *other == id),
++        );
++        self.panel_button(id, NSModalResponseAbort);
++    }
++
+     /// The window `id` is closing (`host` is its native window): end its
+     /// dialog silently and drop its queued requests.
+     pub(super) fn close_dialogs_of(self: &Rc<Self>, id: WindowId, host: &NSWindow) {
+diff --git a/crates/aluminium-macos/src/appkit/services.rs b/crates/aluminium-macos/src/appkit/services.rs
+index 207d8b3..e79a161 100644
+--- a/crates/aluminium-macos/src/appkit/services.rs
++++ b/crates/aluminium-macos/src/appkit/services.rs
+@@ -16,9 +16,10 @@
+ //!   paths use, so a test can check that LaunchServices has a handler for
+ //!   exactly the URL the backend would open.
+ 
+-use std::rc::Rc;
++use std::rc::{Rc, Weak};
+ 
+-use aluminium_core::protocol::{ActivationPolicy, AnnouncementPriority, Mutation};
++use aluminium_core::protocol::{ActivationPolicy, AnnouncementPriority, Event, Mutation};
++use block2::RcBlock;
+ use objc2::rc::Retained;
+ use objc2::runtime::AnyObject;
+ use objc2::{msg_send, MainThreadMarker};
+@@ -28,6 +29,7 @@ use objc2_app_kit::{
+     NSAccessibilityPriorityLevel, NSApplication, NSApplicationActivationPolicy, NSPasteboard,
+     NSPasteboardTypeString, NSWorkspace,
+ };
++use objc2_core_foundation::{kCFRunLoopCommonModes, CFRunLoop};
+ use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
+ 
+ use super::app::Shared;
+@@ -154,6 +156,10 @@ impl Shared {
+                 let mtm = self.state.borrow().mtm;
+                 announce(mtm, &message, priority);
+             }
++            Mutation::OpenUrlFor { id, url } => {
++                let opened = self.try_open_url(url);
++                self.queue_event(Event::UrlOpened { id, opened });
++            }
+             Mutation::SetActivationPolicy { policy } => self.set_activation_policy(policy),
+             Mutation::AppendText { id, text } => self.append_log_text(id, &text),
+             Mutation::DownloadNavigation { id, navigation } => {
+@@ -208,6 +214,18 @@ impl Shared {
+         }
+     }
+ 
++    /// Whether some app took `url`. Prints nothing: it may be a secret.
++    fn try_open_url(&self, url: String) -> bool {
++        let Some(ns) = ns_url(&url) else {
++            return false;
++        };
++        if let UrlSink::Recorded(urls) = &mut self.services.borrow_mut().urls {
++            urls.push(url);
++            return true;
++        }
++        NSWorkspace::sharedWorkspace().openURL(&ns)
++    }
++
+     fn set_activation_policy(&self, policy: ActivationPolicy) {
+         let mtm = self.state.borrow().mtm;
+         let native = match policy {
+@@ -226,4 +244,25 @@ impl Shared {
+                 (native != NSApplicationActivationPolicy::Regular).then_some(mtm);
+         }
+     }
++
++    /// Report `event` from the main run loop, once the current batch is
++    /// done: an event while one is applied is dropped.
++    pub(super) fn queue_event(self: &Rc<Self>, event: Event) {
++        let Some(main) = CFRunLoop::main() else {
++            return;
++        };
++        let shared: Weak<Self> = Rc::downgrade(self);
++        let block = RcBlock::new(move || {
++            if let Some(shared) = shared.upgrade() {
++                shared.dispatch(event.clone());
++            }
++        });
++        // SAFETY: called on the main thread for the main run loop; the mode
++        // is CoreFoundation's immutable common-modes constant, and the run
++        // loop copies the block.
++        unsafe {
++            main.perform_block(kCFRunLoopCommonModes.map(|m| m.as_ref()), Some(&block));
++        }
++        main.wake_up();
++    }
+ }
 diff --git a/crates/aluminium-macos/src/appkit/toolbar.rs b/crates/aluminium-macos/src/appkit/toolbar.rs
 index 0cfdd28..977f90b 100644
 --- a/crates/aluminium-macos/src/appkit/toolbar.rs
@@ -1013,6 +2031,35 @@ index dbef2e6..edf00fb 100644
  /// Create an app with no windows on the calling thread (which must later
  /// call [`run`]: on macOS, the main thread) and return its id, which is
  /// also its handle id.
+diff --git a/crates/aluminium-testkit/src/recorder.rs b/crates/aluminium-testkit/src/recorder.rs
+index 6c64dc5..58a8913 100644
+--- a/crates/aluminium-testkit/src/recorder.rs
++++ b/crates/aluminium-testkit/src/recorder.rs
+@@ -576,6 +576,13 @@ impl Mirror {
+                         "contract: ShowAlert {id} while alert {id} is still shown"
+                     );
+                 }
++                Mutation::CloseAlert { id } => {
++                    let closed = self.alerts.remove(id);
++                    assert!(
++                        closed.is_some(),
++                        "contract: CloseAlert for unknown alert {id}"
++                    );
++                }
+                 Mutation::ShowAppAlert {
+                     id,
+                     buttons,
+@@ -770,6 +777,10 @@ impl Mirror {
+                     assert!(!url.is_empty(), "contract: OpenUrl without a URL");
+                     self.opened_urls.push(url.clone());
+                 }
++                Mutation::OpenUrlFor { url, .. } => {
++                    assert!(!url.is_empty(), "contract: OpenUrlFor without a URL");
++                    self.opened_urls.push(url.clone());
++                }
+                 // A table's rows (W6-C): the mirror checks each names a
+                 // table; what the rows are is the headless reference's.
+                 Mutation::EditRows { id, .. }
 diff --git a/crates/aluminium-windows/src/lib.rs b/crates/aluminium-windows/src/lib.rs
 index ac41082..8629135 100644
 --- a/crates/aluminium-windows/src/lib.rs
@@ -1035,6 +2082,24 @@ index ac41082..8629135 100644
  }
  
  impl Default for WindowsBackend {
+diff --git a/crates/aluminium-windows/src/win32/alerts.rs b/crates/aluminium-windows/src/win32/alerts.rs
+index c4371b0..777a2a7 100644
+--- a/crates/aluminium-windows/src/win32/alerts.rs
++++ b/crates/aluminium-windows/src/win32/alerts.rs
+@@ -954,6 +954,13 @@ pub(super) fn window_shown(shared: &Shared, hwnd: HWND) {
+     }
+ }
+ 
++/// `Mutation::CloseAlert`: drop alert `id` from the queue, or take it down if
++/// it is drawn. A task dialog stays, and its answer counts no more.
++pub(super) fn close_alert(shared: &Rc<Shared>, id: u64) {
++    shared.alerts.borrow_mut().pending.retain(|a| a.id != id);
++    super::drawn_alert::take_one_down(shared, id);
++}
++
+ /// The app quits: no window owns an app alert, so nothing else would
+ /// close it and end its loop. The `NonBlocking` alerts go too.
+ pub(super) fn close_app_alert(shared: &Rc<Shared>) {
 diff --git a/crates/aluminium-windows/src/win32/appearance.rs b/crates/aluminium-windows/src/win32/appearance.rs
 index 2962f2d..e220ff1 100644
 --- a/crates/aluminium-windows/src/win32/appearance.rs
@@ -1112,6 +2177,31 @@ index 2962f2d..e220ff1 100644
  /// Resolve a protocol colour for a window with `palette`: concrete colours
  /// as given, system colours to the palette's, composited over the window
  /// colour when translucent (GDI text and lines are opaque).
+diff --git a/crates/aluminium-windows/src/win32/dispatch.rs b/crates/aluminium-windows/src/win32/dispatch.rs
+index ae479e3..6fbef9e 100644
+--- a/crates/aluminium-windows/src/win32/dispatch.rs
++++ b/crates/aluminium-windows/src/win32/dispatch.rs
+@@ -386,6 +386,7 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
+                     in_window: super::drawn_alert::draws(presentation),
+                 },
+             ),
++            Mutation::CloseAlert { id } => super::alerts::close_alert(shared, id),
+             Mutation::ShowAppAlert {
+                 id,
+                 style,
+@@ -455,6 +456,12 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
+                 super::services::set_clipboard_text(shared, text)
+             }
+             Mutation::OpenUrl { url } => super::services::open_url(shared, url),
++            Mutation::OpenUrlFor { id, url } => {
++                let opened = super::services::try_open_url(shared, url).is_ok();
++                // Delivered once this batch is applied.
++                let event = Event::UrlOpened { id, opened };
++                shared.pending.borrow_mut().push_back(event);
++            }
+             Mutation::SetToolbar { window, toolbar } => {
+                 super::command_bar::set_toolbar(shared, window, toolbar)
+             }
 diff --git a/crates/aluminium-windows/src/win32/draw.rs b/crates/aluminium-windows/src/win32/draw.rs
 index 7733272..d1ffbb8 100644
 --- a/crates/aluminium-windows/src/win32/draw.rs
@@ -1158,6 +2248,28 @@ index 7733272..d1ffbb8 100644
      /// `gradient` filling a white `w` by `h` bitmap: its `[r, g, b]`s.
      fn filled(gradient: &LinearGradient, w: i32, h: i32) -> Vec<[u8; 3]> {
          let info = BITMAPINFO {
+diff --git a/crates/aluminium-windows/src/win32/drawn_alert.rs b/crates/aluminium-windows/src/win32/drawn_alert.rs
+index 5ddbf30..f0a9c48 100644
+--- a/crates/aluminium-windows/src/win32/drawn_alert.rs
++++ b/crates/aluminium-windows/src/win32/drawn_alert.rs
+@@ -1786,6 +1786,17 @@ pub(super) fn take_all_down(shared: &Rc<Shared>) {
+     }
+ }
+ 
++/// Take drawn alert `id` down, reporting nothing.
++pub(super) fn take_one_down(shared: &Rc<Shared>, id: u64) {
++    let popup = {
++        let alerts = shared.alerts.borrow();
++        alerts.drawn.iter().find(|d| d.id == id).map(|d| d.popup)
++    };
++    if let Some(popup) = popup {
++        close(shared, popup, None);
++    }
++}
++
+ /// The button `pressed` (a button's id, or `IDCANCEL`) answers drawn alert
+ /// `popup`, unless something blocks it (an app-wide alert disabled it).
+ fn answer(shared: &Rc<Shared>, popup: HWND, pressed: i32) {
 diff --git a/crates/aluminium-windows/src/win32/field_frame.rs b/crates/aluminium-windows/src/win32/field_frame.rs
 index 239a7bb..32b1bd6 100644
 --- a/crates/aluminium-windows/src/win32/field_frame.rs
@@ -1418,6 +2530,44 @@ index 69335f1..fd0f002 100644
  use std::cell::{Cell, RefCell};
  use std::collections::{HashMap, VecDeque};
  use std::ffi::c_void;
+diff --git a/crates/aluminium-windows/src/win32/services.rs b/crates/aluminium-windows/src/win32/services.rs
+index 108e5ae..ef513d9 100644
+--- a/crates/aluminium-windows/src/win32/services.rs
++++ b/crates/aluminium-windows/src/win32/services.rs
+@@ -187,9 +187,17 @@ pub(super) fn read_system_clipboard(owner: HWND) -> Result<Option<String>, Strin
+ 
+ /// `OpenUrl`: open `url` with the default browser or the scheme's app.
+ pub(super) fn open_url(shared: &Shared, url: String) {
++    if let Err(code) = try_open_url(shared, url.clone()) {
++        eprintln!("aluminium-windows: OpenUrl({url:?}) failed: ShellExecuteW returned {code}");
++    }
++}
++
++/// The same, with what `ShellExecuteW` returned if it failed. Prints
++/// nothing: the URL may be a secret.
++pub(super) fn try_open_url(shared: &Shared, url: String) -> Result<(), isize> {
+     if let Some(stub) = shared.appliance.services.borrow_mut().stub.as_mut() {
+         stub.opened_urls.push(url);
+-        return;
++        return Ok(());
+     }
+     // The shell's handlers may be COM objects.
+     super::util::session_com(shared);
+@@ -207,11 +215,9 @@ pub(super) fn open_url(shared: &Shared, url: String) {
+         )
+     };
+     // Values above 32 mean success (the documented convention).
+-    if result.0 as isize <= 32 {
+-        eprintln!(
+-            "aluminium-windows: OpenUrl({url:?}) failed: ShellExecuteW returned {}",
+-            result.0 as isize
+-        );
++    match result.0 as isize {
++        code if code > 32 => Ok(()),
++        code => Err(code),
+     }
+ }
+ 
 diff --git a/crates/aluminium-windows/src/win32/subclass.rs b/crates/aluminium-windows/src/win32/subclass.rs
 index 04e1c7b..35f1878 100644
 --- a/crates/aluminium-windows/src/win32/subclass.rs
@@ -2015,7 +3165,7 @@ index f15c716..98da322 100644
          refused();
          rejectedRequests(event.Rejected.error);
 diff --git a/packages/aluminium-ts/schema.js b/packages/aluminium-ts/schema.js
-index 149ad9b..1375145 100644
+index 149ad9b..194d358 100644
 --- a/packages/aluminium-ts/schema.js
 +++ b/packages/aluminium-ts/schema.js
 @@ -6260,9 +6260,10 @@ export const schema = {
@@ -2041,7 +3191,38 @@ index 149ad9b..1375145 100644
    ],
    "nodeIdReserved": "9223372036854775808",
    "nodeKinds": [
-@@ -9490,6 +9492,18 @@ export const schema = {
+@@ -7478,6 +7480,30 @@ export const schema = {
+             ]
+           }
+         },
++        "13": {
++          "UrlOpened": {
++            "STRUCT": [
++              {
++                "id": "U64"
++              },
++              {
++                "opened": "BOOL"
++              }
++            ]
++          }
++        },
++        "14": {
++          "Activated": "UNIT"
++        },
++        "15": {
++          "AlertShown": {
++            "STRUCT": [
++              {
++                "id": "U64"
++              }
++            ]
++          }
++        },
+         "2": {
+           "Timer": {
+             "STRUCT": [
+@@ -9490,6 +9516,18 @@ export const schema = {
              ]
            }
          },
@@ -2060,6 +3241,43 @@ index 149ad9b..1375145 100644
          "4": {
            "ValueChanged": {
              "NEWTYPE": "F64"
+@@ -10102,6 +10140,36 @@ export const schema = {
+             ]
+           }
+         },
++        "34": {
++          "OpenUrl": {
++            "STRUCT": [
++              {
++                "id": "U64"
++              },
++              {
++                "url": "STR"
++              }
++            ]
++          }
++        },
++        "35": {
++          "SetClipboardText": {
++            "STRUCT": [
++              {
++                "text": "STR"
++              }
++            ]
++          }
++        },
++        "36": {
++          "CloseAlert": {
++            "STRUCT": [
++              {
++                "id": "U64"
++              }
++            ]
++          }
++        },
+         "4": {
+           "RemoveNode": {
+             "STRUCT": [
 diff --git a/packages/aluminium-ts/ui.d.ts b/packages/aluminium-ts/ui.d.ts
 index 502a51c..7ff99e9 100644
 --- a/packages/aluminium-ts/ui.d.ts
@@ -2080,10 +3298,25 @@ index 502a51c..7ff99e9 100644
  
  /** Props of {@link Tabs}. */
 diff --git a/packages/aluminium-ts/wire.d.ts b/packages/aluminium-ts/wire.d.ts
-index 65c4784..4f3d1a5 100644
+index 65c4784..5c71d67 100644
 --- a/packages/aluminium-ts/wire.d.ts
 +++ b/packages/aluminium-ts/wire.d.ts
-@@ -766,6 +766,10 @@ export type NodeEventKind =
+@@ -162,6 +162,14 @@ export type AppEvent =
+   | { Undeliverable: {
+     event: string;
+     error: string;
++  } }
++  | { UrlOpened: {
++    id: number;
++    opened: boolean;
++  } }
++  | 'Activated'
++  | { AlertShown: {
++    id: number;
+   } };
+ 
+ export type Appearance =
+@@ -766,6 +774,10 @@ export type NodeEventKind =
    | { DownloadChanged: {
      download: number;
      state: WebDownloadState;
@@ -2094,3 +3327,20 @@ index 65c4784..4f3d1a5 100644
    } };
  
  export type NodeId = number;
+@@ -938,6 +950,16 @@ export type Op =
+     window: WindowId | null;
+     message: string;
+     priority: AnnouncementPriority;
++  } }
++  | { OpenUrl: {
++    id: number;
++    url: string;
++  } }
++  | { SetClipboardText: {
++    text: string;
++  } }
++  | { CloseAlert: {
++    id: number;
+   } };
+ 
+ export type OpError =
