@@ -30,7 +30,7 @@ import { appletOf, BROWSE, INSTALLED, PLUGINS, SETTINGS, type Applet } from './a
 import type { AgentKind, AgentState } from './agents.ts';
 import { floating, notesOn, pin, popover } from './comments-ui.ts';
 import { cataloguePage, catalogueRows, settingsPage, switcher } from './catalogue-ui.ts';
-import { AGENTS_PAGE, Desk, NEW, type Live } from './desk.ts';
+import { AGENTS_PAGE, Desk, NEW, type Live, type Sending } from './desk.ts';
 import { hunks, plainly, type Edit, type Run } from './diff.ts';
 import { SELF, type Host } from './host.ts';
 import {
@@ -604,6 +604,8 @@ function main(desk: Desk, live: Live, width: () => number): Child {
       })
     );
   }
+  const sending = live.sending.get();
+  if (sending) return own('review', reviewSending(desk, live, sending));
   const edits = live.edits.get();
   if (edits) return own('review', reviewEdits(desk, live, edits));
   if (!desk.customizing.get()) {
@@ -1038,8 +1040,48 @@ const code = ({ is, lines }: Run) => {
     .selectable();
 };
 
+/** Comments on Appliance itself, as the agent gets them, before they go anywhere. */
+function reviewSending(desk: Desk, live: Live, sending: Sending) {
+  const { use, pick, text } = sending;
+  const kind = desk.kinds.get().find((a) => a.id === use);
+  const name = kind?.name ?? use;
+  const choices = desk.agents.get()?.find((a) => a.id === use)?.choices;
+  const picked = choices?.find((c) => c.id === pick)?.title ?? pick;
+  const goes = kind?.run
+    ? words.agents.goesByPlugin(kind.from ?? name, kind.run)
+    : kind?.company
+      ? words.agents.goesTo(name, kind.company)
+      : use === 'bb'
+        ? words.agents.goesToBb(picked)
+        : words.agents.goesToHerdr(picked);
+  return scroll(
+    title(words.agents.askSend(name)),
+    Text(words.agents.whole(name)).wrap(),
+    Text(goes).wrap().testId('review.goes'),
+    Text(desk.host.self?.use ? words.comments.mayAppliance : words.comments.readsAppliance).wrap(),
+    Row(
+      Button(words.comments.send)
+        .role('default')
+        .testId('review.send')
+        .onClick(() => void desk.send(live, sending)),
+      Button(words.self.later)
+        .testId('review.not-sent')
+        .onClick(() => live.sending.set(null))
+    ).gap(8),
+    Surface(mono(text.split('\n').map(plainly).join('\n')).wrap().selectable())
+      .background(colors.groupBackground)
+      .borderColor(colors.groupBorder)
+      .borderWidth(1)
+      .cornerRadius(8)
+      .padding(12)
+      .align('stretch')
+      .testId('review.text')
+  );
+}
+
 /** Changes to Appliance itself, all of them, before any of it runs. */
 function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
+  const runs = !!desk.host.self?.use;
   const busy = signal(false);
   const error = formError();
   const use = async () => {
@@ -1055,15 +1097,19 @@ function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
   const what = ({ before, after }: Edit) => (before === null ? 'new' : after === null ? 'removed' : 'changed');
   return scroll(
     title(words.self.title),
-    Text(words.self.read).wrap(),
+    Text(runs ? words.self.read : words.self.readOnly).wrap(),
     Row(
       // It ends what is running, so as in a question the way out is the default.
-      Button(() => (busy.get() ? words.self.checking : words.self.use))
-        .role('destructive')
-        .testId('review.use')
-        .enabled(() => !busy.get())
-        .onClick(() => void use()),
-      Button(words.self.later)
+      ...(runs
+        ? [
+            Button(() => (busy.get() ? words.self.checking : words.self.use))
+              .role('destructive')
+              .testId('review.use')
+              .enabled(() => !busy.get())
+              .onClick(() => void use()),
+          ]
+        : []),
+      Button(runs ? words.self.later : words.close)
         .role('default')
         .testId('review.later')
         .enabled(() => !busy.get())

@@ -50,6 +50,8 @@ test('point at the window, have it changed, read the change, use it', { timeout:
   await click('All Comments (1)');
   assert.ok(!has('Done'));
   await click('Send');
+  await until('what will be sent', () => has('Send this to Claude Code?'));
+  await click('Send');
   // One at a time: each starts programs for every file of the source, which takes Windows seconds.
   // The first has two of them, putting the source there and the agent, and a busy runner took more than 20.
   await until('the agent is done', () => has('Done'), 60_000);

@@ -336,6 +336,22 @@ test('a comment that takes a while to keep closes only its own panel', async () 
     assert.equal(await second, true);
     await settle();
     assert.deepEqual([desk.listing.peek(), desk.words.peek(), given], [true, '', []]);
+    // The box was a page's, and another one was begun before with the same words.
+    const asks = { unused: 0, closed: 0, draft: 'Same' };
+    const place = { page: '/', element: 'p', shows: '' };
+    const source = live.board.peek().blocks.find((b) => b.id === 'tests')!.source;
+    desk.closeComments();
+    desk.thread.set({ part: 'app.tests', spot: null, about: 'part', place, source, asks });
+    desk.words.set('Same');
+    await settle();
+    const page = desk.addComment(live, desk.thread.peek()!);
+    await settle();
+    await settle();
+    desk.closeComments();
+    keep();
+    assert.equal(await page, true);
+    assert.equal(desk.words.peek(), 'Same');
+    desk.words.set('');
     // The person writes another one, on another card.
     const third = add('Three');
     await settle();
@@ -355,7 +371,7 @@ test('a comment that takes a while to keep closes only its own panel', async () 
   }
   assert.deepEqual(
     live.board.peek().notes.map((note) => note.text),
-    ['Hello', 'One', 'Two', 'Three']
+    ['Hello', 'One', 'Two', 'Same', 'Three']
   );
 });
 

@@ -78,10 +78,10 @@ function shop(page: boolean): Board {
 /** Stands for Appliance's own source. */
 const SAMPLE_SELF: Self = {
   edited: false,
+  named: (id) => id,
   prepare: async () => undefined,
   changes: async () => [EDIT],
   discard: async () => undefined,
-  use: async () => undefined,
   restore: async () => undefined,
 };
 
@@ -101,7 +101,7 @@ export class DemoHost implements Host {
   private readonly windows?: DemoWindows;
   private kept: Prefs = { ...PREFS, workspace: true };
   readonly plugins: Plugins;
-  readonly self?: Self;
+  readonly self: Self;
   readonly asksChanges: boolean;
   /** `changeable`: see build.ts. */
   constructor(sample?: SamplePage, windows?: DemoWindows, changeable: Changeable = 'always') {
@@ -109,7 +109,7 @@ export class DemoHost implements Host {
     const may = mayChange(changeable, windows?.prefs() ?? this.kept);
     this.plugins = new DemoPlugins(may, this.asksChanges);
     // A new one each time: tests change it.
-    if (may) this.self = { ...SAMPLE_SELF };
+    this.self = { ...SAMPLE_SELF, ...(may ? { use: async () => undefined } : {}) };
     this.sample = sample;
     this.windows = windows;
     this.store = new DemoStore(windows?.page);
@@ -131,8 +131,8 @@ export class DemoHost implements Host {
   async changed(): Promise<null> {
     return null;
   }
-  async page(_name: string, _block: string, address: string, comments: PageComments): Promise<string> {
-    return address.startsWith('http://localhost') && this.sample ? this.sample(comments) : address;
+  async page(_name: string, _block: string, address: string, comments?: PageComments): Promise<string> {
+    return address.startsWith('http://localhost') && this.sample && comments ? this.sample(comments) : address;
   }
 
   private machine(name: string): string {

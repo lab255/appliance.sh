@@ -18,7 +18,7 @@ import {
 import { AGENTS_PAGE, LIST, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
-import { isOn, toSend, writer, type Board, type Note } from './model.ts';
+import { isOn, writer, type Board, type Note } from './model.ts';
 import { caption, heading, iconButton, pressedByReturn, select, type Reached } from './parts.ts';
 import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
@@ -146,7 +146,10 @@ export function floating(
   mac: boolean,
   keys: boolean
 ) {
-  const shown = computed(() => live.machine.power.get() === 'running' && !desk.customizing.get());
+  // Nor over what is to be read, all of it, before something is sent or used.
+  const shown = computed(
+    () => live.machine.power.get() === 'running' && !desk.customizing.get() && !live.sending.get() && !live.edits.get()
+  );
   const wide = computed(() => Math.min(PANEL, width() - 24));
   const focus = new Focus();
   return Column(
@@ -502,7 +505,8 @@ function list(desk: Desk, live: Live, width: number, focus: Focus) {
     if (proposal)
       return panel(width, panelHead(focus, words.comments.proposed, close), ...review(desk, live, proposal));
     const count = computed(() => live.board.get().notes.length);
-    const ready = computed(() => toSend(live.board.get()).length);
+    const ready = computed(() => desk.ready(live).length);
+    const unsure = computed(() => live.board.get().notes.filter((n) => writer(n) === 'unknown').length);
     const none = computed(() => count.get() === 0);
     const kinds = desk.kinds.get();
     const using = () => kinds.findIndex((a) => a.id === desk.settings.get().use);
@@ -550,9 +554,9 @@ function list(desk: Desk, live: Live, width: number, focus: Focus) {
         .gap(8)
         .align('center'),
       Show(
-        () => count.get() > ready.get(),
+        () => unsure.get() > 0,
         () =>
-          caption(() => words.comments.leftOut(count.get() - ready.get()))
+          caption(() => words.comments.leftOut(unsure.get()))
             .wrap()
             .margin([4, 0])
             .testId('comments.left-out')
@@ -560,7 +564,8 @@ function list(desk: Desk, live: Live, width: number, focus: Focus) {
       caption(() => {
         const asked = live.asked.get();
         if (asked) return words.comments.working(asked);
-        return live.trouble.get() ?? (live.name === SELF ? words.comments.mayAppliance : words.comments.may);
+        const mayAppliance = desk.host.self?.use ? words.comments.mayAppliance : words.comments.readsAppliance;
+        return live.trouble.get() ?? (live.name === SELF ? mayAppliance : words.comments.may);
       })
         .color(() => (live.trouble.get() ? colors.danger : colors.secondaryLabel))
         .wrap()

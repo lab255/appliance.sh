@@ -96,22 +96,23 @@ export class Page {
   private readonly server: Server;
   private readonly open = new Set<Duplex>();
   private readonly upstream: Upstream;
-  private readonly comments: PageComments;
+  private readonly comments?: PageComments;
   private origin = '';
 
   /** `marks` is asked each time a page is loaded, because a person can change the accent. */
-  constructor(upstream: Upstream, comments: PageComments, marks?: () => Marks) {
+  constructor(upstream: Upstream, comments: PageComments | undefined, marks?: () => Marks) {
     this.upstream = upstream;
     this.comments = comments;
     this.server = createServer((from, to) => {
       // Another site's name pointed at this computer is not us.
       if (from.headers.host !== this.origin.slice('http://'.length)) return void to.writeHead(421).end();
       const path = from.url!.split('?')[0];
-      if (path === SCRIPT) {
+      if (!comments && [SCRIPT, HERE].includes(path)) return void to.writeHead(404).end();
+      if (comments && path === SCRIPT) {
         to.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
         return void to.end(proxyScript(marks?.(), !!comments.point));
       }
-      if (path === HERE && from.method === 'GET') {
+      if (comments && path === HERE && from.method === 'GET') {
         to.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
         to.on(
           'close',
@@ -124,7 +125,7 @@ export class Page {
         (request) => {
           request.on('response', (answer) => {
             const headers = this.back(answer.headers);
-            if (!/^text\/html\b/i.test(answer.headers['content-type'] ?? '') || from.method === 'HEAD') {
+            if (!comments || !/^text\/html\b/i.test(answer.headers['content-type'] ?? '') || from.method === 'HEAD') {
               to.writeHead(answer.statusCode!, headers);
               return void answer.pipe(to);
             }
@@ -244,7 +245,7 @@ export class Page {
       if (body.length > LONGEST) return 413;
     }
     try {
-      const { point, add } = this.comments;
+      const { point, add } = this.comments ?? {};
       const said = JSON.parse(body) as { text?: unknown; spot: unknown };
       if (point) {
         // Not even beside a place: nothing that this page writes is a comment.

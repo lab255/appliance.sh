@@ -102,6 +102,14 @@ export interface Machine {
   error: Signal<string | null>;
 }
 
+/** What an agent gets once a person has read it, to the letter. */
+export interface Sending {
+  use: AgentId;
+  pick: string;
+  text: string;
+  notes: Note[];
+}
+
 /** An appliance and its board. It outlives its views, and so does its output. */
 export interface Live {
   name: string;
@@ -119,6 +127,8 @@ export interface Live {
   proposal: Signal<Board | null>;
   /** Changes an agent made to Appliance itself, to be read and used or not. */
   edits: Signal<Edit[] | null>;
+  /** Comments on Appliance itself, to be looked at before they are sent. */
+  sending: Signal<Sending | null>;
   /** The comments an agent was sent and has not answered. */
   sent: Set<string>;
   /** The agent that is working on them, by name. */
@@ -407,7 +417,7 @@ export class Desk {
     try {
       const all = await this.host.list();
       if (turn !== this.loads) return;
-      // Its board stays, for an Appliance that can be changed.
+      // Its board stays, for the Appliance on this computer.
       const known = all.filter((a) => a.name !== SELF || this.host.self);
       const found = known.map((a) => this.live(a));
       batch(() => {
@@ -468,6 +478,7 @@ export class Desk {
       draft: signal(''),
       last: signal<string | null>(null),
       proposal: signal<Board | null>(null),
+      sending: signal<Sending | null>(null),
       edits: signal<Edit[] | null>(null),
       sent: new Set(),
       asked: signal<string | null>(null),
@@ -815,7 +826,8 @@ export class Desk {
             },
             watch: (heard) => this.watchNotes(live, on, heard),
           };
-      const url = await this.host.page(live.name, id, address, comments);
+      // Comments on Appliance itself are typed in its own box.
+      const url = await this.host.page(live.name, id, address, live.name === SELF ? undefined : comments);
       batch(() => {
         run.status.set({ is: 'idle' });
         run.page.set(url);
@@ -993,7 +1005,9 @@ export class Desk {
     };
     if (!(await this.edit(add, to))) return false;
     // That may take a while, and the person may be at something else by now.
-    if (this.words.peek().trim() === text) this.words.set('');
+    // What is there once a page's box is closed was begun in another one.
+    const its = !place || this.thread.peek() === thread;
+    if (its && this.words.peek().trim() === text) this.words.set('');
     if (this.thread.peek() === thread) this.leaveComments();
     if (thread.asks) thread.asks.unused = 0;
     if (own && this.now() !== to) {
@@ -1171,11 +1185,20 @@ export class Desk {
     );
   }
 
-  /** Give the comments to the agent that was chosen, and look at what it leaves. */
-  async send(live: Live): Promise<void> {
+  /** The comments that Send gives to an agent. Tracked. */
+  ready({ name, board }: Live): Note[] {
+    const notes = toSend(board.get());
+    return name === SELF ? notes.filter((n) => n.on === 'desktop') : notes;
+  }
+
+  /**
+   * Give the comments to the agent that was chosen, and look at what it leaves. Those on
+   * Appliance itself are shown first: `shown` is what the person has read.
+   */
+  async send(live: Live, shown?: Sending): Promise<void> {
     const board = live.board.peek();
-    const { use, picks } = this.settings.peek();
-    const notes = toSend(board);
+    const { use, picks } = shown ? { use: shown.use, picks: { [shown.use]: shown.pick } } : this.settings.peek();
+    const notes = shown?.notes ?? this.ready(live);
     if (notes.length === 0 || live.asked.peek()) return;
     // It would go to the agent as any project, and nobody would be shown the change.
     if (live.name === SELF && !this.host.self) return;
@@ -1193,23 +1216,31 @@ export class Desk {
     const { name, inside, pick, run } = kind;
     if (inside && live.status.peek().is === 'running') return trouble(words.agents.busy, { again });
     if (pick && !picks[use]) return trouble(words.agents.pickFirst(pick, name), { instead });
-    live.trouble.set(null);
-    live.asked.set(name);
     const own = live.name === SELF ? this.host.self : undefined;
-    const write = own ? selfBrief : brief;
+    const said = { ...board, notes };
+    const reach = inside ? undefined : this.host.reach(live.name);
+    const text = shown?.text ?? (own ? selfBrief(said, own.named, reach) : brief(said, reach));
+    live.trouble.set(null);
+    if (own && !shown) {
+      this.closeComments();
+      this.customizing.set(false);
+      return live.sending.set({ use, pick: picks[use] ?? '', text, notes });
+    }
+    live.sending.set(null);
+    live.asked.set(name);
     try {
       if (own) await own.prepare(live.name);
       else await this.host.remove(live.name, PROPOSAL);
       let done: Promise<unknown>;
       if (inside) {
-        await this.host.write(live.name, FEEDBACK, write({ ...board, notes }));
+        await this.host.write(live.name, FEEDBACK, text);
         const command = run ? commandFor(run, TASK) : await this.host.prepare(live.name, use, TASK);
         done = this.runInShell(live, command, `❯ ${name}: ${TASK}`).then((code) => {
           if (code !== 0) throw new Error(code === null ? words.agents.notStarted : words.agents.terminalSays);
         });
       } else {
-        const task = write({ ...board, notes }, this.host.reach(live.name));
-        ({ done } = await this.host.handOff(live.name, use, picks[use] ?? '', words.agents.comments(board.name), task));
+        const title = words.agents.comments(own ? words.self.name : board.name);
+        ({ done } = await this.host.handOff(live.name, use, picks[use] ?? '', title, text));
         toast(words.agents.has(name));
       }
       live.sent = new Set(notes.map((n) => n.id));
@@ -1268,7 +1299,7 @@ export class Desk {
     const edits = live.edits.peek();
     if (!edits) return null;
     try {
-      await this.host.self!.use(edits);
+      await this.host.self!.use!(edits);
     } catch (error) {
       return words.self.notUsed((error as Error).message);
     }

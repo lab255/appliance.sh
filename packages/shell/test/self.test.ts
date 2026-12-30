@@ -96,7 +96,7 @@ test('edits are used as they were read, once they start', async () => {
   // Changed after it was read: that has no effect.
   await writeFile(there('extra.ts'), 'throw 1;\n');
   assert.equal(host.hasEdits(), false);
-  await host.self!.use(edits);
+  await host.self!.use!(edits);
   assert.equal(host.hasEdits(), true);
   const copy = join(home, '.appliance/shell-desktop/src');
   assert.equal(await readFile(join(copy, 'extra.ts'), 'utf8'), 'export const extra = 1;\n');
@@ -107,7 +107,7 @@ test('what does not start is not used, and what was in use stays', async () => {
   const copy = join(home, '.appliance/shell-desktop/src');
   const before = digest(readSource(copy));
   const desktop = await readFile(join(package_, 'src/desktop.ts'), 'utf8');
-  const use = (after: string) => host.self!.use([{ file: 'desktop.ts', before: desktop, after }]);
+  const use = (after: string) => host.self!.use!([{ file: 'desktop.ts', before: desktop, after }]);
   await assert.rejects(use('const = 1;\n'), /desktop\.ts is not valid/);
   await assert.rejects(use(`throw new Error('no such view');\n${desktop}`), /it does not start: .+/);
   assert.equal(digest(readSource(copy)), before);
@@ -117,10 +117,10 @@ test('edits are not used, or lost, when Appliance was updated under the open win
   const root = await mkdtemp(join(home, 'updated-'));
   await cp(join(package_, 'src'), join(root, 'src'), { recursive: true });
   process.env.APPLIANCE_SHELL_ROOT = root;
-  const self = new DesktopSelf(async () => ({ code: 0, text: '' }), join(root, 'home'));
+  const self = new DesktopSelf(async () => ({ code: 0, text: '' }), join(root, 'home'), true);
   delete process.env.APPLIANCE_SHELL_ROOT;
   await writeFile(join(root, 'src/newer.ts'), 'export {};\n');
-  await assert.rejects(self.use([]), /updated while it was open/);
+  await assert.rejects(self.use!([]), /updated while it was open/);
   await assert.rejects(stat(join(root, 'home/.appliance')));
 });
 
@@ -132,11 +132,39 @@ test('discarding puts the source back', async () => {
 test('an agent is told where the window was pointed at', () => {
   const board = newBoard('Appliance Desktop');
   addNote(board, 'desktop', 'Wider', { page: 'agents', element: 'agents.codex.use', shows: '' });
-  const text = selfBrief(board);
+  const text = selfBrief(board, host.self!.named);
   assert.match(
     text,
-    /### The Agents page \(`desktop`\)\n\n- Screen: `agents`\n- `testId`: `agents\.codex\.use`\n\n> Wider/
+    /### The Agents page \(`desktop`\)\n\n- Screen: `agents`\n- `testId`: `agents\.\$\{id\}\.use`\n\n> Wider/
   );
+});
+
+test('the text for an agent names parts of the window as the source does', () => {
+  const { named } = host.self!;
+  const ids = [
+    'shell.stop',
+    'browse.search',
+    'browse.do-this.get',
+    'plugins.do-this.on',
+    'review.do-this.ts',
+    'do-this',
+  ];
+  assert.deepEqual(ids.map(named), [
+    'shell.stop',
+    'browse.search',
+    'browse.${item.id}.get',
+    'plugins.${id}.on',
+    'review.${edit.file}',
+    'window',
+  ]);
+  const board = newBoard('Do this');
+  addNote(board, 'block.shop', 'Do this', { page: 'http://do.this/', element: 'do-this', shows: 'Do this' });
+  addNote(board, 'desktop', 'Wider', { page: 'app:do-this', element: 'installed.do-this.state', shows: 'Do this' });
+  addNote(board, 'desktop', 'Higher', { page: 'do-this/page', element: 'do-this', shows: '' });
+  const text = selfBrief(board, named);
+  assert.match(text, /Screen: `app:`\n- `testId`: `installed\.\$\{item\.id\}\.state`\n\n> Wider/);
+  assert.match(text, /> Higher/);
+  assert.doesNotMatch(text, /do.this/i);
 });
 
 test('a difference keeps what did not change, and hides nothing', () => {
