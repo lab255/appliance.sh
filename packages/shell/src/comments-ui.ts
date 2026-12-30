@@ -15,10 +15,10 @@ import {
   ui,
   type Child,
 } from 'aluminium';
-import { AGENTS_PAGE, LIST, type Desk, type Live, type Thread } from './desk.ts';
+import { AGENTS_PAGE, LIST, type Box, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
-import { isOn, toSend, writer, type Board, type Note } from './model.ts';
+import { isOn, writer, type Board, type Note } from './model.ts';
 import { caption, heading, iconButton, pressedByReturn, select, type Reached } from './parts.ts';
 import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
@@ -146,7 +146,10 @@ export function floating(
   mac: boolean,
   keys: boolean
 ) {
-  const shown = computed(() => live.machine.power.get() === 'running' && !desk.customizing.get());
+  // Nor over what is to be read, all of it, before something is sent or used.
+  const shown = computed(
+    () => live.machine.power.get() === 'running' && !desk.customizing.get() && !live.sending.get() && !live.edits.get()
+  );
   const wide = computed(() => Math.min(PANEL, width() - 24));
   const focus = new Focus();
   return Column(
@@ -372,8 +375,13 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
         .align('stretch')
         .minHeight(0)
         .margin({ bottom: some ? GAP : 0 }),
-      composer(desk, focus, own ? words.comments.asksAppliance : words.comments.asks, mac, !place, () =>
-        desk.addComment(live, thread)
+      composer(
+        thread.box,
+        focus,
+        own ? words.comments.asksAppliance : words.comments.asks,
+        mac,
+        !place,
+        () => void desk.addComment(live, thread)
       )
     )
       .align('stretch')
@@ -385,19 +393,12 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
  * Where a comment is written. ⌘ or Ctrl with Return adds it; Return alone starts a line. `takes`: it has the
  * keyboard at once. One that a page had opened has not, as a person may be typing somewhere else.
  */
-function composer(desk: Desk, focus: Focus, asks: string, mac: boolean, takes: boolean, add: () => Promise<boolean>) {
+function composer({ draft, keeps }: Box, focus: Focus, asks: string, mac: boolean, takes: boolean, add: () => void) {
   const focused = signal(false);
-  const empty = computed(() => desk.words.get().trim() === '');
-  const busy = signal(false);
-  const submit = async () => {
-    if (empty.peek() || busy.peek()) return;
-    busy.set(true);
-    // It closes when it was kept, and stays with the words when it was not.
-    if (!(await add())) busy.set(false);
-  };
+  const empty = computed(() => draft.get().trim() === '');
   const keys = words.comments.addKeys;
   const area = TextArea()
-    .bind(desk.words)
+    .bind(draft)
     .borderless()
     .accessibilityLabel(asks)
     .testId('comments.text')
@@ -409,7 +410,7 @@ function composer(desk: Desk, focus: Focus, asks: string, mac: boolean, takes: b
     // Over the empty field, which has no placeholder of its own.
     Column(
       Show(
-        () => desk.words.get() === '',
+        () => draft.get() === '',
         () => Text(asks).color(colors.secondaryLabel).accessibilityHidden().margin({ top: -66, left: 5 })
       )
     ).height(0),
@@ -418,9 +419,9 @@ function composer(desk: Desk, focus: Focus, asks: string, mac: boolean, takes: b
         .grow()
         .minWidth(0)
         .margin([4, 0]),
-      iconButton('arrow-up', words.comments.add, () => void submit(), {
+      iconButton('arrow-up', words.comments.add, add, {
         on: () => !empty.get(),
-        enabled: () => !empty.get() && !busy.get(),
+        enabled: () => !empty.get() && keeps.get() === null,
         hint: () => words.comments.hint(keys),
         round: true,
         reached: focus.on('add'),
@@ -502,7 +503,8 @@ function list(desk: Desk, live: Live, width: number, focus: Focus) {
     if (proposal)
       return panel(width, panelHead(focus, words.comments.proposed, close), ...review(desk, live, proposal));
     const count = computed(() => live.board.get().notes.length);
-    const ready = computed(() => toSend(live.board.get()).length);
+    const ready = computed(() => desk.ready(live).length);
+    const unsure = computed(() => live.board.get().notes.filter((n) => writer(n) === 'unknown').length);
     const none = computed(() => count.get() === 0);
     const kinds = desk.kinds.get();
     const using = () => kinds.findIndex((a) => a.id === desk.settings.get().use);
@@ -550,9 +552,9 @@ function list(desk: Desk, live: Live, width: number, focus: Focus) {
         .gap(8)
         .align('center'),
       Show(
-        () => count.get() > ready.get(),
+        () => unsure.get() > 0,
         () =>
-          caption(() => words.comments.leftOut(count.get() - ready.get()))
+          caption(() => words.comments.leftOut(unsure.get()))
             .wrap()
             .margin([4, 0])
             .testId('comments.left-out')
@@ -560,7 +562,8 @@ function list(desk: Desk, live: Live, width: number, focus: Focus) {
       caption(() => {
         const asked = live.asked.get();
         if (asked) return words.comments.working(asked);
-        return live.trouble.get() ?? (live.name === SELF ? words.comments.mayAppliance : words.comments.may);
+        const mayAppliance = desk.host.self?.use ? words.comments.mayAppliance : words.comments.readsAppliance;
+        return live.trouble.get() ?? (live.name === SELF ? mayAppliance : words.comments.may);
       })
         .color(() => (live.trouble.get() ? colors.danger : colors.secondaryLabel))
         .wrap()

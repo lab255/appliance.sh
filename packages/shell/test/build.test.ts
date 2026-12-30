@@ -12,7 +12,7 @@ import { readBuild } from '../src/build.ts';
 import { DesktopHost } from '../src/desktop-host.ts';
 import { DesktopPlugins } from '../src/desktop-plugins.ts';
 import { writePrefs } from '../src/windows.ts';
-import { finish, has, start, until, widgets } from './driver.ts';
+import { click, finish, has, start, until, widgets } from './driver.ts';
 
 let folder: string;
 before(async () => {
@@ -77,7 +77,7 @@ test('a plugin with code is listed, not run, and left as it is for an Appliance 
   // Where it is asked, the choice in Settings decides, and where it is not, that has no say.
   const parts = (changeable: Changeable) => {
     const { self, plugins, asksChanges } = new DesktopHost({ home: folder, packaged: true, changeable });
-    return [!!self, plugins.code, asksChanges];
+    return [!!self.use, plugins.code, asksChanges];
   };
   assert.deepEqual(
     [parts('asked'), parts('never')],
@@ -101,21 +101,24 @@ test('only a packaged app says that what is missing comes back by installing it 
   assert.equal(new DesktopHost({ home: folder }).packaged, false);
 });
 
-test('its window offers neither', async () => {
+test('its window has Appliance’s source to comment on, and nothing that runs what others wrote', async () => {
   await start(undefined, null, './fixed-app.ts');
   const go = new BroadcastChannel('shell-go');
   go.unref();
-  let said = '';
-  go.onmessage = (event) => void (said = (event as unknown as { data: string }).data);
+  const said: string[] = [];
+  go.onmessage = (event) => void said.push((event as unknown as { data: string }).data);
+  go.postMessage('appliance:corner-shop');
+  await until('its board', () => has('Load Shop'));
+  await click('Load Shop');
+  await until('a page of a project', () => said.length > 0);
+  go.postMessage('appliance:appliance-desktop');
+  await until('its board', () => has('Appliance Desktop') && has('Load Shop'));
+  await click('Load Shop');
+  await until('a page of the project with Appliance’s source', () => said.length > 1);
+  assert.deepEqual(said, ['corner-shop: kept', 'appliance-desktop: no comments']);
   go.postMessage('plugins');
   await until('the plugins', () => has('Add a Plugin') && has('Postgres'));
-  // A checkout on the same computer left a project to change Appliance with, and later another window made one.
-  const changing = () => has('Appliance Desktop') || has('appliance-desktop');
-  assert.ok(has('Corner Shop') && !changing());
-  go.postMessage('look');
-  await until('it looked', () => said !== '');
-  assert.equal(said, 'nothing was sent');
-  assert.ok(!changing());
+  assert.ok(has('Corner Shop') && has('Appliance Desktop'));
   assert.ok(!has('Overview'));
   assert.ok(!has('Make…'));
   assert.ok(!has('Change Appliance itself: add pages, commands and a status line, or replace the sidebar and boards.'));

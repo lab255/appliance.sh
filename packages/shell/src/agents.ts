@@ -10,6 +10,8 @@ export interface AgentKind {
   about: string;
   /** It runs inside the appliance, with a key this computer keeps. */
   inside: boolean;
+  /** Whose model it uses, and so who gets what it is told. */
+  company?: string;
   /** What has to be picked before it can be used. */
   pick?: string;
   /** For one from a plugin: the command that has it do a task, in the appliance's shell. */
@@ -24,6 +26,7 @@ export const AGENTS: AgentKind[] = [
     name: 'Claude Code',
     about: 'Works inside the project. It edits files there, and is refused anything else it would have to ask for.',
     inside: true,
+    company: 'Anthropic',
   },
   {
     id: 'codex',
@@ -31,6 +34,7 @@ export const AGENTS: AgentKind[] = [
     about:
       'Works inside the project, where it can run any command. On a shared machine that reaches the other projects on it.',
     inside: true,
+    company: 'OpenAI',
   },
   {
     id: 'bb',

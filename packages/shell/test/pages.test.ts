@@ -218,6 +218,30 @@ test('the page of an installed app only points: Appliance’s own box is where a
   assert.match(script, /"\/\.appliance\/comments", true\)/);
 });
 
+test('without comments a page is as it came, and takes none', async () => {
+  const bare = await host.page('shop', 'bare', `${at}/start`);
+  const text = await (await fetch(bare, { headers: { accept: 'text/html' } })).text();
+  assert.ok(text.includes('£3') && !text.includes('comments.js'));
+  const say = (path: string, method = 'GET') =>
+    fetch(new URL(path, bare), {
+      method,
+      headers: { 'content-type': 'application/json', origin: new URL(bare).origin },
+      ...(method === 'POST' ? { body: JSON.stringify({ text: 'x', spot: SPOT, on: 'desktop' }) } : {}),
+    }).then((r) => r.status);
+  assert.deepEqual(
+    [
+      await say('/.appliance/comments', 'POST'),
+      await say('/.appliance/comments'),
+      await say('/.appliance/comments.js'),
+    ],
+    [404, 404, 404]
+  );
+  // Another project's page takes them as before.
+  const before = kept.length;
+  assert.equal(await post(JSON.stringify({ text: 'x', spot: SPOT, on: 'desktop' })), 204);
+  assert.deepEqual(kept.splice(before), [{ text: 'x', spot: SPOT }]);
+});
+
 test('closing a preview closes its port', async () => {
   host.stop('shop', 'site');
   await assert.rejects(fetch(page));

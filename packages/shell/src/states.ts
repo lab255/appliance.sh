@@ -67,8 +67,18 @@ export function banner(
     message,
     actions = [],
     said,
+    copied = false,
     close,
-  }: { id: string; title?: string; message: string; actions?: Way[]; said?: string; close?: () => void }
+  }: {
+    id: string;
+    title?: string;
+    message: string;
+    actions?: Way[];
+    said?: string;
+    /** The message can be selected, as it has what a person may need again. */
+    copied?: boolean;
+    close?: () => void;
+  }
 ): Child {
   const { sign, says, color, background } = KINDS[kind];
   const box = Surface(
@@ -76,7 +86,7 @@ export function banner(
       // What is drawn is silent, so what it says is around it.
       Surface(mark(sign, 16)).shrink(0).margin({ top: 1 }).accessibilityRole('image').accessibilityLabel(says),
       Column(
-        Column(...(title ? [heading(title).wrap()] : []), Text(message).wrap()).gap(4),
+        Column(...(title ? [heading(title).wrap()] : []), Text(message).wrap().selectable(copied)).gap(4),
         ...(said
           ? [details(id, said, (open) => ways(actions, false, [open]))]
           : actions.length

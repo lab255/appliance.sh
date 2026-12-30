@@ -6,6 +6,7 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import type { Edit } from './diff.ts';
+import { ownNames } from './feedback.ts';
 import type { Self } from './host.ts';
 import { checked, copyIn, digest, readSource, type Source } from './self-files.ts';
 import { quoted } from './session.ts';
@@ -54,8 +55,12 @@ export class DesktopSelf implements Self {
   private readonly original: Source;
   private readonly root: string;
   readonly edited: boolean;
+  readonly named: Self['named'];
+  readonly use?: Self['use'];
 
-  constructor(ask: Ask, home: string) {
+  /** `runs`: an edited copy may run here, once it was read. */
+  constructor(ask: Ask, home: string, runs: boolean) {
+    if (runs) this.use = (edits) => this.keep(edits);
     this.ask = ask;
     this.home = home;
     const here = import.meta.dirname;
@@ -63,6 +68,7 @@ export class DesktopSelf implements Self {
     this.root = process.env.APPLIANCE_SHELL_ROOT ?? join(here, '..');
     this.original = readSource(join(this.root, 'src'));
     this.running = readSource(here);
+    this.named = ownNames(this.running.values());
     this.edited = digest(this.running) !== digest(this.original);
   }
 
@@ -125,7 +131,7 @@ export class DesktopSelf implements Self {
     await this.put(name, this.source(), `rm -rf ${FOLDER} && mkdir -p ${FOLDER}`);
   }
 
-  async use(edits: Edit[]): Promise<void> {
+  private async keep(edits: Edit[]): Promise<void> {
     // The launcher would put them aside, and open the new version without them.
     if (digest(readSource(join(this.root, 'src'))) !== digest(this.original)) {
       throw new Error(

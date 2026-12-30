@@ -490,9 +490,11 @@ export function wordsFor(system: System) {
       check: 'Check',
       note: 'What this is',
       noteText:
-        'A copy of Appliance’s source, for an agent to change. Right-click any part of the window to say what should be different, then send your comments from here. You see every change before it is used.',
+        'A copy of Appliance’s source, for an agent to change. Right-click any part of the window to say what should be different, then send your comments from here. You can read every change that is made.',
       title: t('Changes to Appliance'),
       read: 'Read them first. Appliance has full access to your computer, and so will this code. When you use it, Appliance restarts, and commands running in terminals and cards stop.',
+      readOnly:
+        'This is what the agent changed in a copy of Appliance’s source. You can read it here. Appliance itself stays as it is, and runs none of it.',
       checking: t('Checking that it starts…'),
       use: t('Use and restart'),
       later: t('Not now'),
@@ -541,6 +543,22 @@ export function wordsFor(system: System) {
       pickFirst: (what: string, name: string) =>
         `Choose the ${what.toLowerCase()} ${name} should use first, in Agents.`,
       has: (name: string) => `${name} has your comments`,
+      /** Before comments on Appliance itself are sent. */
+      askSend: (name: string) => `Send this to ${name}?`,
+      whole: (name: string) => `Below is the whole text that ${name} gets.`,
+      goesTo: (name: string, company: string) =>
+        `It leaves this computer: ${name} works inside the project, and sends it to ${company}.`,
+      goesToBb: (project: string) =>
+        `It leaves this computer: it goes to your bb project “${project}”, and the agent that bb starts there sends it to the company whose model it uses.`,
+      goesToHerdr: (agent: string) =>
+        `It leaves this computer: herdr gives it to ${agent}, which sends it to the company whose model it uses.`,
+      /** Its command is below. */
+      goesByPlugin: (plugin: string) =>
+        `This agent is from the plugin “${plugin}”. The command below runs in the project’s machine with this text, and where the text goes is up to it.`,
+      codes:
+        'Characters that can’t be seen are shown by a code, like \\u{200d}. Where such a code was typed, its backslash is doubled.',
+      changed: 'The agent’s command has changed. Read it before you send your comments.',
+      andLine: (line: string) => `And this line: ${line}`,
       connectFirst: 'Connect it in Agents, then send your comments again.',
       notStarted: 'it did not start',
       terminalSays: 'the terminal says why',
@@ -617,6 +635,8 @@ export function wordsFor(system: System) {
       sendAll: (n: number) => `${t('Send all')} ${n}`,
       place: (page: string, element: string) => `On ${page}, at ${element}`,
       cardChanged: 'The card shows something else now. Copy what you wrote if you still need it.',
+      notKept: 'Your comment wasn’t kept',
+      wrote: (text: string) => `You wrote: “${text}”`,
       byPage: 'Written by the page',
       maybeByPage: 'May be written by the page',
       claim: t('I wrote this'),
@@ -630,6 +650,8 @@ export function wordsFor(system: System) {
       working: (agent: string) => `${agent} is working on it.`,
       may: 'It may change the project’s code. Changes to this board are shown to you first.',
       mayAppliance: 'It changes a copy of Appliance’s source. You review every change before it is used.',
+      readsAppliance:
+        'It changes a copy of Appliance’s source, for you to read. Appliance itself stays as it is, and runs none of it.',
       nothing: 'Nothing would change.',
       read: 'Read the commands: buttons and cards run them.',
       use: t('Use this board'),

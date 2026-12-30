@@ -217,7 +217,10 @@ signed in there already.
 
 A comment on the window goes to a project called `appliance-desktop`, which
 is made with the first one. Sending puts a copy of `src/` there for an agent to
-change. Its edits are shown line by line. Using them writes a copy to
+change. Before that the window shows the whole text that the agent gets, and where it goes: only
+what was typed in Appliance's own box, with the names of parts as `src/` has them. Previews in that
+project take no comments. The agent's edits are shown line by line. An installed app stops there and
+runs none of them. In a checkout, using them writes a copy to
 `~/.appliance/shell-desktop`, but only if it builds its first window with sample
 data and nothing on screen.
 

@@ -98,18 +98,23 @@ export interface PageComments {
  * Appliance's own source. An agent changes a copy of it in the appliance
  * `SELF`. As Appliance runs with all you can do on this computer, a change is
  * read by a person before any of it runs here.
+ *
+ * An installed app has this too, without `use`: people can comment on it, and read
+ * what an agent made of that. None of it runs there.
  */
 export interface Self {
   /** What is running is an edited copy. */
   readonly edited: boolean;
+  /** What a part of the window is called in its source: see `ownNames`. */
+  named(id: string): string;
   /** Put the source in the appliance, or leave what an agent did there before. */
   prepare(name: string): Promise<void>;
   /** How the source there differs from what is running. */
   changes(name: string): Promise<Edit[]>;
   /** Put it back as what is running. */
   discard(name: string): Promise<void>;
-  /** Run with exactly these edits from the next start on. Refuses what does not start. */
-  use(edits: Edit[]): Promise<void>;
+  /** Run with exactly these edits from the next start on. Refuses what does not start. Without it they are only read. */
+  use?(edits: Edit[]): Promise<void>;
   /** Run the original from the next start on. */
   restore(): Promise<void>;
 }
@@ -227,8 +232,9 @@ export interface Host {
   /**
    * Have a preview's page ready to be shown, and return where. A local
    * address is a server inside the appliance, never one of this computer's.
+   * Without `comments` the page is as it came.
    */
-  page(name: string, block: string, address: string, comments: PageComments): Promise<string>;
+  page(name: string, block: string, address: string, comments?: PageComments): Promise<string>;
   /** Write a text file in the appliance, at a path in its folder. */
   write(name: string, path: string, text: string): Promise<void>;
   /** Read one, or null if there is none. */
@@ -248,7 +254,7 @@ export interface Host {
   reach(name: string): string;
   /** Give the task to a program on this computer. `done` is when its agent finished. */
   handOff(name: string, agent: AgentId, pick: string, title: string, task: string): Promise<{ done: Promise<void> }>;
-  /** Without it, Appliance itself can't be changed from here. */
+  /** Without it, Appliance itself can't be commented on from here. */
   readonly self?: Self;
   /** End everything this host started. Appliances keep running. */
   close(): void;

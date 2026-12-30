@@ -1,5 +1,5 @@
 // The desktop shell as an installed app has it: it asks whether Appliance
-// itself can be changed. See test/window.ts for how its questions are answered.
+// itself can be changed, or with CHANGEABLE=never that it can't be. See test/window.ts for how its questions are answered.
 import { registerHooks } from 'node:module';
 import { BroadcastChannel } from 'node:worker_threads';
 import { DesktopHost } from '../src/desktop-host.ts';
@@ -18,7 +18,7 @@ const cli = JSON.parse(process.env.APPLIANCE_CLI!) as string[];
 const host = new DesktopHost({
   cli,
   packaged: true,
-  changeable: 'asked',
+  changeable: process.env.CHANGEABLE === 'never' ? 'never' : 'asked',
   release: { name: 'Appliance Preview', version: '1.2.3' },
 });
 // Nothing opened this window that could open it again.

@@ -65,7 +65,7 @@ export class DesktopHost implements Host {
   private readonly home: string;
   private readonly helpers: DesktopAgents;
   readonly plugins: DesktopPlugins;
-  readonly self?: DesktopSelf;
+  readonly self: DesktopSelf;
   readonly store: DesktopStore;
   readonly only = (process.env.APPLIANCE_SHELL_APPLET || null) as Applet | null;
   private readonly user: string;
@@ -94,7 +94,7 @@ export class DesktopHost implements Host {
     this.asksChanges = changeable === 'asked';
     const may = mayChange(changeable, readPrefs(home));
     this.plugins = new DesktopPlugins(home, may, this.asksChanges ? CODE_OFF : HAS_CODE);
-    if (may) this.self = new DesktopSelf((name, command) => this.ask(name, command), home);
+    this.self = new DesktopSelf((name, command) => this.ask(name, command), home, may);
   }
 
   private file(name: string): string {
@@ -324,7 +324,7 @@ export class DesktopHost implements Host {
     session.run(command, sink, true);
   }
 
-  async page(name: string, block: string, address: string, comments: PageComments): Promise<string> {
+  async page(name: string, block: string, address: string, comments?: PageComments): Promise<string> {
     const app = installedApp(address);
     if (!app && !isLocal(address)) return address;
     const url = new URL(app ? await this.installed(app) : address);

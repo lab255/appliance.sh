@@ -232,7 +232,7 @@ test('Appliance itself is not changed in it until that is turned on in Settings'
     const script = `const { readBuild } = await import(process.argv[1] + '/src/build.ts');
 const { DesktopHost } = await import(process.argv[1] + '/src/desktop-host.ts');
 const { self, plugins, asksChanges } = new DesktopHost(readBuild());
-console.log(JSON.stringify([!!self, plugins.code, asksChanges]));
+console.log(JSON.stringify([!!self.use, plugins.code, asksChanges]));
 process.exit();`;
     const { stdout, stderr } = start(node, ['--input-type=module', '-e', script, shell]);
     assert.ok(stdout, stderr);

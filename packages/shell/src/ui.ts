@@ -30,8 +30,9 @@ import { appletOf, BROWSE, INSTALLED, PLUGINS, SETTINGS, type Applet } from './a
 import type { AgentKind, AgentState } from './agents.ts';
 import { floating, notesOn, pin, popover } from './comments-ui.ts';
 import { cataloguePage, catalogueRows, settingsPage, switcher } from './catalogue-ui.ts';
-import { AGENTS_PAGE, Desk, NEW, type Live } from './desk.ts';
-import { hunks, plainly, type Edit, type Run } from './diff.ts';
+import { AGENTS_PAGE, Desk, NEW, type Live, type Sending } from './desk.ts';
+import { hunks, plainly, spelled, type Edit, type Run } from './diff.ts';
+import { TASK } from './feedback.ts';
 import { SELF, type Host } from './host.ts';
 import {
   addAction,
@@ -76,7 +77,7 @@ import {
   type Rows,
   type State,
 } from './parts.ts';
-import { active, BUILT_IN, type Plugin } from './plugins.ts';
+import { active, BUILT_IN, commandFor, type Plugin } from './plugins.ts';
 import { pluginsPage } from './plugins-ui.ts';
 import { guarded, remoteSettings } from './remote-ui.ts';
 import { banner, empty, failed, loading, trouble, troubleSays, ways } from './states.ts';
@@ -463,28 +464,57 @@ function workspaceRows(desk: Desk): Rows {
   };
 }
 
+/** How high what could not be kept may be, in points: two short comments. */
+const LOST = 160;
+
 /** What did not work on this page, above all of it, so that it is in view however far the rest is scrolled. */
 const failure = (desk: Desk) =>
   Dyn(() => {
     const place = desk.place.get();
     const now = desk.failures.at(place);
-    if (!now) return Column();
-    const { title, why: message, said, again, instead } = now;
+    const lost = desk.failures.lostAt(place);
+    if (!now && !lost.length) return Column();
+    const { again, instead } = now ?? {};
     // In line with what is below it.
     const side = place.startsWith('appliance:') ? 16 : 20;
     return Column(
-      banner('failed', {
-        id: 'failure',
-        title,
-        message,
-        actions: [
-          ...(again ? [{ title: words.tryAgain, id: 'failure.again', run: again }] : []),
-          ...(instead ? [{ ...instead, id: 'failure.instead' }] : []),
-        ],
-        said,
-        close: () => desk.failures.clear(place),
-      })
+      ...(now
+        ? [
+            banner('failed', {
+              id: 'failure',
+              title: now.title,
+              message: now.why,
+              actions: [
+                ...(again ? [{ title: words.tryAgain, id: 'failure.again', run: again }] : []),
+                ...(instead ? [{ ...instead, id: 'failure.instead' }] : []),
+              ],
+              said: now.said,
+              close: () => desk.failures.clear(place),
+            }),
+          ]
+        : []),
+      // It may be long, and the page needs room too.
+      ...(lost.length
+        ? [
+            Scroll(
+              Column(
+                ...lost.map((one, n) =>
+                  banner('failed', {
+                    id: `lost.${n}`,
+                    title: one.title,
+                    message: one.why,
+                    copied: true,
+                    close: () => desk.failures.letGo(place, one),
+                  })
+                )
+              )
+                .gap(8)
+                .align('stretch')
+            ).maxHeight(LOST),
+          ]
+        : [])
     )
+      .gap(8)
       .padding({ left: side, top: 16, right: side, bottom: 0 })
       .align('stretch');
   });
@@ -604,6 +634,8 @@ function main(desk: Desk, live: Live, width: () => number): Child {
       })
     );
   }
+  const sending = live.sending.get();
+  if (sending) return own('review', reviewSending(desk, live, sending));
   const edits = live.edits.get();
   if (edits) return own('review', reviewEdits(desk, live, edits));
   if (!desk.customizing.get()) {
@@ -1038,8 +1070,60 @@ const code = ({ is, lines }: Run) => {
     .selectable();
 };
 
+/** Comments on Appliance itself, as the agent gets them, before they go anywhere. */
+function reviewSending(desk: Desk, live: Live, sending: Sending) {
+  const { use, pick, text, run } = sending;
+  const kind = desk.kinds.get().find((a) => a.id === use);
+  // What came with a plugin, or from another program, is not to read otherwise than it is.
+  const name = plainly(kind?.name ?? use);
+  const choices = desk.agents.get()?.find((a) => a.id === use)?.choices;
+  const picked = plainly(choices?.find((c) => c.id === pick)?.title ?? pick);
+  // Its plugin may have been turned off since.
+  const goes = !kind
+    ? words.agents.gone
+    : kind.run
+      ? words.agents.goesByPlugin(plainly(kind.from ?? name))
+      : kind.company
+        ? words.agents.goesTo(name, kind.company)
+        : use === 'bb'
+          ? words.agents.goesToBb(picked)
+          : words.agents.goesToHerdr(picked);
+  const lines = text.split('\n');
+  const command = run ? commandFor(run, TASK) : '';
+  const codes = [...lines, command].some((line) => spelled(line) !== line);
+  return scroll(
+    title(words.agents.askSend(name)),
+    Text(words.agents.whole(name)).wrap(),
+    Text(goes).wrap().testId('review.goes'),
+    ...(command ? [mono(spelled(command)).wrap().selectable().testId('review.command')] : []),
+    Text(desk.host.self?.use ? words.comments.mayAppliance : words.comments.readsAppliance).wrap(),
+    Row(
+      // Not the default: Return that is still held from the first Send is no answer to this.
+      Button(words.comments.send)
+        .testId('review.send')
+        .enabled(() => !!kind)
+        .onClick(() => void desk.send(live, sending)),
+      Button(words.self.later)
+        .testId('review.not-sent')
+        .onClick(() => live.sending.set(null))
+    ).gap(8),
+    ...(codes ? [caption(words.agents.codes).wrap()] : []),
+    Surface(mono(lines.map(spelled).join('\n')).wrap().selectable())
+      .background(colors.groupBackground)
+      .borderColor(colors.groupBorder)
+      .borderWidth(1)
+      .cornerRadius(8)
+      .padding(12)
+      .align('stretch')
+      .testId('review.text'),
+    // Its command, above, has that line. One outside the project gets the text itself.
+    ...(kind?.inside && !kind.run ? [caption(words.agents.andLine(TASK)).wrap()] : [])
+  );
+}
+
 /** Changes to Appliance itself, all of them, before any of it runs. */
 function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
+  const runs = !!desk.host.self?.use;
   const busy = signal(false);
   const error = formError();
   const use = async () => {
@@ -1055,15 +1139,19 @@ function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
   const what = ({ before, after }: Edit) => (before === null ? 'new' : after === null ? 'removed' : 'changed');
   return scroll(
     title(words.self.title),
-    Text(words.self.read).wrap(),
+    Text(runs ? words.self.read : words.self.readOnly).wrap(),
     Row(
       // It ends what is running, so as in a question the way out is the default.
-      Button(() => (busy.get() ? words.self.checking : words.self.use))
-        .role('destructive')
-        .testId('review.use')
-        .enabled(() => !busy.get())
-        .onClick(() => void use()),
-      Button(words.self.later)
+      ...(runs
+        ? [
+            Button(() => (busy.get() ? words.self.checking : words.self.use))
+              .role('destructive')
+              .testId('review.use')
+              .enabled(() => !busy.get())
+              .onClick(() => void use()),
+          ]
+        : []),
+      Button(runs ? words.self.later : words.close)
         .role('default')
         .testId('review.later')
         .enabled(() => !busy.get())

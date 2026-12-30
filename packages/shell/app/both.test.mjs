@@ -88,6 +88,46 @@ test('it is one app with the earlier desktop in it, whole', () => {
   assert.deepEqual([changeable, both], [false, true]);
 });
 
+test('an agent can change a copy of its source, and it runs none of that', () => {
+  const own = join(home, 'comments');
+  mkdirSync(join(own, '.appliance/shell-desktop/src'), { recursive: true });
+  // An edited copy that a checkout left, and the choice to use it.
+  writeFileSync(join(own, '.appliance/shell-window.json'), '{"workspace":true,"changes":true}');
+  writeFileSync(join(own, '.appliance/shell-desktop/src/desktop.ts'), 'throw 1;');
+  const script = `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+const [, shell, home, standIn] = process.argv;
+const at = (file) => import(shell + '/src/' + file);
+const [{ readBuild }, { DesktopHost }, { mayChange }, { readPrefs }, { newBoard }] = await Promise.all(
+  ['build.ts', 'desktop-host.ts', 'applets.ts', 'windows.ts', 'model.ts'].map(at));
+const build = readBuild();
+const host = new DesktopHost({ ...build, home, cli: [process.execPath, standIn] });
+const name = 'appliance-desktop';
+await host.save(name, newBoard('Appliance Desktop'));
+await new Promise((done) => host.start(name, { write() {}, status: (s) => s.is === 'done' && done() }));
+await host.self.prepare(name);
+const folder = home + '/.appliance/vm/appliance/workspace/appliances/' + name;
+const same = readFileSync(folder + '/src/ui.ts', 'utf8') === readFileSync(shell + '/src/ui.ts', 'utf8');
+appendFileSync(folder + '/src/ui.ts', '// changed\\n');
+const edits = (await host.self.changes(name)).map((edit) => edit.file);
+host.close();
+console.log(JSON.stringify({
+  same, edits, types: existsSync(folder + '/aluminium/index.d.ts'),
+  uses: !!host.self.use, code: host.plugins.code, asks: host.asksChanges,
+  runs: mayChange(build.changeable, readPrefs(home)),
+}));
+process.exit();`;
+  const { stdout, stderr } = spawnSync(
+    inside('MacOS/Appliance'),
+    ['--input-type=module', '-e', script, inside('Resources/shell'), own, here('../test/appliance-stand-in.mjs')],
+    { encoding: 'utf8', timeout: 60_000, env: { HOME: own, PATH: '/usr/bin:/bin' } }
+  );
+  assert.ok(stdout, stderr);
+  assert.deepEqual(JSON.parse(stdout), {
+    ...{ same: true, edits: ['ui.ts'], types: true },
+    ...{ uses: false, code: false, asks: false, runs: false },
+  });
+});
+
 test('neither of the two takes links or files', () => {
   for (const each of [app, earlier])
     assert.deepEqual(

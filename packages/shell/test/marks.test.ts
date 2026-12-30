@@ -136,6 +136,20 @@ test('what goes on after a question is still under the list it was started from'
   store.install = install;
 });
 
+test('a comment that was not kept marks it too, also if what failed there is done again from elsewhere', async () => {
+  const from = desk.failures.from(BROWSE);
+  desk.go(INSTALLED);
+  desk.failures.lose(from, 'Not kept', 'You wrote: “One”');
+  assert.equal((await marks())[BROWSE], '1 failed');
+  fails('Not saved', BROWSE)();
+  assert.equal((await marks())[BROWSE], '1 failed');
+  desk.failures.attempt(BROWSE);
+  assert.equal((await marks())[BROWSE], '1 failed');
+  desk.go(BROWSE);
+  assert.equal((await marks())[BROWSE], undefined);
+  desk.failures.letGo(BROWSE, desk.failures.lostAt(BROWSE)[0]);
+});
+
 test('of several the latest is first, and the number goes down as each is seen', async () => {
   const list = fails();
   desk.go(ONE);

@@ -26,7 +26,7 @@ import {
 } from './applets.ts';
 import type { Edit } from './diff.ts';
 import { Extensions, type Reach, type View } from './extend.ts';
-import { Failures, type Ways, withWhy } from './failures.ts';
+import { Failures, type Tried, type Ways, withWhy } from './failures.ts';
 import { brief, FEEDBACK, partAt, PROPOSAL, selfBrief, spotAt, TASK } from './feedback.ts';
 import {
   APPS,
@@ -54,6 +54,7 @@ import {
   claimNote,
   isOn,
   partsOf,
+  sameNote,
   setApart,
   toSend,
   isAddress,
@@ -102,6 +103,16 @@ export interface Machine {
   error: Signal<string | null>;
 }
 
+/** What an agent gets once a person has read it, to the letter. */
+export interface Sending {
+  use: AgentId;
+  pick: string;
+  text: string;
+  notes: Note[];
+  /** The command of an agent from a plugin. */
+  run?: string;
+}
+
 /** An appliance and its board. It outlives its views, and so does its output. */
 export interface Live {
   name: string;
@@ -119,8 +130,10 @@ export interface Live {
   proposal: Signal<Board | null>;
   /** Changes an agent made to Appliance itself, to be read and used or not. */
   edits: Signal<Edit[] | null>;
+  /** Comments on Appliance itself, to be looked at before they are sent. */
+  sending: Signal<Sending | null>;
   /** The comments an agent was sent and has not answered. */
-  sent: Set<string>;
+  sent: Note[];
   /** The agent that is working on them, by name. */
   asked: Signal<string | null>;
   /** Why the last one it was given did not get done. */
@@ -132,8 +145,25 @@ export interface Live {
 interface Asks {
   unused: number;
   closed: number;
-  /** What was begun in another box before, which is not for this one. */
-  draft: string;
+}
+
+/**
+ * Where a comment is written, from when it is opened until it is closed. What is written goes by these rules:
+ *
+ * 1. The boxes that the person opens have one draft, which stays when one is closed. A box that a page had opened
+ *    has its own, which begins empty and ends with it. Neither ever shows up in the other.
+ * 2. One comment at a time is kept from a box. It can be written in meanwhile, and be closed.
+ * 3. Once the comment is kept its words are gone and the box closes, unless something else is written there by then:
+ *    that stays, and the box with it. No other box and no other draft is touched.
+ * 4. A box that is closed while its words are being kept leaves none of them as a draft.
+ * 5. If the comment can't be kept, its words are still in its box. If that has others by then, or is closed, they are
+ *    on the page where they were written until the person closes them there, and never in another box or draft.
+ * 6. Going to another page ends the draft, but not what is being kept.
+ */
+export interface Box {
+  draft: Signal<string>;
+  /** The words that are being kept. */
+  keeps: Signal<string | null>;
 }
 
 /** A part's comments, open: at a point in the window, or in their own place without one. */
@@ -149,6 +179,8 @@ export interface Thread {
   source?: string;
   asks?: Asks;
   at?: { x: number; y: number };
+  /** It stays the same one when what the comment is for changes. */
+  box: Box;
 }
 
 /** The page that makes an appliance, and the one that connects agents. */
@@ -202,8 +234,12 @@ export class Desk {
   /** The next press picks what to comment on. */
   readonly picking = signal(false);
   readonly thread = signal<Thread | null>(null);
-  /** What is being written. It is kept when the comment is closed. */
-  readonly words = signal('');
+  /** What is being written in the boxes that the person opens. See `Box`. */
+  private readonly draft = signal('');
+  /** What is being written in the one that is open, or would be in the next that the person opens. */
+  get words(): Signal<string> {
+    return this.thread.peek()?.box.draft ?? this.draft;
+  }
   /** The list of every comment is open. */
   readonly listing = signal(false);
   readonly agents = signal<AgentState[] | null>(null);
@@ -407,7 +443,7 @@ export class Desk {
     try {
       const all = await this.host.list();
       if (turn !== this.loads) return;
-      // Its board stays, for an Appliance that can be changed.
+      // Its board stays, for the Appliance on this computer.
       const known = all.filter((a) => a.name !== SELF || this.host.self);
       const found = known.map((a) => this.live(a));
       batch(() => {
@@ -468,8 +504,9 @@ export class Desk {
       draft: signal(''),
       last: signal<string | null>(null),
       proposal: signal<Board | null>(null),
+      sending: signal<Sending | null>(null),
       edits: signal<Edit[] | null>(null),
-      sent: new Set(),
+      sent: [],
       asked: signal<string | null>(null),
       trouble: signal<string | null>(null),
       runs: new Map(),
@@ -498,7 +535,7 @@ export class Desk {
       if (place === AGENTS_PAGE) void this.findAgents();
     }
     batch(() => {
-      this.words.set('');
+      this.draft.set('');
       this.applet.set(applet);
       this.place.set(place);
       if (place !== SETTINGS && place !== PLUGINS) this.left[applet] = place;
@@ -660,8 +697,8 @@ export class Desk {
   }
 
   /** Change the board and save it. Nothing changes on screen unless it was saved. */
-  edit(change: (board: Board) => void, live = this.now()): Promise<boolean> {
-    const fail = this.failures.attempt(undefined, words.window.notSaved);
+  edit(change: (board: Board) => void, live = this.now(), from?: Tried): Promise<boolean> {
+    const fail = this.failures.attempt(from, words.window.notSaved);
     const work = async () => {
       if (!live) return false;
       // What is on screen is not what the file says: never save over it.
@@ -800,7 +837,7 @@ export class Desk {
     run.status.set({ is: 'running' });
     const on = `block.${id}`;
     try {
-      const asks: Asks = { unused: 0, closed: -Infinity, draft: '' };
+      const asks: Asks = { unused: 0, closed: -Infinity };
       const comments: PageComments = installedApp(address)
         ? {
             point: (spot) => this.commentOnPage(live, id, { place: spot, source: address, asks }),
@@ -815,7 +852,8 @@ export class Desk {
             },
             watch: (heard) => this.watchNotes(live, on, heard),
           };
-      const url = await this.host.page(live.name, id, address, comments);
+      // Comments on Appliance itself are typed in its own box.
+      const url = await this.host.page(live.name, id, address, live.name === SELF ? undefined : comments);
       batch(() => {
         run.status.set({ is: 'idle' });
         run.page.set(url);
@@ -868,14 +906,21 @@ export class Desk {
 
   closeComments(): void {
     this.pick(false);
-    const asks = this.thread.peek()?.asks;
-    if (asks) {
-      Object.assign(asks, { unused: asks.unused + 1, closed: performance.now() });
-      this.words.set(asks.draft);
-    }
+    const { asks, box } = this.thread.peek() ?? {};
+    if (asks) Object.assign(asks, { unused: asks.unused + 1, closed: performance.now() });
+    if (box && box.draft.peek().trim() === box.keeps.peek()) box.draft.set('');
     batch(() => {
       this.thread.set(null);
       this.listing.set(false);
+    });
+  }
+
+  /** Open a box, and close the one that is open. */
+  open(thread: Omit<Thread, 'box'>): void {
+    this.closeComments();
+    this.thread.set({
+      ...thread,
+      box: { draft: thread.asks ? signal('') : this.draft, keeps: signal<string | null>(null) },
     });
   }
 
@@ -928,8 +973,7 @@ export class Desk {
     const place = this.place.peek().replace(/^appliance:.*/, this.customizing.peek() ? 'customize' : 'board');
     const spot = this.host.self ? spotAt(path, place) : null;
     if (!part && !spot) return false;
-    this.closeComments();
-    this.thread.set({ part, spot, about: part && (part !== 'shell' || !spot) ? 'part' : 'spot', at });
+    this.open({ part, spot, about: part && (part !== 'shell' || !spot) ? 'part' : 'spot', at });
     return true;
   }
 
@@ -940,10 +984,7 @@ export class Desk {
     if (this.thread.peek() || this.listing.peek() || this.customizing.peek()) return false;
     // It may ask without a person.
     if (asks.unused >= 3 || performance.now() - asks.closed < 2000) return false;
-    this.closeComments();
-    asks.draft = this.words.peek();
-    this.words.set('');
-    this.thread.set({ part: `app.${id}`, spot: null, about: 'part', ...its });
+    this.open({ part: `app.${id}`, spot: null, about: 'part', ...its });
     return true;
   }
 
@@ -977,29 +1018,46 @@ export class Desk {
     return this.addSelf(board);
   }
 
-  /** Returns whether it was kept, which closes it. */
+  /** Returns whether it was kept, which closes it. The rules are at `Box`. */
   async addComment(live: Live | null, thread: Thread): Promise<boolean> {
+    const { box, asks } = thread;
+    const { draft } = box;
+    const text = draft.peek().trim();
+    if (!text || box.keeps.peek() !== null) return false;
+    const from = this.failures.from();
+    box.keeps.set(text);
+    const to = await this.keepComment(live, thread, text, from);
+    // That may take a while, and the person may be at something else by now.
+    const open = this.thread.peek()?.box === box;
+    const now = draft.peek().trim();
+    if (to && open && (!now || now === text)) {
+      draft.set('');
+      this.leaveComments();
+    }
+    box.keeps.set(null);
+    if (!to) {
+      if (!open || now !== text) this.failures.lose(from, words.comments.notKept, words.comments.wrote(text));
+      return false;
+    }
+    if (asks) asks.unused = 0;
+    if (thread.about === 'spot' && this.now() !== to) {
+      toast(words.self.kept, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
+    }
+    return true;
+  }
+  /** Returns the project that has it now, or null. */
+  private async keepComment(live: Live | null, thread: Thread, text: string, from: Tried): Promise<Live | null> {
     const { part, spot, about, place, source } = thread;
-    const text = this.words.peek().trim();
-    if (!text) return false;
     const own = about === 'spot';
     const to = own ? await this.makeSelf() : live;
-    if (!to) return false;
+    if (!to) return null;
     const add = (b: Board) => {
       if (own) return void addNote(b, 'desktop', text, spot!);
       // Another window may have taken the card away, or had it show another app.
       if (place && cardOf(b, part!)?.source.trim() !== source) throw new Error(words.comments.cardChanged);
       addNote(b, part!, text, place);
     };
-    if (!(await this.edit(add, to))) return false;
-    // That may take a while, and the person may be at something else by now.
-    if (this.words.peek().trim() === text) this.words.set('');
-    if (this.thread.peek() === thread) this.leaveComments();
-    if (thread.asks) thread.asks.unused = 0;
-    if (own && this.now() !== to) {
-      toast(words.self.kept, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
-    }
-    return true;
+    return (await this.edit(add, to, from)) ? to : null;
   }
   async resolve(live: Live, id: string): Promise<void> {
     await this.edit((b) => void (b.notes = b.notes.filter((n) => n.id !== id)), live);
@@ -1171,11 +1229,20 @@ export class Desk {
     );
   }
 
-  /** Give the comments to the agent that was chosen, and look at what it leaves. */
-  async send(live: Live): Promise<void> {
+  /** The comments that Send gives to an agent. Tracked. */
+  ready({ name, board }: Live): Note[] {
+    const notes = toSend(board.get());
+    return name === SELF ? notes.filter((n) => n.on === 'desktop') : notes;
+  }
+
+  /**
+   * Give the comments to the agent that was chosen, and look at what it leaves. Those on
+   * Appliance itself are shown first: `shown` is what the person has read.
+   */
+  async send(live: Live, shown?: Sending): Promise<void> {
     const board = live.board.peek();
-    const { use, picks } = this.settings.peek();
-    const notes = toSend(board);
+    const { use, picks } = shown ? { use: shown.use, picks: { [shown.use]: shown.pick } } : this.settings.peek();
+    const notes = shown?.notes ?? this.ready(live);
     if (notes.length === 0 || live.asked.peek()) return;
     // It would go to the agent as any project, and nobody would be shown the change.
     if (live.name === SELF && !this.host.self) return;
@@ -1193,26 +1260,39 @@ export class Desk {
     const { name, inside, pick, run } = kind;
     if (inside && live.status.peek().is === 'running') return trouble(words.agents.busy, { again });
     if (pick && !picks[use]) return trouble(words.agents.pickFirst(pick, name), { instead });
-    live.trouble.set(null);
-    live.asked.set(name);
     const own = live.name === SELF ? this.host.self : undefined;
-    const write = own ? selfBrief : brief;
+    const said = { ...board, notes };
+    const reach = inside ? undefined : this.host.reach(live.name);
+    const text = shown?.text ?? (own ? selfBrief(said, own.named, reach) : brief(said, reach));
+    live.trouble.set(null);
+    // Its plugin may have been changed while that was read.
+    if (shown && shown.run !== run) {
+      toast(words.agents.changed);
+      return live.sending.set({ ...shown, run });
+    }
+    if (own && !shown) {
+      this.closeComments();
+      this.customizing.set(false);
+      return live.sending.set({ use, pick: picks[use] ?? '', text, notes, run });
+    }
+    live.sending.set(null);
+    live.asked.set(name);
     try {
       if (own) await own.prepare(live.name);
       else await this.host.remove(live.name, PROPOSAL);
       let done: Promise<unknown>;
       if (inside) {
-        await this.host.write(live.name, FEEDBACK, write({ ...board, notes }));
+        await this.host.write(live.name, FEEDBACK, text);
         const command = run ? commandFor(run, TASK) : await this.host.prepare(live.name, use, TASK);
         done = this.runInShell(live, command, `❯ ${name}: ${TASK}`).then((code) => {
           if (code !== 0) throw new Error(code === null ? words.agents.notStarted : words.agents.terminalSays);
         });
       } else {
-        const task = write({ ...board, notes }, this.host.reach(live.name));
-        ({ done } = await this.host.handOff(live.name, use, picks[use] ?? '', words.agents.comments(board.name), task));
+        const title = words.agents.comments(own ? words.self.name : board.name);
+        ({ done } = await this.host.handOff(live.name, use, picks[use] ?? '', title, text));
         toast(words.agents.has(name));
       }
-      live.sent = new Set(notes.map((n) => n.id));
+      live.sent = notes;
       live.proposal.set(null);
       live.edits.set(null);
       await done;
@@ -1268,11 +1348,11 @@ export class Desk {
     const edits = live.edits.peek();
     if (!edits) return null;
     try {
-      await this.host.self!.use(edits);
+      await this.host.self!.use!(edits);
     } catch (error) {
       return words.self.notUsed((error as Error).message);
     }
-    await this.edit((b) => void (b.notes = b.notes.filter((n) => !live.sent.has(n.id))), live);
+    await this.edit((b) => void (b.notes = b.notes.filter((n) => !live.sent.some((one) => sameNote(one, n)))), live);
     live.edits.set(null);
     this.reopen(words.self.nextTime);
     return null;
@@ -1318,7 +1398,8 @@ export class Desk {
       const has = (on: string) =>
         !on.includes('.') ||
         [...toolbar.map((a) => `run.${a.id}`), ...blocks.flatMap((c) => partsOf(c.id))].includes(on);
-      Object.assign(b, { name, toolbar, blocks, notes: b.notes.filter((n) => !live.sent.has(n.id) && has(n.on)) });
+      const stays = (n: Note) => !live.sent.some((one) => sameNote(one, n)) && has(n.on);
+      Object.assign(b, { name, toolbar, blocks, notes: b.notes.filter(stays) });
     }, live);
     if (!used) return;
     this.listing.set(false);
