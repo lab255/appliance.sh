@@ -131,6 +131,8 @@ test('from a browser come these two messages', () => {
   assert.ok(hears({ ...hello, with: { session: b32 } }));
   assert.ok(hears({ ...hello, with: { code: 'a.b-c', state: b32 } }));
   assert.ok(hears({ ...hello, open: op }));
+  assert.ok(hears({ ...hello, fresh: true }));
+  assert.ok(!hears({ ...hello, fresh: false }));
 
   for (const message of ['', 'null', '1', '[]', '{}', '{', 'hello', '[{"is":"hello"}]'])
     assert.equal(heard(message), null);

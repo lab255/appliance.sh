@@ -338,6 +338,7 @@
       "other-account",
       "elsewhere",
       "open-from-app",
+      "new-key",
       "stale",
       "off",
       "try-later"
@@ -389,6 +390,9 @@
         "open": {
           "is": "text",
           "like": "[A-Za-z0-9_-]{21}[AQgw]"
+        },
+        "fresh": {
+          "is": "yes"
         },
         "with": {
           "is": "either",
@@ -686,6 +690,7 @@
             "other-account",
             "elsewhere",
             "open-from-app",
+            "new-key",
             "stale",
             "off",
             "try-later"

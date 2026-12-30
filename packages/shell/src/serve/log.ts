@@ -21,6 +21,7 @@ export interface Entry {
     | 'too many browsers'
     | 'session'
     | 'calls that are not there'
+    | 'key that is over'
     /** Any program on this computer can say that there is one. */
     | 'worker of another program'
     | 'session over';

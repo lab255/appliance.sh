@@ -2,7 +2,7 @@
 
 import { batch, computed, signal, type Signal } from 'aluminium';
 import { Failures, type Ways } from './failures.ts';
-import { CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
+import { AtComputer, CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
 import { ask, chooseFile, toast } from './parts.ts';
 import { words } from './words.ts';
 
@@ -215,7 +215,7 @@ export class Shelf {
   });
   /** The page of the appliance that is open. */
   readonly page = signal<string | null>(null);
-  readonly pageTrouble = signal<string | null>(null);
+  readonly pageTrouble = signal<Trouble | null>(null);
   /** What is being opened waits for a yes. `again`: it is not what the last yes was about. */
   readonly unvouched = signal<(Unvouched & { again: boolean }) | null>(null);
   /** What the one being opened needs and may not do. */
@@ -451,14 +451,15 @@ export class Shelf {
       }
       const question = await this.store.install(source, consent).catch(async (error) => {
         const changed = error instanceof Changed;
-        if (changed || error instanceof Unavailable) this.asking.set(null);
+        const ends = changed || error instanceof Unavailable || error instanceof AtComputer;
+        if (ends) this.asking.set(null);
         // There is another file at this path now, and nothing was agreed to about it.
         if (changed && !digest) {
           isOther = true;
           return this.store.install(source, {});
         }
         if (changed) await this.refresh();
-        if (!id || id !== this.about || !(changed || error instanceof Unavailable)) throw error;
+        if (!id || id !== this.about || !ends) throw error;
         this.stopped.set({ id, why: changed ? null : troubleOf(error) });
         return 'stopped' as const;
       });
@@ -547,7 +548,7 @@ export class Shelf {
       }
       await this.list();
     } catch (error) {
-      if (turn === this.opening) this.pageTrouble.set((error as Error).message);
+      if (turn === this.opening) this.pageTrouble.set(troubleOf(error as Error));
     }
   }
 

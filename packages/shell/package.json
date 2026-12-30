@@ -13,6 +13,7 @@
     "start": "node bin/appliance-shell.mjs",
     "web": "vite --config vite.config.ts",
     "build": "node scripts/with-aluminium.mjs web vite build --config vite.config.ts",
+    "build:desktop": "node scripts/with-aluminium.mjs web node scripts/web-files.mjs",
     "test": "node scripts/with-aluminium.mjs native node --test --test-timeout=60000 test/*.test.ts",
     "typecheck": "node scripts/with-aluminium.mjs source tsc -p .",
     "screens": "node screens/run.mjs",

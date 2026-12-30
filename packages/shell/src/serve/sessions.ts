@@ -34,11 +34,14 @@ export const WRONG = 3;
 export interface SignIn {
   /**
    * Where a browser with this key signs in, and what comes back with it, or null if it can’t now.
-   * `ticket` is what its page was opened with. It is not in the address.
+   * `ticket` is what its page was opened with. It is not in the address. `fresh`: whoever is signed in
+   * to the site already has to show again who they are, and so can be somebody else.
    */
-  begin(key: string, ticket?: string): Promise<{ url: string; state: string } | null>;
+  begin(key: string, ticket?: string, fresh?: boolean): Promise<{ url: string; state: string } | null>;
   /** What came of it, after a `begin` with this key and ticket. Only `good` is the account of this computer. */
   finish(key: string, its: { code: string; state: string }, ticket?: string): Promise<SignedIn>;
+  /** Whoever is at it has to begin again. Returns their keys. */
+  forget(): string[];
 }
 export type SignedIn = 'good' | 'another account' | 'not good';
 
@@ -57,6 +60,11 @@ export interface SessionsOptions {
   store: Store;
   signIn: SignIn;
   ask: Ask;
+  /**
+   * Tell the person that another program was in this browser, in our own words only. It is done once they have seen it.
+   * Until then nobody is let in.
+   */
+  tell(browser: Browser): Promise<void>;
   log: Log;
   /**
    * Something went wrong. The error is for the person at the computer, and not to be written down:
@@ -123,10 +131,17 @@ export class Sessions {
   private readonly byId = new Map<string, Session>();
   /** A key has one at most. */
   private readonly byKey = new Map<string, Session>();
+  /** Keys that another program may have used. They stay over for as long as Appliance runs. */
+  private readonly over = new Set<string>();
+  private readonly tell: SessionsOptions['tell'];
+  /** Another program was seen in a browser, and the person has not been told. */
+  private isSighted = false;
+  private isTelling = false;
 
-  constructor({ way, store, signIn, ask, log, broke }: SessionsOptions) {
+  constructor({ way, store, signIn, ask, tell, log, broke }: SessionsOptions) {
     this.way = way;
     this.signIn = signIn;
+    this.tell = tell;
     this.broke = safely(broke);
     // What has to end ends, also if it can't be written down.
     this.log = (entry) => {
@@ -166,7 +181,7 @@ export class Sessions {
     for (const key of this.keys()) if (fingerprintOf(key) === code) this.sendAway(key, 'ended');
   }
   /** Send all of them away: the person does, or the computer signed out, or this is turned off. */
-  endAll(why: 'ended' | 'signed-out' | 'off'): void {
+  endAll(why: 'ended' | 'signed-out' | 'off' | 'new-key'): void {
     for (const key of this.keys())
       try {
         this.sendAway(key, why);
@@ -175,11 +190,35 @@ export class Sessions {
         this.broke(error);
       }
   }
-  /** Another program had a browser keep something of its own here. Who is let in may not be who it was. */
+  /**
+   * Another program left a worker in a browser. It could use the key there, which nobody can read out, and nobody
+   * can tell which one that is. So every key that is known now is over for good.
+   */
   readonly planted = (browser: Browser): void => {
-    this.endAll('ended');
-    this.log({ what: 'worker of another program', browser, way: this.way.name });
+    const keys = [...this.keys(), ...this.yes.known(), ...this.tickets.keys(), ...this.signIn.forget()];
+    for (const key of keys) this.over.add(key);
+    // Its page has the one that it was opened with.
+    this.tickets.clear();
+    this.endAll('new-key');
+    // The browser asks again and again, and that is one thing for a person.
+    if (!this.isSighted) this.log({ what: 'worker of another program', browser, way: this.way.name });
+    this.isSighted = true;
+    void this.inform(browser);
   };
+  private async inform(browser: Browser): Promise<void> {
+    if (this.isTelling) return;
+    this.isTelling = true;
+    try {
+      await this.tell(browser);
+      this.isSighted = false;
+    } catch (error) {
+      // Nobody saw it, so it is told again the next time.
+      this.broke(error);
+    }
+    this.isTelling = false;
+  }
+  /** The page was given to a browser that was opened with this ticket. */
+  readonly delivered = (ticket: string): void => this.tickets.deliver(ticket);
   private keys(): Set<string> {
     return new Set([...this.yes.keys(), ...this.byKey.keys(), ...[...this.visitors].map(({ key }) => key)]);
   }
@@ -207,13 +246,23 @@ export class Sessions {
       line.drop();
     };
     visitor.timer = setTimeout(() => this.leave(visitor, 'idle'), WAITS).unref();
-    const { needsTicket } = this.way;
-    if (!needsTicket || this.tickets.take(hello.open, key)) {
-      if (needsTicket) visitor.ticket = hello.open;
-      void this.enter(visitor, hello.with).catch(failed);
+    if (this.isSighted) void this.inform(browser);
+    if (this.isSighted || this.over.has(key)) {
+      this.note('key that is over', visitor);
+      this.leave(visitor, 'new-key');
     } else {
-      this.note('not opened from Appliance', visitor);
-      this.leave(visitor, 'open-from-app');
+      const { needsTicket } = this.way;
+      const ticket = needsTicket ? this.tickets.take(hello.open, key) : 'good';
+      if (ticket === 'good') {
+        if (needsTicket) visitor.ticket = hello.open;
+        void this.enter(visitor, hello).catch(failed);
+      } else if (ticket === 'unseen') {
+        // A worker gave the browser a page of its own in place of ours.
+        this.planted(browser);
+      } else {
+        this.note('not opened from Appliance', visitor);
+        this.leave(visitor, 'open-from-app');
+      }
     }
     return {
       call: (id, asked) => void this.call(visitor, id, asked).catch(failed),
@@ -237,10 +286,10 @@ export class Sessions {
     visitor.line.end(why);
   }
 
-  private async enter(visitor: Visitor, its: Hello['with']): Promise<void> {
+  private async enter(visitor: Visitor, { with: its, fresh }: Hello): Promise<void> {
     const { key, line, ticket } = visitor;
     if (!its) {
-      const begun = await this.signIn.begin(key, ticket).catch((error) => this.failed(visitor, error));
+      const begun = await this.signIn.begin(key, ticket, fresh).catch((error) => this.failed(visitor, error));
       if (!begun) return this.leave(visitor, 'try-later');
       this.note('sent to sign in', visitor);
       const { url, state } = begun;
@@ -302,7 +351,7 @@ export class Sessions {
   /** Have the person asked, and return whether it was a yes. */
   private async asked(visitor: Visitor): Promise<boolean> {
     const { key, browser, line, gone } = visitor;
-    if (!this.yes.isQuiet()) {
+    if (!this.yes.isQuiet(key)) {
       line.send({ is: 'wait', fingerprint: fingerprintOf(key) });
       this.note('asked for a yes', visitor);
     }

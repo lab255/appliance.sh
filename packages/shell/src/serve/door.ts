@@ -15,6 +15,8 @@ import type { Files } from './files.ts';
 import { browserOf, type Browser } from './key.ts';
 import { converse, safely, type Broke, type Line, type Welcome } from './socket.ts';
 import type { Way } from './ways.ts';
+import { LAST_WORKER } from './worker.ts';
+import { words } from '../words.ts';
 
 /**
  * Cookies are for a host with all its ports, so the pages of apps can leave some
@@ -25,6 +27,11 @@ const MAX_HEADERS = (1024 + 64) * 1024;
 /** How many connections can be open at once, and how many of them for a page that has not said hello. */
 export const MOST = 32;
 export const MOST_NEW = 8;
+
+const GOES = Buffer.from(LAST_WORKER);
+const OLD = Buffer.from(
+  `<!doctype html><html lang="en"><meta charset="utf-8"><title>Appliance</title><p>${words.remote.tooOld}</p></html>\n`
+);
 
 export class PortTaken extends Error {}
 
@@ -61,6 +68,16 @@ function only({ rawHeaders }: IncomingMessage, name: string): string | null {
   const found = rawHeaders.filter((_, n) => n % 2 === 1 && rawHeaders[n - 1].toLowerCase() === name);
   return found.length === 1 ? found[0] : null;
 }
+
+/**
+ * Whether it is the browser itself that goes to a page. A worker that passes this on, or that has the browser ask
+ * ahead for it, can give the page to its own instead. No page can send or leave out these headers.
+ */
+const isBrowser = ({ method, headers }: IncomingMessage) =>
+  method === 'GET' &&
+  headers['sec-fetch-mode'] === 'navigate' &&
+  headers['sec-fetch-dest'] === 'document' &&
+  !('service-worker-navigation-preload' in headers);
 
 /** Whether something answers there. macOS lets two programs listen, if one of them does on all addresses. */
 const answers = (address: string, port: number): Promise<boolean> =>
@@ -101,6 +118,8 @@ export interface Options {
   welcome: Welcome;
   /** A browser has a worker that is not from here. Whoever has a key or a session may not be who it was. */
   planted: (browser: Browser) => void;
+  /** A browser itself asked for the page with this ticket, and was given it. */
+  delivered: (ticket: string) => void;
   broke: Broke;
   /** Whether it is on from the start. */
   on?: boolean;
@@ -112,7 +131,7 @@ export interface Options {
 
 /** Listen. Throws `PortTaken` if another program does. */
 export async function openDoor(options: Options): Promise<Door> {
-  const { way, files, welcome, planted, on = true, helloWithin, requestWithin = 10_000 } = options;
+  const { way, files, welcome, planted, delivered, on = true, helloWithin, requestWithin = 10_000 } = options;
   const broke = safely(options.broke);
   const headers = headersOf(way);
   let isOn = on;
@@ -132,8 +151,7 @@ export async function openDoor(options: Options): Promise<Door> {
       response.end(request.method === 'HEAD' ? undefined : body);
     };
     if (only(request, 'host') !== way.host) return reply(421, { Connection: 'close' });
-    // A browser asks for the script of a worker. The page has none, so it is not from here, and it goes with all
-    // else that the browser kept.
+    // A browser asks for the script of a worker. The page has none, so it is not from here.
     // No other page can ask in this way: a browser would first ask if it may, and is never told so.
     if (request.method === 'GET' && request.headers['service-worker'] === 'script') {
       try {
@@ -141,7 +159,7 @@ export async function openDoor(options: Options): Promise<Door> {
       } catch (error) {
         broke(error);
       }
-      return reply(404, { 'Clear-Site-Data': '"storage"' });
+      return reply(200, { 'Content-Type': 'text/javascript; charset=utf-8' }, GOES);
     }
     // What the sign-in returns with is for the page. It is not read here.
     const [path, query] = request.url!.split('?', 2);
@@ -149,8 +167,13 @@ export async function openDoor(options: Options): Promise<Door> {
     if (!file) return reply(404);
     if (request.method !== 'GET' && request.method !== 'HEAD') return reply(405, { Allow: 'GET, HEAD' });
     // Whoever comes from Appliance or from the sign-in gets nothing that the browser has from before. The key stays.
-    const isNew = path === '/signin/return' || (path === '/' && query?.startsWith('open='));
-    reply(200, { 'Content-Type': file.type, ...(isNew && { 'Clear-Site-Data': '"cache"' }) }, file.body);
+    const ticket = path === '/' && query?.startsWith('open=') ? query.slice(5) : null;
+    const isNew = path === '/signin/return' || ticket !== null;
+    if (ticket !== null && isBrowser(request)) delivered(ticket);
+    // One that never says what it asks for could not get in, and the person would not know why.
+    const isOld = ticket !== null && !('sec-fetch-dest' in request.headers);
+    const more = { 'Content-Type': file.type, ...(isNew && { 'Clear-Site-Data': '"cache"' }) };
+    reply(200, more, isOld ? OLD : file.body);
   };
 
   /** An answer where there is only a stream to write it to. */

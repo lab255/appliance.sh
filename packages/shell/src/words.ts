@@ -159,6 +159,7 @@ export function wordsFor(system: System) {
         'Appliance didn’t use the new list, because it may have been changed by someone else. You can look at the one from before, but not get anything from it. What you have installed still works.',
       offlineEmpty: 'It had no apps when it was last checked. What you have installed still works.',
       empty: 'The Catalogue has no apps yet',
+      emptySoon: 'New apps show here once they are published.',
       emptyHelp: 'New apps show here once they are published. If you have an app file, you can add it yourself.',
       again: t('Check again'),
       search: 'Search',
@@ -714,6 +715,120 @@ export function wordsFor(system: System) {
       badId: (id: string) => `“${id}” is not an id: use lower case letters, numbers and dashes`,
       usedId: (id: string) => `the id “${id}” is used twice`,
       noPart: (part: string) => `there is no part “${part}”`,
+    },
+
+    /** In a browser. What it is connected to is Appliance on the computer, which may be another one. */
+    remote: {
+      joining: 'Connecting to Appliance…',
+      leaving: 'Going to the sign-in page…',
+      waiting: 'Allow this browser on your computer',
+      waitingHelp: 'Appliance is asking there. Allow it only if it shows this code:',
+      code: (code: string) => `Code: ${[...code].join(' ')}`,
+      lost: 'Appliance can’t be reached',
+      lostHelp: 'It may be closed on your computer. This page keeps trying.',
+      browser: t('This browser'),
+      until: (time: string) => `Signed in until ${time}, or until nothing was done here for 30 minutes.`,
+      signOut: t('Sign out'),
+      permissions: 'What it may do is shown and changed in Appliance on your computer.',
+      onComputer: 'Everything else is only in Appliance on your computer.',
+      endsUnused: 'Nothing was done here for a while. You will be signed out in a few minutes.',
+      endsLast: 'You will be signed out in a few minutes and can sign in again.',
+      stay: t('Stay signed in'),
+      opened: (name: string) => `${name} is ready`,
+      openedHelp: 'It opens in a new tab.',
+      open: (name: string) => `${t('Open')} ${name}`,
+      goOn: 'Go on in Appliance on your computer',
+      /** Why there is nothing here until the person does something. `again`: the button for that, if it can help. */
+      over: {
+        'signed-out': { title: 'You are signed out', help: 'Sign in to go on.', again: t('Sign in') },
+        ended: {
+          title: 'This browser was disconnected',
+          help: 'Appliance on your computer ended it. Sign in, and it asks there again.',
+          again: t('Sign in'),
+        },
+        expired: { title: 'You were signed out', help: 'You signed in a while ago.', again: t('Sign in') },
+        idle: { title: 'You were signed out', help: 'Nothing was done here for a while.', again: t('Sign in') },
+        refused: {
+          title: 'This browser was not allowed',
+          help: 'Someone chose Cancel in Appliance on your computer.',
+          again: t('Ask again'),
+        },
+        'no-answer': {
+          title: 'Nobody answered on your computer',
+          help: 'Appliance asked there whether to let this browser in. Ask again when you are at your computer.',
+          again: t('Ask again'),
+        },
+        'other-account': {
+          title: 'That is another account',
+          help: 'Sign in with the account Appliance uses on your computer.',
+          again: t('Use another account'),
+        },
+        elsewhere: {
+          title: 'Appliance is open in another tab',
+          help: 'Only one tab can use it at a time.',
+          again: t('Use here'),
+        },
+        'open-from-app': {
+          title: 'Open this page from Appliance',
+          help: 'On your computer, open Appliance, go to Settings and choose Open in Browser.',
+        },
+        'new-key': {
+          title: 'Another program was in this browser',
+          help: 'Appliance removed it. Close other tabs at this address, then open this page from Appliance on your computer again and sign in.',
+        },
+        stale: { title: 'Appliance was updated', help: 'Reload this page to go on.', again: 'Reload' },
+        off: {
+          title: 'Appliance can’t be used from a browser now',
+          help: 'That is turned off. Turn it on in Appliance’s Settings on your computer.',
+          again: t('Try again'),
+        },
+        'try-later': {
+          title: 'You can’t be let in right now',
+          help: 'The sign-in may not have worked, or too many browsers are in use. Try again in a few minutes.',
+          again: t('Try again'),
+        },
+        'not-signed-in': {
+          title: 'You didn’t sign in',
+          help: 'Appliance has to know it is you.',
+          again: t('Sign in'),
+        },
+        'no-key': {
+          title: 'This browser can’t be used',
+          help: 'It can’t keep what Appliance knows it by. If this is a private window, use another one.',
+        },
+      },
+      /** All that a browser gets that does not say what it asks for, as those from before 2023 do. */
+      tooOld: 'This browser is too old for Appliance. Update it, or use another one.',
+      /** On the computer, after another program left something in the browser at Appliance’s address. */
+      stray: {
+        title: 'Another program was in your browser',
+        help: (browser: string) =>
+          `It had left something in ${browser} where Appliance’s page is. Appliance removed it. Every browser has to sign in again, and you are asked again whether to allow it.`,
+      },
+      /** Why something has to be done at the computer. */
+      asks: {
+        publisher: 'Nobody vouches for who made this app. Only someone at your computer can decide to install it.',
+        needs: 'This app asks for something that only someone at your computer can allow.',
+        unvouched: 'Nobody vouches now for who made this app. Only someone at your computer can decide to open it.',
+      },
+      oddVersion: 'This version can’t be installed from a browser.',
+      /** What went wrong, written to follow a colon. */
+      codes: {
+        'not-allowed': 'that can’t be done from a browser',
+        'bad-request': 'this page and Appliance don’t understand each other. Reload the page',
+        'stale-catalogue': 'the list of apps is too old, or couldn’t be verified',
+        'not-listed': 'the Catalogue doesn’t have this version any more',
+        changed: 'the app changed while you were looking at it',
+        'not-installed': 'the app isn’t installed any more',
+        ambiguous: 'another app has the same name. Only Appliance on your computer can tell them apart',
+        'no-page': 'it has no page to show',
+        busy: 'something else is being installed, opened or stopped. Try again in a moment',
+        unavailable: 'part of Appliance is missing on your computer',
+        unreachable: 'your computer couldn’t reach the Catalogue',
+        'too-many': 'too much is going on at once. Try again in a moment',
+        unknown: 'the connection was lost, so it isn’t known whether it was done',
+        failed: 'it didn’t work on your computer',
+      },
     },
   };
 }

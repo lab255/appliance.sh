@@ -21,7 +21,8 @@ import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './ap
 import type { Desk } from './desk.ts';
 import { buttons, caption, card, chip, fill, heading, own, scroll, tile, title } from './parts.ts';
 import type { Listing, Owned } from './shelf.ts';
-import { banner, details, empty, failed, loading, offline, trouble } from './states.ts';
+import { opened } from './remote-ui.ts';
+import { atComputer, banner, details, empty, failed, loading, offline, trouble } from './states.ts';
 import { colors, systemOf } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -79,7 +80,7 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
             id: 'browse.empty',
             icon: 'grid',
             title: words.browse.empty,
-            message: words.browse.emptyHelp,
+            message: desk.host.remote ? words.browse.emptySoon : words.browse.emptyHelp,
             calm: true,
             actions: [
               {
@@ -88,7 +89,9 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
                 run: () => void shelf.browse(),
                 enabled: () => !shelf.looking.get(),
               },
-              { title: words.installed.addFile, id: 'browse.file', run: () => desk.go(INSTALLED) },
+              ...(desk.host.remote
+                ? []
+                : [{ title: words.installed.addFile, id: 'browse.file', run: () => desk.go(INSTALLED) }]),
             ],
           });
         }
@@ -317,7 +320,8 @@ function installed(desk: Desk, width: () => number, drawn: boolean) {
         .gap(8)
         .align('center'),
       // What a file asks for is at the top too, however long the list is.
-      drawn ? byPath(desk, question) : chosen(desk, question)
+      // A browser may not name one of this computer.
+      ...(desk.host.remote ? [] : [drawn ? byPath(desk, question) : chosen(desk, question)])
     ).align('stretch'),
     Dyn(() => {
       const why = shelf.ownTrouble.get();
@@ -367,7 +371,7 @@ const chosen = ({ shelf }: Desk, question: () => Child | null) =>
       .align('stretch');
   });
 
-/** For a browser: the path of an app's file. */
+/** For a browser with sample data: the path of an app's file. */
 function byPath({ shelf }: Desk, question: () => Child | null) {
   const { file, adding } = shelf;
   const add = () => file.peek().trim() && !adding.peek() && void shelf.install(file.peek().trim());
@@ -415,7 +419,7 @@ function row(desk: Desk, item: Owned, beside: boolean) {
   const ways = [
     ...(item.opens ? [small(words.open, 'open', () => desk.go(PLAYER + item.id))] : []),
     ...(item.running ? [small(words.stop, 'stop', () => void shelf.stop(item))] : []),
-    small(words.installed.uninstall, 'uninstall', () => shelf.uninstall(item)),
+    ...(desk.host.remote ? [] : [small(words.installed.uninstall, 'uninstall', () => shelf.uninstall(item))]),
   ];
   const facts = words.installed.facts(item.version, item.publisher, item.opens);
   const state = chip(() => (item.trouble ? 'failed' : item.running ? 'running' : 'stopped'), item.name, {
@@ -496,14 +500,20 @@ function player(desk: Desk, id: string) {
       .padding([12, 8]),
     fill(
       Dyn(() => {
-        const said = shelf.pageTrouble.get();
-        if (said) {
+        const why = shelf.pageTrouble.get();
+        if (why?.is === 'computer')
+          return scroll(
+            atComputer('player.at-computer', why.why, [
+              { title: words.app.back, id: 'player.back', run: () => desk.go(INSTALLED) },
+            ])
+          );
+        if (why) {
           return scroll(
             failed({
               id: 'player.trouble',
               title: words.app.failed(name()),
               message: words.app.failedHelp,
-              said,
+              said: why.why,
               actions: [
                 { title: words.tryAgain, id: 'player.again', run: () => void shelf.open(id) },
                 { title: words.app.back, id: 'player.back', run: () => desk.go(INSTALLED) },
@@ -572,6 +582,8 @@ function player(desk: Desk, id: string) {
           const slow = words.app.slow;
           return Column(loading(words.app.starting(name()), { slow, cancel: () => desk.go(INSTALLED) })).padding(20);
         }
+        const { remote } = desk.host;
+        if (remote) return opened(name(), () => remote.around.openTab(url));
         return Composite('WebView', { url }).grow().alignSelf('stretch');
       }).grow()
     )
@@ -717,7 +729,7 @@ export const catalogueRows = (desk: Desk) => ({
       .map((o) => ({ key: PLAYER + o.id, title: o.name, icon: 'globe', section: words.installed.myApps })),
   ],
   footer: [
-    ...(desk.prefs.get()?.workspace ? [] : [{ key: BUILD, title: words.build.title, icon: 'add' }]),
+    ...(desk.prefs.get()?.workspace || desk.host.remote ? [] : [{ key: BUILD, title: words.build.title, icon: 'add' }]),
     { key: SETTINGS, title: words.window.settings, icon: 'settings' },
   ],
 });

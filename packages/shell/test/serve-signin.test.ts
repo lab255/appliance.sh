@@ -7,7 +7,7 @@ import { Sessions } from '../src/serve/sessions.ts';
 import { ABOUT, AccountSignIn, CLIENT, ISSUER, KEYS, MOST_WAITING, WITHIN } from '../src/serve/signin.ts';
 import { thisComputer } from '../src/serve/ways.ts';
 import { ed25519, FakeAccount, seconds, write, type Claims, type Person } from './fake-account.ts';
-import { freePort, Key, Page, Recorder, serve, token } from './serving.ts';
+import { freePort, get, goes, Key, Page, Recorder, serve, token } from './serving.ts';
 
 const HOUR = 60 * 60;
 const BROWSER = 'key-1';
@@ -32,6 +32,14 @@ async function start(t: TestContext) {
   return { site, computer, signIn, all, claiming };
 }
 
+test('a person who is signed in to the site can sign in as somebody else', async (t) => {
+  const { site, signIn } = await start(t);
+  const { url } = (await signIn.begin(BROWSER, undefined, true))!;
+  // Else the site would send the same one back at once.
+  assert.equal(new URL(url).searchParams.get('max_age'), '0');
+  assert.equal(await signIn.finish(BROWSER, site.visit(url)), 'good');
+});
+
 test('a browser signs in as the account of this computer', async (t) => {
   const { site, signIn } = await start(t);
   const begun = (await signIn.begin(BROWSER))!;
@@ -45,7 +53,7 @@ test('a browser signs in as the account of this computer', async (t) => {
     redirect_uri: 'http://localhost:43105/signin/return',
     // No name, no mail address, and nothing that lasts.
     scope: 'openid',
-    max_age: '42900',
+    max_age: '42870',
     code_challenge_method: 'S256',
   });
   for (const random of [state, nonce, code_challenge]) assert.match(random, /^[\w-]{43}$/);
@@ -261,6 +269,15 @@ test('five are at it at most, each browser once', async (t) => {
   assert.ok(await signIn.begin('key-7'));
 });
 
+test('whoever is at it has to begin again if a key may be known', async (t) => {
+  const { site, signIn } = await start(t);
+  const code = site.visit((await signIn.begin('key-1'))!.url);
+  await signIn.begin('key-2');
+  assert.deepEqual(signIn.forget(), ['key-1', 'key-2']);
+  assert.equal(await signIn.finish('key-1', code), 'not good');
+  assert.deepEqual(signIn.forget(), []);
+});
+
 test('for a browser that has no place the site is not asked', async (t) => {
   const { site, signIn } = await start(t);
   // One that the site did not answer has no place, either.
@@ -346,12 +363,14 @@ test('over the wires: a person signs in, and the log holds no secret', async (t)
     store: new Recorder(),
     signIn: new AccountSignIn({ way, computer: async () => 'person-1', fetch: site.fetch }),
     ask: async () => true,
+    tell: async () => undefined,
     log: (entry) => log.push(lineOf(entry, new Date())),
     broke: (error) => errors.push((error as Error).message),
   });
-  await serve(t, { way, welcome: sessions.welcome });
+  await serve(t, { way, welcome: sessions.welcome, delivered: sessions.delivered });
   const key = new Key();
   const ticket = sessions.ticket();
+  await get(way, `/?open=${ticket}`, goes);
   const connect = async (its?: Hello['with']) => {
     const page = new Page(way);
     const { nonce } = await page.next('challenge');

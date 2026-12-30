@@ -1,20 +1,15 @@
 /** The key of a browser: that it has it, and what it is called. */
 
 import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto';
-import type { Hello } from './api.ts';
+import { broughtBy, toProve, type Hello } from './api.ts';
 
 const sha256 = (text: string) => createHash('sha256').update(text);
 const bytesOf = (text: string) => Buffer.from(text, 'base64url');
 
 /** What it signs: which computer it talks to, on which connection, and what it brings. */
 export function toSign(origin: string, nonce: string, { build, with: its }: Pick<Hello, 'build' | 'with'>): string {
-  const [kind, text] = !its
-    ? ['none', '']
-    : 'code' in its
-      ? ['code', `${its.code}\n${its.state}`]
-      : ['session', its.session];
-  const brings = sha256(text).digest('base64url');
-  return ['appliance-desktop-web hello v1', origin, nonce, build, kind, brings].join('\n');
+  const [kind, text] = broughtBy(its);
+  return toProve({ origin, nonce, build, kind, hash: sha256(text).digest('base64url') });
 }
 
 /** The key's own name, by RFC 7638, or null if this page has not shown that it has the key. */
