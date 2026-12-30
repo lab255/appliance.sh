@@ -52,7 +52,7 @@ pub const CURRENT: Release = Release {
         "libssl3>=3.5.10-r0",
         "libcrypto3>=3.5.10-r0",
         // Part of every VM, and named here only for a lowest version.
-        "musl>=1.2.5-r24",
+        "musl>=1.2.5-r25",
         "zlib>=1.4-r0",
     ],
 };
