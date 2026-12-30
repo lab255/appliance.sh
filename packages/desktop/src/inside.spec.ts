@@ -1,8 +1,10 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 
 // @ts-expect-error a script without types
-import { checkLike, checkPrograms, DIFFERENT, differences } from '../scripts/check-inside.mjs';
+import { checkLike, checkNoOthers, checkPrograms, DIFFERENT, differences, PROGRAMS } from '../scripts/check-inside.mjs';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), Channel: class {} }));
 // Without the browser router that the package starts.
@@ -106,6 +108,12 @@ it('compares what macOS knows the app by, and takes no empty answer', () => {
       /entitlements/
     );
   expect(only('appliance -d --entitlements - --xml', () => '<key>x</key>')).toThrow(/older form/);
+  // White space is part of a name.
+  for (const wrong of [VIRTUALIZATION.replace('ization', ' ization'), `${VIRTUALIZATION} `, ` ${VIRTUALIZATION}`]) {
+    const renamed = (right: string) => right.replace(VIRTUALIZATION, wrong);
+    expect(only('appliance-vm -d --entitlements -', renamed)).toThrow(/entitlements/);
+    expect(only('appliance-vm -d --entitlements - --xml', renamed)).toThrow(/older form/);
+  }
   // The right name with another value, or with none.
   for (const wrong of ['\t\t[Bool] false\n', '\t\t[String] true\n', ''])
     expect(only('appliance-vm -d --entitlements -', (right) => right.replace(/\t\t.*\n/, wrong))).toThrow(
@@ -138,4 +146,29 @@ it('needs no other app to look at the programs, nor somebody who signed them', (
     };
   checkPrograms('/in', answer(''));
   expect(() => checkPrograms('/in', answer(NEWER))).toThrow(/entitlements/);
+});
+
+it('refuses a program that it does not know, wherever it is in the app', () => {
+  const app = mkdtempSync(join(tmpdir(), 'check-inside-'));
+  const put = (path: string, start: number[]) => {
+    mkdirSync(dirname(join(app, path)), { recursive: true });
+    writeFileSync(join(app, path), Buffer.from([...start, 0, 0]));
+  };
+  try {
+    const known: string[] = PROGRAMS.map(({ path }: { path: string }) => path || 'Contents/MacOS/appliance-desktop');
+    for (const path of known) put(path, [0xcf, 0xfa, 0xed, 0xfe]);
+    put('Contents/Resources/apiserver-bin/linux', [0x7f, 0x45, 0x4c, 0x46]);
+    expect(checkNoOthers(app)).toEqual(known.map((path) => join(app, path)).sort());
+    // For one kind of processor, and for several in both sizes.
+    for (const start of [
+      [0xcf, 0xfa, 0xed, 0xfe],
+      [0xca, 0xfe, 0xba, 0xbe],
+      [0xca, 0xfe, 0xba, 0xbf],
+    ]) {
+      put('Contents/Resources/other/program', start);
+      expect(() => checkNoOthers(app)).toThrow(/other programs/);
+    }
+  } finally {
+    rmSync(app, { recursive: true });
+  }
 });

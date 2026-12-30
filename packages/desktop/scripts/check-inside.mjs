@@ -50,14 +50,21 @@ const infoOf = (app) => JSON.parse(read('plutil', '-convert', 'json', '-o', '-',
 const requirementOf = (id, team) =>
   new RegExp(`^designated => identifier "?${id}"? and anchor apple generic and .* = "?${team}"?\\s*$`);
 
-/** What codesign says of a program with these rights, in the newer and the older form, without white space. */
+/** What codesign says of a program with these rights, in the newer and the older form. */
 const entitlementsOf = (rights) =>
   rights.length
     ? [
-        `[Dict]${rights.map((right) => `[Key]${right}[Value][Bool]true`).join('')}`,
-        `<plistversion="1.0"><dict>${rights.map((right) => `<key>${right}</key><true/>`).join('')}</dict></plist>`,
+        ['[Dict]', ...rights.flatMap((right) => [`[Key] ${right}`, '[Value]', '[Bool] true']), ''].join('\n'),
+        `<plist version="1.0"><dict>${rights.map((right) => `<key>${right}</key><true/>`).join('')}</dict></plist>`,
       ]
     : ['', ''];
+/** Without what is only for the eye. White space in a name or a value stays. */
+const plainLines = (text) => text.replace(/^[\t ]+/gm, '');
+const plainXml = (text) =>
+  text
+    .replace(/>\s+</g, '><')
+    .trim()
+    .replace(/^<\?xml[^>]*><!DOCTYPE[^>]*>/, '');
 
 /**
  * Each program has its name, the hardened runtime, and exactly its entitlements.
@@ -72,14 +79,23 @@ export function checkPrograms(app, ask = read) {
     assert.equal(/^Identifier=(.*)$/m.exec(signature)?.[1], id, say('another identifier'));
     assert.match(signature, /flags=0x\w+\([^)]*\bruntime\b/, say('no hardened runtime'));
     // The whole answers count, not only the names in them: a right may also be there as false.
-    const entitlements = (...form) => ask('codesign', '-d', '--entitlements', '-', ...form, program).replace(/\s/g, '');
+    const entitlements = (...form) => ask('codesign', '-d', '--entitlements', '-', ...form, program);
     const [newer, older] = entitlementsOf(rights);
-    assert.equal(entitlements(), newer, say('entitlements'));
+    assert.equal(plainLines(entitlements()), newer, say('entitlements'));
     // A program may have only the newer form.
     const xml = entitlements('--xml');
-    if (xml)
-      assert.equal(xml.replace(/^<\?xml[^>]*><!DOCTYPE[^>]*>/, ''), older, say('entitlements in the older form'));
+    if (xml) assert.equal(plainXml(xml), older, say('entitlements in the older form'));
   }
+}
+
+/** Another program would be one that nobody signed or looked at. Returns where the known ones are. */
+export function checkNoOthers(app) {
+  const files = readdirSync(app, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+  const programs = PROGRAMS.map(({ path }) => join(app, path || MAIN)).sort();
+  assert.deepEqual(files.filter(isMachO).sort(), programs, 'other programs than the known ones');
+  return programs;
 }
 
 /** What saved keys and permissions depend on is the same as in the ordinary app. */
@@ -109,12 +125,7 @@ export function checkInside(app, version, pages = page) {
   if (version) assert.equal(plist.CFBundleShortVersionString, version);
   assert.equal(plist.LSMinimumSystemVersion, '11.0');
   assert.ok(plist.NSAppTransportSecurity, 'the exception for appliance.localhost is not in Info.plist');
-  // Another program would be one that nobody signed or looked at.
-  const files = readdirSync(app, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name));
-  const programs = PROGRAMS.map(({ path }) => join(app, path || MAIN));
-  assert.deepEqual(files.filter(isMachO).sort(), programs.sort(), 'other programs than the known ones');
+  const programs = checkNoOthers(app);
   for (const program of programs) accessSync(program, constants.X_OK);
 
   const scripts = readdirSync(pages).filter((file) => file.endsWith('.js'));
