@@ -19,7 +19,7 @@ import {
 import { SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { plainly } from './diff.ts';
-import { caption, heading, message, mono, scroll, title } from './parts.ts';
+import { caption, formError, heading, message, mono, scroll, title } from './parts.ts';
 import {
   contents,
   CODE_OFF,
@@ -65,7 +65,7 @@ export function pluginsPage(desk: Desk): Child {
   const name = signal('');
   const folder = signal('');
   const reading = signal<Plugin | null>(null);
-  const error = signal('');
+  const error = formError();
   const read = async (from: () => Plugin | Promise<Plugin>) => {
     try {
       const plugin = await from();
@@ -221,7 +221,7 @@ function pluginCard(desk: Desk, { id, on, plugin, problem, ended }: Installed, e
 }
 
 type Read = (from: () => Plugin | Promise<Plugin>) => Promise<void>;
-type Fields = Record<'draft' | 'name' | 'folder' | 'error', Signal<string>>;
+type Fields = Record<'draft' | 'name' | 'folder', Signal<string>> & { error: ReturnType<typeof formError> };
 
 function adding(desk: Desk, { draft, name, folder, error }: Fields, read: Read, edit: (plugin: Plugin) => void) {
   const { plugins } = desk.host;

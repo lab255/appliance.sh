@@ -3,9 +3,19 @@
 import { Button, Checkbox, Column, computed, Divider, Dyn, Row, Surface, Text, type Child } from 'aluminium';
 import { BROWSE, PLAYER } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { buttons, caption, card, heading, mark, scroll, tile, title } from './parts.ts';
+import { buttons, caption, card, heading, mark, scroll, tells, tile, title } from './parts.ts';
 import type { Asking, Listing, Owned, Permission, Tier } from './shelf.ts';
-import { atComputer, banner, empty, failed, loading, trouble, unavailable } from './states.ts';
+import {
+  atComputer,
+  atComputerSays,
+  banner,
+  empty,
+  failed,
+  loading,
+  trouble,
+  troubleSays,
+  unavailable,
+} from './states.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -57,6 +67,13 @@ export function wayTo({ shelf }: Desk, item: Listing) {
 /** Beside each other from here: what it is, and what it may do. */
 const BESIDE = 760;
 
+/** What an app's page says where something is missing. */
+const UNAVAILABLE = {
+  ...words.page,
+  unavailable: words.browse.unavailable,
+  unavailableHelp: words.browse.unavailableHelp,
+};
+
 export function appPage(desk: Desk, id: string, width: () => number): Child {
   const { shelf } = desk;
   const listed = computed(() => shelf.listings.get()?.find((l) => l.id === id));
@@ -71,6 +88,12 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
   const waits = computed(
     () => (!shelf.listings.get() && !shelf.trouble.get()) || (!shelf.owned.get() && !shelf.ownTrouble.get())
   );
+  tells(() => {
+    const now = shelf.stopped.get();
+    if (now?.id !== id) return '';
+    if (!now.why) return words.page.changed;
+    return now.why.is === 'computer' ? atComputerSays(now.why.why) : stoppedSays(desk).join('. ');
+  });
   return scroll(
     Row(
       Button(words.page.back)
@@ -121,18 +144,21 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
   );
 }
 
+/** The title and the message of why this computer can't install it. */
+const stoppedSays = ({ host }: Desk) => troubleSays({ is: 'unavailable', why: '' }, UNAVAILABLE, host.packaged);
+
 /** Why nothing was installed just now, if so. */
-function stopped({ shelf, host }: Desk, id: string): Child[] {
+function stopped(desk: Desk, id: string): Child[] {
+  const { shelf, host } = desk;
   const now = shelf.stopped.get();
   if (now?.id !== id) return [];
   if (!now.why) return [banner('warning', { id: 'app.changed', message: words.page.changed })];
   if (now.why.is === 'computer') return [atComputer('app.at-computer', now.why.why)];
-  const { broken: title, brokenHelp: message } = words.states;
-  const { unavailable: none, unavailableHelp: help } = words.browse;
+  const [title, message] = stoppedSays(desk);
   return [
     host.packaged
       ? failed({ id: 'app.stopped', title, message, said: now.why.why, actions: [] })
-      : unavailable({ id: 'app.stopped', title: none, message: help }),
+      : unavailable({ id: 'app.stopped', title, message }),
   ];
 }
 
@@ -323,6 +349,10 @@ function can(desk: Desk, item: Listing | undefined, have: Owned | undefined, ask
       .align('center');
   };
   const again = sameAs(item, have);
+  tells(() => {
+    const why = shelf.permissionTrouble.get();
+    return why ? troubleSays(why, UNAVAILABLE, desk.host.packaged).join('. ') : '';
+  });
   return Column(
     Dyn(() => {
       const why = shelf.permissionTrouble.get();
@@ -330,7 +360,7 @@ function can(desk: Desk, item: Listing | undefined, have: Owned | undefined, ask
         return trouble(
           'app.can.trouble',
           why,
-          { ...words.page, unavailable: words.browse.unavailable, unavailableHelp: words.browse.unavailableHelp },
+          UNAVAILABLE,
           () => void shelf.readPermissions(),
           desk.host.packaged,
           !asked

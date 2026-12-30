@@ -14,7 +14,7 @@ interface Op {
   ShowAlert?: { id: number; options: { message: string } };
 }
 const ops: Op[] = [];
-let runtime: { loaded(): number; start(): void; dispatch(events: object[]): void };
+let runtime: { loaded(): number; capabilities(json: string): void; start(): void; dispatch(events: object[]): void };
 const home = await mkdtemp(join(tmpdir(), 'appliance-shell-convert-'));
 process.env.HOME = process.env.USERPROFILE = home;
 process.env.APPLIANCE_CLI = JSON.stringify([
@@ -60,6 +60,7 @@ const answer = (button: number) => runtime.dispatch([{ Alert: { id: alerts().at(
 test('a machine made for something else is only changed after asking', async () => {
   await import('./app.ts');
   runtime.loaded();
+  runtime.capabilities('{"announcements":true}');
   runtime.start();
   await until('the first page', () => named('new.create') !== undefined);
   send('new.name', { TextChanged: { text: 'Tide Clock' } });

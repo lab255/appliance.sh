@@ -11,7 +11,7 @@ import type { Browsed, Consent } from '../src/shelf.ts';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- what Aluminium is sent, of which each test looks at a part
 type Op = Record<string, any>;
 const ops: Op[] = [];
-let runtime: { loaded(): number; start(): void; dispatch(events: object[]): void };
+let runtime: { loaded(): number; capabilities(json: string): void; start(): void; dispatch(events: object[]): void };
 // Without a window: what one would be told is kept.
 (globalThis as Record<symbol, unknown>)[Symbol.for('aluminium.host')] = {
   send: (some: string) => ops.push(...(JSON.parse(some) as Op[])),
@@ -32,6 +32,7 @@ const { words } = await import('../src/words.ts');
 const host = new DemoHost();
 const desk = app(host, { mac: true });
 runtime!.loaded();
+runtime!.capabilities('{"announcements":true}');
 runtime!.start();
 const settle = () => new Promise((done) => setTimeout(done, 20));
 await settle();
@@ -152,7 +153,7 @@ test('Try Again installs the same file, and asks everything that was asked befor
   now()!.again!();
   await settle();
   assert.equal(now(), undefined);
-  assert.deepEqual(await toasts(), ['Installed']);
+  assert.deepEqual(await toasts(), ['“own.zip” is installed']);
   host.store.install = install;
 });
 

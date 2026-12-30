@@ -65,6 +65,7 @@ test('in a narrow window the button for the sidebar has one place on a Mac, what
       .map(() => 'page'),
   ];
   await ui.act({ cmd: 'resize', window: 1, width: 380, height: 760 });
+  go.postMessage('browse');
   await until('Browse with its field', () => !!field() && has('Feed Reader'));
   assert.deepEqual(places(), ['toolbar']);
   go.postMessage('installed');

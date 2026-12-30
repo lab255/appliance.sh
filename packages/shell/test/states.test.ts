@@ -315,8 +315,8 @@ test('a state is read with what is in it', async () => {
   assert.match(tree(), /"Tests, not run yet"/);
   await click('Run Tests');
   await until('how it went', () => tree().includes('"Tests, done"'));
-  // Nothing of the sign, not even a group.
-  assert.match(tree(), /text "Tests"\n +text "Tests, done"/);
+  // Nothing of the sign, only that it is a status.
+  assert.match(tree(), /text "Tests"\n +status\n +text "Tests, done"/);
   assert.match(tree(), /"Terminal, ready"/);
 });
 
@@ -324,7 +324,7 @@ test('of the sign of a note, only its name is read', async () => {
   tell('browse');
   tell('store=fails');
   await until('that it failed', () => has('Problem'));
-  assert.match(tree(), /\n +image "Problem"\n +text /);
+  assert.match(tree(), /\n +status id="[^"]+"\n +image "Problem"\n +text /);
   tell('store=works');
   await until('the list', () => !has('Problem'));
 });

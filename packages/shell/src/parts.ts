@@ -1,9 +1,11 @@
 /** The pieces of Aluminium the board is made of, as small typed functions. */
 
 import {
+  announce,
   Column,
   computed,
   Dyn,
+  effect,
   onAppEvent,
   onCleanup,
   Row,
@@ -19,6 +21,7 @@ import {
   type Color,
   type Signal,
 } from 'aluminium';
+import type { Status } from './host.ts';
 import type { Transcript } from './output.ts';
 import { colors, systemOf, target, text } from './tokens.ts';
 import { words } from './words.ts';
@@ -194,6 +197,15 @@ const STATES: Record<State, { sign: Sign | 'square'; color?: Color; says: string
 /** The word for it, where the system draws the rest: a row of the sidebar. */
 export const stateWord = (state: State) => STATES[state].says;
 
+/** How a command went. `stays`: it is meant to run until it is stopped. */
+export const commandState = (status: Status, stays = false): State => {
+  if (status.is === 'running') return stays ? 'running' : 'working';
+  if (status.is !== 'done') return status.is;
+  return status.code === 0 ? 'done' : status.code < 0 ? 'stopped' : 'failed';
+};
+export const commandSays = (status: Status) =>
+  status.is === 'done' && status.code > 0 ? words.state.exit(status.code) : stateWord(commandState(status));
+
 /**
  * A state, as an icon and a word: its colour is never the only sign. `of` is what
  * is in that state, for assistive technology. `says`: more than the word, if
@@ -201,7 +213,7 @@ export const stateWord = (state: State) => STATES[state].says;
  */
 export function chip(state: () => State, of: string, { id, says }: { id: string; says?: () => string }) {
   const word = says ?? (() => stateWord(state()));
-  return Row(
+  const row = Row(
     Dyn(() => {
       const { sign, color } = STATES[state()];
       // The one that is no disc.
@@ -220,8 +232,8 @@ export function chip(state: () => State, of: string, { id, says }: { id: string;
       .testId(id)
   )
     .gap(4)
-    .align('center')
-    .shrink(0);
+    .align('center');
+  return Surface(row).shrink(0).accessibilityRole('status');
 }
 
 /** Where Return is for the default button, wherever the focus is. */
@@ -319,14 +331,29 @@ export const scroll = (...children: Child[]) =>
 export const own = (name: string, child: Child) =>
   Surface(child).align('stretch').grow().minHeight(0).testId(`page.${name}`);
 
+/** What is wrong with what was filled in. It is said each time, also if it is the same again. */
+export function formError() {
+  const says = signal('');
+  return {
+    get: () => says.get(),
+    set: (text: string) => {
+      says.set(text);
+      tell(text);
+    },
+  };
+}
 export const message = (says: { get(): string }, id: string) =>
   Show(
     () => says.get() !== '',
     () =>
-      Text(() => says.get())
-        .color(colors.danger)
-        .wrap()
-        .testId(id)
+      Surface(
+        Text(() => says.get())
+          .color(colors.danger)
+          .wrap()
+          .testId(id)
+      )
+        .align('stretch')
+        .accessibilityRole('status')
   );
 
 const epochs = new WeakMap<Transcript, Signal<number>>();
@@ -488,6 +515,24 @@ export function toast(message: string, action?: { title: string; run: () => void
         timeout_ms: 5000,
       },
     },
+  });
+}
+
+/**
+ * Have a screen reader say it, without moving anything. `assertive` goes before what waits, and
+ * is only for what stops the person. Toasts and questions are said by themselves.
+ */
+export function tell(message: string, priority: 'polite' | 'assertive' = 'polite'): void {
+  announce(message, { priority });
+}
+
+/** Say it when it comes about. What is there when a page opens is read on the way, so that is not said. */
+export function tells(what: () => string): void {
+  let before: string | null = null;
+  effect(() => {
+    const now = what();
+    if (before !== null && now !== before) tell(now);
+    before = now;
   });
 }
 

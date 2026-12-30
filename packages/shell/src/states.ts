@@ -10,7 +10,7 @@
 
 import { Button, Column, onCleanup, Row, Show, signal, Surface, Text, ui, type Child } from 'aluminium';
 import type { Trouble } from './host.ts';
-import { buttons, caption, heading, ICON_BUTTON, iconButton, mark, mono, title } from './parts.ts';
+import { buttons, caption, heading, ICON_BUTTON, iconButton, mark, mono, tell, title } from './parts.ts';
 import { colors, systemOf } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -71,7 +71,7 @@ export function banner(
   }: { id: string; title?: string; message: string; actions?: Way[]; said?: string; close?: () => void }
 ): Child {
   const { sign, says, color, background } = KINDS[kind];
-  return Surface(
+  const box = Surface(
     Row(
       // What is drawn is silent, so what it says is around it.
       Surface(mark(sign, 16)).shrink(0).margin({ top: 1 }).accessibilityRole('image').accessibilityLabel(says),
@@ -106,6 +106,7 @@ export function banner(
     .padding(12)
     .align('stretch')
     .testId(id);
+  return kind === 'failed' || kind === 'offline' ? box.accessibilityRole('status') : box;
 }
 
 /** When it is shown at all, and when it says that it is slow. In milliseconds. */
@@ -120,7 +121,11 @@ export function loading(
   { slow = words.states.slow, cancel }: { slow?: string; cancel?: () => void } = {}
 ) {
   const now = signal<'new' | 'shown' | 'slow'>('new');
-  const timers = [setTimeout(() => now.set('shown'), SHOWN), setTimeout(() => now.set('slow'), SLOW)];
+  const late = () => {
+    now.set('slow');
+    tell(slow);
+  };
+  const timers = [setTimeout(() => now.set('shown'), SHOWN), setTimeout(late, SLOW)];
   onCleanup(() => timers.forEach(clearTimeout));
   return Column(
     Show(
@@ -273,30 +278,22 @@ export const offline = ({
 export const unavailable = (what: { id: string; title?: string; message: string; actions?: Way[] }) =>
   banner('unavailable', what);
 
+/** What `atComputer` says. */
+export const atComputerSays = (message: string): string => `${words.remote.goOn}. ${message}`;
+
 /** Nothing is wrong, but it goes on in Appliance itself. */
 export const atComputer = (id: string, message: string, actions: Way[] = []): Child =>
   Column(banner('note', { id, title: words.remote.goOn, message }), ...(actions.length ? [ways(actions)] : []))
     .gap(12)
     .align('stretch');
 
-/**
- * Whatever it is that keeps something from being shown, and trying again.
- * `packaged`: see `Host`. `stands`: see `failed`.
- */
-export function trouble(
-  id: string,
-  { is, why }: Trouble,
-  says: Record<'failed' | 'failedHelp' | 'unavailable' | 'unavailableHelp', string> &
-    Partial<Record<'unreachable' | 'unreachableHelp' | 'unverified' | 'unverifiedHelp', string>>,
-  again: () => void,
-  packaged = false,
-  stands = true
-): Child {
-  const actions = [{ title: words.tryAgain, id: `${id}.again`, run: again }];
+type Says = Record<'failed' | 'failedHelp' | 'unavailable' | 'unavailableHelp', string> &
+  Partial<Record<'unreachable' | 'unreachableHelp' | 'unverified' | 'unverifiedHelp', string>>;
+
+/** The title and the message of `trouble`. */
+export function troubleSays({ is }: Trouble, says: Says, packaged = false): [title: string, message: string] {
   if (is === 'unavailable')
-    return packaged
-      ? failed({ id, title: words.states.broken, message: words.states.brokenHelp, said: why, actions, stands })
-      : unavailable({ id, title: says.unavailable, message: says.unavailableHelp, actions });
+    return packaged ? [words.states.broken, words.states.brokenHelp] : [says.unavailable, says.unavailableHelp];
   const [title = says.failed, message = says.failedHelp] =
     is === 'unverified'
       ? [says.unverified, says.unverifiedHelp]
@@ -305,5 +302,23 @@ export function trouble(
         : is === 'cancelled'
           ? [says.failed, words.states.cancelled]
           : [];
-  return failed({ id, title, message, said: why, actions, stands });
+  return [title, message];
+}
+
+/**
+ * Whatever it is that keeps something from being shown, and trying again.
+ * `packaged`: see `Host`. `stands`: see `failed`.
+ */
+export function trouble(
+  id: string,
+  why: Trouble,
+  says: Says,
+  again: () => void,
+  packaged = false,
+  stands = true
+): Child {
+  const actions = [{ title: words.tryAgain, id: `${id}.again`, run: again }];
+  const [title, message] = troubleSays(why, says, packaged);
+  if (why.is === 'unavailable' && !packaged) return unavailable({ id, title, message, actions });
+  return failed({ id, title, message, said: why.why, actions, stands });
 }

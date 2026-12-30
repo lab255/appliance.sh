@@ -13,7 +13,7 @@ const MAC = systemOf(navigator.platform) === 'mac';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- what Aluminium is sent, of which this looks at a part
 type Op = Record<string, any>;
-let runtime: { loaded(): number; start(): void; dispatch(events: object[]): void };
+let runtime: { loaded(): number; capabilities(json: string): void; start(): void; dispatch(events: object[]): void };
 /** What each widget that is there was last told. */
 const drawn = new Map<number, Op>();
 /** What each is in. What is taken away goes with all that is in it. */
@@ -44,6 +44,7 @@ registerHooks({
 const { app } = await import('../src/ui.ts');
 const desk = app(new DemoHost(), { mac: true });
 runtime!.loaded();
+runtime!.capabilities('{"announcements":true}');
 runtime!.start();
 const settle = () => new Promise((done) => setTimeout(done, 50));
 const focus = (id: number, focused: boolean) =>

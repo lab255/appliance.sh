@@ -34,7 +34,7 @@ import { floating, notesOn, pin, popover } from './comments-ui.ts';
 import { cataloguePage, catalogueRows, settingsPage, switcher } from './catalogue-ui.ts';
 import { AGENTS_PAGE, Desk, NEW, type Live } from './desk.ts';
 import { hunks, plainly, type Edit, type Run } from './diff.ts';
-import { SELF, type Host, type Status } from './host.ts';
+import { SELF, type Host } from './host.ts';
 import {
   addAction,
   addBlock,
@@ -52,7 +52,10 @@ import {
   dealRows,
   NARROW,
   SIDEBAR,
+  commandSays,
+  commandState,
   fill,
+  formError,
   heading,
   hearShellEvents,
   icon,
@@ -65,6 +68,7 @@ import {
   setCommandState,
   setToolbar,
   stateWord,
+  tells,
   title,
   type Command,
   type Rows,
@@ -73,7 +77,7 @@ import {
 import { active, BUILT_IN, type Plugin } from './plugins.ts';
 import { pluginsPage } from './plugins-ui.ts';
 import { guarded, remoteSettings } from './remote-ui.ts';
-import { banner, empty, failed, loading, trouble, ways } from './states.ts';
+import { banner, empty, failed, loading, trouble, troubleSays, ways } from './states.ts';
 import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -445,6 +449,13 @@ const failure = (desk: Desk) =>
   });
 
 function page(desk: Desk, width: () => number, small: () => boolean, mac: boolean, keys: boolean) {
+  tells(() => {
+    const why = desk.problem.get();
+    const place = desk.place.peek();
+    const itself = [SETTINGS, PLUGINS].includes(place) || place.startsWith('ext:');
+    const shown = appletOf(place) === 'workspace' && !itself;
+    return why && shown ? troubleSays(why, words.project, desk.host.packaged).join('. ') : '';
+  });
   const shown = Dyn(() => {
     if (!desk.prefs.get()) return Column();
     const place = desk.place.get();
@@ -485,7 +496,7 @@ function page(desk: Desk, width: () => number, small: () => boolean, mac: boolea
 
 function newAppliance(desk: Desk) {
   const name = signal('');
-  const error = signal('');
+  const error = formError();
   const busy = signal(false);
   const isolated = signal(false);
   const create = async () => {
@@ -752,15 +763,6 @@ function blocks(desk: Desk, live: Live, width: () => number) {
   }).grow();
 }
 
-/** How a command went. `stays`: it is meant to run until it is stopped. */
-const commandState = (status: Status, stays = false): State => {
-  if (status.is === 'running') return stays ? 'running' : 'working';
-  if (status.is !== 'done') return status.is;
-  return status.code === 0 ? 'done' : status.code < 0 ? 'stopped' : 'failed';
-};
-const commandSays = (status: Status) =>
-  status.is === 'done' && status.code > 0 ? words.state.exit(status.code) : stateWord(commandState(status));
-
 function card(desk: Desk, live: Live, block: Block) {
   const now = live.runs.get(block.id)!;
   const { id, kind, source } = block;
@@ -998,7 +1000,7 @@ const code = ({ is, lines }: Run) => {
 /** Changes to Appliance itself, all of them, before any of it runs. */
 function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
   const busy = signal(false);
-  const error = signal('');
+  const error = formError();
   const use = async () => {
     busy.set(true);
     const problem = await desk.useEdits(live);
@@ -1097,7 +1099,7 @@ function agentsPage(desk: Desk) {
 function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind, state: AgentState) {
   const adding = signal(false);
   const key = signal('');
-  const error = signal('');
+  const error = formError();
   const save = async () => {
     const problem = await desk.connect(id, key.peek());
     // Connected: this card is gone, and its signals with it.
@@ -1331,7 +1333,7 @@ function editor(desk: Desk, live: Live, action?: Action, block?: Block) {
   const name = signal((action ?? block)!.title);
   const source = signal(action?.run ?? block!.source);
   const confirm = signal(!!action?.confirm);
-  const error = signal('');
+  const error = formError();
   const save = async () => {
     const [text, value] = [name.peek().trim(), field === 'text' ? source.peek() : source.peek().trim()];
     const asks = confirm.peek();

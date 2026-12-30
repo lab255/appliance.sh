@@ -7,7 +7,7 @@ import type { State } from '../src/parts.ts';
 
 type Op = Record<string, { id: number; kind?: unknown; prop?: Record<string, unknown> }>;
 const drawn: Op[] = [];
-let runtime: { loaded(): number; start(): void };
+let runtime: { loaded(): number; capabilities(json: string): void; start(): void };
 // Without a window: what one would draw is kept.
 (globalThis as Record<symbol, unknown>)[Symbol.for('aluminium.host')] = {
   send: (ops: string) => drawn.push(...(JSON.parse(ops) as Op[])),
@@ -37,6 +37,7 @@ const SIGNS: State[][] = [
 const STATES = SIGNS.flat();
 run({ title: 'States' }, () => Column(...STATES.map((state) => chip(() => state, state, { id: state }))));
 runtime!.loaded();
+runtime!.capabilities('{"announcements":true}');
 runtime!.start();
 
 /** What was drawn for each, in turn: each ends with its word, which has the name. */
@@ -46,11 +47,14 @@ drawn.forEach((op, at) => {
   const state = op.SetProp?.prop?.AccessibilityIdentifier as State | undefined;
   if (!state) return;
   const its = drawn.slice(from, at);
+  const isSurface = ({ CreateNode }: Op) => CreateNode?.kind === 'Surface';
+  // What is round both comes first.
+  const sign = its.slice(its.findIndex(isSurface) + 1);
   signs.set(
     state,
-    its.slice(
-      its.findIndex(({ CreateNode }) => CreateNode?.kind === 'Surface'),
-      its.findIndex(({ CreateNode }) => CreateNode?.kind === 'Label')
+    sign.slice(
+      sign.findIndex(isSurface),
+      sign.findIndex(({ CreateNode }) => CreateNode?.kind === 'Label')
     )
   );
   from = at + 1;

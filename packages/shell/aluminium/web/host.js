@@ -23,6 +23,7 @@ export async function run(root, core, load) {
   };
   await load();
   if (!runtime?.loaded()) throw new Error('the app never called run()');
+  runtime.capabilities(page.capabilities);
   runtime.start();
   page.start();
 }
