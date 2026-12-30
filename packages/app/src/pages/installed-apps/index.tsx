@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router';
 import {
   localMachineLabel,
   type EntitlementGrantPrompt,
+  type InstallAnswers,
   type InstalledRuntimeApp,
   type RuntimeOpenAnswer,
   type RuntimeOpenQuestion,
@@ -25,6 +26,7 @@ import {
   parseUnknownPublisherError,
   parseEntitlementGrantError,
   promptForOpening,
+  installAgreed,
   yesTo,
   type UnknownPublisherPrompt,
 } from '@/lib/installed-apps';
@@ -36,7 +38,8 @@ import { GrantDialog } from './grant-dialog';
 type PendingWarning =
   | { kind: 'publisher'; action: 'install'; source: string; prompt: UnknownPublisherPrompt; changed: boolean }
   | { kind: 'publisher'; action: 'open'; app: InstalledRuntimeApp; question: RuntimeOpenQuestion; changed: boolean }
-  | { kind: 'grant'; source: string; prompt: EntitlementGrantPrompt; accepted: UnknownPublisherPrompt | null };
+  /** `agreed`: what was, about this file. */
+  | { kind: 'grant'; source: string; prompt: EntitlementGrantPrompt; agreed: InstallAnswers; changed: boolean };
 
 export function InstalledAppCard({
   item,
@@ -304,14 +307,11 @@ export function InstalledAppsPage() {
     return () => window.clearInterval(timer);
   }, [apps, refresh]);
 
-  const installSource = async (source: string, accepted: UnknownPublisherPrompt | null = null, grantIds?: string[]) => {
+  const installSource = async (source: string, agreed: InstallAnswers = { acceptUnknownPublisher: false }) => {
     if (!host.installedApps) return;
     await paintPending(() => setBusy('install'));
     try {
-      const installed = await host.installedApps.installBundle(source, target, {
-        ...(accepted ? yesTo(accepted) : { acceptUnknownPublisher: false }),
-        ...(grantIds ? { grantIds } : {}),
-      });
+      const installed = await installAgreed(host.installedApps, source, target, agreed);
       setPending(null);
       setNotice({
         title: 'Installed',
@@ -321,9 +321,20 @@ export function InstalledAppsPage() {
     } catch (cause) {
       const prompt = parseUnknownPublisherError(cause);
       const grantPrompt = parseEntitlementGrantError(cause);
-      if (prompt) setPending({ kind: 'publisher', action: 'install', source, prompt, changed: Boolean(accepted) });
+      const { digest } = grantPrompt ?? {};
+      const changed = Boolean(digest && agreed.expectDigest && digest !== agreed.expectDigest);
+      if (prompt)
+        setPending({
+          kind: 'publisher',
+          action: 'install',
+          source,
+          prompt,
+          changed: Boolean(agreed.acceptUnknownPublisher || agreed.grantIds),
+        });
       else if (grantPrompt) {
-        setPending({ kind: 'grant', source, prompt: grantPrompt, accepted });
+        const still = changed ? { acceptUnknownPublisher: false } : agreed;
+        const next = { ...still, ...(digest && { expectDigest: digest }) };
+        setPending({ kind: 'grant', source, prompt: grantPrompt, agreed: next, changed });
       } else {
         console.error('[installed-apps] install failed', cause);
         setError(errorMessage(cause, 'The bundle could not be installed.'));
@@ -413,7 +424,7 @@ export function InstalledAppsPage() {
   const agree = (remember: boolean) => {
     if (pending?.kind !== 'publisher') return;
     void (pending.action === 'install'
-      ? installSource(pending.source, pending.prompt)
+      ? installSource(pending.source, yesTo(pending.prompt))
       : openApp(pending.app, { subject: pending.question.subject, remember }));
   };
 
@@ -545,12 +556,13 @@ export function InstalledAppsPage() {
       />
       <GrantDialog
         prompt={pending?.kind === 'grant' ? pending.prompt : null}
+        changed={pending?.kind === 'grant' && pending.changed}
         busy={busy !== null}
         platform={host.platform}
         wslMode={runtimeWslMode}
         onCancel={() => setPending(null)}
         onGrant={(grantIds) =>
-          pending?.kind === 'grant' && void installSource(pending.source, pending.accepted, grantIds)
+          pending?.kind === 'grant' && void installSource(pending.source, { ...pending.agreed, grantIds })
         }
       />
     </PageShell>

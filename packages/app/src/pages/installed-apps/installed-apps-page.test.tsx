@@ -6,7 +6,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MotionProvider } from '@appliance.sh/ui/motion-provider';
-import { localMachineLabel, type ConsoleHost, type InstalledRuntimeApp, type RuntimeOpenQuestion } from '@/lib/host';
+import {
+  localMachineLabel,
+  type ConsoleHost,
+  type InstallAnswers,
+  type InstalledRuntimeApp,
+  type RuntimeOpenQuestion,
+} from '@/lib/host';
 import { ToastProvider } from '@/components/ui/toast';
 import { HostProvider } from '@/providers/host-provider';
 import type { UnknownPublisherPrompt } from '@/lib/installed-apps';
@@ -148,9 +154,82 @@ describe('Installed Apps mock scenarios', () => {
       await press('Install this bundle');
       expect(installBundle.mock.calls.map(([, , options]) => options)).toEqual([
         { acceptUnknownPublisher: false },
-        { acceptUnknownPublisher: true, expectReplaced: 'none' },
-        { acceptUnknownPublisher: true, expectReplaced: 'sha256:1' },
+        { acceptUnknownPublisher: true, expectReplaced: 'none', expectDigest: app.digest },
+        { acceptUnknownPublisher: true, expectReplaced: 'sha256:1', expectDigest: app.digest },
       ]);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('asks everything again if there is another file at that path by the time of an answer', async () => {
+    const { app } = fixture();
+    const [one, other] = ['1', '2'].map((digit) => `sha256:${digit.repeat(64)}`);
+    const publisher = (digest: string) =>
+      `UNKNOWN_PUBLISHER:${JSON.stringify({ ...app, digest, signature: 'unsigned', publisher: 'Someone', replaces: null })}`;
+    const grants = [{ id: 'port:web', control: 'published-port', value: { name: 'web', guest: 80, protocol: 'tcp' } }];
+    const needs = { appId: 'notes', version: '1.0.0', license: 'MIT', upgrade: false, grants };
+    const controls = (digest: string) =>
+      `ENTITLEMENT_GRANT_REQUIRED:${JSON.stringify({ ...needs, requiredGrantIds: ['port:web'], digest })}`;
+    let there = one;
+    const installBundle = vi.fn(async (_source: string, _target: string, answers: InstallAnswers) => {
+      if (answers.expectDigest && answers.expectDigest !== there)
+        throw `Install refused: expected ${answers.expectDigest}, found ${there}.`;
+      if (!answers.acceptUnknownPublisher && there !== 'known') throw publisher(there);
+      if (!answers.grantIds) throw controls(there);
+      return app;
+    });
+    const installedApps = {
+      list: vi.fn().mockResolvedValue([]),
+      pickBundle: vi.fn().mockResolvedValue('/x.zip'),
+      installBundle,
+    };
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const press = (label: string) =>
+      act(async () => {
+        Array.from(document.querySelectorAll('button'))
+          .filter((button) => button.textContent?.includes(label))
+          .at(-1)!
+          .click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    const dialog = () => Array.from(document.querySelectorAll('[role="alertdialog"]')).at(-1)?.textContent ?? '';
+    const answers = () => installBundle.mock.calls.map(([, , each]) => each);
+    const isNew = 'It changed after you were asked, so this is a new question.';
+    const none = { acceptUnknownPublisher: false };
+    const yes = (expectDigest: string) => ({ acceptUnknownPublisher: true, expectReplaced: 'none', expectDigest });
+    try {
+      await act(async () =>
+        root.render(
+          <MemoryRouter>
+            <HostProvider host={{ installedApps, platform: 'macos' } as unknown as ConsoleHost}>
+              <ToastProvider>
+                <InstalledAppsPage />
+              </ToastProvider>
+            </HostProvider>
+          </MemoryRouter>
+        )
+      );
+      await press('Install from file');
+      await press('Install this bundle');
+      expect(dialog()).toContain('port:web');
+      expect(dialog()).not.toContain('changed after you were asked');
+      there = other;
+      await press('Grant and install');
+      expect(answers()).toEqual([none, yes(one), { ...yes(one), grantIds: ['port:web'] }, none]);
+      expect(dialog()).toContain('Unknown Publisher');
+      expect(dialog()).toContain(isNew);
+      // Another one again, of which only the permissions are asked.
+      there = 'known';
+      await press('Install this bundle');
+      expect(answers().slice(4)).toEqual([yes(other), none]);
+      expect(dialog()).toContain('port:web');
+      expect(dialog()).toContain('The file changed after you were asked, so this is a new question.');
+      await press('Grant and install');
+      expect(answers().slice(6)).toEqual([{ ...none, expectDigest: 'known', grantIds: ['port:web'] }]);
     } finally {
       await act(async () => root.unmount());
       container.remove();

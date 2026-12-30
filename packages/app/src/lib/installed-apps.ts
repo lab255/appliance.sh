@@ -1,5 +1,5 @@
 import type { InstalledApp } from '@appliance.sh/sdk';
-import type { EntitlementGrantPrompt, RuntimeOpenQuestion } from './host';
+import type { EntitlementGrantPrompt, InstallAnswers, InstalledAppsHost, RuntimeOpenQuestion } from './host';
 
 export interface UnknownPublisherPrompt {
   appId: string;
@@ -15,12 +15,30 @@ export interface UnknownPublisherPrompt {
   replaces?: { name: string; version: string; digest: string; workspace?: string } | null;
 }
 
-/** A yes to this question, for the next try. An older `appliance` does not say what is replaced, and takes no such option. */
-export function yesTo({ replaces }: UnknownPublisherPrompt): { acceptUnknownPublisher: true; expectReplaced?: string } {
+/** A yes to this question, for the next try. An older `appliance` does not say what is replaced, and takes no such options. */
+export function yesTo({ digest, replaces }: UnknownPublisherPrompt): InstallAnswers {
   return {
     acceptUnknownPublisher: true,
-    ...(replaces !== undefined && { expectReplaced: replaces?.digest ?? 'none' }),
+    ...(replaces !== undefined && { expectDigest: digest, expectReplaced: replaces?.digest ?? 'none' }),
   };
+}
+
+/** If there is another file by now, nothing was agreed to about that: then it is asked about from the start. */
+export async function installAgreed(
+  apps: Pick<InstalledAppsHost, 'installBundle'>,
+  source: string,
+  target: string,
+  answers: InstallAnswers
+): Promise<InstalledApp> {
+  try {
+    return await apps.installBundle(source, target, answers);
+  } catch (cause) {
+    const { expectDigest } = answers;
+    // As `appliance` says it about the digest that it was given.
+    const isOther = expectDigest && errorMessage(cause, '').includes(`Install refused: expected ${expectDigest}`);
+    if (!isOther) throw cause;
+    return apps.installBundle(source, target, { acceptUnknownPublisher: false });
+  }
 }
 
 const UNKNOWN_PREFIX = 'UNKNOWN_PUBLISHER:';

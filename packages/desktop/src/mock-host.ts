@@ -881,6 +881,7 @@ export function createMockHost(): ConsoleHost {
           return Promise.reject(
             `ENTITLEMENT_GRANT_REQUIRED:${JSON.stringify({
               appId: next.appId,
+              digest: next.digest,
               version: next.version,
               license: next.license,
               upgrade: false,

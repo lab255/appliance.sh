@@ -152,15 +152,20 @@ export interface RuntimeOpenAnswer {
   remember: boolean;
 }
 
+/** What was agreed to so far. */
+export interface InstallAnswers {
+  acceptUnknownPublisher?: boolean;
+  /** The yes is only about this installed app, as `yesTo` says it. */
+  expectReplaced?: string;
+  /** All of it is only about the file with this digest. */
+  expectDigest?: string;
+  grantIds?: string[];
+}
+
 /** Per-workspace installed-app surface owned by the desktop host. */
 export interface InstalledAppsHost {
   list(target: string): Promise<InstalledRuntimeApp[]>;
-  installBundle(
-    source: string,
-    target: string,
-    /** `expectReplaced`: the yes is only about this installed app, as `yesTo` says it. */
-    options?: { acceptUnknownPublisher?: boolean; expectReplaced?: string; grantIds?: string[] }
-  ): Promise<InstalledApp>;
+  installBundle(source: string, target: string, options?: InstallAnswers): Promise<InstalledApp>;
   uninstall(app: string, target: string, options?: { keepData?: boolean }): Promise<void>;
   /** Start it, if it does not run. An app that runs is checked, and asked about, all the same. */
   run(
@@ -182,6 +187,8 @@ export interface InstalledAppsHost {
 
 export interface EntitlementGrantPrompt {
   appId: string;
+  /** Of the file that it is about. An older `appliance` does not say. */
+  digest?: string;
   version: string;
   license: string;
   upgrade: boolean;

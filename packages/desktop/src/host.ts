@@ -162,6 +162,7 @@ export const tauriHost: Omit<ConsoleHost, 'platform'> = {
           target,
           acceptUnknownPublisher: options?.acceptUnknownPublisher ?? false,
           expectReplaced: options?.expectReplaced,
+          expectDigest: options?.expectDigest,
           grantIds: options?.grantIds,
         },
       });

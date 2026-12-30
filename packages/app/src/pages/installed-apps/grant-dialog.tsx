@@ -30,6 +30,7 @@ export function GrantDialog(props: GrantDialogProps) {
 function GrantDialogContent({
   open,
   prompt,
+  changed = false,
   busy = false,
   platform,
   wslMode = 'strict',
@@ -38,6 +39,8 @@ function GrantDialogContent({
 }: {
   open: boolean;
   prompt: EntitlementGrantPrompt;
+  /** It is not what was agreed to before. */
+  changed?: boolean;
   busy?: boolean;
   platform?: 'macos' | 'windows' | 'linux';
   wslMode?: 'strict' | 'cooperative';
@@ -107,6 +110,7 @@ function GrantDialogContent({
               id="grant-dialog-description"
               className="mt-1 text-sm text-[var(--color-muted-foreground)]"
             >
+              {changed ? 'The file changed after you were asked, so this is a new question. ' : ''}
               {prompt.appId} {prompt.version} ({prompt.license}) asks for the controls below. Required controls are
               needed to install; mounts can be declined.
             </DialogDescription>
