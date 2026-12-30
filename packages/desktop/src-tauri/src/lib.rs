@@ -856,7 +856,7 @@ async fn runtime_uninstall_bundle(
     app: AppHandle,
     input: RuntimeUninstallBundleInput,
 ) -> Result<(), String> {
-    let _work = switch::Work::Install.begin();
+    let _work = switch::Work::AppChange.begin();
     let mut args = vec![
         "runtime".into(),
         "uninstall".into(),
@@ -875,6 +875,7 @@ async fn runtime_run_installed(
     app: AppHandle,
     input: RuntimeRunInstalledInput,
 ) -> Result<serde_json::Value, String> {
+    let _work = switch::Work::AppStart.begin();
     // The CLI checks an app that runs already like any other. Nothing here may
     // decide that it can be shown without that.
     let (args, answer) = runtime_open_command(&input)?;
@@ -886,6 +887,7 @@ async fn runtime_run_installed(
 
 #[tauri::command]
 async fn runtime_stop_installed(handle: AppHandle, app: String) -> Result<(), String> {
+    let _work = switch::Work::AppChange.begin();
     run_appliance_capture(&handle, &["runtime".into(), "stop".into(), app])
         .await
         .map(|_| ())
@@ -4431,6 +4433,7 @@ async fn sign_with_vz_entitlement(binary: &std::path::Path) -> Result<(), String
 /// the desktop and the CLI resolve it. Returns the installed path.
 #[tauri::command]
 async fn microvm_install(app: AppHandle) -> Result<String, String> {
+    let _work = switch::Work::Install.begin();
     let source = vm_install_source(&app)
         .ok_or("no installable appliance-vm binary ships with this build")?;
     let home = home_dir().ok_or("cannot resolve the home directory")?;
@@ -5998,6 +6001,7 @@ fn is_too_old_to_tell(stderr: &str) -> bool {
 
 #[tauri::command]
 async fn microvm_delete(app: AppHandle, name: Option<String>, told: Option<String>) -> Result<(), String> {
+    let _work = switch::Work::SandboxDelete.begin();
     let name = vm_name(name);
     let bin = vm_binary().ok_or("appliance-vm is not installed")?;
     let bin = bin.to_string_lossy().to_string();
@@ -8135,6 +8139,8 @@ fn prepend_to_path(dirs: &[String]) {
 #[tauri::command]
 async fn able_account(action: String, switch_account: bool) -> Result<appliance_credhelper::able::Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        // A sign-in waits for the browser. Only looking at the status is no work.
+        let _work = (action != "status").then(|| switch::Work::SignIn.begin());
         use appliance_credhelper::able::{Account, Port};
         let account = Account::host().map_err(str::to_owned)?;
         match action.as_str() {

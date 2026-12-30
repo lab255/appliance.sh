@@ -9,8 +9,13 @@ use std::sync::Mutex;
 pub enum Work {
     Deploy,
     SandboxStart,
+    SandboxDelete,
     ClusterChange,
     Install,
+    AppStart,
+    AppChange,
+    Package,
+    SignIn,
 }
 
 static UNDER_WAY: Mutex<Vec<Work>> = Mutex::new(Vec::new());

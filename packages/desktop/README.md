@@ -104,7 +104,8 @@ An app inside a package that is updated as a whole must not look for updates, no
 - Settings says that updates come with the package.
 - Settings has a button to switch to the other desktop app of the package, from macOS 13.5 on. The package asks the user
   and does the switch; this app only sends it a signal. It asks first itself when work is under way that would stop in
-  the middle. `src-tauri/src/switch.rs` knows that work.
+  the middle: `src-tauri/src/switch.rs` counts the commands, and `lib/work-under-way.ts` of `packages/app` what a page
+  does in more than one step.
 - The menu bar, the Dock and the windows call it Appliance Classic. The file and the identifier keep their names.
 - `ApplianceInside` is `true` in its `Info.plist`, so that a packager can tell the two apart.
 

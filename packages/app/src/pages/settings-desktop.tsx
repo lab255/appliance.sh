@@ -4,29 +4,38 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
 import { SectionCard } from '@/components/ui/section-card';
 import type { DesktopSwitchHost, DesktopWork } from '@/lib/host';
 import { paintPending } from '@/lib/paint-pending';
+import { workUnderWay } from '@/lib/work-under-way';
 
 const WORK: Record<DesktopWork, string> = {
   deploy: 'a deploy',
   'sandbox-start': 'the start of a Sandbox',
+  'sandbox-delete': 'the deletion of a Sandbox',
   'cluster-change': 'a change to a cluster',
   install: 'an installation',
+  'app-start': 'the start of an app',
+  'app-change': 'a change to an app',
+  package: 'the packaging of an app',
+  'sign-in': 'a sign-in',
 };
 
 /** The way to the other desktop app of the package. Appliance itself asks once more, and switches. */
 export function DesktopSwitchSection({ desktop }: { desktop: DesktopSwitchHost }) {
   const confirm = useConfirm();
-  const [offered, setOffered] = React.useState(true);
+  // Not before the app says so, as a button that cannot work is worse than none.
+  const [offered, setOffered] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [said, setSaid] = React.useState<'asked' | 'failed' | null>(null);
 
+  const here = React.useRef(false);
+
   React.useEffect(() => {
-    let current = true;
+    here.current = true;
     desktop.state().then(
-      (state) => current && setOffered(state.offered),
+      (state) => here.current && setOffered(state.offered),
       (error) => console.error('[settings] desktop switch unavailable', error)
     );
     return () => {
-      current = false;
+      here.current = false;
     };
   }, [desktop]);
 
@@ -36,15 +45,20 @@ export function DesktopSwitchSection({ desktop }: { desktop: DesktopSwitchHost }
       setSaid(null);
     });
     try {
-      const { work } = await desktop.state();
-      if (work.length) {
-        const list = new Intl.ListFormat('en').format(work.map((name) => WORK[name]));
+      const state = await desktop.state();
+      // Who has left Settings by now no longer waits for the switch.
+      if (!here.current) return;
+      setOffered(state.offered);
+      if (!state.offered) return;
+      const work = new Set([...state.work, ...workUnderWay()]);
+      if (work.size) {
+        const list = new Intl.ListFormat('en').format([...work].map((name) => WORK[name]));
         const goOn = await confirm({
           title: 'Switch while work is under way?',
           description: `Appliance Classic is busy with ${list}. This can stop before it is done, and you may have to start it again.`,
           confirmLabel: 'Switch anyway',
         });
-        if (!goOn) return;
+        if (!goOn || !here.current) return;
       }
       await desktop.ask();
       setSaid('asked');

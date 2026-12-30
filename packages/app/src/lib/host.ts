@@ -424,7 +424,16 @@ export interface WorkbenchHost {
 // system tray, native notifications, bootstrap driver) are optional
 // fields so the web host can omit them entirely.
 /** Work that stops in the middle when this app ends. What runs in a VM goes on. */
-export type DesktopWork = 'deploy' | 'sandbox-start' | 'cluster-change' | 'install';
+export type DesktopWork =
+  | 'deploy'
+  | 'sandbox-start'
+  | 'sandbox-delete'
+  | 'cluster-change'
+  | 'install'
+  | 'app-start'
+  | 'app-change'
+  | 'package'
+  | 'sign-in';
 
 export interface DesktopSwitchHost {
   /** Not offered where the other desktop app cannot run. */
