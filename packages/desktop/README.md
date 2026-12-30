@@ -106,12 +106,13 @@ An app inside a package that is updated as a whole must not look for updates, no
 - `ApplianceInside` is `true` in its `Info.plist`, so that a packager can tell the two apart.
 
 It opens only from its package: see the next section. Only the `.app` is made, without a disk image or an archive for
-updates, and it needs no key for updates. When a Developer ID is there, Tauri signs it as it signs the app in our disk
-image and in our updates. It is not notarised: that is for the whole package.
+updates, and it needs no key for updates. The build signs each program on its own and then the app, with the Developer ID
+when there is one and otherwise for this computer only. All have the hardened runtime. Only `appliance-vm` has an
+entitlement, the one for virtual machines, as in our disk image. It is not notarised: that is for the whole package.
 
-`scripts/check-inside.mjs` checks it at the end. Run it again with the app from the disk image of the same version as a
-second path, and with the team that signed both as a third word: then it also checks that macOS takes the two for the same app, so that saved keys
-and permissions fit both. The app that a release build leaves in `bundle/macos` is not the one to compare with:
+`scripts/check-inside.mjs` checks all this at the end. Run it again with the app from the disk image of the same version as a
+second path, and with the team that signed both as a third word: then it also checks that macOS takes the two for the
+same app, so that saved keys and permissions fit both. The app that a release build leaves in `bundle/macos` is not the one to compare with:
 `notarize-macos.mjs` signs that one once more, with other entitlements, after it was packed.
 
 ### One desktop app at a time

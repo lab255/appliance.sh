@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 
 // @ts-expect-error a script without types
-import { checkLike, DIFFERENT, differences } from '../scripts/check-inside.mjs';
+import { checkLike, checkPrograms, DIFFERENT, differences } from '../scripts/check-inside.mjs';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), Channel: class {} }));
 // Without the browser router that the package starts.
@@ -67,13 +67,13 @@ it('compares what macOS knows the app by, and takes no empty answer', () => {
       const app = path.startsWith('/in') ? 'in' : 'out';
       if (program === 'plutil') return JSON.stringify(app === 'in' ? inside : ordinary);
       const file = path.split('/').at(-1)!;
-      const id = ['in', 'out', 'appliance-desktop'].includes(file) ? 'sh.appliance.desktop' : file;
+      const id = ['in', 'out'].includes(file) ? 'sh.appliance.desktop' : file;
       const vm = file === 'appliance-vm';
       const answers: Record<string, string> = {
         '-d -r-': `designated => identifier "${id}" and anchor apple generic and certificate leaf[subject.OU] = ABCDE12345\n`,
         '-d --entitlements -': vm ? `[Dict]\n\t[Key] ${virtualization}\n\t[Value]\n\t\t[Bool] true\n` : '',
         '-d --entitlements - --xml': vm ? `<dict><key>${virtualization}</key><true/></dict>` : '',
-        '-dv': 'CodeDirectory v=20500 flags=0x10000(runtime) hashes=1',
+        '-dv': `Identifier=${id}\nCodeDirectory v=20500 flags=0x10000(runtime) hashes=1\n`,
       };
       const what = options.slice(0, -1).join(' ');
       return change(answers[what], `${file} ${what}`, app);
@@ -85,20 +85,21 @@ it('compares what macOS knows the app by, and takes no empty answer', () => {
   // A released program has no older form.
   compare((right, what) => (what.endsWith('--xml') ? '' : right));
 
-  expect(() => compare(() => '')).toThrow(/another requirement/);
+  expect(() => compare(() => '')).toThrow(/another identifier/);
+  expect(only('appliance -d -r-', () => '')).toThrow(/requirement/);
   expect(only('appliance-vm -d --entitlements -', () => '')).toThrow(/entitlements/);
-  expect(only('appliance-vm -dv', () => '')).toThrow(/no hardened runtime/);
+  expect(only('appliance-vm -dv', () => '')).toThrow(/another identifier/);
   expect(only('appliance -dv', (right) => right.replace('0x10000(runtime)', '0x0(none)'))).toThrow(
     /no hardened runtime/
   );
   // The same in both apps, and wrong.
-  for (const what of ['appliance', 'appliance-vm'])
+  for (const what of ['in', 'appliance', 'appliance-credhelper', 'appliance-vm'])
     expect(only(`${what} -d --entitlements -`, (right) => `${right}[Key] com.apple.security.cs.allow-jit\n`)).toThrow(
       /entitlements/
     );
   expect(only('appliance -d --entitlements - --xml', () => '<key>x</key>')).toThrow(/older form/);
   expect(only('appliance -d -r-', (right) => right.replace('"appliance"', '"appliance-vm"'))).toThrow(/requirement/);
-  expect(only('appliance-vm -d -r-', (right) => right.replace('ABCDE', 'XYZAB'))).toThrow(/another requirement/);
+  expect(only('appliance-vm -d -r-', (right) => right.replace('ABCDE', 'XYZAB'))).toThrow(/requirement/);
   // Only one of the two.
   expect(() =>
     compare((right, what, app) =>
@@ -106,4 +107,18 @@ it('compares what macOS knows the app by, and takes no empty answer', () => {
     )
   ).toThrow();
   for (const team of [null, '', 'ABCDE1234.']) expect(() => compare((right) => right, team)).toThrow(/name the team/);
+});
+
+it('needs no other app to look at the programs, nor somebody who signed them', () => {
+  const answer =
+    (rights: string) =>
+    (_: string, ...options: string[]) => {
+      const file = options.at(-1)!.split('/').at(-1)!;
+      if (options[0] === '-dv')
+        return `Identifier=${file === 'in' ? 'sh.appliance.desktop' : file}\nCodeDirectory flags=0x10002(adhoc,runtime)\n`;
+      if (options.includes('--xml')) return '';
+      return file === 'appliance-vm' ? '[Key] com.apple.security.virtualization\n' : rights;
+    };
+  checkPrograms('/in', answer(''));
+  expect(() => checkPrograms('/in', answer('[Key] com.apple.security.cs.allow-jit\n'))).toThrow(/entitlements/);
 });

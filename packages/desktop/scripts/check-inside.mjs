@@ -8,6 +8,7 @@ import { accessSync, constants, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { isMachO } from './macos-signing.mjs';
 
 const page = join(dirname(fileURLToPath(import.meta.url)), '../dist/assets');
 
@@ -24,13 +25,19 @@ export const differences = (one, other) =>
     .filter((key) => !isDeepStrictEqual(one[key], other[key]))
     .sort();
 
-/** The programs of the app: who they say they are, and all entitlements that they have. */
-const PROGRAMS = {
-  'MacOS/appliance-desktop': ['sh.appliance.desktop'],
-  'MacOS/appliance': ['appliance'],
-  'MacOS/appliance-credhelper': ['appliance-credhelper'],
-  'Resources/vm-bin/appliance-vm': ['appliance-vm', 'com.apple.security.virtualization'],
-};
+/** The programs of the app from the inside out: who they say they are, and all entitlements that they have. */
+export const PROGRAMS = [
+  { path: 'Contents/MacOS/appliance', id: 'appliance', rights: [] },
+  { path: 'Contents/MacOS/appliance-credhelper', id: 'appliance-credhelper', rights: [] },
+  {
+    path: 'Contents/Resources/vm-bin/appliance-vm',
+    id: 'appliance-vm',
+    rights: ['com.apple.security.virtualization'],
+  },
+  // The app, which is signed together with its main program.
+  { path: '', id: 'sh.appliance.desktop', rights: [] },
+];
+const MAIN = 'Contents/MacOS/appliance-desktop';
 
 /** What a program says. codesign says some of it as if it were an error. */
 const read = (command, ...options) => {
@@ -44,30 +51,36 @@ const requirementOf = (id, team) =>
   new RegExp(`^designated => identifier "?${id}"? and anchor apple generic and .* = "?${team}"?\\s*$`);
 
 /**
- * What saved keys and permissions depend on is the same as in the ordinary app.
+ * Each program has its name, the hardened runtime, and exactly its entitlements.
  * `codesign` also succeeds when it has nothing to say, so each answer is compared
- * with what is known, and not only the two with each other.
+ * with what is known.
  */
+export function checkPrograms(app, ask = read) {
+  for (const { path, id, rights } of PROGRAMS) {
+    const program = join(app, path);
+    const say = (what) => `${program}: ${what}`;
+    const signature = ask('codesign', '-dv', program);
+    assert.equal(/^Identifier=(.*)$/m.exec(signature)?.[1], id, say('another identifier'));
+    assert.match(signature, /flags=0x\w+\([^)]*\bruntime\b/, say('no hardened runtime'));
+    const keys = (text, key) => [...text.matchAll(key)].map(([, name]) => name).sort();
+    const newer = keys(ask('codesign', '-d', '--entitlements', '-', program), /\[Key\] (\S+)/g);
+    assert.deepEqual(newer, rights, say('entitlements'));
+    // The older form. A program may have only the newer one.
+    const older = keys(ask('codesign', '-d', '--entitlements', '-', '--xml', program), /<key>([^<]+)<\/key>/g);
+    if (older.length) assert.deepEqual(older, rights, say('entitlements in the older form'));
+  }
+}
+
+/** What saved keys and permissions depend on is the same as in the ordinary app. */
 export function checkLike(app, ordinary, team, ask = read) {
   assert.match(team ?? '', /^[A-Z0-9]{10}$/, 'name the team that signed both');
   const info = (one) => JSON.parse(ask('plutil', '-convert', 'json', '-o', '-', join(one, 'Contents/Info.plist')));
   assert.deepEqual(differences(info(app), info(ordinary)), DIFFERENT);
-  for (const [program, [id, ...rights]] of [['', PROGRAMS['MacOS/appliance-desktop']], ...Object.entries(PROGRAMS)]) {
+  for (const one of [app, ordinary]) checkPrograms(one, ask);
+  for (const { path, id } of PROGRAMS) {
     const requirements = [app, ordinary].map((one) => {
-      const path = program ? join(one, 'Contents', program) : one;
-      const say = (what) => `${path}: ${what}`;
-      const requirement = ask('codesign', '-d', '-r-', path);
-      assert.match(requirement, requirementOf(id.replaceAll('.', '\\.'), team), say('another requirement'));
-      const keys = (text, key) => [...text.matchAll(key)].map(([, name]) => name).sort();
-      assert.deepEqual(
-        keys(ask('codesign', '-d', '--entitlements', '-', path), /\[Key\] (\S+)/g),
-        rights,
-        say('entitlements')
-      );
-      // The older form. A program may have only the newer one.
-      const older = keys(ask('codesign', '-d', '--entitlements', '-', '--xml', path), /<key>([^<]+)<\/key>/g);
-      if (older.length) assert.deepEqual(older, rights, say('entitlements in the older form'));
-      assert.match(ask('codesign', '-dv', path), /flags=0x\w+\([^)]*\bruntime\b/, say('no hardened runtime'));
+      const requirement = ask('codesign', '-d', '-r-', join(one, path));
+      assert.match(requirement, requirementOf(id.replaceAll('.', '\\.'), team), `${join(one, path)}: requirement`);
       return requirement;
     });
     assert.equal(...requirements);
@@ -85,14 +98,21 @@ export function checkInside(app, version, pages = page) {
   if (version) assert.equal(plist.CFBundleShortVersionString, version);
   assert.equal(plist.LSMinimumSystemVersion, '11.0');
   assert.ok(plist.NSAppTransportSecurity, 'the exception for appliance.localhost is not in Info.plist');
-  for (const program of Object.keys(PROGRAMS)) accessSync(join(app, 'Contents', program), constants.X_OK);
+  // Another program would be one that nobody signed or looked at.
+  const files = readdirSync(app, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+  const programs = PROGRAMS.map(({ path }) => join(app, path || MAIN));
+  assert.deepEqual(files.filter(isMachO).sort(), programs.sort(), 'other programs than the known ones');
+  for (const program of programs) accessSync(program, constants.X_OK);
 
   const scripts = readdirSync(pages).filter((file) => file.endsWith('.js'));
   assert.ok(scripts.length, `no page in ${pages}`);
-  for (const file of [join(app, 'Contents/MacOS/appliance-desktop'), ...scripts.map((name) => join(pages, name))])
+  for (const file of [join(app, MAIN), ...scripts.map((name) => join(pages, name))])
     assert.deepEqual(tracesIn(readFileSync(file)), [], `an updater is in ${file}`);
-  const program = readFileSync(join(app, 'Contents/MacOS/appliance-desktop'));
+  const program = readFileSync(join(app, MAIN));
   assert.ok(program.includes(ONLY_INSIDE), 'the app also starts by itself');
+  checkPrograms(app);
   execFileSync('codesign', ['--verify', '--deep', '--strict', app], { stdio: 'inherit' });
 }
 
