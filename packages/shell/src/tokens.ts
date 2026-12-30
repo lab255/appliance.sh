@@ -274,7 +274,7 @@ export const WEB: Readonly<
     dangerButtonHover: '#2b2b2b',
     dangerButtonPressed: '#333333',
     questionBackground: '#383838',
-    // GNOME's next darker blue. White on its accent is 3.77:1, and the sidebar's badges are this with text on it.
+    // GNOME's next darker blue. White on its accent is 3.77:1, too little where there is text on it.
     selectedContentBackground: '#1c71d8',
   },
 };
