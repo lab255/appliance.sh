@@ -3,7 +3,8 @@
 `packages/shell` can be made into a Mac app that needs nothing else installed. For now it is called
 **Appliance Preview** and sits beside the released Appliance. It is for Apple silicon, from macOS 13.5.
 
-Nothing publishes it yet.
+Nothing publishes the preview. The one with [both desktops](#both-desktops-in-one-app) is what a release has for Apple
+silicon.
 
 ## Make it
 
@@ -139,9 +140,30 @@ Without `--identity` everything of this build gets a signature that is good for 
 that Node and Aluminium's part are from the same people, so Node also needs `disable-library-validation`. With a
 Developer ID for both it should not. That has not been tried: no build with a real identity was made.
 
-A release needs `--identity` with the Developer ID of the released app, and then Apple's notarisation of the disk
-image, as `packages/desktop/scripts/notarize-macos.mjs` does it. Node's own signature could not be kept: it has a right
-for debugging that Apple refuses.
+The app is only made if each program in it has exactly these rights, in both forms in which a signature keeps them
+(`scripts/rights.mjs`). Node's own signature could not be kept: it has a right for debugging that Apple refuses.
+
+## Release it
+
+`release-desktop.yml` makes the app with both desktops for each release, on Apple silicon:
+
+```sh
+node scripts/package.mjs --build app/appliance.json --inside <Appliance.app> --identity <Developer ID> --release <folder>
+```
+
+`--release` has Apple check the app and the disk image, puts Apple's answer on both, and unpacks the archive again to see
+that it is still whole. It reads `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`. These names stay the same in each
+release:
+
+| File                               | For                                                     |
+| ---------------------------------- | ------------------------------------------------------- |
+| `Appliance_aarch64.dmg`            | The download page                                       |
+| `Appliance_aarch64.app.tar.gz`     | The updater of the desktop that people have from before |
+| `Appliance_aarch64.app.tar.gz.sig` | The same: the signature that this updater asks for      |
+| `checksums-aarch64.txt`            | Anyone who wants to compare                             |
+
+**To try it before a release**, run the workflow by hand with `rehearsal`. It makes, signs and notarises only this app,
+uploads it to the run for a day, and publishes nothing. The archive gets no signature for updates.
 
 ## Beside the released app
 
@@ -205,7 +227,7 @@ To leave out the code of plugins only this time, use `--no-plugins`. An edited c
 
 ## What an updater needs
 
-There is none. Before there is:
+The new desktop has none. Before there is:
 
 - **Its own feed and file names.** The released app reads `latest.json` and puts whatever its archive holds in the
   app's place. The preview must neither read nor write that file, nor publish under a name it uses

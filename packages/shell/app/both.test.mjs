@@ -202,13 +202,18 @@ test('only an earlier desktop that was made for it goes in', () => {
     [/--or-older is for tests/, '--inside', earlier, '--or-older', '--identity', 'none'],
     [/--or-older is for tests/, '--inside', earlier, '--or-older', '--dmg'],
     [/--app is not for both/, '--inside', earlier, '--app', earlier],
+    [/--release needs --identity/, '--inside', earlier, '--release', home],
+    [/--release needs APPLE_ID/, '--inside', earlier, '--identity', 'nobody', '--release', home],
+    [/only the app with both desktops is released/, '--build', here('preview.json'), '--release', home],
   ]) {
     const { status, stderr } = make(...args);
     assert.equal(status, 1);
     assert.match(stderr, why);
   }
   // What people get has one that Appliance signed. The identity is not looked for before that.
-  if (info(earlier).CFBundleShortVersionString === version)
+  // One that is signed would go in, in the place of the app that is checked here.
+  const isSignedHere = /^Signature=adhoc$/m.test(spawnSync('codesign', ['-dv', earlier], { encoding: 'utf8' }).stderr);
+  if (info(earlier).CFBundleShortVersionString === version && isSignedHere)
     refused(/is not signed by Appliance/, () => {}, '--identity', 'nobody');
   assert.deepEqual(all(), first, 'the one that was made is still as it was');
 });

@@ -80,6 +80,20 @@ jobs:
           NPM_CONFIG_ACCESS: public
         run: pnpm run release:ci
 
+      # `nx release` marks it as the latest at once, up to an hour before its
+      # files are there. The last step of release-desktop.yml marks it for good.
+      - name: Keep the release before as the latest for now
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if git log -1 --pretty=%s | grep -qE '^chore\(release\): publish'; then
+            VERSION=$(node -p "require('./packages/desktop/package.json').version")
+            # The release is out, and its files still have to be built.
+            node .github/scripts/latest-release.mjs hold "v${VERSION}" ||
+              echo "::warning::v${VERSION} is marked as the latest before its files are there"
+          fi
+
       - name: Dispatch downstream release artifact builds
         # `nx release` writes a `chore(release): publish X.Y.Z` commit
         # to HEAD only when a version bump actually happened. Tags it

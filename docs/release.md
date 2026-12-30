@@ -45,6 +45,16 @@ AP-226 provisioning checklist (production public key pinned and signature defaul
 5. As the final AP-226 step, change the workflow input `require_signature`
    default to `true`; thereafter a missing secret stops the release.
 
+## When a release is the latest
+
+The desktop's updater, the command line and the download page go by the release that GitHub calls the latest.
+`nx release` gives a new one that mark at once, up to an hour before its files are there. So `release.yml` gives the mark
+back to the release before, and the last step of `release-desktop.yml` moves it once every file of
+`.github/scripts/latest-release.mjs` is there. That is also where a file is added or left out.
+
+If that step stops, the release before stays the latest. Look at which files are missing, run their workflow again for
+the same tag, and then the desktop's.
+
 ## The server image
 
 `release-api-server-image.yml` publishes the image to `ghcr.io/<repository
