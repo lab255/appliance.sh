@@ -24,7 +24,10 @@ impl Home {
     }
     fn new(choice: &str) -> Self {
         let home = Self::empty();
-        fs::create_dir(home.0.join(".appliance")).unwrap();
+        let folder = home.0.join(".appliance");
+        fs::create_dir(&folder).unwrap();
+        // Whatever this computer gives a new folder.
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(home.file("desktop-choice.json"), choice).unwrap();
         fs::write(home.file("desktop.lock"), "").unwrap();
         home
@@ -160,6 +163,17 @@ fn the_place_of_the_app_is_compared_as_a_whole() {
         "/Applications/Appliance.app/Contents/MacOS/appliance-desktop".into(),
     ] {
         assert_eq!(package(&other), None, "{other}");
+    }
+}
+
+#[test]
+fn the_package_can_tell_that_the_app_was_not_chosen() {
+    assert_eq!(inside::status(&Stop::NotChosen), 83);
+    for other in [
+        Stop::End("no lock".into()),
+        Stop::OpenPackage("/a.app".into()),
+    ] {
+        assert_eq!(inside::status(&other), 1);
     }
 }
 

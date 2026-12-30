@@ -118,9 +118,6 @@ mod inside {
     /// The descriptor with the lock.
     const HANDED: RawFd = 3;
 
-    /// How this app ends then, so that the package does not start it again.
-    const NOT_CHOSEN: i32 = 83;
-
     #[derive(Debug, PartialEq)]
     pub enum Stop {
         /// Open the package instead: it starts what the user chose.
@@ -149,22 +146,25 @@ mod inside {
                 keep(lock);
                 clear_environment(&home);
             }
-            Err(Stop::OpenPackage(package)) => {
-                // An absolute path, so it is never taken for an option.
-                let _ = std::process::Command::new("/usr/bin/open")
-                    .arg(package)
-                    .env_clear()
-                    .status();
-                std::process::exit(1);
+            Err(stop) => {
+                eprintln!("{ONLY_INSIDE}: {stop:?}");
+                if let Stop::OpenPackage(package) = &stop {
+                    // An absolute path, so it is never taken for an option.
+                    let _ = std::process::Command::new("/usr/bin/open")
+                        .arg(package)
+                        .env_clear()
+                        .status();
+                }
+                std::process::exit(status(&stop));
             }
-            Err(Stop::NotChosen) => {
-                eprintln!("{ONLY_INSIDE}: another desktop app is chosen");
-                std::process::exit(NOT_CHOSEN);
-            }
-            Err(Stop::End(why)) => {
-                eprintln!("{ONLY_INSIDE}: {why}");
-                std::process::exit(1);
-            }
+        }
+    }
+
+    /// The program that starts this app takes 83 as: do not start it again.
+    pub fn status(stop: &Stop) -> i32 {
+        match stop {
+            Stop::NotChosen => 83,
+            Stop::OpenPackage(_) | Stop::End(_) => 1,
         }
     }
 
