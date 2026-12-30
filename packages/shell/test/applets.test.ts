@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile, open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -402,7 +402,9 @@ async function launch(
   args: string[],
   prefs: object,
   script: string,
-  also: (child: ChildProcess, out: () => string) => void = () => undefined
+  also: (child: ChildProcess, out: () => string) => void = () => undefined,
+  /** As in an app: what it was made as, and the file that is its lock. */
+  packaged?: { build: object; lock: number; file?: string }
 ): Promise<string[]> {
   const root = await mkdtemp(join(home, 'root-'));
   const source = fileURLToPath(new URL('..', import.meta.url));
@@ -410,6 +412,7 @@ async function launch(
     'bin/appliance-shell.mjs',
     'bin/parent.mjs',
     'bin/keeper-gone.mjs',
+    'bin/lock.mjs',
     ...LOADS.map((name) => `src/${name}`),
   ]) {
     await cp(join(source, file), join(root, file));
@@ -419,7 +422,9 @@ async function launch(
     join(root, 'bin/window.mjs'),
     `import { writeFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
-import { whenToEnd } from '../src/windows.ts';
+import { canSwitch, switchDesktop, whenToEnd } from '../src/windows.ts';
+import { takeLock } from './lock.mjs';
+const lock = takeLock();
 const applet = process.env.APPLIANCE_SHELL_APPLET;
 const note = process.env.APPLIANCE_SHELL_NOTE;
 const alone = () => new Worker(new URL('./keeper-gone.mjs', import.meta.url), { workerData: process.ppid });
@@ -437,13 +442,24 @@ setTimeout(() => process.exit(0), 1500);`
   const own = join(root, 'home');
   await mkdir(join(own, '.appliance'), { recursive: true });
   await writeFile(join(own, '.appliance/shell-window.json'), JSON.stringify(prefs));
+  if (packaged) {
+    await writeFile(join(root, 'build.json'), JSON.stringify(packaged.build));
+    const there = join(own, '.appliance/desktop.lock');
+    await (packaged.file ? link(packaged.file, there) : writeFile(there, ''));
+  }
   const child = spawn(process.execPath, [join(root, 'bin/appliance-shell.mjs'), ...args], {
-    env: { ...process.env, HOME: own, USERPROFILE: own },
+    stdio: ['ignore', 'pipe', 'pipe', ...(packaged ? [packaged.lock] : [])],
+    env: {
+      ...process.env,
+      HOME: own,
+      USERPROFILE: own,
+      ...(packaged ? { APPLIANCE_SHELL_LAUNCHER: String(process.pid), APPLIANCE_SHELL_LOCK: '3' } : {}),
+    },
   });
   let out = '';
   let errors = '';
-  child.stdout.on('data', (data) => (out += data));
-  child.stderr.on('data', (data) => (errors += data));
+  child.stdout!.on('data', (data) => (out += data));
+  child.stderr!.on('data', (data) => (errors += data));
   also(child, () => out);
   const code = await new Promise((resolve) => child.on('close', resolve));
   return [...out.trim().split('\n'), ...errorsIn(errors), `ended ${code}`];
@@ -580,6 +596,55 @@ test('the windows close when what opened them is gone', unix, async () => {
   ]);
   assert.ok(Date.now() - began < 5000);
 });
+
+test(
+  'a window asks for the earlier desktop only in an app that has both, and closes nothing for it',
+  unix,
+  async () => {
+    const file = join(home, 'a.lock');
+    const lock = await open(file, 'w');
+    let asked = 0;
+    const count = () => asked++;
+    // Node's test runner has it write a report.
+    if (process.report) process.report.reportOnSignal = false;
+    process.on('SIGUSR2', count);
+    // What a window starts does not get the lock: it could outlive the window, and keep it.
+    const script = `import { fstatSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+const held = fstatSync(lock).ino;
+const theirs = (file) => 'const fs = require("node:fs"); for (let n = 3; n < 40; n++) try {' +
+  ' if (fs.fstatSync(n).ino === ' + held + ') console.log("has the lock") } catch {}';
+process.stdout.write(execFileSync(process.execPath, ['-e', theirs()], { stdio: ['inherit', 'pipe', 'inherit'] }));
+console.log('holds ' + held + ' ' + canSwitch() + ' ' + process.env.APPLIANCE_SHELL_LAUNCHER + ' ' + process.env.APPLIANCE_SHELL_LOCK);
+later(() => console.log(switchDesktop() ? 'asked' : 'nobody to ask'), 200);`;
+    try {
+      const { ino } = await lock.stat();
+      const made = (build: object, its?: string) =>
+        launch([], together, script, undefined, { build, lock: lock.fd, file: its });
+      assert.deepEqual(await made({ both: true }, file), [
+        'opened both',
+        `holds ${ino} true undefined undefined`,
+        'asked',
+        'ended 0',
+      ]);
+      assert.equal(asked, 1);
+      assert.deepEqual(await made({ both: 'yes' }, file), [
+        'opened both',
+        `holds ${ino} false undefined undefined`,
+        'nobody to ask',
+        'ended 0',
+      ]);
+      assert.equal(asked, 1);
+      // Given another file than the lock, nothing opens.
+      const lines = await made({ both: true });
+      assert.ok(lines.some((line) => line.includes('This is not the lock')));
+      assert.ok(!lines.includes('opened both') && lines.includes('ended 1'));
+    } finally {
+      process.off('SIGUSR2', count);
+      await lock.close();
+    }
+  }
+);
 
 /** What `args` prints, started by a program that ends at once. `variable` names that program. */
 async function orphan(args: string[], variable: string): Promise<string> {

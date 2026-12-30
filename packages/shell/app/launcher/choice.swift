@@ -1,0 +1,116 @@
+// Which of the two desktops opens, and that only one of them is open. Nothing
+// here shows anything: ../launcher-check runs it for the tests.
+import Foundation
+
+enum Desktop: String {
+  case new, classic
+  var other: Desktop { self == .new ? .classic : .new }
+
+  /// The new one needs a macOS that the earlier one does not.
+  static func opens(_ choice: Desktop, newRunsHere: Bool) -> Desktop { newRunsHere ? choice : .classic }
+}
+
+struct Failure: Error {
+  let why: String
+  let number: Int32
+  init(_ what: String, _ number: Int32 = errno) {
+    why = "\(what): \(String(cString: strerror(number)))"
+    self.number = number
+  }
+  init(saying why: String, _ number: Int32) {
+    self.why = why
+    self.number = number
+  }
+}
+
+/// The folder `.appliance` of the person, which can be a link, to another disk for
+/// example. It is found and opened once, and all else is reached from there. It
+/// may not belong to someone else, or be open to others for writing. A file in it
+/// may not be a link either.
+final class Folder {
+  static let choice = "desktop-choice.json"
+  static let lock = "desktop.lock"
+  /// More than any choice has.
+  static let most = 4096
+  private let folder: Int32
+
+  init(in home: String) throws {
+    let path = home + "/.appliance"
+    if mkdir(path, 0o700) != 0 && errno != EEXIST { throw Failure(path) }
+    guard let real = realpath(path, nil) else { throw Failure(path) }
+    defer { free(real) }
+    folder = open(real, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard folder >= 0 else { throw Failure(path) }
+    var its = stat()
+    guard fstat(folder, &its) == 0, its.st_uid == getuid(), its.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
+      close(folder)
+      throw Failure(saying: "Other people can change the folder \(path).", EPERM)
+    }
+  }
+  deinit { close(folder) }
+
+  /// A regular file of this person, or nothing.
+  private func file(_ name: String, _ how: Int32) -> (Int32, stat)? {
+    // One that is no regular file could keep this waiting.
+    let file = openat(folder, name, how | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+    guard file >= 0 else { return nil }
+    var its = stat()
+    if fstat(file, &its) == 0, its.st_mode & S_IFMT == S_IFREG, its.st_uid == getuid() { return (file, its) }
+    close(file)
+    return nil
+  }
+
+  /// What was chosen. Whatever is not exactly a choice is none, and then it is the
+  /// new one. The earlier desktop reads it too before it starts, by the same cases:
+  /// see packages/desktop/testdata. What is read as `classic` here has to be that there.
+  func read() -> Desktop {
+    guard let (file, its) = file(Folder.choice, O_RDONLY) else { return .new }
+    defer { close(file) }
+    guard its.st_size <= Folder.most else { return .new }
+    var bytes = [UInt8](repeating: 0, count: Folder.most + 1)
+    var count = 0
+    while count < bytes.count {
+      let more = bytes.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress! + count, $0.count - count) }
+      if more < 0 { return .new }
+      if more == 0 { break }
+      count += more
+    }
+    guard count <= Folder.most else { return .new }
+    // As it is. What is not text becomes a sign that no choice has.
+    let text = String(decoding: bytes[..<count], as: UTF8.self)
+    let version = #""version"\s*:\s*1"#
+    let desktop = #""desktop"\s*:\s*"(?:new|classic)""#
+    let whole = #"\A\s*\{\s*(?:\#(version)\s*,\s*\#(desktop)|\#(desktop)\s*,\s*\#(version))\s*\}\s*\z"#
+      .replacingOccurrences(of: #"\s"#, with: #"[ \t\r\n]"#)
+    let all = NSRange(location: 0, length: text.utf16.count)
+    guard try! NSRegularExpression(pattern: whole).firstMatch(in: text, range: all) != nil else { return .new }
+    return text.contains(#""classic""#) ? .classic : .new
+  }
+
+  /// In a new file that then takes the name, so that nothing is ever written through what is there.
+  func write(_ desktop: Desktop) throws {
+    let made = ".\(Folder.choice).\(UUID().uuidString)"
+    let file = openat(folder, made, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard file >= 0 else { throw Failure(Folder.choice) }
+    let bytes = Array("{\"version\":1,\"desktop\":\"\(desktop.rawValue)\"}\n".utf8)
+    var failure: Failure?
+    if Darwin.write(file, bytes, bytes.count) != bytes.count || fsync(file) != 0 { failure = Failure(Folder.choice) }
+    close(file)
+    if failure == nil && renameat(folder, made, folder, Folder.choice) != 0 { failure = Failure(Folder.choice) }
+    guard let failure else { return }
+    unlinkat(folder, made, 0)
+    throw failure
+  }
+
+  /// The lock that says one of the desktops is open, or nil while another has it.
+  /// It holds until all that were given this descriptor have closed it or ended,
+  /// however they ended. The file stays: a new one would be another lock.
+  func lock() throws -> Int32? {
+    guard let (file, _) = file(Folder.lock, O_RDWR | O_CREAT) else { throw Failure(Folder.lock) }
+    if flock(file, LOCK_EX | LOCK_NB) == 0 { return file }
+    let number = errno
+    close(file)
+    if number == EWOULDBLOCK { return nil }
+    throw Failure(Folder.lock, number)
+  }
+}

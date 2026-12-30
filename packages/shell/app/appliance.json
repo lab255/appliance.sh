@@ -1,0 +1,8 @@
+{
+  "name": "Appliance",
+  "identifier": "sh.appliance.app",
+  "icon": "../../desktop/src-tauri/icons/icon.icns",
+  "updates": "",
+  "changeable": false,
+  "both": true
+}

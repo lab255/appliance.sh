@@ -168,7 +168,7 @@ async function launch(
   after = (_home: string) => {}
 ): Promise<string[]> {
   const root = await mkdtemp(join(home, 'root-'));
-  for (const file of ['appliance-shell.mjs', 'parent.mjs'])
+  for (const file of ['appliance-shell.mjs', 'lock.mjs', 'parent.mjs'])
     await cp(join(package_, 'bin', file), join(root, 'bin', file));
   await mkdir(join(root, 'src'));
   for (const file of LOADS) {

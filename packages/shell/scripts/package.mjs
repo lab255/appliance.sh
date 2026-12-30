@@ -3,16 +3,22 @@
 //
 //   node scripts/package.mjs [--build app/preview.json] [--app <Appliance.app>]
 //                            [--identity <Developer ID>] [--dmg] [--or-older]
+//   node scripts/package.mjs --build app/appliance.json --inside <Appliance.app>
+//                            [--identity <Developer ID>] [--dmg] [--or-older]
 //
 // `--build`     its name, identifier, icon and update address, and whether
 //               people can change Appliance itself in it
 // `--app`       the released app of this version, whose `appliance`,
 //               `appliance-credhelper` and `appliance-vm` go in as they are.
 //               Without it, it is downloaded
+// `--inside`    the earlier desktop, made to be in this app: without an updater.
+//               It goes in whole, and its three programs are used from there.
+//               With an identity it has to be signed by Appliance's team
 // `--identity`  what to sign with. Without it the app runs on this computer
 //               only. It is never looked up, so no key is used by accident
 // `--or-older`  for tests only: right after a release its app is not there yet,
-//               and the newest one that is there goes in instead
+//               and the newest one that is there goes in instead. With
+//               `--inside`, that one may be of another version
 //
 // The app is left in .package/. See docs/shell-app.md.
 
@@ -25,15 +31,17 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { here, ready, REV, root as aluminium } from './aluminium.mjs';
+import { checkRights } from './rights.mjs';
 
 /** The Node that goes in: that of .nvmrc, and the checksum nodejs.org gives for it. */
 const NODE = {
@@ -52,8 +60,14 @@ const TAKEN = ['sh.appliance.desktop'];
 /** The licence of Aluminium at REV. */
 const ALUMINIUM_LICENSE = 'e4298983195a9d433cf879cece6fedb026893a265dfa4743af48a99620d0220d';
 const RELEASES = 'https://github.com/lab255/appliance.sh/releases';
-const PROGRAMS = ['MacOS/appliance', 'MacOS/appliance-credhelper', 'Resources/vm-bin/appliance-vm'];
-const LAUNCHER = 'appliance-app';
+/** The programs of the released app that are used, with the rights that each has there. */
+const RIGHTS = {
+  'MacOS/appliance': [],
+  'MacOS/appliance-credhelper': [],
+  'Resources/vm-bin/appliance-vm': ['com.apple.security.virtualization'],
+};
+const PROGRAMS = Object.keys(RIGHTS);
+const EARLIER_RIGHTS = { ...RIGHTS, 'MacOS/appliance-desktop': [] };
 
 const fail = (why) => {
   console.error(`package: ${why}`);
@@ -68,6 +82,7 @@ const { values: options } = parseArgs({
   options: {
     build: { type: 'string', default: join(here, 'app/preview.json') },
     app: { type: 'string' },
+    inside: { type: 'string' },
     identity: { type: 'string' },
     dmg: { type: 'boolean', default: false },
     'or-older': { type: 'boolean', default: false },
@@ -75,7 +90,11 @@ const { values: options } = parseArgs({
 });
 const { version } = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
 const build = JSON.parse(readFileSync(options.build, 'utf8'));
-const { name, identifier, icon, updates, changeable } = build;
+const { name, identifier, icon, updates, changeable, both = false } = build;
+// The updater of the app before starts the program that it was itself.
+const LAUNCHER = both ? 'appliance-desktop' : 'appliance-app';
+/** Where the released programs are in this one. */
+const RELEASED_AT = both ? 'Helpers/Appliance.app/Contents' : '';
 
 if (process.platform !== 'darwin' || process.arch !== 'arm64') fail('this makes an app for Apple silicon, on one');
 if (!['source', 'native', 'web'].every(ready)) fail('Aluminium is not here. Run: pnpm run setup');
@@ -88,12 +107,19 @@ if (TAKEN.includes(identifier)) fail(`${identifier} is the released app’s`);
 if (options.identity !== undefined && !options.identity.trim()) fail('--identity is empty');
 if (options['or-older'] && (options.identity || options.dmg))
   fail('--or-older is for tests: not with --identity or --dmg');
+if (both !== !!options.inside) fail(both ? 'the earlier desktop goes in this one: --inside' : '--inside is for both');
+if (both && options.app) fail('--app is not for both: its programs come with --inside');
 if (updates) fail('it has no updater yet, so there is nothing to give an address');
 
 const place = join(here, '.package');
 const cache = join(place, 'cache');
 const bundle = join(place, `${name}.app`);
 const inside = (...path) => join(bundle, 'Contents', ...path);
+// Before anything is made or got. Whatever goes in stays as it is: it may neither
+// be deleted with the app of the last time, nor have this folder in it.
+for (const from of [options.app, options.inside].filter(Boolean))
+  if (isIn(place, from) || [bundle, join(place, 'dmg')].some((each) => isIn(from, each)))
+    fail(`${from} is where this app is made, so that would change it`);
 mkdirSync(cache, { recursive: true });
 
 /** Into the cache. With `optional`, nothing if it is not there. */
@@ -168,6 +194,58 @@ async function released() {
   return { app, programs: wanted };
 }
 
+/**
+ * Whether this is that folder or in it, or would be once it is there. By what is
+ * there, as its name can be written in several ways.
+ */
+function isIn(path, folder) {
+  if (!existsSync(folder)) return false;
+  const its = statSync(folder);
+  let is = resolve(path);
+  while (!existsSync(is)) is = dirname(is);
+  for (let at = realpathSync(is); ; at = dirname(at)) {
+    const { dev, ino } = statSync(at);
+    if (dev === its.dev && ino === its.ino) return true;
+    if (at === dirname(at)) return false;
+  }
+}
+
+const hasExactly = (folder, rights) => {
+  try {
+    checkRights(folder, rights);
+  } catch (error) {
+    fail(error.message);
+  }
+};
+
+/** The earlier desktop for this app, once it is known to be that, and its version. */
+function earlier() {
+  const app = resolve(options.inside);
+  const info = JSON.parse(run('plutil', '-convert', 'json', '-o', '-', join(app, 'Contents/Info.plist')));
+  // The released one would replace itself in here, and so break the signature of the whole.
+  if (info.ApplianceInside !== true) fail(`${app} is not made to be in another app`);
+  if (info.CFBundleIdentifier !== TAKEN[0]) fail(`${app} is not the earlier desktop`);
+  if (info.CFBundleURLTypes || info.CFBundleDocumentTypes) fail(`${app} takes links or files, which only one may`);
+  const is = info.CFBundleShortVersionString;
+  if (is !== version) {
+    if (!options['or-older']) fail(`${app} is version ${is}, not ${version}`);
+    console.log(`FOR TESTS ONLY: the earlier desktop in it is ${is}, not ${version}.`);
+  }
+  for (const program of Object.keys(EARLIER_RIGHTS)) {
+    if (spawnSync('lipo', [join(app, 'Contents', program), '-verify_arch', 'arm64']).status !== 0)
+      fail(`${program} in ${app} is not for Apple silicon`);
+  }
+  const { status } = spawnSync('codesign', ['--verify', '--deep', '--strict', `-R=${RELEASED}`, app]);
+  if (status !== 0) {
+    if (options.identity) fail(`${app} is not signed by Appliance`);
+    console.log('FOR TESTS ONLY: the earlier desktop in it is not signed by Appliance.');
+    run('codesign', '--verify', '--deep', '--strict', app);
+  }
+  // It keeps its signature in here, and so the rights that it came with.
+  hasExactly(join(app, 'Contents'), EARLIER_RIGHTS);
+  return { app, programs: is };
+}
+
 async function node() {
   const file = `node-v${NODE.version}-darwin-arm64`;
   const archive = await download(`https://nodejs.org/dist/v${NODE.version}/${file}.tar.gz`, `${file}.tar.gz`, {
@@ -194,7 +272,7 @@ const plist = (path, value) => {
   run('plutil', '-convert', 'xml1', path);
 };
 
-const { app: from, programs } = await released();
+const { app: from, programs } = both ? earlier() : await released();
 const runtime = await node();
 // Not from .aluminium: what CI keeps of that is only what is needed to run it.
 const license = await download(
@@ -203,13 +281,18 @@ const license = await download(
   { sha256: ALUMINIUM_LICENSE }
 );
 rmSync(bundle, { recursive: true, force: true });
-for (const folder of ['MacOS', 'Resources/licenses', 'Resources/vm-bin'])
+for (const folder of ['MacOS', 'Resources/licenses', both ? 'Helpers' : 'Resources/vm-bin'])
   mkdirSync(inside(folder), { recursive: true });
 
-// The programs of the released app, with their signatures.
-for (const program of PROGRAMS) {
-  cpSync(join(from, 'Contents', program), inside(program));
-  run('codesign', '--verify', '--strict', `-R=${RELEASED}`, inside(program));
+if (both) {
+  // Whole, with its signature and the programs in it.
+  run('cp', '-Rc', from, inside('Helpers/Appliance.app'));
+} else {
+  // The programs of the released app, with their signatures.
+  for (const program of PROGRAMS) {
+    cpSync(join(from, 'Contents', program), inside(program));
+    run('codesign', '--verify', '--strict', `-R=${RELEASED}`, inside(program));
+  }
 }
 
 // Its own code. A module is looked for in each folder further up, and those
@@ -223,7 +306,10 @@ writeFileSync(
   join(shell, 'package.json'),
   json({ name: '@appliance.sh/shell', version, private: true, type: 'module' })
 );
-writeFileSync(join(shell, 'build.json'), json({ name, identifier, version, updates, changeable: changeable === true }));
+writeFileSync(
+  join(shell, 'build.json'),
+  json({ name, identifier, version, updates, changeable: changeable === true, both })
+);
 const files = (folder, to, names) => {
   for (const file of names) cpSync(join(aluminium, 'packages', folder, file), join(to, file));
 };
@@ -256,16 +342,19 @@ cpSync(join(ws, 'lib'), join(shell, 'node_modules/ws/lib'), { recursive: true, d
 
 // Node is called what the app is: macOS names a window's app after its program.
 // Not where that is the name of another program here, in capitals or not.
-const taken = [LAUNCHER, ...PROGRAMS.map((program) => program.split('/').at(-1))];
+const taken = [LAUNCHER, ...(both ? [] : PROGRAMS.map((program) => program.split('/').at(-1)))];
 const nodeName = taken.includes(name.toLowerCase()) ? `${name} Desktop` : name;
 cpSync(join(runtime, 'bin/node'), inside('MacOS', nodeName));
 run('strip', '-x', inside('MacOS', nodeName));
+// The earlier desktop runs on an older macOS than Node does, so with that in it
+// this opens there too, and the launcher opens the earlier one.
+const macos = both ? '11.0' : NODE.macos;
 run(
   'swiftc',
   '-O',
   '-target',
-  `arm64-apple-macos${NODE.macos}`,
-  join(here, 'app/launcher.swift'),
+  `arm64-apple-macos${macos}`,
+  ...['main', 'choice', 'start'].map((file) => join(here, `app/launcher/${file}.swift`)),
   '-o',
   inside('MacOS', LAUNCHER)
 );
@@ -287,7 +376,7 @@ plist(inside('Info.plist'), {
   CFBundleShortVersionString: version,
   CFBundleVersion: version,
   LSApplicationCategoryType: 'public.app-category.developer-tools',
-  LSMinimumSystemVersion: NODE.macos,
+  LSMinimumSystemVersion: macos,
   // The launcher has no icon in the Dock. A window's own process gives itself one.
   LSUIElement: true,
   // Installed apps are reached as http://<name>.appliance.localhost.
@@ -307,12 +396,18 @@ plist(inside('Info.plist'), {
 // Node runs whatever it is given, so it is not signed as the app: a script that
 // someone else starts with it is not to be taken for the app by macOS.
 sign(join(native, 'aluminium.node'), `${identifier}.aluminium`);
-sign(inside('MacOS', nodeName), `${identifier}.node`, [
-  'allow-jit',
-  ...(options.identity ? [] : ['disable-library-validation']),
-]);
+const nodeRights = ['allow-jit', ...(options.identity ? [] : ['disable-library-validation'])];
+sign(inside('MacOS', nodeName), `${identifier}.node`, nodeRights);
 sign(bundle, identifier);
 run('codesign', '--verify', '--deep', '--strict', bundle);
+const inHelpers = (rights) =>
+  Object.fromEntries(Object.entries(rights).map((each) => [`Helpers/Appliance.app/Contents/${each[0]}`, each[1]]));
+hasExactly(inside(), {
+  [`MacOS/${LAUNCHER}`]: [],
+  [`MacOS/${nodeName}`]: nodeRights.map((right) => `com.apple.security.cs.${right}`),
+  [relative(inside(), join(native, 'aluminium.node'))]: [],
+  ...(both ? inHelpers(EARLIER_RIGHTS) : RIGHTS),
+});
 
 // It builds its first window, with sample data and nothing on screen.
 const home = mkdtempSync(join(tmpdir(), 'appliance-package-'));
@@ -327,17 +422,19 @@ const check = spawnSync(
   }
 );
 rmSync(home, { recursive: true, force: true });
-// For app/package.test.mjs.
-writeFileSync(join(place, 'programs.json'), json({ version: programs }));
+// For app/package.test.mjs and app/both.test.mjs.
+writeFileSync(join(place, both ? 'both.json' : 'programs.json'), json({ version: programs }));
 if (check.status !== 0) fail('its first window can’t be built');
 
 const size = (path) =>
   statSync(path).isDirectory()
     ? readdirSync(path).reduce((sum, file) => sum + size(join(path, file)), 0)
     : statSync(path).size;
+const programsSize = PROGRAMS.reduce((sum, program) => sum + size(inside(RELEASED_AT, program)), 0);
 const parts = {
   Node: size(inside('MacOS', nodeName)),
-  ...Object.fromEntries(PROGRAMS.map((program) => [program.split('/').at(-1), size(inside(program))])),
+  ...Object.fromEntries(PROGRAMS.map((program) => [program.split('/').at(-1), size(inside(RELEASED_AT, program))])),
+  ...(both ? { 'The earlier desktop without these': size(inside('Helpers')) - programsSize } : {}),
   Aluminium: size(host),
   'For browsers': size(join(shell, 'dist')) + size(join(shell, 'node_modules')),
   'Appliance itself': size(join(shell, 'src')) + size(join(shell, 'bin')),

@@ -24,7 +24,7 @@ after(async () => {
 });
 
 test('a checkout can be changed, and a packaged app asks first if it says so', async () => {
-  assert.deepEqual(readBuild(), { packaged: false, changeable: 'always' });
+  assert.deepEqual(readBuild(), { packaged: false, changeable: 'always', both: false });
   const says = async (json: string) => {
     await writeFile(join(folder, 'build.json'), json);
     const { packaged, changeable } = readBuild(folder);
@@ -36,6 +36,14 @@ test('a checkout can be changed, and a packaged app asks first if it says so', a
   assert.equal(await says('{}'), 'never');
   assert.equal(await says('{"changeable":"yes"}'), 'never');
   await assert.rejects(says('{'));
+  for (const [json, both] of [
+    ['{"both":true}', true],
+    ['{"both":"true"}', false],
+    ['{}', false],
+  ] as const) {
+    await says(json);
+    assert.equal(readBuild(folder).both, both, json);
+  }
   // What Settings says of it, and nothing where it isn't whole.
   await writeFile(join(folder, 'build.json'), '{"name":"Some App","version":"1.2.3"}');
   assert.deepEqual(readBuild(folder).release, { name: 'Some App', version: '1.2.3' });

@@ -26,6 +26,7 @@ What it is called is in `app/preview.json`. A later app is made in the same way 
 | ------------ | ------------------------------------------------------------------------ |
 | `name`       | As shown in the Finder, the Dock and the menus                           |
 | `identifier` | How macOS tells it from other apps. `sh.appliance.desktop` is refused    |
+| `both`       | `true` has the earlier desktop in it too. See below                      |
 | `icon`       | A file beside it                                                         |
 | `updates`    | The address of its update feed. Refused as long as there is no updater   |
 | `changeable` | `true` has a switch in Settings for "Change Appliance itself". See below |
@@ -48,7 +49,7 @@ Right after a release its Mac app is not there yet, and then this stops with a 4
 takes the newest release before it that has one, checks it in the same way, and says so. It is refused with `--identity`
 and `--dmg`, so an app for other people never has the programs of an older release.
 
-The launcher (`app/launcher.swift`) is what macOS starts. It starts Node with `bin/appliance-shell.mjs`, passes on
+The launcher (`app/launcher`) is what macOS starts. It starts Node with `bin/appliance-shell.mjs`, passes on
 what macOS asks of the app, and has no icon in the Dock. A window's own process has that. If one of these programs
 ends without the others, they end too, so no window stays behind that nothing looks after.
 
@@ -63,13 +64,65 @@ and `herdr` are looked for in the system's folders, then in `/opt/homebrew/bin`,
 
 **Variables.** Any program can set some for all apps that are opened later. The launcher keeps only `HOME`, `USER`,
 `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_*`, `SSH_AUTH_SOCK` and `__CF_USER_TEXT_ENCODING`, so a proxy set in that way
-is not used. A `bb` in another place can be named when the app is opened:
+is not used. A `bb` in another place can be named when the app is opened, but not in the one with both desktops:
 
 ```sh
 open "Appliance Preview.app" --args --bb <path of bb> --bb-server <its address>
 ```
 
 The path has to be a full one, and the address on this computer or with `https`. Anything else is left out.
+
+## Both desktops in one app
+
+`app/appliance.json` makes an app called **Appliance** that opens the new desktop and has the earlier one in it, whole,
+at `Contents/Helpers/Appliance.app`. People know that one as **Appliance Classic**. The `appliance` command, the engine and the key helper are used from there, so they
+are in the app once.
+
+```sh
+node scripts/package.mjs --build app/appliance.json --inside <Appliance.app>
+```
+
+`--inside` takes an earlier desktop that was made for this: `ApplianceInside` in its `Info.plist` is true, and it has no
+updater. The released one is refused. With `--identity` it has to be signed by Appliance's team. For tests
+`node app/stand-in.mjs` makes a stand-in from the released app that the packager got before.
+
+**Which one opens.** The launcher reads `~/.appliance/desktop-choice.json` each time:
+
+```json
+{ "version": 1, "desktop": "new" }
+```
+
+`desktop` is `new` or `classic`. Exactly these two fields count, in a regular file of the person, of at most 4 KB. For
+anything else, and without the file, the new desktop opens. `~/.appliance` can be a link to another place, but has to
+belong to the person, and nobody else may write in it: otherwise neither desktop opens, and the launcher says why. The
+home folder is the one that the computer knows for the person, whatever `HOME` says. Only the launcher writes the file,
+and only after a person pressed a button in a question that it showed itself: always in a new file that then takes the
+name.
+
+| When it asks                                                            | What is offered                           |
+| ----------------------------------------------------------------------- | ----------------------------------------- |
+| A desktop asks to switch: its button in Settings                        | Switch, Cancel. Nothing closes until then |
+| A desktop has no window after a minute, or ends in its first 15 seconds | Try again, open the other one, or close   |
+| Option is held while Appliance is opened                                | Either one, or cancel                     |
+
+If the window turns up after all, the question goes away. A desktop that is closed, or made to end from outside, never
+opens the other one.
+
+On a macOS before 13.5, which the new desktop needs, the earlier one always opens.
+
+**Never both.** `~/.appliance/desktop.lock` is locked (`flock`) from the launcher's start until the last program of the
+open desktop has ended. The programs of a desktop, also the server for browsers, get the open file handed down, check that it is the lock, and only
+keep it; what they start does not get it. Before the other desktop starts, the launcher takes the lock anew, which only
+works once all of them have ended. The file is never deleted. An Appliance that was installed by itself does not know the lock:
+if one is open, the launcher says so and brings it to the front.
+
+**What the earlier desktop is told.** Nothing but the lock, as file 3, and the short list of variables below. It is
+started so that macOS asks for permissions in its own name, as if a person had opened it. It checks that its parent is
+the launcher around it. If not, it opens the app around it and ends. It also reads the choice itself: if it finds another
+one, it ends with status 83, and the new desktop opens instead.
+
+**For the new desktop.** `canSwitch()` in `src/windows.ts` says whether there is an earlier one to go to, and
+`switchDesktop()` has the launcher ask.
 
 ## Rights
 

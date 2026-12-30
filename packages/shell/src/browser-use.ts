@@ -20,6 +20,8 @@ export interface BrowserUseOptions {
   /** Asks the person. */
   asks: Pick<BrowserAsks, 'yes' | 'tell'>;
   changed?: (use: Use) => void;
+  /** The number of the lock that says one of the desktops is open. The server keeps it too, until it has ended. */
+  lock?: number;
   /** Another port, and page, for tests. */
   port?: number;
   folder?: string;
@@ -148,12 +150,16 @@ export class BrowserUse {
   private start(): void {
     clearTimeout(this.timer);
     this.set('starting');
-    const { folder, node = [] } = this.options;
+    const { folder, node = [], lock } = this.options;
     const its = JSON.stringify({ on: this.isOn, port: this.way.port, folder });
     const child = spawn(
       process.execPath,
       [...node, '--disable-sigusr1', fileURLToPath(new URL('../bin/serve.mjs', import.meta.url)), its],
-      { stdio: ['ignore', 'inherit', 'inherit', 'ipc'], env: environment() }
+      {
+        stdio: ['ignore', 'inherit', 'inherit', 'ipc', ...(lock ? [lock] : [])],
+        // It takes the variable away before it starts anything itself.
+        env: { ...environment(), ...(lock ? { APPLIANCE_SHELL_LOCK: '4' } : {}) },
+      }
     );
     this.child = child;
     const began = Date.now();

@@ -10,7 +10,10 @@ import { readFiles } from '../src/serve/files.ts';
 import { main } from '../src/serve/main.ts';
 import { AccountSignIn } from '../src/serve/signin.ts';
 import { thisComputer } from '../src/serve/ways.ts';
+import { takeLock } from './lock.mjs';
 
+// Only to keep it: the other desktop does not open while this is still here.
+takeLock();
 const { on, port, folder } = JSON.parse(process.argv[2]);
 const cli = JSON.parse(process.env.APPLIANCE_CLI ?? '["appliance"]');
 const way = thisComputer(port);

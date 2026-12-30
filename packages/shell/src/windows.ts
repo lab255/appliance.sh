@@ -47,7 +47,7 @@ export const ASK = 4;
 /** What a window asks of the program that opened it. */
 export interface Request {
   /** Start this window again, open another one, or close the others. */
-  do: 'reopen' | 'open' | 'alone';
+  do: 'reopen' | 'open' | 'alone' | 'switch';
   /** The window to open. */
   applet?: Applet;
   /** What this window is for from now on: one applet, or null for both. */
@@ -98,3 +98,16 @@ export function request(what: Request): boolean {
   process.kill(keeper, 'SIGUSR2');
   return true;
 }
+
+/**
+ * Whether the earlier desktop can be opened from here: only in an app that has
+ * both, opened as an app. It stays as it is while the window is open.
+ */
+export const canSwitch = (): boolean => process.env.APPLIANCE_SHELL_SWITCH === '1' && keeperOf() !== null;
+
+/**
+ * Ask for the earlier desktop. The program that macOS opened asks the person, over
+ * this window, and closes it only on a yes. It alone writes down what was chosen.
+ * Returns whether it is there to ask.
+ */
+export const switchDesktop = (): boolean => canSwitch() && request({ do: 'switch', self: null });

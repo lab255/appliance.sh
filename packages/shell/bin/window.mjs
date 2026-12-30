@@ -2,9 +2,12 @@
 // run. `--check` builds the first window without showing it.
 
 import { Worker } from 'node:worker_threads';
+import { takeLock } from './lock.mjs';
 
 const isCheck = process.argv[3] === '--check';
 const keeper = Number(process.env.APPLIANCE_SHELL_KEEPER);
+// It has it only to keep it.
+takeLock();
 if (keeper && !isCheck) {
   // It ended before this one began.
   if (process.ppid !== keeper) process.exit(1);

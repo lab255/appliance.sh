@@ -1,0 +1,137 @@
+{
+  "about": "What each text in ~/.appliance/desktop-choice.json means. Null: it says nothing. More than 4096 bytes also say nothing.",
+  "cases": [
+    {
+      "text": "{\"version\":1,\"desktop\":\"classic\"}",
+      "means": "classic"
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":\"new\"}",
+      "means": "new"
+    },
+    {
+      "text": " \r\n\t{ \"desktop\" : \"classic\", \"version\" : 1 }\n",
+      "means": "classic"
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":\"\\u0063lassic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1.0,\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1e0,\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":\"1\",\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":true,\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":2,\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":257,\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":\"Classic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":\"classic \"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":null}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":[\"classic\"]}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":{\"classic\":null}}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":\"classic\",\"more\":1}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":\"new\",\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"version\":1,\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "[1,\"classic\"]",
+      "means": null
+    },
+    {
+      "text": "\"classic\"",
+      "means": null
+    },
+    {
+      "text": "null",
+      "means": null
+    },
+    {
+      "text": "\ufeff{\"version\":1,\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":\"classic\"}{}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":\"classic\"}\u0000",
+      "means": null
+    },
+    {
+      "text": "\u00a0{\"version\":1,\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":\"classic\"}\u00a0",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":\"classic\",}",
+      "means": null
+    },
+    {
+      "text": "{'version':1,'desktop':'classic'}",
+      "means": null
+    },
+    {
+      "text": "// a word\n{\"version\":1,\"desktop\":\"classic\"}",
+      "means": null
+    },
+    {
+      "text": "",
+      "means": null
+    },
+    {
+      "text": "{\"version\":1,\"desktop\":\"classic\"",
+      "means": null
+    }
+  ]
+}
