@@ -488,6 +488,8 @@ export interface ConsoleHost extends InspectionHost {
    * When present, Settings exposes a "Check for updates" panel.
    */
   updater?: UpdaterHost;
+  /** This app is part of a package that is updated as a whole. It has no `updater` then. */
+  updatedWithPackage?: boolean;
   /** Optional host identity. This never authorizes local apps or grants. */
   account?: {
     status(): Promise<AbleAccountStatus>;
