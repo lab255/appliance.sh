@@ -4442,7 +4442,7 @@ async fn microvm_install(app: AppHandle) -> Result<String, String> {
     let dest = bin_dir.join(VM_BIN_NAME);
     // In the app with both desktops the launcher has put it there, with the
     // signature that it was released with, which one made here would replace.
-    if is_same_file(&source, &dest) {
+    if is_installed(&source, &dest) {
         return Ok(dest.to_string_lossy().to_string());
     }
     // Unlink first: overwriting in place would truncate the inode a
@@ -4460,16 +4460,22 @@ async fn microvm_install(app: AppHandle) -> Result<String, String> {
     Ok(dest.to_string_lossy().to_string())
 }
 
-/// Whether both are there with the same bytes.
-fn is_same_file(one: &std::path::Path, other: &std::path::Path) -> bool {
-    // Cheap, before reading both in full.
-    let size = |path| {
-        fs::metadata(path)
-            .ok()
-            .filter(|its| its.is_file())
-            .map(|its| its.len())
+/// Whether the engine is there already: with the same bytes, and as a program.
+fn is_installed(source: &std::path::Path, dest: &std::path::Path) -> bool {
+    let its = |path| fs::metadata(path).ok().filter(|its| its.is_file());
+    let (Some(ours), Some(there)) = (its(source), its(dest)) else {
+        return false;
     };
-    size(one).is_some() && size(one) == size(other) && fs::read(one).ok() == fs::read(other).ok()
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if there.permissions().mode() & 0o100 == 0 {
+            return false;
+        }
+    }
+    // The size first, before reading both in full.
+    ours.len() == there.len()
+        && matches!((fs::read(source), fs::read(dest)), (Ok(ours), Ok(there)) if ours == there)
 }
 
 /// Ensure the managed engine binary in ~/.appliance/bin matches the one
@@ -4492,7 +4498,7 @@ async fn ensure_vm_installed(
         return Ok(());
     };
     let dest = home_dir().map(|h| h.join(SHARED_PROFILES_DIR).join("bin").join(VM_BIN_NAME));
-    if dest.is_some_and(|dest| is_same_file(&source, &dest)) {
+    if dest.is_some_and(|dest| is_installed(&source, &dest)) {
         return Ok(());
     }
     let _ = on_event.send(serde_json::json!({
@@ -8374,16 +8380,39 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let (ours, there) = (dir.join("ours"), dir.join("there"));
-        std::fs::write(&ours, "engine 2").unwrap();
-        assert!(!is_same_file(&ours, &there), "none is there");
-        assert!(!is_same_file(&there, &there));
+        let can = |path: &std::path::Path, mode: u32| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            #[cfg(not(unix))]
+            let _ = (path, mode);
+        };
+        let write = |path: &std::path::Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            can(path, 0o755);
+        };
+        write(&ours, "engine 2");
+        assert!(!is_installed(&ours, &there), "none is there");
+        assert!(!is_installed(&there, &there));
         for other in ["engine 1", "engine 20", ""] {
-            std::fs::write(&there, other).unwrap();
-            assert!(!is_same_file(&ours, &there), "{other}");
+            write(&there, other);
+            assert!(!is_installed(&ours, &there), "{other}");
         }
-        std::fs::write(&there, "engine 2").unwrap();
-        assert!(is_same_file(&ours, &there));
-        assert!(!is_same_file(&dir, &dir), "folders");
+        write(&there, "engine 2");
+        assert!(is_installed(&ours, &there));
+        assert!(!is_installed(&dir, &dir), "folders");
+        #[cfg(unix)]
+        {
+            can(&there, 0o644);
+            assert!(!is_installed(&ours, &there), "nobody can run it");
+            // What can't be read is not taken for the same.
+            write(&there, "engine 1");
+            can(&ours, 0o100);
+            can(&there, 0o100);
+            assert!(!is_installed(&ours, &there), "neither can be read");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
