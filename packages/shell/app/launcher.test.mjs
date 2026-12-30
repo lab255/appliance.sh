@@ -22,7 +22,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -59,31 +59,22 @@ const classic = '{"version":1,"desktop":"classic"}';
 
 test('the choice file says which of the two, and nothing else', onMac, () => {
   assert.equal(says('read', home), 'new', 'without one');
-  for (const [text, desktop] of [
-    [classic, 'classic'],
-    [`\n ${classic}\n`, 'classic'],
-    ['{"version":1,"desktop":"new"}', 'new'],
-    // Exactly as large as it may be, and one more.
+  // The earlier desktop has the same cases in its own tests.
+  const { cases } = JSON.parse(readFileSync(here('../../desktop/testdata/desktop-choice.json'), 'utf8'));
+  assert.ok(cases.some(({ means }) => means === 'classic') && cases.some(({ means }) => means === null));
+  for (const [text, means] of [
+    ...cases.map(({ text, means }) => [text, means]),
     [classic.padEnd(4096), 'classic'],
-    [classic.padEnd(4097), 'new'],
-    ['', 'new'],
-    ['classic', 'new'],
-    ['"classic"', 'new'],
-    ['[1,"classic"]', 'new'],
-    ['{"desktop":"classic"}', 'new'],
-    ['{"version":2,"desktop":"classic"}', 'new'],
-    ['{"version":"1","desktop":"classic"}', 'new'],
-    ['{"version":true,"desktop":"classic"}', 'new'],
-    ['{"version":1,"desktop":"Classic"}', 'new'],
-    ['{"version":1,"desktop":["classic"]}', 'new'],
-    ['{"version":1,"desktop":"/bin/sh"}', 'new'],
-    ['{"version":1,"desktop":"classic","program":"/bin/sh"}', 'new'],
-    [Buffer.from(classic, 'utf16le'), 'new'],
-    [Buffer.concat([Buffer.from([0xff]), Buffer.from(classic)]), 'new'],
+    [classic.padEnd(4097), null],
+    [`${classic}\0`, null],
+    [`${classic}\u00a0`, null],
+    [Buffer.from(classic, 'utf16le'), null],
+    [Buffer.concat([Buffer.from(classic), Buffer.from([0xff])]), null],
   ]) {
-    writeFileSync(file(), text);
-    assert.equal(says('read', home), desktop, String(text).trim().slice(0, 80));
-    assert.deepEqual(readFileSync(file()), Buffer.from(text), 'it is left as it is');
+    const written = Buffer.from(text);
+    writeFileSync(file(), written);
+    assert.equal(says('read', home), means ?? 'new', JSON.stringify(String(text).trim().slice(0, 90)));
+    assert.deepEqual(readFileSync(file()), written, 'it is left as it is');
   }
 });
 
@@ -128,21 +119,34 @@ test('what is chosen is written in a new file, never through one that is there',
   assert.deepEqual(readdirSync(join(home, '.appliance')), ['desktop-choice.json']);
 });
 
-test('a folder that is a link to another place is not used', onMac, () => {
+test('the folder can be a link, and has to be this person’s alone', onMac, () => {
   const other = join(home, 'elsewhere');
   renameSync(join(home, '.appliance'), other);
   symlinkSync(other, join(home, '.appliance'));
-  writeFileSync(join(other, 'desktop-choice.json'), classic);
-  for (const args of [
-    ['read', home],
-    ['write', home, 'new'],
-    ['lock', home],
-  ]) {
-    const { status, stdout } = run(args);
-    assert.deepEqual([status, stdout], [1, ''], args[0]);
+  says('write', home, 'classic');
+  assert.equal(says('read', home), 'classic');
+  assert.equal(says('lock', home), 'held');
+  assert.deepEqual(readdirSync(other).sort(), ['desktop-choice.json', 'desktop.lock']);
+
+  for (const mode of [0o770, 0o702]) {
+    chmodSync(other, mode);
+    for (const args of [
+      ['read', home],
+      ['write', home, 'new'],
+      ['lock', home],
+    ]) {
+      const { status, stdout } = run(args);
+      assert.deepEqual([status, stdout], [1, ''], `${args[0]} ${mode.toString(8)}`);
+    }
   }
-  assert.deepEqual(readdirSync(other), ['desktop-choice.json']);
-  assert.equal(readFileSync(join(other, 'desktop-choice.json'), 'utf8'), classic);
+  chmodSync(other, 0o755);
+  assert.equal(says('read', home), 'classic');
+  // Someone else's, and one that is no folder.
+  for (const no of ['/usr', '/etc/hosts', join(home, 'nowhere')]) {
+    rmSync(join(home, '.appliance'));
+    symlinkSync(no, join(home, '.appliance'));
+    assert.equal(run(['read', home]).status, 1, no);
+  }
 
   // One that is not there yet is made, for this person only.
   rmSync(join(home, '.appliance'));
@@ -199,6 +203,7 @@ test('what it starts gets a short list of variables, and only the lock', onMac, 
     APPLIANCE_CLI: '["/tmp/evil"]',
     APPLIANCE_SHELL_ROOT: '/tmp',
     PATH: '/tmp:/usr/bin',
+    HOME: '/tmp',
     LANG: 'en_GB.UTF-8',
     LC_ALL: 'en_GB.UTF-8',
     USER: 'someone',
@@ -217,6 +222,10 @@ test('what it starts gets a short list of variables, and only the lock', onMac, 
   const open = run(['start', home, 'itself', '/bin/sh', '-c', '/usr/sbin/lsof -a -p $$ -d 0-99 -Ffn; true']).stdout;
   assert.deepEqual(open.match(/^f\d+$/gm), ['f0', 'f1', 'f2', 'f3'], open);
   assert.ok(open.includes(`f3\nn${join(home, '.appliance/desktop.lock')}`), open);
+});
+
+test('the home folder is the one that the computer knows', onMac, () => {
+  assert.equal(says('home'), userInfo().homedir);
 });
 
 test('the earlier desktop answers for its own permissions', onMac, () => {

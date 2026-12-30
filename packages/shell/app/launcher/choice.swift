@@ -12,12 +12,17 @@ enum Desktop: String {
 
 struct Failure: Error {
   let why: String
-  init(_ what: String, _ number: Int32 = errno) { why = "\(what): \(String(cString: strerror(number)))" }
+  let number: Int32
+  init(_ what: String, _ number: Int32 = errno) {
+    why = "\(what): \(String(cString: strerror(number)))"
+    self.number = number
+  }
 }
 
-/// The folder `.appliance` of the person. It is opened once, and all else is
-/// reached from there: neither it nor a file in it may be a link to another
-/// place, or belong to someone else.
+/// The folder `.appliance` of the person, which can be a link, to another disk for
+/// example. It is found and opened once, and all else is reached from there. It
+/// may not belong to someone else, or be open to others for writing. A file in it
+/// may not be a link either.
 final class Folder {
   static let choice = "desktop-choice.json"
   static let lock = "desktop.lock"
@@ -28,10 +33,12 @@ final class Folder {
   init(in home: String) throws {
     let path = home + "/.appliance"
     if mkdir(path, 0o700) != 0 && errno != EEXIST { throw Failure(path) }
-    folder = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard let real = realpath(path, nil) else { throw Failure(path) }
+    defer { free(real) }
+    folder = open(real, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard folder >= 0 else { throw Failure(path) }
     var its = stat()
-    guard fstat(folder, &its) == 0, its.st_uid == getuid() else {
+    guard fstat(folder, &its) == 0, its.st_uid == getuid(), its.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
       close(folder)
       throw Failure(path, EPERM)
     }
@@ -49,7 +56,9 @@ final class Folder {
     return nil
   }
 
-  /// What was chosen. Whatever is not exactly a choice is none, and then it is the new one.
+  /// What was chosen. Whatever is not exactly a choice is none, and then it is the
+  /// new one. The earlier desktop reads it too before it starts, by the same cases:
+  /// see packages/desktop/testdata. What is read as `classic` here has to be that there.
   func read() -> Desktop {
     guard let (file, its) = file(Folder.choice, O_RDONLY) else { return .new }
     defer { close(file) }
@@ -62,13 +71,16 @@ final class Folder {
       if more == 0 { break }
       count += more
     }
-    // With a zero in it, it would be read as another way to write letters down.
-    guard count <= Folder.most, !bytes[..<count].contains(0), let text = String(bytes: bytes[..<count], encoding: .utf8),
-      let all = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], all.count == 2,
-      let version = all["version"] as? NSNumber, CFGetTypeID(version) != CFBooleanGetTypeID(), version == 1,
-      let desktop = all["desktop"] as? String
-    else { return .new }
-    return Desktop(rawValue: desktop) ?? .new
+    guard count <= Folder.most else { return .new }
+    // As it is. What is not text becomes a sign that no choice has.
+    let text = String(decoding: bytes[..<count], as: UTF8.self)
+    let version = #""version"\s*:\s*1"#
+    let desktop = #""desktop"\s*:\s*"(?:new|classic)""#
+    let whole = #"\A\s*\{\s*(?:\#(version)\s*,\s*\#(desktop)|\#(desktop)\s*,\s*\#(version))\s*\}\s*\z"#
+      .replacingOccurrences(of: #"\s"#, with: #"[ \t\r\n]"#)
+    let all = NSRange(location: 0, length: text.utf16.count)
+    guard try! NSRegularExpression(pattern: whole).firstMatch(in: text, range: all) != nil else { return .new }
+    return text.contains(#""classic""#) ? .classic : .new
   }
 
   /// In a new file that then takes the name, so that nothing is ever written through what is there.

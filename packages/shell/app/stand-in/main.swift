@@ -22,8 +22,7 @@ if isInside {
   guard isOurs() else {
     let open = Process()
     open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    // Only a test sets the home folder for one app.
-    open.arguments = ["--env", "HOME=\(home)", package.path]
+    open.arguments = [package.path]
     try! open.run()
     open.waitUntilExit()
     exit(0)
@@ -37,7 +36,7 @@ if isInside {
   let choice = try? String(contentsOfFile: home + "/.appliance/desktop-choice.json", encoding: .utf8)
   guard choice?.contains("\"classic\"") == true else { exit(5) }
 }
-if FileManager.default.fileExists(atPath: home + "/stand-in-fails") { exit(6) }
+if let how = try? String(contentsOfFile: home + "/stand-in-fails", encoding: .utf8) { exit(Int32(how)!) }
 
 typealias Responsible = @convention(c) (pid_t) -> pid_t
 let responsible = unsafeBitCast(

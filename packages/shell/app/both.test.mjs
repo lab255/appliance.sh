@@ -4,8 +4,9 @@
 //   node --test app/both.test.mjs
 //
 // With a folder in SCREENS it also opens it and presses its buttons as a person
-// does, so that is for CI's own screens. It needs no secrets, and keeps to a home
-// of its own. For the earlier desktop it needs the stand-in of app/stand-in.mjs.
+// does. That is only for CI's own computers: the launcher takes no other home
+// folder than the person's. It needs no secrets. For the earlier desktop it needs
+// the stand-in of app/stand-in.mjs.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -37,7 +38,9 @@ const inside = (path) => join(app, 'Contents', path);
 const earlier = inside('Helpers/Appliance.app');
 const launcherFile = inside('MacOS/appliance-desktop');
 const CLASSIC = 'sh.appliance.desktop';
-const { SCREENS: screens } = process.env;
+const { SCREENS: screens, GITHUB_ACTIONS: onGitHub } = process.env;
+if (screens && onGitHub !== 'true')
+  throw new Error('This would use your own ~/.appliance, and end programs. It is for CI.');
 
 const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -161,10 +164,10 @@ test('only an earlier desktop that was made for it goes in', () => {
   assert.deepEqual(all(), first, 'the one that was made is still as it was');
 });
 
-const forget = () => rmSync(join(home, '.appliance/desktop-choice.json'), { force: true });
+const forget = () => rmSync(join(homedir(), '.appliance/desktop-choice.json'), { force: true });
 const seen = { skip: !screens && 'SCREENS is not set' };
 let tool;
-/** How it is opened: what any program can set for the apps that are opened later, and a home of its own. */
+/** How it is opened: with what any program can set for the apps that are opened later, also another home. */
 const open = (what = app, env = {}, ...args) => {
   const evil = {
     NODE_OPTIONS: `--import=${home}/evil.mjs`,
@@ -237,10 +240,10 @@ const press = (button) => {
   assert.equal(status, 0, stderr);
 };
 const choice = () => {
-  const file = join(home, '.appliance/desktop-choice.json');
+  const file = join(homedir(), '.appliance/desktop-choice.json');
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).desktop : undefined;
 };
-const given = () => JSON.parse(readFileSync(join(home, 'stand-in.json'), 'utf8'));
+const given = () => JSON.parse(readFileSync(join(homedir(), 'stand-in.json'), 'utf8'));
 const nothing = () =>
   until('nothing is open', () => !launcher() && !running(build.identifier).length && !running(CLASSIC).length);
 /** Watches that the two are never there at once, from what a person can see. */
@@ -271,7 +274,7 @@ afterEach(async () => {
     .map((line) => line.trim().match(/^(\d+) (.*)$/))
     .filter((each) => each && (each[2].startsWith(`${app}/`) || each[2].startsWith(`${home}/`)));
   for (const each of left) spawnSync('kill', ['-9', each[1]]);
-  rmSync(join(home, 'stand-in-fails'), { force: true });
+  rmSync(join(homedir(), 'stand-in-fails'), { force: true });
   forget();
   if (left.length) await wait(1000);
 });
@@ -288,7 +291,6 @@ before(() => {
 });
 
 test('it opens the new desktop, and goes to the earlier one and back only on a yes', seen, async () => {
-  const was = existsSync(join(homedir(), '.appliance'));
   // A path starts nothing, wherever it stands.
   open(app, {}, '--bb', '/usr/bin/true', '/bin/sh', '--demo');
   const [window] = await until('the new desktop', () => news().length && news());
@@ -299,9 +301,10 @@ test('it opens the new desktop, and goes to the earlier one and back only on a y
     const has = run('ps', 'eww', '-o', 'command=', '-p', String(each));
     assert.ok(has.includes(`APPLIANCE_VM=${earlier}/Contents/Resources/vm-bin/appliance-vm`), 'they can be read');
     assert.doesNotMatch(has, / (NODE_|DYLD_|BB_CLI)/);
+    assert.ok(has.includes(` HOME=${homedir()} `) || has.trim().endsWith(` HOME=${homedir()}`));
     assert.ok(!has.includes('/bin/sh') && !has.includes(`${home}/evil`));
     // The lock is with each of them.
-    const lock = `${home}/.appliance/desktop.lock`;
+    const lock = `${homedir()}/.appliance/desktop.lock`;
     assert.ok(run('lsof', '-p', String(each), '-Fn').includes(`n${lock}`), 'it has the lock');
   }
   assert.equal(choice(), undefined, 'nothing was chosen');
@@ -326,6 +329,7 @@ test('it opens the new desktop, and goes to the earlier one and back only on a y
   assert.deepEqual(has.arguments, []);
   assert.equal(has.itself, true, 'macOS asks for permissions in its own name');
   const names = Object.keys(has.variables).filter((name) => !name.startsWith('LC_'));
+  assert.equal(has.variables.HOME, homedir());
   const may = [
     'HOME',
     'USER',
@@ -358,7 +362,7 @@ test('it opens the new desktop, and goes to the earlier one and back only on a y
   running(build.identifier, 'quit');
   await nothing();
   assert.ok(!existsSync(join(home, 'loaded')), 'nothing of others was loaded');
-  assert.equal(existsSync(join(homedir(), '.appliance')), was, 'it kept to the home it was given');
+  assert.ok(!existsSync(join(home, '.appliance')), 'the home that was set is not used');
 });
 
 test('the earlier desktop does not run beside the new one, however it is opened', seen, async () => {
@@ -382,7 +386,7 @@ test('the earlier desktop does not run beside the new one, however it is opened'
   await nothing();
 
   // Without its launcher the earlier one stays. Opened again, it is that one.
-  writeFileSync(join(home, '.appliance/desktop-choice.json'), '{"version":1,"desktop":"classic"}');
+  writeFileSync(join(homedir(), '.appliance/desktop-choice.json'), '{"version":1,"desktop":"classic"}');
   open();
   const [{ pid }] = await until('the earlier desktop', () => classics().length && classics());
   process.kill(launcher(), 'SIGKILL');
@@ -467,6 +471,25 @@ ${readFileSync(file, 'utf8')}`
   }
 });
 
+test('an earlier desktop that reads another choice is not started twice', seen, async () => {
+  // It says so with an end of its own.
+  writeFileSync(join(homedir(), 'stand-in-fails'), '83');
+  mkdirSync(join(homedir(), '.appliance'), { recursive: true });
+  writeFileSync(join(homedir(), '.appliance/desktop-choice.json'), '{"version":1,"desktop":"classic"}');
+  open();
+  const [{ pid }] = await until('the new desktop', () => news().length && news());
+  assert.equal(buttons(), '', 'without a question');
+  rmSync(join(homedir(), 'stand-in-fails'));
+  askInNew();
+  await question(['OK'], 'it can not open now');
+  press('OK');
+  await wait(1500);
+  assert.equal(news()[0].pid, pid);
+  assert.equal(running(CLASSIC).length, 0);
+  running(build.identifier, 'quit');
+  await nothing();
+});
+
 const AGAIN = ['Try Again', 'Open Appliance Classic', 'Close'];
 test('a new desktop that fails is asked about, and never left by itself', seen, async () => {
   // It can't make a folder for itself, and ends at once.
@@ -491,12 +514,12 @@ test('a new desktop that fails is asked about, and never left by itself', seen, 
   await nothing();
 
   // The same the other way.
-  writeFileSync(join(home, 'stand-in-fails'), '');
+  writeFileSync(join(homedir(), 'stand-in-fails'), '1');
   open();
   await question(['Try Again', 'Open Appliance', 'Close'], 'the earlier failed');
   press('Open Appliance');
   const [{ pid }] = await until('the new desktop', () => news().length && news());
-  rmSync(join(home, 'stand-in-fails'));
+  rmSync(join(homedir(), 'stand-in-fails'));
   assert.equal(choice(), 'new');
 
   // Someone makes it end, in order or by force. That moves nobody.
@@ -571,7 +594,7 @@ test('with Option held it asks which one', seen, async () => {
 test('a choice that is damaged, or a link to another file, opens the new desktop', seen, async () => {
   const other = join(home, 'other.json');
   writeFileSync(other, '{"version":1,"desktop":"classic"}');
-  const file = join(home, '.appliance/desktop-choice.json');
+  const file = join(homedir(), '.appliance/desktop-choice.json');
   symlinkSync(other, file);
   open();
   await until('the new desktop', () => news().length);

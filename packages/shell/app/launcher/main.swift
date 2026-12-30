@@ -24,6 +24,8 @@ let released = hasBoth ? earlier + "/Contents" : contents
 let newRunsHere = ProcessInfo.processInfo.isOperatingSystemAtLeast(.init(majorVersion: 13, minorVersion: 5, patchVersion: 0))
 
 let variables = ProcessInfo.processInfo.environment
+/// A test of the app with only the new desktop gives it one of its own.
+let home = hasBoth ? homeOfPerson() : variables["HOME"] ?? homeOfPerson()
 var arguments = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") }
 var bb: [String: String] = [:]
 if hasBoth {
@@ -73,6 +75,8 @@ final class Launcher: NSObject, NSApplicationDelegate {
   private var lock: Int32?
   /// What opens once the desktop that is open has ended.
   private var next: Desktop?
+  /// The earlier desktop said that it may not start. It is not started again by this program.
+  private var isRefused = false
   private var isAsking = false
   private var leaving = false
   private var signals: [DispatchSourceSignal] = []
@@ -82,6 +86,8 @@ final class Launcher: NSObject, NSApplicationDelegate {
   /// Without a window for this long, or an end this early, it did not open.
   private let patience = 60.0
   private let early = 15.0
+  /// How the earlier desktop ends if it reads another choice than this did.
+  private static let refusal: Int32 = 83
 
   func applicationDidFinishLaunching(_: Notification) {
     let asked = hasBoth && newRunsHere && NSEvent.modifierFlags.contains(.option)
@@ -95,7 +101,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
     }
     guard hasBoth else { return soon { self.start(.new) } }
     // Without it nothing was chosen, and the earlier desktop does not open.
-    folder = try? Folder(in: home(of: variables))
+    folder = try? Folder(in: home)
     soon {
       self.takeTurn(until: Date() + 10) {
         guard asked else { return self.start(self.chosen()) }
@@ -117,6 +123,8 @@ final class Launcher: NSObject, NSApplicationDelegate {
       do {
         lock = try folder.lock()
         isFree = lock != nil
+      } catch let failure as Failure where [ENOSPC, EDQUOT, EROFS].contains(failure.number) {
+        // Nobody can have it then. The new desktop opens without, the earlier one not.
       } catch let failure as Failure {
         tell("\(name) can’t open", failure.why)
         exit(1)
@@ -141,7 +149,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
   // MARK: Opening and ending
 
   private func start(_ desktop: Desktop) {
-    var its = environment(from: variables)
+    var its = environment(from: variables, home: home)
     let process: pid_t
     do {
       if desktop == .new {
@@ -195,6 +203,11 @@ final class Launcher: NSObject, NSApplicationDelegate {
     }
     // It was about what is no longer open.
     if isAsking { stopAsking() }
+    let isRefusal = open.desktop == .classic && status & 0x7f == 0 && status >> 8 & 0xff == Launcher.refusal
+    if isRefusal {
+      isRefused = true
+      if newRunsHere { return again(.new) }
+    }
     if status == 0 && (open.hasShown || !hasBoth) { exit(0) }
     let isEarly = !open.hasShown || Date() < open.began + early
     soon { hasBoth && isEarly ? self.failed(open.desktop, nil) : self.endedLater(open.desktop, status) }
@@ -245,7 +258,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
   private func failed(_ desktop: Desktop, _ why: String?) {
     let what = why ?? "Your apps and projects are not affected."
     if leaving { return }
-    guard hasBoth, newRunsHere else {
+    guard hasBoth, newRunsHere, !isRefused else {
       return ask("\(called(desktop)) didn’t open", what, ["Try Again", "Close"]) == 0 ? change(to: desktop) : giveUp()
     }
     let picked = ask("\(called(desktop)) didn’t open", what, ["Try Again", "Open \(called(desktop.other))", "Close"])
@@ -265,6 +278,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
 
   private func askToSwitch() {
     guard hasBoth, newRunsHere, let open, open.hasShown, !isAsking, next == nil, !leaving else { return }
+    if isRefused { return tell("\(called(.classic)) can’t open now", "Quit \(name) and open it again.") }
     let other = open.desktop.other
     let what = "This closes \(called(open.desktop)). Your apps and projects keep running."
     guard ask("Switch to \(called(other))?", what, ["Switch", "Cancel"]) == 0, self.open?.process == open.process,

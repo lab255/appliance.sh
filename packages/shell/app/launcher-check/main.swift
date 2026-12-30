@@ -17,13 +17,14 @@ do {
   case "start":
     // Starts the rest of the words with the lock, ends, and leaves it with that.
     guard let lock = try Folder(in: words[1]).lock() else { say("busy"); break }
-    let variables = environment(from: ProcessInfo.processInfo.environment)
+    let variables = environment(from: ProcessInfo.processInfo.environment, home: words[1])
     let itself = words[2] == "itself"
     let started = try run(words[3], Array(words.dropFirst(4)), variables, lock: lock, itself: itself)
     if words[2] == "leave" { break }
     var status: Int32 = 0
     waitpid(started, &status, 0)
     exit(status == 0 ? 0 : 1)
+  case "home": say(homeOfPerson())
   case "responsible":
     // Who macOS asks for permissions for: this process, or what started it.
     typealias Responsible = @convention(c) (pid_t) -> pid_t

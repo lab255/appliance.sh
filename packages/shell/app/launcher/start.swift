@@ -13,12 +13,13 @@ func program(of process: pid_t) -> String? {
 /// Which variables both desktops get: only those that say who and where the
 /// person is. Others could name code to load, programs to run or servers to go
 /// through, and any program can set them for all apps that are opened later.
-func environment(from all: [String: String]) -> [String: String] {
-  let kept = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"]
+func environment(from all: [String: String], home: String) -> [String: String] {
+  let kept = ["USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"]
   var these = all.filter { kept.contains($0.key) || $0.key.hasPrefix("LC_") }
+  these["HOME"] = home
   // The system's own, and those a terminal would look in.
   var path = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-  for folder in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", home(of: all) + "/.local/bin"]
+  for folder in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", home + "/.local/bin"]
   where FileManager.default.fileExists(atPath: folder) {
     path.append(folder)
   }
@@ -26,11 +27,8 @@ func environment(from all: [String: String]) -> [String: String] {
   return these
 }
 
-/// The home folder as Node and the `appliance` command find it.
-func home(of all: [String: String]) -> String {
-  if let home = all["HOME"], home.hasPrefix("/") { return home }
-  return String(cString: getpwuid(getuid()).pointee.pw_dir)
-}
+/// The home folder of the person, as the computer knows it. A variable can be set to another.
+func homeOfPerson() -> String { String(cString: getpwuid(getuid()).pointee.pw_dir) }
 
 /// The number of the lock in what is started, after the three that every program has.
 let LOCK: Int32 = 3

@@ -91,7 +91,9 @@ updater. The released one is refused. With `--identity` it has to be signed by A
 ```
 
 `desktop` is `new` or `classic`. Exactly these two fields count, in a regular file of the person, of at most 4 KB. For
-anything else, and without the file, the new desktop opens. Only the launcher writes it, and only after a person pressed
+anything else, and without the file, the new desktop opens. `~/.appliance` can be a link to another place, but has to
+belong to the person, and nobody else may write in it. The home folder is the one that the computer knows for the person,
+whatever `HOME` says. Only the launcher writes it, and only after a person pressed
 a button in a question that it showed itself: always in a new file that then takes the name.
 
 | When it asks                                                            | What is offered                           |
@@ -113,7 +115,8 @@ if one is open, the launcher says so and brings it to the front.
 
 **What the earlier desktop is told.** Nothing but the lock, as file 3, and the short list of variables below. It is
 started so that macOS asks for permissions in its own name, as if a person had opened it. It checks that its parent is
-the launcher around it. If not, it opens the app around it and ends.
+the launcher around it. If not, it opens the app around it and ends. It also reads the choice itself: if it finds another
+one, it ends with status 83, and the new desktop opens instead.
 
 **For the new desktop.** `canSwitch()` in `src/windows.ts` says whether there is an earlier one to go to, and
 `switchDesktop()` has the launcher ask.
