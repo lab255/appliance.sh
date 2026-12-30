@@ -96,6 +96,10 @@ export type Palette = Readonly<Record<Role, Color>>;
 /** `fluent_palette`. Its `fluent_high_contrast` is all system colours. */
 const windows: Palette = {
   ...NATIVE,
+  // The accent of a dark window is light here, with dark text on it. So a mark
+  // is as blue as the main buttons and the checkboxes, which the link colour is not.
+  mark: { system: 'accent' },
+  onMark: { system: 'textOnAccent' },
   // The preset's #2c2c2c does not follow a contrast theme; this is #2b2b2b and does.
   elevatedBackground: { system: 'controlBackground' },
   sidebarBackground: { system: 'windowBackground' },
@@ -256,8 +260,8 @@ export const WEB: Readonly<
     buttonHover: '#3d3d3d',
     buttonPressed: '#2e2e2e',
     buttonDisabled: '#2a2a2a',
-    markHover: '#b3f0ff',
-    markPressed: '#c8f4ff',
+    markHover: '#80bdeb',
+    markPressed: '#99cbf0',
     dangerButton: '#202020',
     dangerButtonHover: '#333333',
     dangerButtonPressed: '#262626',
@@ -324,6 +328,9 @@ export const text = TEXT[system];
 /** The least each system asks of what can be pressed, in points, each way. */
 export const TARGETS: Record<System, number> = { mac: 20, windows: 32, linux: 34 };
 export const target = TARGETS[system];
+
+/** What a comment's mark is drawn with, where the system could be asked for it. */
+export type Marks = Partial<Record<'mark' | 'onMark', HexColor>>;
 
 /**
  * Every role as `--alu-<role>` on `where`, for what a browser draws: the web

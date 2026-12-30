@@ -1,9 +1,9 @@
 /** The page about an app: what it is, who made it, what it may do, and getting it. */
 
-import { Button, Checkbox, Column, computed, Divider, Dyn, Row, Surface, Text, type Child } from 'aluminium';
+import { Button, Column, computed, Divider, Dyn, Row, Surface, Text, type Child } from 'aluminium';
 import { BROWSE, PLAYER } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { buttons, caption, card, heading, mark, scroll, tells, tile, title } from './parts.ts';
+import { buttons, caption, card, checkbox, heading, mark, scroll, tells, tile, title } from './parts.ts';
 import type { Asking, Listing, Owned, Permission, Tier } from './shelf.ts';
 import {
   atComputer,
@@ -244,12 +244,14 @@ export function asks({ shelf }: Desk, { needs, changed }: Asking, name: string, 
       // The box is called this.
       .accessibilityHidden();
     return Row(
-      Checkbox('')
-        .bind(chosen)
-        .enabled(() => open)
-        .accessibilityLabel(notYet ? `${text}. ${words.asks.notYet}.` : text)
-        .testId(`consent.${id}`)
-        .shrink(0),
+      checkbox({
+        label: '',
+        checked: chosen,
+        enabled: open,
+        a11yLabel: notYet ? `${text}. ${words.asks.notYet}.` : text,
+        testId: `consent.${id}`,
+        shrink: 0,
+      }),
       open ? says.onClick(() => chosen.update((is) => !is)).focusable(false) : says
     )
       .gap(8)

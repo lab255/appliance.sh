@@ -19,6 +19,40 @@ index c35cfef..91f30e3 100644
              })
          })
          .collect()
+diff --git a/crates/aluminium-capi/src/platform.rs b/crates/aluminium-capi/src/platform.rs
+index 5ee59df..51151dd 100644
+--- a/crates/aluminium-capi/src/platform.rs
++++ b/crates/aluminium-capi/src/platform.rs
+@@ -67,6 +67,29 @@ pub fn capabilities_json(capabilities: &Capabilities) -> String {
+     serde_json::to_string(capabilities).expect("Capabilities serialises")
+ }
+ 
++/// What the system's colour `name` is now, as `#rrggbbaa`, in a dark window or
++/// a light one. `None` where a backend can't say it from any thread, which is
++/// everywhere but Windows, and for a name that is no colour's.
++pub fn system_color(name: &str, dark: bool) -> Option<String> {
++    use aluminium_core::protocol::{Appearance, SystemColor};
++    let color: SystemColor = serde_json::from_value(name.into()).ok()?;
++    let appearance = if dark {
++        Appearance::Dark
++    } else {
++        Appearance::Light
++    };
++    #[cfg(target_os = "windows")]
++    {
++        let c = aluminium_windows::WindowsBackend::system_color(color, appearance);
++        Some(format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a))
++    }
++    #[cfg(not(target_os = "windows"))]
++    {
++        let _ = (color, appearance);
++        None
++    }
++}
++
+ type Started = Box<dyn FnOnce(Capabilities)>;
+ 
+ thread_local! {
 diff --git a/crates/aluminium-capi/src/ui.rs b/crates/aluminium-capi/src/ui.rs
 index fea497c..5e5431e 100644
 --- a/crates/aluminium-capi/src/ui.rs
@@ -488,6 +522,58 @@ index 3bcd238..5cbebd7 100644
          .expect("the Inbox row");
      let f = ui.absolute_frame(inbox);
      let pill = pills
+diff --git a/crates/aluminium-core/src/controls/indicator.rs b/crates/aluminium-core/src/controls/indicator.rs
+index c63b370..9a68df2 100644
+--- a/crates/aluminium-core/src/controls/indicator.rs
++++ b/crates/aluminium-core/src/controls/indicator.rs
+@@ -305,7 +305,7 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
+     let mut content: Vec<View> = vec![part.into()];
+     let label = props.label.map(reader);
+     if let Some(label) = &label {
+-        let label = label.clone();
++        let (label, shown) = (label.clone(), label.clone());
+         let m = machine.clone();
+         let text = label_text(Text::dynamic(move || label()), props.size, &common.style)
+             .dynamic_color(move || {
+@@ -315,6 +315,8 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
+                     crate::theme::ColorToken::TertiaryLabel
+                 }
+             })
++            // Without a word it takes no room, and the ring is the box's.
++            .hidden(move || shown().is_empty())
+             .a11y_hidden(true);
+         content.push(text.into());
+     }
+diff --git a/crates/aluminium-core/src/controls/tests.rs b/crates/aluminium-core/src/controls/tests.rs
+index 3e7e260..fcb3284 100644
+--- a/crates/aluminium-core/src/controls/tests.rs
++++ b/crates/aluminium-core/src/controls/tests.rs
+@@ -585,6 +585,25 @@ fn a_themed_checkbox_toggles_by_click_and_space() {
+     assert!(ui.a11y_tree().contains("checkbox \"Notify\" focused"));
+ }
+ 
++/// One whose words are beside it, as a label of their own.
++#[test]
++fn a_themed_checkbox_without_words_is_as_wide_as_its_box() {
++    let ui = ui(|| {
++        crate::view::Row::new()
++            .child(
++                Checkbox::new("")
++                    .a11y_label("Notify")
++                    .control_style(ControlStyle::Themed),
++            )
++            .into()
++    });
++    let id = by_role(&ui, AccessibilityRole::Checkbox);
++    let row = ui.widget(id).frame;
++    let inside = ui.native_children(crate::protocol::NativeParent::SurfaceContent(id));
++    let part = ui.widget(inside[0]).frame;
++    assert_eq!((row.width, part.x), (part.width, 0.0));
++}
++
+ #[test]
+ fn a_themed_switch_reports_its_state() {
+     let on = signal(true);
 diff --git a/crates/aluminium-core/src/runtime/client.rs b/crates/aluminium-core/src/runtime/client.rs
 index 74c7d2f..47bcf13 100644
 --- a/crates/aluminium-core/src/runtime/client.rs
@@ -599,6 +685,50 @@ index 866f8b3..eb825ce 100644
          let old_scope = {
              let mut inner = rc.borrow_mut();
              let Some(h) = inner.hosts.get_mut(&host) else {
+diff --git a/crates/aluminium-core/src/theme/defaults_tests.rs b/crates/aluminium-core/src/theme/defaults_tests.rs
+index 5f010f0..b021713 100644
+--- a/crates/aluminium-core/src/theme/defaults_tests.rs
++++ b/crates/aluminium-core/src/theme/defaults_tests.rs
+@@ -182,6 +182,11 @@ fn fluent_preset_matches_wave4b_2_4() {
+     assert_eq!(t.metrics.focus_ring_width, 2.0);
+     assert_eq!(t.metrics.focus_ring_offset, 1.0);
+     assert_eq!(t.metrics.focus_ring_style, FocusRingStyle::TwoTone);
++    // Appliance's gray in dark, where WinUI's is white.
++    assert_eq!(
++        c.focus_ring,
++        adaptive(rgba(0, 0, 0, 228), rgb(160, 161, 159))
++    );
+     // High contrast adds GroupBorder → Label, AccentText → Link.
+     assert_eq!(
+         high(&t, ColorToken::GroupBorder),
+diff --git a/crates/aluminium-core/src/theme/palettes.golden.txt b/crates/aluminium-core/src/theme/palettes.golden.txt
+index 49a7144..c0c12d8 100644
+--- a/crates/aluminium-core/src/theme/palettes.golden.txt
++++ b/crates/aluminium-core/src/theme/palettes.golden.txt
+@@ -52,7 +52,7 @@ preset Windows
+   FillHover: #00000009, #FFFFFF0F | #00000009, #FFFFFF0F
+   FillPressed: #00000006, #FFFFFF0A | #00000006, #FFFFFF0A
+   FillDisabled: #F9F9F94D, #FFFFFF0B | #F9F9F94D, #FFFFFF0B
+-  FocusRing: #000000E4, #FFFFFF | Label, Label
++  FocusRing: #000000E4, #A0A19F | Label, Label
+   Danger: #C42B1C, #FF99A4 | Label, Label
+   Warning: #9D5D00, #FCE100 | Label, Label
+   Success: #0F7B0F, #6CCB5F | Label, Label
+diff --git a/crates/aluminium-core/src/theme/presets.rs b/crates/aluminium-core/src/theme/presets.rs
+index 13910c3..ce1524e 100644
+--- a/crates/aluminium-core/src/theme/presets.rs
++++ b/crates/aluminium-core/src/theme/presets.rs
+@@ -259,8 +259,8 @@ pub(crate) const fn fluent_palette() -> Palette {
+         fill_hover: adaptive(rgba(0, 0, 0, 9), rgba(255, 255, 255, 15)),
+         fill_pressed: adaptive(rgba(0, 0, 0, 6), rgba(255, 255, 255, 10)),
+         fill_disabled: adaptive(rgba(249, 249, 249, 77), rgba(255, 255, 255, 11)),
+-        // FocusStrokeColorOuter.
+-        focus_ring: adaptive(rgba(0, 0, 0, 228), WHITE),
++        // FocusStrokeColorOuter; in dark, Appliance's gray.
++        focus_ring: adaptive(rgba(0, 0, 0, 228), rgb(160, 161, 159)),
+         // SystemFillColorCritical / Caution / Success.
+         danger: adaptive(rgb(196, 43, 28), rgb(255, 153, 164)),
+         warning: adaptive(rgb(157, 93, 0), rgb(252, 225, 0)),
 diff --git a/crates/aluminium-core/src/tree/composite/host.rs b/crates/aluminium-core/src/tree/composite/host.rs
 index a58afea..f7bdcea 100644
 --- a/crates/aluminium-core/src/tree/composite/host.rs
@@ -865,6 +995,169 @@ index 0cfdd28..977f90b 100644
              }
          }
      }
+diff --git a/crates/aluminium-node/src/lib.rs b/crates/aluminium-node/src/lib.rs
+index dbef2e6..edf00fb 100644
+--- a/crates/aluminium-node/src/lib.rs
++++ b/crates/aluminium-node/src/lib.rs
+@@ -165,6 +165,13 @@ pub fn capabilities(headless: bool) -> String {
+     aluminium_capi::platform::capabilities_json(&capabilities)
+ }
+ 
++/// What the system's colour `name` is now, as `#rrggbbaa`, or `null` where the
++/// platform can't say. Any thread can ask.
++#[napi]
++pub fn system_color(name: String, dark: bool) -> Option<String> {
++    aluminium_capi::platform::system_color(&name, dark)
++}
++
+ /// Create an app with no windows on the calling thread (which must later
+ /// call [`run`]: on macOS, the main thread) and return its id, which is
+ /// also its handle id.
+diff --git a/crates/aluminium-windows/src/lib.rs b/crates/aluminium-windows/src/lib.rs
+index ac41082..8629135 100644
+--- a/crates/aluminium-windows/src/lib.rs
++++ b/crates/aluminium-windows/src/lib.rs
+@@ -143,6 +143,17 @@ impl WindowsBackend {
+     pub fn capabilities() -> aluminium_core::Capabilities {
+         capabilities::declared(true, true, true)
+     }
++
++    /// What `color` is in a window of `appearance` now, with the user's accent
++    /// and contrast theme: for what an app draws where the backend does not (a
++    /// page in a web view). It only asks the system, so any thread can call it.
++    #[cfg(target_os = "windows")]
++    pub fn system_color(
++        color: aluminium_core::protocol::SystemColor,
++        appearance: aluminium_core::protocol::Appearance,
++    ) -> aluminium_core::protocol::Rgba {
++        win32::system_color_now(color, appearance)
++    }
+ }
+ 
+ impl Default for WindowsBackend {
+diff --git a/crates/aluminium-windows/src/win32/appearance.rs b/crates/aluminium-windows/src/win32/appearance.rs
+index 2962f2d..e220ff1 100644
+--- a/crates/aluminium-windows/src/win32/appearance.rs
++++ b/crates/aluminium-windows/src/win32/appearance.rs
+@@ -70,7 +70,9 @@ use windows::Win32::Graphics::Gdi::{
+     COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_INACTIVECAPTIONTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+     RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SYS_COLOR_INDEX,
+ };
+-use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
++use windows::Win32::System::Registry::{
++    RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
++};
+ use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+ use windows::Win32::UI::Controls::{SetWindowTheme, CLR_DEFAULT, PBM_SETBARCOLOR, PBM_SETBKCOLOR};
+ use windows::Win32::UI::WindowsAndMessaging::{
+@@ -204,12 +206,40 @@ pub(super) fn accent() -> Rgba {
+ }
+ 
+ /// WinUI's `AccentFillColorDefault` in the dark theme: the accent's light
+-/// shade (40% white over the accent), which takes black text. Every accent
++/// shade, which takes black text. It is the one Windows made of the accent
++/// (`SystemAccentColorLight2`), which its own apps are drawn with, or 40%
++/// white over the accent if that can't be read. Every accent
+ /// fill in a dark window uses it (the drawn alert's Default button, the
+ /// core's prominent buttons, selection and badges through
+ /// `SystemColor::Accent`), so dark has one accent treatment (R5-W17).
+ pub(super) fn dark_accent_fill() -> Rgba {
+-    super::widgets::composite(Rgba::new(255, 255, 255, 102), accent())
++    let made = || super::widgets::composite(Rgba::new(255, 255, 255, 102), accent());
++    #[cfg(test)]
++    if ACCENT_OVERRIDE.with(|a| a.get()).is_some() {
++        return made();
++    }
++    user_accent_light2().unwrap_or_else(made)
++}
++
++/// `SystemAccentColorLight2`, if the registry has it.
++fn user_accent_light2() -> Option<Rgba> {
++    // From Light3 to Dark3, each as R, G, B and a byte that says nothing.
++    let mut shades = [[0u8; 4]; 8];
++    let mut size = std::mem::size_of_val(&shades) as u32;
++    // SAFETY: shades and size are valid for writes; the strings are static.
++    let status = unsafe {
++        RegGetValueW(
++            HKEY_CURRENT_USER,
++            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent"),
++            w!("AccentPalette"),
++            RRF_RT_REG_BINARY,
++            None,
++            Some(shades.as_mut_ptr().cast()),
++            Some(&mut size),
++        )
++    };
++    let [r, g, b, _] = shades[1];
++    (status.is_ok() && size as usize == std::mem::size_of_val(&shades)).then(|| Rgba::rgb(r, g, b))
+ }
+ 
+ /// The user's accent colour as the registry has it, if it does.
+@@ -340,6 +370,18 @@ pub(super) fn system_rgba(color: SystemColor, palette: Palette) -> Rgba {
+     }
+ }
+ 
++/// [`WindowsBackend::system_color`](crate::WindowsBackend::system_color).
++pub(crate) fn system_color_now(color: SystemColor, appearance: Appearance) -> Rgba {
++    let palette = if high_contrast() {
++        Palette::HighContrast
++    } else if appearance == Appearance::Dark {
++        Palette::Dark
++    } else {
++        Palette::Light
++    };
++    system_rgba(color, palette)
++}
++
+ /// Resolve a protocol colour for a window with `palette`: concrete colours
+ /// as given, system colours to the palette's, composited over the window
+ /// colour when translucent (GDI text and lines are opaque).
+diff --git a/crates/aluminium-windows/src/win32/draw.rs b/crates/aluminium-windows/src/win32/draw.rs
+index 7733272..d1ffbb8 100644
+--- a/crates/aluminium-windows/src/win32/draw.rs
++++ b/crates/aluminium-windows/src/win32/draw.rs
+@@ -1332,9 +1332,10 @@ fn focus_colors(palette: Palette) -> (Rgba, Rgba) {
+     use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT};
+     let sys = super::appearance::sys_color;
+     match palette {
+-        // FocusStrokeColorOuter / Inner (Windows 11 light and dark).
++        // FocusStrokeColorOuter / Inner (Windows 11 light and dark), the outer
++        // one in dark as gray as Appliance's rings are everywhere.
+         Palette::Light => (Rgba::new(0, 0, 0, 228), Rgba::new(255, 255, 255, 179)),
+-        Palette::Dark => (Rgba::rgb(255, 255, 255), Rgba::new(0, 0, 0, 179)),
++        Palette::Dark => (Rgba::rgb(160, 161, 159), Rgba::new(0, 0, 0, 179)),
+         Palette::HighContrast => (sys(COLOR_WINDOWTEXT), sys(COLOR_WINDOW)),
+     }
+ }
+@@ -1779,12 +1780,28 @@ mod tests {
+     //! Drawing into a bitmap in memory: no window, and nothing on screen.
+ 
+     use super::*;
++    use aluminium_core::protocol::Appearance;
+     use aluminium_core::protocol::GradientStop;
++    use aluminium_core::theme::ColorToken;
+     use windows::Win32::Graphics::Gdi::{
+         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject,
+         BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+     };
+ 
++    /// What Fluent draws itself has the ring of the preset, so that a button
++    /// of the system and one of the app are ringed alike.
++    #[test]
++    fn a_native_control_has_the_ring_colour_of_the_preset() {
++        let theme = Theme::fluent();
++        for (palette, appearance) in [
++            (Palette::Light, Appearance::Light),
++            (Palette::Dark, Appearance::Dark),
++        ] {
++            let token = theme.resolve(ColorToken::FocusRing, appearance);
++            assert_eq!(focus_colors(palette).0, resolve(token, palette));
++        }
++    }
++
+     /// `gradient` filling a white `w` by `h` bitmap: its `[r, g, b]`s.
+     fn filled(gradient: &LinearGradient, w: i32, h: i32) -> Vec<[u8; 3]> {
+         let info = BITMAPINFO {
 diff --git a/crates/aluminium-windows/src/win32/keyboard.rs b/crates/aluminium-windows/src/win32/keyboard.rs
 index 4ed2b32..d4d286c 100644
 --- a/crates/aluminium-windows/src/win32/keyboard.rs
@@ -931,6 +1224,19 @@ index c2a442c..57a4fe3 100644
          let user_scroll = match msg {
              WM_VSCROLL | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR | WM_LBUTTONUP => true,
              // A selection drag past the edge scrolls.
+diff --git a/crates/aluminium-windows/src/win32/mod.rs b/crates/aluminium-windows/src/win32/mod.rs
+index 69335f1..fd0f002 100644
+--- a/crates/aluminium-windows/src/win32/mod.rs
++++ b/crates/aluminium-windows/src/win32/mod.rs
+@@ -190,6 +190,8 @@ mod util;
+ mod web_view;
+ mod widgets;
+ 
++pub(crate) use appearance::system_color_now;
++
+ use std::cell::{Cell, RefCell};
+ use std::collections::{HashMap, VecDeque};
+ use std::ffi::c_void;
 diff --git a/crates/aluminium-windows/src/win32/subclass.rs b/crates/aluminium-windows/src/win32/subclass.rs
 index 04e1c7b..eedc13f 100644
 --- a/crates/aluminium-windows/src/win32/subclass.rs
@@ -1009,6 +1315,41 @@ index 04e1c7b..eedc13f 100644
              WM_GETDLGCODE if enter.is_some() => {
                  // SAFETY: standard forwarding along the subclass chain.
                  let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+diff --git a/crates/aluminium-windows/src/win32/tests_appearance.rs b/crates/aluminium-windows/src/win32/tests_appearance.rs
+index 0635fc7..0b8d3df 100644
+--- a/crates/aluminium-windows/src/win32/tests_appearance.rs
++++ b/crates/aluminium-windows/src/win32/tests_appearance.rs
+@@ -535,3 +535,30 @@ fn text_on_accent_and_selected_content_text_read_on_their_fills() {
+         }
+     }
+ }
++
++/// What an app is told of the system's colours is what its windows are drawn
++/// with: the user's accent, and a contrast theme's own pair.
++#[test]
++fn an_app_is_told_the_colours_that_its_windows_have() {
++    use super::appearance::{system_color_now, ACCENT_OVERRIDE};
++    // An accent no user picks, so it differs from the real one.
++    ACCENT_OVERRIDE.with(|a| a.set(Some(Rgba::rgb(200, 2, 3))));
++    for (appearance, palette) in [
++        (Appearance::Dark, Palette::Dark),
++        (Appearance::Light, Palette::Light),
++    ] {
++        let palette = if high_contrast() {
++            Palette::HighContrast
++        } else {
++            palette
++        };
++        for color in [SystemColor::Accent, SystemColor::TextOnAccent] {
++            assert_eq!(
++                system_color_now(color, appearance),
++                system_rgba(color, palette),
++                "{color:?} in {palette:?}"
++            );
++        }
++    }
++    ACCENT_OVERRIDE.with(|a| a.set(None));
++}
 diff --git a/crates/aluminium-windows/src/win32/tests_interaction.rs b/crates/aluminium-windows/src/win32/tests_interaction.rs
 index 90929fd..3301abe 100644
 --- a/crates/aluminium-windows/src/win32/tests_interaction.rs
@@ -1073,8 +1414,32 @@ index 90929fd..3301abe 100644
  // ---- tooltips --------------------------------------------------------------
  
  #[test]
+diff --git a/packages/aluminium-node/worker-native.js b/packages/aluminium-node/worker-native.js
+index eeea58b..3d11caf 100644
+--- a/packages/aluminium-node/worker-native.js
++++ b/packages/aluminium-node/worker-native.js
+@@ -12,6 +12,7 @@ export default {
+   listen: (handle, callback) => native.listen(handle, callback),
+   unlisten: (handle) => native.unlisten(handle),
+   quit: (handle) => native.quit(handle),
++  systemColor: (name, dark) => native.systemColor(name, dark),
+   devAsk: (dev, json) => native.devAsk(dev, json),
+   devReply: (dev, json) => native.devReply(dev, json),
+ };
+diff --git a/packages/aluminium-ts/host/worker.js b/packages/aluminium-ts/host/worker.js
+index 9fb7058..1a9546c 100644
+--- a/packages/aluminium-ts/host/worker.js
++++ b/packages/aluminium-ts/host/worker.js
+@@ -238,6 +238,7 @@ Object.defineProperty(globalThis, Symbol.for('aluminium.host'), {
+       runtime = r;
+     },
+     platform: { darwin: 'macos', win32: 'windows' }[process.platform] ?? 'linux',
++    systemColor: (name, dark) => native.systemColor?.(name, dark) ?? null,
+     teardown() {
+       // The last window closed: the core quits, and the runner stops this
+       // worker once the backend returns.
 diff --git a/packages/aluminium-ts/index.d.ts b/packages/aluminium-ts/index.d.ts
-index ac7592d..99f338b 100644
+index ac7592d..efe0d9d 100644
 --- a/packages/aluminium-ts/index.d.ts
 +++ b/packages/aluminium-ts/index.d.ts
 @@ -641,6 +641,8 @@ export interface ViewMethods extends View {
@@ -1099,13 +1464,20 @@ index ac7592d..99f338b 100644
  }
  
  /** A `Shape`: an outline with a fill, a stroke or a gradient. */
-@@ -1187,3 +1195,25 @@ export interface RunOptions {
+@@ -1187,3 +1195,32 @@ export interface RunOptions {
   * (from a handler or effect) throws.
   */
  export function run(options: RunOptions, root: () => Child): void;
 +
 +/** Send one shell op, as wire.d.ts has it. */
 +export function sendOp(op: Record<string, unknown>): void;
++
++/**
++ * What a system colour is now in a dark window, or a light one, for what the
++ * app draws itself, as a page in a WebView: `#rrggbbaa`. `null` where the
++ * platform can't say: everywhere but on Windows.
++ */
++export function systemColor(name: SystemColorName, appearance: 'light' | 'dark'): HexColor | null;
 +
 +/** Hear every app event that is not a node's, a window's or a timer's. */
 +export function onAppEvent(f: (event: Record<string, any>) => void): () => void;
@@ -1126,10 +1498,19 @@ index ac7592d..99f338b 100644
 + */
 +export function onContextClick(f: ((path: string[], at: { x: number; y: number }) => void) | null): void;
 diff --git a/packages/aluminium-ts/index.js b/packages/aluminium-ts/index.js
-index f15c716..89e2c47 100644
+index f15c716..98da322 100644
 --- a/packages/aluminium-ts/index.js
 +++ b/packages/aluminium-ts/index.js
-@@ -448,6 +448,23 @@ function emit(op) {
+@@ -18,6 +18,8 @@
+ //                                              // relative to the entry
+ //     attach(runtime: Runtime): void;          // called once, on load
+ //     teardown(): void;                        // the app's last window closed
++//     systemColor?(name: string, dark: boolean): string | null; // what a
++//                                              // system colour is now
+ //     platform: 'macos' | 'windows' | 'linux'; // whose keyboard it has
+ //   }
+ //   interface Runtime {
+@@ -448,6 +450,32 @@ function emit(op) {
    schedule();
  }
  
@@ -1143,6 +1524,15 @@ index f15c716..89e2c47 100644
 +  else emit(op);
 +}
 +
++/**
++ * What a system colour is now in a dark window, or a light one, for what the
++ * app draws itself, as a page in a WebView: `#rrggbbaa`. `null` where the
++ * platform can't say: everywhere but on Windows.
++ */
++export function systemColor(name, appearance) {
++  return host().systemColor?.(name[0].toUpperCase() + name.slice(1), appearance === 'dark') ?? null;
++}
++
 +const appEvents = new Set();
 +/** Hear every app event that is not a node's, a window's or a timer's. */
 +export function onAppEvent(f) {
@@ -1153,7 +1543,7 @@ index f15c716..89e2c47 100644
  /** An op that is written as JSON already. */
  class RawOp {
    constructor(json) {
-@@ -1274,6 +1291,8 @@ class V {
+@@ -1274,6 +1302,8 @@ class V {
    pointerEvents(m) {
      return this._set('PointerEvents', m, (v) => (v.press ? 1 : 0) | (v.drag ? 2 : 0) | (v.hover ? 4 : 0));
    }
@@ -1162,7 +1552,7 @@ index f15c716..89e2c47 100644
    contextMenu(menu = true) {
      if (typeof menu === 'boolean') return this._set('ContextMenu', menu, (v) => !!v);
      if (NO_TARGET.has(this.kind)) throw noTarget(this, 'contextMenu()');
-@@ -2630,6 +2649,9 @@ class M {
+@@ -2630,6 +2660,9 @@ class M {
      this.id = id;
      this.view = view;
      this.children = [];
@@ -1172,7 +1562,7 @@ index f15c716..89e2c47 100644
      this.seq = 0;
      this.on = view.on;
      this.keys = NONE; // its own part of the path of its keys (see `keysOf`)
-@@ -2686,6 +2708,7 @@ function mountInto(parent, view, before, win, content) {
+@@ -2686,6 +2719,7 @@ function mountInto(parent, view, before, win, content) {
  
  /** Put `child` (or move it) in `parent`: a node, or a component's slot. */
  function insert(parent, child, before) {
@@ -1180,7 +1570,7 @@ index f15c716..89e2c47 100644
    emit(
      parent.slot === undefined
        ? { InsertChild: { parent: parent.id, child: child.id, before } }
-@@ -2740,6 +2763,9 @@ function configureTheme(m, view) {
+@@ -2740,6 +2774,9 @@ function configureTheme(m, view) {
  
  function sendProp(m, name, value) {
    if (name === 'AccessibilityLabel') m.label = value;
@@ -1190,7 +1580,7 @@ index f15c716..89e2c47 100644
    emit({ SetProp: { id: m.id, prop: { [name]: value } } });
  }
  
-@@ -2817,6 +2843,92 @@ function configure(m, view, win, fresh, content) {
+@@ -2817,6 +2854,92 @@ function configure(m, view, win, fresh, content) {
    } else {
      reconcile(m, view.children, win);
    }
@@ -1283,7 +1673,7 @@ index f15c716..89e2c47 100644
  }
  
  /**
-@@ -3427,6 +3539,7 @@ function nodeEvent({ id, seq, subject, kind }) {
+@@ -3427,6 +3550,7 @@ function nodeEvent({ id, seq, subject, kind }) {
    if (!m) return;
    if (subject === m.subject) heard(m);
    handlerWindow = m.win;
@@ -1291,7 +1681,7 @@ index f15c716..89e2c47 100644
    if (m.view instanceof Component) return componentEvent(m, seq, kind, subject);
    if (kind === 'Clicked') return call(m, 'click');
    if (kind === 'Submitted') return call(m, 'submit');
-@@ -3452,6 +3565,9 @@ function nodeEvent({ id, seq, subject, kind }) {
+@@ -3452,6 +3576,9 @@ function nodeEvent({ id, seq, subject, kind }) {
        return call(m, 'pointer', pointerEvent(value));
      case 'AccessibilityAdjusted':
        return call(m, 'adjust', value);
@@ -1301,7 +1691,7 @@ index f15c716..89e2c47 100644
      default:
        return undefined;
    }
-@@ -3512,6 +3628,7 @@ function dispatch(events) {
+@@ -3512,6 +3639,7 @@ function dispatch(events) {
          report('an event from the core was lost (a bug in aluminium)', `${name}: ${error}`);
        } else if (!event.Rejected) {
          shell.shellEvent(event);

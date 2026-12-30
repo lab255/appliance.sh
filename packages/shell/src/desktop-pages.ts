@@ -14,7 +14,7 @@ import type { Duplex } from 'node:stream';
 import type { PageComments } from './host.ts';
 import { parseSpot } from './model.ts';
 import { HERE, proxyScript } from './page-comments.ts';
-import { cssRoles, systemOf } from './tokens.ts';
+import { cssRoles, systemOf, type Marks } from './tokens.ts';
 
 const SCRIPT = `${HERE}.js`;
 /** Past this much without a `<head>`, a page has none. */
@@ -99,7 +99,8 @@ export class Page {
   private readonly comments: PageComments;
   private origin = '';
 
-  constructor(upstream: Upstream, comments: PageComments) {
+  /** `marks` is asked each time a page is loaded, because a person can change the accent. */
+  constructor(upstream: Upstream, comments: PageComments, marks?: () => Marks) {
     this.upstream = upstream;
     this.comments = comments;
     this.server = createServer((from, to) => {
@@ -108,7 +109,7 @@ export class Page {
       const path = from.url!.split('?')[0];
       if (path === SCRIPT) {
         to.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-        return void to.end(proxyScript());
+        return void to.end(proxyScript(marks?.()));
       }
       if (path === HERE && from.method === 'GET') {
         to.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });

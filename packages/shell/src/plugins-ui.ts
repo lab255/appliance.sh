@@ -3,7 +3,6 @@
 import {
   batch,
   Button,
-  Checkbox,
   Column,
   Dyn,
   Row,
@@ -19,7 +18,7 @@ import {
 import { SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { plainly } from './diff.ts';
-import { caption, formError, heading, message, mono, scroll, title } from './parts.ts';
+import { caption, checkbox, formError, heading, message, mono, scroll, title } from './parts.ts';
 import {
   contents,
   CODE_OFF,
@@ -162,11 +161,13 @@ function pluginCard(desk: Desk, { id, on, plugin, problem, ended }: Installed, e
       heading(plainly(name)).truncation('end').grow().minWidth(0),
       ...(plugin
         ? [
-            Checkbox(words.plugins.on)
-              .bind(using)
-              .accessibilityLabel(words.plugins.use(name))
-              .testId(`plugins.${id}.on`)
-              .onToggle((now) => void desk.turnPlugin(id, now)),
+            checkbox({
+              label: words.plugins.on,
+              checked: using,
+              a11yLabel: words.plugins.use(name),
+              testId: `plugins.${id}.on`,
+              onToggle: (now) => void desk.turnPlugin(id, now),
+            }),
           ]
         : [])
     )
