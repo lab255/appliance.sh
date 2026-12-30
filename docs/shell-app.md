@@ -73,7 +73,7 @@ The path has to be a full one, and the address on this computer or with `https`.
 ## Both desktops in one app
 
 `app/appliance.json` makes an app called **Appliance** that opens the new desktop and has the earlier one in it, whole,
-at `Contents/Helpers/Appliance.app`. The `appliance` command, the engine and the key helper are used from there, so they
+at `Contents/Helpers/Appliance.app`. People know that one as **Appliance Classic**. The `appliance` command, the engine and the key helper are used from there, so they
 are in the app once.
 
 ```sh
@@ -106,8 +106,9 @@ opens the other one.
 On a macOS before 13.5, which the new desktop needs, the earlier one always opens.
 
 **Never both.** `~/.appliance/desktop.lock` is locked (`flock`) from the launcher's start until the last program of the
-open desktop has ended. The programs get the open file handed down, so there is no moment between two of them, and what
-they start does not get it. The file is never deleted. An Appliance that was installed by itself does not know the lock:
+open desktop has ended. The programs of a desktop get the open file handed down, check that it is the lock, and only
+keep it; what they start does not get it. Before the other desktop starts, the launcher takes the lock anew, which only
+works once all of them have ended. The file is never deleted. An Appliance that was installed by itself does not know the lock:
 if one is open, the launcher says so and brings it to the front.
 
 **What the earlier desktop is told.** Nothing but the lock, as file 3, and the short list of variables below. It is

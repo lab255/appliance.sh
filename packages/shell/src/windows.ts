@@ -94,7 +94,6 @@ export const canSwitch = (): boolean => process.env.APPLIANCE_SHELL_SWITCH === '
 /**
  * Ask for the earlier desktop. The program that macOS opened asks the person, over
  * this window, and closes it only on a yes. It alone writes down what was chosen.
+ * Returns whether it is there to ask.
  */
-export function switchDesktop(): void {
-  if (!canSwitch() || !request({ do: 'switch', self: null })) throw new Error('Nobody is there to ask');
-}
+export const switchDesktop = (): boolean => canSwitch() && request({ do: 'switch', self: null });

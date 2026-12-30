@@ -54,7 +54,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     defer: false)
   var button: DispatchSourceSignal?
   func applicationDidFinishLaunching(_: Notification) {
-    window.title = "Earlier desktop (stand-in)"
+    window.title = "Appliance Classic (stand-in)"
     window.makeKeyAndOrderFront(nil)
     // A test sends this for its button in Settings.
     signal(SIGUSR1, SIG_IGN)

@@ -26,7 +26,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, afterEach, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -108,7 +108,7 @@ test('each program is in it once, signed, with only the rights it needs', () => 
     .filter((file) => file.isFile())
     .map((file) => join(file.parentPath, file.name))
     .filter((file) => readFileSync(file).subarray(0, 4).equals(Buffer.from('cffaedfe', 'hex')))
-    .map((file) => file.slice(inside('').length));
+    .map((file) => file.slice(inside('').length + 1));
   const outside = programs.filter((file) => !file.startsWith('Helpers/'));
   assert.deepEqual(outside.sort(), [node, 'MacOS/appliance-desktop', native].sort());
   assert.deepEqual(
@@ -161,6 +161,7 @@ test('only an earlier desktop that was made for it goes in', () => {
   assert.deepEqual(all(), first, 'the one that was made is still as it was');
 });
 
+const forget = () => rmSync(join(home, '.appliance/desktop-choice.json'), { force: true });
 const seen = { skip: !screens && 'SCREENS is not set' };
 let tool;
 /** How it is opened: what any program can set for the apps that are opened later, and a home of its own. */
@@ -199,11 +200,13 @@ const until = async (what, ready, seconds = 40) => {
   );
 };
 const picture = (called) => run('screencapture', '-x', join(screens, `both-${called.replaceAll(/\W+/g, '-')}.png`));
+/** The app that is tried. */
+let where = app;
 /** The launcher: macOS starts it, and it is no window's. */
 const launcher = () => {
   const found = run('ps', '-axo', 'pid=,comm=')
     .split('\n')
-    .filter((line) => line.trim().endsWith(launcherFile));
+    .filter((line) => line.trim().endsWith(join(where, 'Contents/MacOS/appliance-desktop')));
   assert.ok(found.length < 2, 'there is one launcher at most');
   return found.length ? Number(found[0].trim().split(/\s+/)[0]) : 0;
 };
@@ -220,7 +223,13 @@ const question = async (expected, called, seconds) => {
     () => buttons().split(', ').sort().join() === [...expected].sort().join(),
     seconds
   );
-  await wait(500);
+  picture(called);
+  // So that keys reach it, and a screen reader.
+  await until(
+    `it is in front: ${called}`,
+    () => running(build.identifier).some((each) => each.pid === launcher() && each.active),
+    5
+  );
   picture(called);
 };
 const press = (button) => {
@@ -253,6 +262,19 @@ const change = async (to) => {
   });
   assert.equal(choice(), to);
 };
+
+// One that failed leaves nothing for the next.
+afterEach(async () => {
+  if (!screens) return;
+  const left = run('ps', '-axo', 'pid=,comm=')
+    .split('\n')
+    .map((line) => line.trim().match(/^(\d+) (.*)$/))
+    .filter((each) => each && (each[2].startsWith(`${app}/`) || each[2].startsWith(`${home}/`)));
+  for (const each of left) spawnSync('kill', ['-9', each[1]]);
+  rmSync(join(home, 'stand-in-fails'), { force: true });
+  forget();
+  if (left.length) await wait(1000);
+});
 
 before(() => {
   if (!screens) return;
@@ -375,7 +397,6 @@ test('the earlier desktop does not run beside the new one, however it is opened'
   assert.equal(news().length, 0);
   process.kill(pid, 'SIGKILL');
   await nothing();
-  rmSync(join(home, '.appliance/desktop-choice.json'));
   verify();
 });
 
@@ -396,9 +417,10 @@ test('an Appliance that was installed by itself is brought to the front instead'
   assert.equal(news().length, 0);
 
   // Nothing here answers links, also with that one there.
-  const registered = run(
+  const registered = execFileSync(
     '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister',
-    '-dump'
+    ['-dump'],
+    { encoding: 'utf8', maxBuffer: 2 ** 28, stdio: ['ignore', 'pipe', 'ignore'] }
   )
     .split(/^-{20,}$/m)
     .filter((each) => /identifier:\s+sh\.appliance\.(app|desktop)\b/.test(each));
@@ -408,7 +430,44 @@ test('an Appliance that was installed by itself is brought to the front instead'
   await nothing();
 });
 
-const AGAIN = ['Try Again', 'Open Earlier Desktop', 'Close'];
+test('while a program of the new desktop is left, the earlier one does not start', seen, async () => {
+  // One in which each window starts a program and gives it the lock on purpose.
+  const changed = join(home, 'Changed/Appliance.app');
+  mkdirSync(join(home, 'Changed'));
+  run('cp', '-Rc', app, changed);
+  const file = join(changed, 'Contents/Resources/shell/bin/window.mjs');
+  const left = join(home, 'left');
+  writeFileSync(
+    file,
+    `import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const left = spawn('/bin/sleep', ['120'], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 4] });
+left.unref();
+writeFileSync(${JSON.stringify(left)}, String(left.pid));
+${readFileSync(file, 'utf8')}`
+  );
+  run('codesign', '--force', '--options', 'runtime', '--sign', '-', '--identifier', 'sh.appliance.app', changed);
+  where = changed;
+  try {
+    open(changed);
+    await until('the new desktop', () => news().length);
+    askInNew();
+    await question(['Switch', 'Cancel'], 'with a program left');
+    press('Switch');
+    await question(['Try Again', 'Close'], 'it is still open', 30);
+    assert.equal(news().length, 0);
+    assert.equal(running(CLASSIC).length, 0);
+    process.kill(Number(readFileSync(left, 'utf8')), 'SIGKILL');
+    press('Try Again');
+    await until('the earlier desktop', () => classics().length);
+    running(CLASSIC, 'quit');
+    await nothing();
+  } finally {
+    where = app;
+  }
+});
+
+const AGAIN = ['Try Again', 'Open Appliance Classic', 'Close'];
 test('a new desktop that fails is asked about, and never left by itself', seen, async () => {
   // It can't make a folder for itself, and ends at once.
   const broken = { TMPDIR: join(home, 'nowhere') };
@@ -425,7 +484,7 @@ test('a new desktop that fails is asked about, and never left by itself', seen, 
 
   open(app, broken);
   await question(AGAIN, 'it failed once more');
-  press('Open Earlier Desktop');
+  press('Open Appliance Classic');
   await until('the earlier desktop', () => classics().length);
   assert.equal(choice(), 'classic', 'the answer stays');
   running(CLASSIC, 'quit');
@@ -434,8 +493,8 @@ test('a new desktop that fails is asked about, and never left by itself', seen, 
   // The same the other way.
   writeFileSync(join(home, 'stand-in-fails'), '');
   open();
-  await question(['Try Again', 'Open New Desktop', 'Close'], 'the earlier failed');
-  press('Open New Desktop');
+  await question(['Try Again', 'Open Appliance', 'Close'], 'the earlier failed');
+  press('Open Appliance');
   const [{ pid }] = await until('the new desktop', () => news().length && news());
   rmSync(join(home, 'stand-in-fails'));
   assert.equal(choice(), 'new');
@@ -475,14 +534,14 @@ test('a new desktop without a window is asked about, and can still turn up', see
   await until('the new desktop, late', () => news().length);
   await until('the question is gone', () => buttons() === '');
   assert.equal(running(CLASSIC).length, 0);
-  assert.equal(choice(), 'new');
+  assert.equal(choice(), undefined);
   running(build.identifier, 'quit');
   await nothing();
 
   // It turns up while the person goes to the earlier one: that waits for its end.
   keeper = await held();
   await question(AGAIN, 'no window again', 80);
-  press('Open Earlier Desktop');
+  press('Open Appliance Classic');
   process.kill(keeper, 'SIGCONT');
   await until('the earlier desktop', () => {
     both();
@@ -492,7 +551,6 @@ test('a new desktop without a window is asked about, and can still turn up', see
   assert.equal(news().length, 0);
   running(CLASSIC, 'quit');
   await nothing();
-  rmSync(join(home, '.appliance/desktop-choice.json'));
 });
 
 test('with Option held it asks which one', seen, async () => {
@@ -504,7 +562,7 @@ test('with Option held it asks which one', seen, async () => {
   } finally {
     script('key up option');
   }
-  await question(['New Desktop', 'Earlier Desktop', 'Cancel'], 'which');
+  await question(['Appliance', 'Appliance Classic', 'Cancel'], 'which');
   press('Cancel');
   await nothing();
   assert.equal(choice(), undefined);

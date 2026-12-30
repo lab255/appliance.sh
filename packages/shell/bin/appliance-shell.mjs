@@ -14,6 +14,7 @@ import { mayChange, windowsFor } from '../src/applets.ts';
 import { readBuild } from '../src/build.ts';
 import { copyIn, edited } from '../src/self-files.ts';
 import { LEAVE, readPrefs, writePrefs } from '../src/windows.ts';
+import { takeLock } from './lock.mjs';
 import { whenGone } from './parent.mjs';
 
 const APPLETS = ['catalogue', 'workspace'];
@@ -50,12 +51,10 @@ if (args.includes('--original')) {
   rmSync(copyIn(), { recursive: true, force: true });
 }
 
-// What starts a packaged app, and the lock that says it is open: see
-// app/launcher. Neither is for what is started from a window.
+// A packaged app's launcher. Not for what is started from a window.
 const launcher = Number(process.env.APPLIANCE_SHELL_LAUNCHER);
-const lock = Number(process.env.APPLIANCE_SHELL_LOCK);
 delete process.env.APPLIANCE_SHELL_LAUNCHER;
-delete process.env.APPLIANCE_SHELL_LOCK;
+const lock = takeLock();
 
 /** The open windows, by process. `applet` is null for one with both. */
 const windows = new Map();
@@ -83,6 +82,7 @@ function open(applet, note, useCopy = true, retry = false) {
       APPLIANCE_SHELL_REQUESTS: requests,
       APPLIANCE_SHELL_APPLET: applet ?? '',
       APPLIANCE_SHELL_NOTE: note ?? '',
+      ...(lock ? { APPLIANCE_SHELL_LOCK: '4' } : {}),
       ...(both && launcher ? { APPLIANCE_SHELL_SWITCH: '1' } : {}),
       ...(args.includes('--demo') ? { APPLIANCE_SHELL_DEMO: '1' } : {}),
       ...(args.includes('--no-plugins') ? { APPLIANCE_SHELL_PLAIN: '1' } : {}),

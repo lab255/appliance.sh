@@ -56,8 +56,8 @@ func soon(after seconds: Double = 0, _ what: @escaping () -> Void) {
   RunLoop.main.add(Timer(timeInterval: seconds, repeats: false) { _ in what() }, forMode: .common)
 }
 
-/// The words for each, in a sentence.
-func called(_ desktop: Desktop) -> String { desktop == .new ? "the new desktop" : "the earlier desktop" }
+/// What people know each as.
+func called(_ desktop: Desktop) -> String { desktop == .new ? name : "\(name) Classic" }
 
 final class Launcher: NSObject, NSApplicationDelegate {
   /// The desktop that is open, or opening.
@@ -134,7 +134,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
       there.forEach(bringForward)
       exit(0)
     }
-    let again = ask("\(name) is already open", "It may still be closing.", ["Try Again", "Close"]) == 0
+    let again = ask("\(name) is still open", "It may be closing.", ["Try Again", "Close"]) == 0
     if again { soon { self.takeTurn(until: Date() + 10, then) } } else { exit(0) }
   }
 
@@ -203,7 +203,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
   /// It was open, and nobody closed it.
   private func endedLater(_ desktop: Desktop, _ status: Int32) {
     let what = "Your apps and projects are not affected."
-    guard ask("\(name) ended unexpectedly", what, ["Open Again", "Close"]) == 0 else { exit(1) }
+    guard ask("\(called(desktop)) ended unexpectedly", what, ["Open Again", "Close"]) == 0 else { exit(1) }
     again(desktop)
   }
 
@@ -246,9 +246,9 @@ final class Launcher: NSObject, NSApplicationDelegate {
     let what = why ?? "Your apps and projects are not affected."
     if leaving { return }
     guard hasBoth, newRunsHere else {
-      return ask("\(name) didn’t open", what, ["Try Again", "Close"]) == 0 ? change(to: desktop) : giveUp()
+      return ask("\(called(desktop)) didn’t open", what, ["Try Again", "Close"]) == 0 ? change(to: desktop) : giveUp()
     }
-    let picked = ask("\(name) didn’t open", what, ["Try Again", "Open \(title(desktop.other))", "Close"])
+    let picked = ask("\(called(desktop)) didn’t open", what, ["Try Again", "Open \(called(desktop.other))", "Close"])
     // It has a window by now, or it ended and that is asked about next.
     if picked == nil { return }
     if picked == 2 { return giveUp() }
@@ -258,8 +258,8 @@ final class Launcher: NSObject, NSApplicationDelegate {
 
   private func askWhich() -> Desktop? {
     let now = chosen()
-    let picked = ask("Which desktop do you want to open?", "\(name) opens it from now on.",
-      [title(now), title(now.other), "Cancel"])
+    let picked = ask("Which one do you want to open?", "It opens from now on, until you change it.",
+      [called(now), called(now.other), "Cancel"])
     return picked == 0 ? now : picked == 1 ? now.other : nil
   }
 
@@ -286,8 +286,6 @@ final class Launcher: NSObject, NSApplicationDelegate {
     }
   }
 
-  private func title(_ desktop: Desktop) -> String { desktop == .new ? "New Desktop" : "Earlier Desktop" }
-
   private func tell(_ title: String, _ text: String) { _ = ask(title, text, ["OK"]) }
 
   /// The number of the button that a person pressed, or nil if the question went
@@ -301,6 +299,14 @@ final class Launcher: NSObject, NSApplicationDelegate {
     alert.window.level = .modalPanel
     app.activate(ignoringOtherApps: true)
     isAsking = true
+    // macOS may not let an app come to the front by itself, and then keys don't
+    // reach the question. When it is opened, as a person does, it does.
+    soon(after: 0.2) {
+      guard self.isAsking, !app.isActive else { return }
+      let how = NSWorkspace.OpenConfiguration()
+      how.addsToRecentItems = false
+      NSWorkspace.shared.openApplication(at: place, configuration: how)
+    }
     defer { isAsking = false }
     let answer = alert.runModal()
     alert.window.orderOut(nil)
