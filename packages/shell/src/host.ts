@@ -137,6 +137,15 @@ export interface Plugins {
   where?(id: string): string;
 }
 
+export interface Newer {
+  /** The version that can be downloaded, or null. */
+  version(): string | null;
+  /** Hear when that changes. Returns how to stop. */
+  onChange(callback: () => void): () => void;
+  /** Open the page to download it from, in the person's browser. */
+  openPage(): void;
+}
+
 /** An Appliance that was installed: what it is called, and which it is. */
 export interface Release {
   name: string;
@@ -163,6 +172,8 @@ export interface Host {
   readonly remote?: Connection;
   /** For Settings to say. There is none for a checkout, or sample data. */
   readonly release?: Release;
+  /** Whether there is a newer version, where one is looked for. Nothing is said of a look that failed. */
+  readonly newer?: Newer;
   /** This window is for one applet only. */
   readonly only: Applet | null;
   prefs(): Promise<Prefs>;

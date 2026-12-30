@@ -349,6 +349,8 @@ export function wordsFor(system: System) {
       apartLater: 'Each has its own window the next time Appliance opens.',
       openPlugins: 'Open Plugins',
       version: (is: string) => `Version ${is}`,
+      newer: (is: string) => `Appliance ${is} is available`,
+      openDownload: t('Open the download page'),
       plugins: 'Add pages, commands and more to Appliance.',
       /** Asked about in an installed app, and off until then. */
       changes: t('Change Appliance itself'),
