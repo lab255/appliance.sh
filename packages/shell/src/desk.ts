@@ -54,6 +54,7 @@ import {
   claimNote,
   isOn,
   partsOf,
+  sameNote,
   setApart,
   toSend,
   isAddress,
@@ -130,7 +131,7 @@ export interface Live {
   /** Comments on Appliance itself, to be looked at before they are sent. */
   sending: Signal<Sending | null>;
   /** The comments an agent was sent and has not answered. */
-  sent: Set<string>;
+  sent: Note[];
   /** The agent that is working on them, by name. */
   asked: Signal<string | null>;
   /** Why the last one it was given did not get done. */
@@ -480,7 +481,7 @@ export class Desk {
       proposal: signal<Board | null>(null),
       sending: signal<Sending | null>(null),
       edits: signal<Edit[] | null>(null),
-      sent: new Set(),
+      sent: [],
       asked: signal<string | null>(null),
       trouble: signal<string | null>(null),
       runs: new Map(),
@@ -878,13 +879,15 @@ export class Desk {
   // -------------------------------------------------------------------------
   // Comments: point at the UI, say what should change, and have it changed.
 
+  /** Those whose words are being kept now. */
+  private readonly adding = new Set<Thread | null>();
   closeComments(): void {
     this.pick(false);
     const asks = this.thread.peek()?.asks;
     if (asks) {
       Object.assign(asks, { unused: asks.unused + 1, closed: performance.now() });
       this.words.set(asks.draft);
-    }
+    } else if (this.adding.has(this.thread.peek())) this.words.set('');
     batch(() => {
       this.thread.set(null);
       this.listing.set(false);
@@ -991,6 +994,15 @@ export class Desk {
 
   /** Returns whether it was kept, which closes it. */
   async addComment(live: Live | null, thread: Thread): Promise<boolean> {
+    const text = this.words.peek().trim();
+    this.adding.add(thread);
+    const kept = await this.keepComment(live, thread);
+    this.adding.delete(thread);
+    // It was closed meanwhile, and the words are nowhere else.
+    if (!kept && text && this.thread.peek() !== thread && !this.words.peek()) this.words.set(text);
+    return kept;
+  }
+  private async keepComment(live: Live | null, thread: Thread): Promise<boolean> {
     const { part, spot, about, place, source } = thread;
     const text = this.words.peek().trim();
     if (!text) return false;
@@ -1005,10 +1017,10 @@ export class Desk {
     };
     if (!(await this.edit(add, to))) return false;
     // That may take a while, and the person may be at something else by now.
-    // What is there once a page's box is closed was begun in another one.
-    const its = !place || this.thread.peek() === thread;
-    if (its && this.words.peek().trim() === text) this.words.set('');
-    if (this.thread.peek() === thread) this.leaveComments();
+    if (this.thread.peek() === thread) {
+      if (this.words.peek().trim() === text) this.words.set('');
+      this.leaveComments();
+    }
     if (thread.asks) thread.asks.unused = 0;
     if (own && this.now() !== to) {
       toast(words.self.kept, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
@@ -1243,7 +1255,7 @@ export class Desk {
         ({ done } = await this.host.handOff(live.name, use, picks[use] ?? '', title, text));
         toast(words.agents.has(name));
       }
-      live.sent = new Set(notes.map((n) => n.id));
+      live.sent = notes;
       live.proposal.set(null);
       live.edits.set(null);
       await done;
@@ -1303,7 +1315,7 @@ export class Desk {
     } catch (error) {
       return words.self.notUsed((error as Error).message);
     }
-    await this.edit((b) => void (b.notes = b.notes.filter((n) => !live.sent.has(n.id))), live);
+    await this.edit((b) => void (b.notes = b.notes.filter((n) => !live.sent.some((one) => sameNote(one, n)))), live);
     live.edits.set(null);
     this.reopen(words.self.nextTime);
     return null;
@@ -1349,7 +1361,8 @@ export class Desk {
       const has = (on: string) =>
         !on.includes('.') ||
         [...toolbar.map((a) => `run.${a.id}`), ...blocks.flatMap((c) => partsOf(c.id))].includes(on);
-      Object.assign(b, { name, toolbar, blocks, notes: b.notes.filter((n) => !live.sent.has(n.id) && has(n.on)) });
+      const stays = (n: Note) => !live.sent.some((one) => sameNote(one, n)) && has(n.on);
+      Object.assign(b, { name, toolbar, blocks, notes: b.notes.filter(stays) });
     }, live);
     if (!used) return;
     this.listing.set(false);

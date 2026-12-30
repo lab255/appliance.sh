@@ -352,6 +352,29 @@ test('a comment that takes a while to keep closes only its own panel', async () 
     assert.equal(await page, true);
     assert.equal(desk.words.peek(), 'Same');
     desk.words.set('');
+    // The person closed it, and writes the same on another card.
+    const again = add('Again');
+    await settle();
+    await settle();
+    desk.closeComments();
+    assert.equal(desk.words.peek(), '');
+    desk.comment(['block.lint']);
+    desk.words.set('Again');
+    keep();
+    assert.equal(await again, true);
+    assert.deepEqual([desk.thread.peek()?.part, desk.words.peek()], ['block.lint', 'Again']);
+    desk.words.set('');
+    // It could not be kept, and was closed: the words are there for another try.
+    let fail = () => {};
+    host.save = () => new Promise((_, no) => (fail = () => no(new Error('no space left'))));
+    desk.comment(['block.tests']);
+    desk.words.set('Lost');
+    const lost = desk.addComment(live, desk.thread.peek()!);
+    await settle();
+    desk.closeComments();
+    fail();
+    assert.equal(await lost, false);
+    assert.equal(desk.words.peek(), 'Lost');
     // The person writes another one, on another card.
     const third = add('Three');
     await settle();
@@ -371,8 +394,26 @@ test('a comment that takes a while to keep closes only its own panel', async () 
   }
   assert.deepEqual(
     live.board.peek().notes.map((note) => note.text),
-    ['Hello', 'One', 'Two', 'Same', 'Three']
+    ['Hello', 'One', 'Two', 'Same', 'Again', 'Three']
   );
+});
+
+test('Return that is still held from the first Send does not answer the second', async () => {
+  await board();
+  desk.words.set('Larger');
+  const spot = { page: 'board', element: 'shell', shows: '' };
+  assert.equal(await desk.addComment(null, { part: null, spot, about: 'spot' }), true);
+  desk.go('appliance:appliance-desktop');
+  desk.listing.set(true);
+  await settle();
+  const pressed = () =>
+    [...drawn.values()].filter((is) => is.ButtonRole === 'Default').map((is) => is.AccessibilityIdentifier);
+  assert.deepEqual(pressed(), ['comments.send']);
+  await desk.send(desk.current()!);
+  await settle();
+  assert.ok([...drawn.values()].some((is) => is.AccessibilityIdentifier === 'review.send'));
+  assert.deepEqual(pressed(), []);
+  desk.current()!.sending.set(null);
 });
 
 test('messages keep above the switch at the end of a narrow window', async () => {

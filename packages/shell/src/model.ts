@@ -273,12 +273,15 @@ export function isOn(part: string): (note: Note) => boolean {
   return ({ on }) => parts.includes(on);
 }
 
+/** Whether they are the same comment: once one is gone, another may get its id. */
+export const sameNote = (one: Note, other: Note): boolean =>
+  JSON.stringify([one.id, one.on, one.text, one.spot]) === JSON.stringify([other.id, other.on, other.text, other.spot]);
+
 /** A person says that the comment that was `shown` is theirs. What the page said of the place goes. */
 export function claimNote(board: Board, shown: Note): void {
-  const note = board.notes.find((n) => n.id === shown.id);
-  if (!note || writer(note) !== 'unknown') return;
   // Another window may have put another one there.
-  if (JSON.stringify([note.on, note.text, note.spot]) !== JSON.stringify([shown.on, shown.text, shown.spot])) return;
+  const note = board.notes.find((n) => sameNote(n, shown));
+  if (!note || writer(note) !== 'unknown') return;
   note.on = note.on.replace('page', installedApp(cardOf(board, note.on)?.source.trim() ?? '') ? 'app' : 'block');
   delete note.spot;
 }

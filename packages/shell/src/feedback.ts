@@ -69,6 +69,9 @@ const code = (text: string) => `\`${text.replace(/[`\s]+/g, ' ').trim()}\``;
 export function ownNames(source: Iterable<string>): (id: string) => string {
   const text = [...source].join('\n');
   const whole = new Set([...text.matchAll(/'([\w.:-]+)'/g)].map(([, name]) => name));
+  // One of two that are both written there, like `settings.${together ? 'together' : 'apart'}`.
+  for (const [, start, one, other, end] of text.matchAll(/`([\w.]+)\$\{\w+ \? '(\w+)' : '(\w+)'\}([\w.]*)`/g))
+    for (const name of [one, other]) whole.add(start + name + end);
   const fixed = (template: string) => template.replace(/\$\{.*?\}/g, '');
   const built = [...new Set([...text.matchAll(/\b(?:testId\(|testId: |id: )`([^`\s]+)`/g)].map(([, name]) => name))]
     // The one that says the most of it.

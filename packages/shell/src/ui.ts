@@ -31,7 +31,7 @@ import type { AgentKind, AgentState } from './agents.ts';
 import { floating, notesOn, pin, popover } from './comments-ui.ts';
 import { cataloguePage, catalogueRows, settingsPage, switcher } from './catalogue-ui.ts';
 import { AGENTS_PAGE, Desk, NEW, type Live, type Sending } from './desk.ts';
-import { hunks, plainly, type Edit, type Run } from './diff.ts';
+import { hunks, plainly, spelled, type Edit, type Run } from './diff.ts';
 import { TASK } from './feedback.ts';
 import { SELF, type Host } from './host.ts';
 import {
@@ -1049,36 +1049,37 @@ function reviewSending(desk: Desk, live: Live, sending: Sending) {
   const name = plainly(kind?.name ?? use);
   const choices = desk.agents.get()?.find((a) => a.id === use)?.choices;
   const picked = plainly(choices?.find((c) => c.id === pick)?.title ?? pick);
-  const goes = kind?.run
-    ? words.agents.goesByPlugin(plainly(kind.from ?? name))
-    : kind?.company
-      ? words.agents.goesTo(name, kind.company)
-      : use === 'bb'
-        ? words.agents.goesToBb(picked)
-        : words.agents.goesToHerdr(picked);
+  // Its plugin may have been turned off since.
+  const goes = !kind
+    ? words.agents.gone
+    : kind.run
+      ? words.agents.goesByPlugin(plainly(kind.from ?? name))
+      : kind.company
+        ? words.agents.goesTo(name, kind.company)
+        : use === 'bb'
+          ? words.agents.goesToBb(picked)
+          : words.agents.goesToHerdr(picked);
+  const lines = text.split('\n');
+  const command = kind?.run ? commandFor(kind.run, TASK) : '';
+  const codes = [...lines, command].some((line) => spelled(line) !== line);
   return scroll(
     title(words.agents.askSend(name)),
     Text(words.agents.whole(name)).wrap(),
     Text(goes).wrap().testId('review.goes'),
-    ...(kind?.run
-      ? [
-          mono(plainly(commandFor(kind.run, TASK)))
-            .wrap()
-            .selectable()
-            .testId('review.command'),
-        ]
-      : []),
+    ...(command ? [mono(spelled(command)).wrap().selectable().testId('review.command')] : []),
     Text(desk.host.self?.use ? words.comments.mayAppliance : words.comments.readsAppliance).wrap(),
     Row(
+      // Not the default: Return that is still held from the first Send is no answer to this.
       Button(words.comments.send)
-        .role('default')
         .testId('review.send')
+        .enabled(() => !!kind)
         .onClick(() => void desk.send(live, sending)),
       Button(words.self.later)
         .testId('review.not-sent')
         .onClick(() => live.sending.set(null))
     ).gap(8),
-    Surface(mono(text.split('\n').map(plainly).join('\n')).wrap().selectable())
+    ...(codes ? [caption(words.agents.codes).wrap()] : []),
+    Surface(mono(lines.map(spelled).join('\n')).wrap().selectable())
       .background(colors.groupBackground)
       .borderColor(colors.groupBorder)
       .borderWidth(1)

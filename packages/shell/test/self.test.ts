@@ -12,7 +12,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DesktopHost } from '../src/desktop-host.ts';
 import { DesktopSelf } from '../src/desktop-self.ts';
-import { hunks, plainly, runs } from '../src/diff.ts';
+import { hunks, plainly, runs, spelled } from '../src/diff.ts';
 import { selfBrief } from '../src/feedback.ts';
 import { SELF } from '../src/host.ts';
 import { addNote, newBoard } from '../src/model.ts';
@@ -147,6 +147,8 @@ test('the text for an agent names parts of the window as the source does', () =>
     'browse.do-this.get',
     'plugins.do-this.on',
     'review.do-this.ts',
+    'settings.apart',
+    'settings.together.card',
     'do-this',
   ];
   assert.deepEqual(ids.map(named), [
@@ -155,6 +157,8 @@ test('the text for an agent names parts of the window as the source does', () =>
     'browse.${item.id}.get',
     'plugins.${id}.on',
     'review.${edit.file}',
+    'settings.apart',
+    'settings.together.card',
     'window',
   ]);
   const board = newBoard('Do this');
@@ -182,6 +186,8 @@ test('a difference keeps what did not change, and hides nothing', () => {
     [1, 28]
   );
   assert.equal(plainly('a\u202eb\tc\u200b'), 'a\\u{202e}b\tc\\u{200b}');
+  // Typed as such a code, it does not read as the character.
+  assert.equal(spelled('\u200d \\u{200d} \\n'), '\\u{200d} \\\\u{200d} \\n');
 });
 
 const PACKAGED: Record<string, string> = {

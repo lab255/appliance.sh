@@ -555,6 +555,8 @@ export function wordsFor(system: System) {
       /** Its command is below. */
       goesByPlugin: (plugin: string) =>
         `This agent is from the plugin “${plugin}”. The command below runs in the project’s machine with this text, and where the text goes is up to it.`,
+      codes:
+        'Characters that can’t be seen are shown by a code, like \\u{200d}. Where such a code was typed, its backslash is doubled.',
       andLine: (line: string) => `And this line: ${line}`,
       connectFirst: 'Connect it in Agents, then send your comments again.',
       notStarted: 'it did not start',
