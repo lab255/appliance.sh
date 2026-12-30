@@ -1,3 +1,13 @@
+## 1.76.2 (2026-12-30)
+
+### Bug Fixes
+
+- **shell:** type comments on an installed app's page in Appliance's own box ([#346](https://github.com/lab255/appliance.sh/pull/346))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.76.1 (2026-12-30)
 
 ### Bug Fixes
