@@ -56,6 +56,7 @@ export type Part = 'sidebar' | 'board';
 export const PARTS: Record<Part, string> = words.plugins.parts;
 /** The plugin that was picked for a part, or '' for Appliance's own. */
 export type Picks = Partial<Record<Part, string>>;
+export const samePicks = (a: Picks, b: Picks) => (Object.keys(PARTS) as Part[]).every((part) => a[part] === b[part]);
 
 /** One on this computer. Without `plugin` it can't be read, and `problem` says why. */
 export interface Installed {

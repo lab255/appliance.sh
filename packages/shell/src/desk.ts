@@ -53,7 +53,16 @@ import {
 } from './model.ts';
 import { Transcript } from './output.ts';
 import { ask, commandSays, commandState, tell, toast, watchClears } from './parts.ts';
-import { active, agentsOf, CODE_OFF, commandFor, type Installed, type Part, type Plugin } from './plugins.ts';
+import {
+  active,
+  agentsOf,
+  CODE_OFF,
+  commandFor,
+  samePicks,
+  type Installed,
+  type Part,
+  type Plugin,
+} from './plugins.ts';
 import { Shelf } from './shelf.ts';
 import { words } from './words.ts';
 
@@ -888,18 +897,35 @@ export class Desk {
 
   /** Read what there is, and have its code run or not. `again`: one to start anew. */
   async findPlugins(again?: string): Promise<void> {
+    await this.followPlugins(await this.pluginsNow(), again);
+  }
+  private reading: Promise<unknown> = Promise.resolve();
+  /** One after the other: an earlier one that ends late would put back what was there before. */
+  private pluginsNow(): Promise<Installed[]> {
+    const read = this.reading.then(() => this.readPlugins());
+    this.reading = read.catch(() => undefined);
+    return read;
+  }
+  /** Not part of the reading, nor to be waited for by what has to be said: a plugin may never be done with its start. */
+  private async followPlugins(found: Installed[], again?: string): Promise<void> {
+    if (!this.host.plugins.plain) await this.extensions.follow(found, again);
+  }
+  private async readPlugins(): Promise<Installed[]> {
     // This also runs by itself, which ends nothing else that failed there.
     const fail = this.failures.attempt(PLUGINS, words.plugins.cantRead);
     const { plugins } = this.host;
+    const { picks } = this.extensions;
     let found: Installed[] = [];
     try {
       found = await plugins.list();
-      this.extensions.picks.set(await plugins.picks());
+      const read = await plugins.picks();
+      // The same ones would draw the lists anew, and take one away that a person is choosing from.
+      if (!samePicks(read, picks.peek())) picks.set(read);
     } catch (error) {
       fail(words.plugins.cantRead, error, { again: () => void this.findPlugins() });
     }
     this.plugins.set(found);
-    if (!plugins.plain) await this.extensions.follow(found, again);
+    return found;
   }
   private async startPlugins(): Promise<void> {
     // A browser may not have them read, and would be told that they can’t be.
@@ -913,27 +939,40 @@ export class Desk {
       toast([...crashed, words.settings.changesAreOn].join('. '), settings);
     } else if (crashed.length) toast(crashed[0]);
   }
-  private async changePlugins(change: Promise<void>): Promise<boolean> {
+  private changing: Promise<unknown> = Promise.resolve();
+  /** One after the other, too, as each is made to what the last one left. */
+  private async changePlugins(change: () => Promise<void>): Promise<boolean> {
     const fail = this.failures.attempt(PLUGINS);
-    const problem = await change.then(
+    const changed = this.changing.then(change).then(
       () => null,
       (error: Error) => error
     );
+    this.changing = changed;
+    const problem = await changed;
     // What is on screen is what there is, also when it did not work.
-    await this.findPlugins();
-    if (problem) fail(words.window.notSaved, problem);
+    const found = await this.pluginsNow();
+    if (problem) {
+      // The list shows what was chosen, so it is drawn anew though nothing changed.
+      this.extensions.picks.update((picks) => ({ ...picks }));
+      fail(words.window.notSaved, problem);
+    }
+    await this.followPlugins(found);
     return !problem;
   }
-  addPlugin = (plugin: Plugin): Promise<boolean> => this.changePlugins(this.host.plugins.save(plugin));
-  turnPlugin = (id: string, on: boolean): Promise<boolean> => this.changePlugins(this.host.plugins.turn(id, on));
+  addPlugin = (plugin: Plugin): Promise<boolean> => this.changePlugins(() => this.host.plugins.save(plugin));
+  turnPlugin = (id: string, on: boolean): Promise<boolean> => this.changePlugins(() => this.host.plugins.turn(id, on));
   pickPart = (part: Part, id: string): Promise<boolean> =>
-    this.changePlugins(this.host.plugins.savePicks({ ...this.extensions.picks.peek(), [part]: id }));
+    this.changePlugins(async () => {
+      const { plugins } = this.host;
+      // What is saved, as what is on screen may be from before the last choice.
+      await plugins.savePicks({ ...(await plugins.picks()), [part]: id });
+    });
   removePlugin(id: string, name: string): void {
     ask(
       words.plugins.askRemove(name),
       words.plugins.askRemoveHelp,
       { title: words.remove, destructive: true },
-      () => void this.changePlugins(this.host.plugins.remove(id))
+      () => void this.changePlugins(() => this.host.plugins.remove(id))
     );
   }
 
