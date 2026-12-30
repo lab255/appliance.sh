@@ -4,6 +4,9 @@
 // started them, as a computer that shuts down does.
 import AppKit
 
+typealias Responsible = @convention(c) (pid_t) -> pid_t
+let responsible = unsafeBitCast(
+  dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid")!, to: Responsible.self)
 let identifier = CommandLine.arguments[1]
 let all = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
 switch CommandLine.arguments.dropFirst(2).first {
@@ -20,7 +23,8 @@ let list = all.map { process -> [String: Any] in
   let own = windows.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == process.processIdentifier && area($0) > 100_000 }
   return [
     "pid": process.processIdentifier, "name": process.localizedName ?? "", "inDock": process.activationPolicy == .regular,
-    "active": process.isActive, "windows": own.count,
+    // Whether macOS asks for permissions in its own name.
+    "itself": responsible(process.processIdentifier) == process.processIdentifier, "active": process.isActive, "windows": own.count,
     "window": own.max { area($0) < area($1) }?[kCGWindowNumber as String] ?? 0,
   ]
 }

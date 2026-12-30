@@ -5,8 +5,9 @@
 //
 // With a folder in SCREENS it also opens it and presses its buttons as a person
 // does. That is only for CI's own computers: the launcher takes no other home
-// folder than the person's. It needs no secrets. For the earlier desktop it needs
-// the stand-in of app/stand-in.mjs.
+// folder than the person's. It needs no secrets. The earlier desktop in it can be
+// the stand-in of app/stand-in.mjs, or Appliance Classic itself. That one is used
+// through its own windows.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -41,6 +42,8 @@ const inside = (path) => join(app, 'Contents', path);
 const earlier = inside('Helpers/Appliance.app');
 const launcherFile = inside('MacOS/appliance-desktop');
 const CLASSIC = 'sh.appliance.desktop';
+/** Appliance Classic itself is in it, and no stand-in. */
+const isReal = !readFileSync(join(earlier, 'Contents/MacOS/appliance-desktop')).includes('stand-in');
 const { SCREENS: screens } = process.env;
 if (screens && !isHosted(process.env))
   throw new Error('This would use your own ~/.appliance, and end programs. It is for CI.');
@@ -330,7 +333,20 @@ const choice = () => {
   const file = join(homedir(), '.appliance/desktop-choice.json');
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).desktop : undefined;
 };
-const given = () => JSON.parse(readFileSync(join(homedir(), 'stand-in.json'), 'utf8'));
+/** What the earlier desktop was given. Appliance Classic does not write it down, but macOS knows it. */
+const given = () => {
+  if (!isReal) return JSON.parse(readFileSync(join(homedir(), 'stand-in.json'), 'utf8'));
+  const [{ pid, itself }] = classics();
+  const [plain, all] = ['ww', 'eww'].map((how) => run('ps', how, '-o', 'command=', '-p', String(pid)).trim());
+  const file = join(earlier, 'Contents/MacOS/appliance-desktop');
+  assert.ok(plain.startsWith(file) && all.startsWith(plain));
+  const variables = all.slice(plain.length).matchAll(/ ([A-Za-z_]\w*)=(.*?)(?= [A-Za-z_]\w*=|$)/g);
+  return {
+    arguments: plain.slice(file.length).split(' ').filter(Boolean),
+    variables: Object.fromEntries([...variables].map(([, name, value]) => [name, value])),
+    itself,
+  };
+};
 const nothing = () =>
   until('nothing is open', () => !launcher() && !running(build.identifier).length && !running(CLASSIC).length);
 /** Watches that the two are never there at once, from what a person can see. */
@@ -351,6 +367,49 @@ const askInNew = async () => {
   const folder = variables.match(/ APPLIANCE_SHELL_REQUESTS=(.*?)(?= [A-Z_a-z]+=|$)/m)[1].trim();
   writeFileSync(join(folder, String(pid)), '{"do":"switch","self":null}');
   signal(parent(pid), 'SIGUSR2');
+};
+/** Presses a button or a link in the window of a program, by how its name begins. False if it is not there. */
+const pressIn = (pid, name) => {
+  const { status, stdout, stderr } = spawnSync('osascript', [here('press.applescript'), String(pid), name], {
+    encoding: 'utf8',
+  });
+  if (stdout.trim() === 'pressed') return true;
+  // What it changes while it is read is read again.
+  writeFileSync(join(screens, 'last-window.txt'), `${name}, ${status}\n${stdout}${stderr}`);
+  return false;
+};
+/** The button in Settings of the earlier desktop. */
+const askInClassic = async () => {
+  await settled();
+  const [{ pid }] = classics();
+  if (!isReal) return signal(pid, 'SIGUSR1');
+  const pressed = () => {
+    if (pressIn(pid, 'Switch to Appliance')) return true;
+    // On its first start it asks this before anything else, and Settings can't be opened yet.
+    if (!pressIn(pid, 'Use apps')) pressIn(pid, 'Settings');
+  };
+  await until('the button of the earlier desktop to switch', pressed, 90);
+  picture('Settings of the earlier');
+};
+/** Opens the app, and stops the earlier desktop before it has read anything. */
+const heldClassic = async () => {
+  for (let more = 8; more > 0; more--) {
+    open();
+    let pid = 0;
+    for (const end = Date.now() + 20_000; !pid && Date.now() < end; ) {
+      const found = spawnSync('pgrep', ['-f', `^${join(earlier, 'Contents/MacOS/appliance-desktop')}`]);
+      pid = Number(String(found.stdout).trim().split('\n')[0]);
+    }
+    assert.ok(pid, 'the earlier desktop is there');
+    signal(pid, 'SIGSTOP');
+    // It lets no program that it starts have the lock, first of all. Before that it has read nothing.
+    const itsLock = run('lsof', '+fg', '-a', '-p', String(pid), '-d', '3');
+    if (/desktop\.lock/.test(itsLock) && !/\bCX\b/.test(itsLock)) return pid;
+    signal(pid, 'SIGCONT');
+    await until('the earlier desktop', () => classics().length);
+    await quit(CLASSIC);
+  }
+  assert.fail('it was never held in time');
 };
 const change = async (to) => {
   press('Switch');
@@ -449,8 +508,7 @@ test('it opens the new desktop, and goes to the earlier one and back only on a y
   assert.equal(news().length, 0);
   verify();
 
-  await settled();
-  signal(classics()[0].pid, 'SIGUSR1');
+  await askInClassic();
   await question(['Switch', 'Cancel'], 'switch to the new');
   assert.equal(choice(), 'classic');
   await change('new');
@@ -500,9 +558,15 @@ test('the earlier desktop does not run beside the new one, however it is opened'
 test('an Appliance that was installed by itself is brought to the front instead', seen, async () => {
   const apart = join(home, 'Apart/Appliance.app');
   mkdirSync(join(home, 'Apart'));
-  run('cp', '-Rc', earlier, apart);
-  run('plutil', '-remove', 'ApplianceInside', join(apart, 'Contents/Info.plist'));
-  run('codesign', '--force', '--sign', '-', '--identifier', CLASSIC, apart);
+  if (isReal) {
+    // The one that people have now, as it was released.
+    const { version } = JSON.parse(readFileSync(here('../.package/programs.json'), 'utf8'));
+    run('cp', '-Rc', here(`../.package/cache/v${version}/Appliance.app`), apart);
+  } else {
+    run('cp', '-Rc', earlier, apart);
+    run('plutil', '-remove', 'ApplianceInside', join(apart, 'Contents/Info.plist'));
+    run('codesign', '--force', '--sign', '-', '--identifier', CLASSIC, apart);
+  }
   open(apart);
   const [{ pid }] = await until('the other one', () => classics().length && classics());
   open();
@@ -626,13 +690,20 @@ test('with a folder that others can change neither of the two opens', seen, asyn
 
 test('an earlier desktop that reads another choice is not started twice', seen, async () => {
   // It says so with an end of its own.
-  writeFileSync(join(homedir(), 'stand-in-fails'), '83');
   mkdirSync(join(homedir(), '.appliance'), { recursive: true });
-  writeFileSync(join(homedir(), '.appliance/desktop-choice.json'), '{"version":1,"desktop":"classic"}');
-  open();
+  const file = join(homedir(), '.appliance/desktop-choice.json');
+  writeFileSync(file, '{"version":1,"desktop":"classic"}');
+  if (isReal) {
+    const held = await heldClassic();
+    writeFileSync(file, '{"version":1,"desktop":"new"}');
+    signal(held, 'SIGCONT');
+  } else {
+    writeFileSync(join(homedir(), 'stand-in-fails'), '83');
+    open();
+  }
   const [{ pid }] = await until('the new desktop', () => news().length && news());
   assert.equal(buttons(), '', 'without a question');
-  rmSync(join(homedir(), 'stand-in-fails'));
+  rmSync(join(homedir(), 'stand-in-fails'), { force: true });
   await askInNew();
   await question(['OK'], 'it can not open now');
   press('OK');
@@ -664,12 +735,15 @@ test('a new desktop that fails is asked about, and never left by itself', seen, 
   await quit(CLASSIC);
 
   // The same the other way.
-  writeFileSync(join(homedir(), 'stand-in-fails'), '1');
-  open();
+  if (isReal) signal(await heldClassic(), 'SIGKILL');
+  else {
+    writeFileSync(join(homedir(), 'stand-in-fails'), '1');
+    open();
+  }
   await question(['Try Again', 'Open Appliance', 'Close'], 'the earlier failed');
   press('Open Appliance');
   const [{ pid }] = await until('the new desktop', () => news().length && news());
-  rmSync(join(homedir(), 'stand-in-fails'));
+  rmSync(join(homedir(), 'stand-in-fails'), { force: true });
   assert.equal(choice(), 'new');
 
   // Someone makes it end, in order or by force. That moves nobody.

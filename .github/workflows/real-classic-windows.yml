@@ -1,0 +1,86 @@
+# On this branch only, and not for main: the tests that open the app with both
+# desktops, with Appliance Classic itself in it. There are no secrets, and
+# nothing is published. The signature is good for the computer it is made on.
+name: Windows with Appliance Classic itself
+on:
+  push:
+    branches: [test/real-classic-windows]
+
+permissions:
+  contents: read # for checkout
+
+concurrency:
+  group: real-classic-windows
+  cancel-in-progress: false
+
+jobs:
+  app:
+    name: Mac app with Appliance Classic
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      NX_DAEMON: 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Full history so the SDK postbuild can `git describe` a tag.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      # What it is made of has not changed since then, only the tests.
+      - name: Find the app of an earlier run
+        id: made
+        uses: actions/cache/restore@v4
+        with:
+          path: packages/shell/.package
+          key: real-classic-${{ hashFiles('packages/shell/app/appliance.json', 'packages/shell/app/launcher/**', 'packages/shell/src/**', 'packages/shell/bin/**', 'packages/shell/scripts/**', 'packages/desktop/**', 'packages/app/**', 'packages/cli/**', 'packages/vm/**') }}
+      - name: Install Bun
+        if: steps.made.outputs.cache-hit != 'true'
+        uses: ./.github/actions/bun
+      - name: Setup Rust
+        if: steps.made.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, wasm32-unknown-unknown
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Make the app
+        if: steps.made.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          node packages/shell/scripts/setup.mjs
+          pnpm --filter @appliance.sh/desktop tauri:build:inside
+          cd packages/shell
+          # This one gets the app that people have now, which is also tried beside it.
+          node scripts/package.mjs --or-older
+          node scripts/package.mjs --build app/appliance.json \
+            --inside "$GITHUB_WORKSPACE/packages/desktop/src-tauri/target/release/bundle/macos/Appliance.app"
+      - name: Keep it for the next run
+        if: steps.made.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: packages/shell/.package
+          key: ${{ steps.made.outputs.cache-primary-key }}
+      - name: Make the screen large enough
+        run: swift packages/shell/screens/enlarge.swift
+      - name: Open it, and go from one desktop to the other
+        working-directory: packages/shell
+        timeout-minutes: 25
+        env:
+          SCREENS: ${{ runner.temp }}/screens
+        run: node --test app/both.test.mjs
+      - name: Upload the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-classic-screens
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: warn
+          retention-days: 7
