@@ -181,17 +181,41 @@ mod inside {
             .then(|| package.to_owned())
     }
 
+    fn own_package() -> Result<PathBuf, String> {
+        let own = program(unsafe { libc::getpid() }).map_err(|error| error.to_string())?;
+        package(&own).ok_or("it is not in one".into())
+    }
+
+    /// A parent that has just ended is the system's first program by now.
+    fn started_by(package: &Path) -> bool {
+        program(unsafe { libc::getppid() }).is_ok_and(|parent| parent == package.join(STARTER))
+    }
+
+    /// Tells the program that started this app that the user wants the other one.
+    pub fn ask_starter() -> Result<(), String> {
+        if !started_by(&own_package()?) {
+            return Err("the package did not start this app".into());
+        }
+        // Asked for again: if it has ended by now, this reaches the system's first
+        // program, which does not take it.
+        match unsafe { libc::kill(libc::getppid(), libc::SIGUSR2) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error().to_string()),
+        }
+    }
+
+    pub fn other_desktop_runs_here() -> bool {
+        !needs_no_choice(version())
+    }
+
     pub fn may_start(home: &Path, handed: RawFd, any_choice: bool) -> Result<File, Stop> {
         // Before anything can start a program.
         close_in_programs(handed);
         let end = |error: io::Error| Stop::End(error.to_string());
-        let own = program(unsafe { libc::getpid() }).map_err(end)?;
-        let package = package(&own).ok_or(Stop::End("it is not in one".into()))?;
+        let package = own_package().map_err(Stop::End)?;
         let open_package = || Stop::OpenPackage(package.clone());
 
-        // A parent that has just ended is the system's first program by now.
-        let parent = program(unsafe { libc::getppid() }).map_err(|_| open_package())?;
-        if parent != package.join(STARTER) {
+        if !started_by(&package) {
             return Err(open_package());
         }
         if !any_choice && !folder(home).is_ok_and(|folder| is_chosen(&folder)) {
@@ -465,6 +489,8 @@ mod window {
 
 #[cfg(feature = "inside")]
 pub use inside::check;
+#[cfg(any(feature = "inside", test))]
+pub use inside::{ask_starter, other_desktop_runs_here};
 
 #[cfg(not(feature = "inside"))]
 pub use alone::check;

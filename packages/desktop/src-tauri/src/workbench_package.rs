@@ -70,6 +70,7 @@ pub async fn workbench_package(
         active.push(workspace.clone());
     }
     let _guard = PackageGuard(workspace.clone());
+    let _work = crate::switch::Work::Package.begin();
     let config = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let key = local_signing_key(&config, &workspace)?;
     let output_dir = app

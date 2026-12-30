@@ -8,6 +8,7 @@ import { sendNotification } from '@tauri-apps/plugin-notification';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { descriptorAt, waitForPublishedPort, type RuntimeAppWindowDescriptor } from '@appliance.sh/app';
 import type {
+  DesktopSwitchHost,
   MicroVmStatus,
   MicroVmSummary,
   AgentInfo,
@@ -62,6 +63,12 @@ interface NativeCatalogueCache {
   highestGeneration: number;
   maxSeenWallClock: string;
 }
+
+/** Only the build for the inside of a package has these commands: see src-tauri/src/switch.rs. */
+const desktopSwitch: DesktopSwitchHost = {
+  state: () => invoke('desktop_switch_state'),
+  ask: () => invoke('desktop_switch_ask'),
+};
 
 // Tauri host: each cluster's URL/name lives in a JSON config file
 // under the app config dir; each cluster's API key lives in the OS
@@ -544,7 +551,7 @@ export const tauriHost: Omit<ConsoleHost, 'platform'> = {
   },
 
   // Left out, with its plugins, of the build for a package that is updated as a whole.
-  ...(import.meta.env.MODE === 'inside' ? { updatedWithPackage: true } : { updater }),
+  ...(import.meta.env.MODE === 'inside' ? { updatedWithPackage: true, desktopSwitch } : { updater }),
 
   // Host-side agent credential login (Phase 5, L3 / multi-agent G3). Stores
   // each agent's credential under ITS OWN provider store — the same per-provider

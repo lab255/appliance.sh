@@ -1273,5 +1273,10 @@
     "file": "packages/app/src/pages/invite.tsx",
     "component": "InvitePage",
     "handler": "onClick={async () => { await paintPending(() => setPhase('redeeming')); await save(notSaved.signIn!); }}"
+  },
+  {
+    "file": "packages/app/src/pages/settings-desktop.tsx",
+    "component": "DesktopSwitchSection",
+    "handler": "onClick={onSwitch}"
   }
 ]

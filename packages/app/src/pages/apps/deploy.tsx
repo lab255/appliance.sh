@@ -1,4 +1,5 @@
 import { paintPending } from '@/lib/paint-pending';
+import { beginWork } from '@/lib/work-under-way';
 import { IconTooltip } from '@/components/ui/tooltip';
 import { HoverGlide } from '@appliance.sh/ui';
 import * as React from 'react';
@@ -356,6 +357,8 @@ export function DeployPage() {
 
     const append = (line: LogLine) => setLogs((prev) => [...prev, line]);
 
+    // Until the server has the deploy. It goes on by itself from there.
+    const handedOver = beginWork('deploy');
     try {
       // 1. Decide packaging for the target: Kubernetes bases (the Dev
       //    Machine, BYO clusters) build a container image from the
@@ -404,6 +407,7 @@ export function DeployPage() {
         storage: storage ? Number(storage) : undefined,
       });
       if (!deploy.success) throw new Error(`deploy: ${deploy.error.message}`);
+      handedOver();
 
       // Poll for terminal status.
       const finalDeploy = await pollDeploymentUntilDone(client, deploy.data.id, (msg) =>
@@ -439,6 +443,8 @@ export function DeployPage() {
       // exactly as before.
       setRunError({ message, ...(parseStructuredFailure(message) ?? {}) });
       setRunStatus('failed');
+    } finally {
+      handedOver();
     }
   };
 
