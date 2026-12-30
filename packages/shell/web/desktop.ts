@@ -1,8 +1,9 @@
-import { Connection } from '../src/connection.ts';
+import { Connection, type Key } from '../src/connection.ts';
 import { RemoteHost } from '../src/remote-host.ts';
 import { SOCKET } from '../src/serve/api.ts';
 import { app } from '../src/ui.ts';
 import { arrive, type Kept } from './address.ts';
+import { goes } from './clean.ts';
 import { dropKey, readKey } from './key.ts';
 
 /** What this tab keeps while it is at the account site, and for which build it was loaded again. */
@@ -14,8 +15,8 @@ sessionStorage.removeItem(LEFT);
 history.replaceState(null, '', address);
 
 const isSeen = () => document.visibilityState === 'visible';
-const key = await readKey();
-const connection = new Connection(() => new WebSocket(`ws://${location.host}${SOCKET}`), key, {
+let key: Key | null = null;
+const connection = new Connection(() => new WebSocket(`ws://${location.host}${SOCKET}`), {
   ...{ origin: location.origin, ticket, its, refused, isBack, isSeen },
   build: document.querySelector<HTMLMetaElement>('meta[name=build]')!.content,
   leave(url, state) {
@@ -38,4 +39,5 @@ connection.changed = () => void desk.shelf.list();
 addEventListener('online', () => connection.wake());
 document.addEventListener('visibilitychange', () => isSeen() && connection.wake());
 
-connection.start();
+// It shows that it is connecting from here on, as another page can hold on to the key for seconds.
+void goes.then(async (is) => is || connection.start((key = await readKey())));

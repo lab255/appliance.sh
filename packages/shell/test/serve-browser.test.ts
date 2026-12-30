@@ -482,6 +482,7 @@ test('a page says so if something holds on to where the key is kept', { skip }, 
   for (const held of [hold(2), hold(2, `indexedDB.deleteDatabase('${KEPT_IN}');`)]) {
     await tab.first!(held);
     await open();
+    await showsUp(tab, 'Connecting to Appliance…');
     await showsUp(tab, 'This browser can’t be used');
   }
   assert.equal(asked.length, 0);
@@ -523,6 +524,7 @@ test('a worker that cannot be put out does not keep the page from starting', { s
   for (const never of ['async () => false', '() => new Promise(() => {})']) {
     await tab.first!(`navigator.serviceWorker.getRegistrations = async () => [{ unregister: ${never} }];`);
     await open();
+    if (never.includes('Promise')) await showsUp(tab, 'Connecting to Appliance…');
     // The key goes each time, so nobody gets in. But the page says something, and is not loaded again for ever.
     await showsUp(tab, 'Open this page from Appliance');
     await tab.run('window.old = true');

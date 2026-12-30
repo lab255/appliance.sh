@@ -168,6 +168,12 @@ export class Sessions {
     return this.tickets.make(new Set([...this.visitors].flatMap(({ ticket }) => ticket ?? [])));
   }
 
+  /** Nothing was opened with this one, or with any of them. */
+  takeBack(ticket?: string): void {
+    if (ticket === undefined) this.tickets.clear();
+    else this.tickets.drop(ticket);
+  }
+
   /** Those that are let in now. */
   guests(): Guest[] {
     const all = [...this.byKey.values()].filter((session) => this.lasts(session));

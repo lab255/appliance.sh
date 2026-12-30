@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { Sink } from './host.ts';
 import { Framer, Plain } from './output.ts';
-import { words } from './words.ts';
+import { spawnProblem } from './problem.ts';
 
 /** A terminal takes at most 4096 bytes a line, and drops the rest unasked. */
 const LINE_LIMIT = 4000;
@@ -26,11 +26,6 @@ export function endGroup(child: { pid?: number; exitCode: number | null; signalC
   } catch {
     // It ended by itself just now.
   }
-}
-
-/** What a spawn failure means to someone who has not read the code. */
-export function spawnProblem(error: NodeJS.ErrnoException): string {
-  return error.code === 'ENOENT' ? words.states.noCommand : error.message;
 }
 
 /**

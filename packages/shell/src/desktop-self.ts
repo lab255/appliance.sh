@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import type { Edit } from './diff.ts';
 import type { Self } from './host.ts';
 import { checked, copyIn, digest, readSource, type Source } from './self-files.ts';
@@ -16,14 +16,14 @@ type Ask = (name: string, command: string) => Promise<{ code: number; text: stri
 const FOLDER = 'src';
 const BASE = '.appliance/shell/base';
 /** What the source needs to be checked, and nothing here can change. It is beside the source, as if it were in it. */
-const FIXED = 'serve/api.ts';
+const FIXED = 'serve';
 
 const PACKAGE = {
   name: 'appliance-desktop',
   private: true,
   type: 'module',
   scripts: { check: 'tsc -p .' },
-  devDependencies: { '@types/node': '^24', typescript: '^5.9' },
+  devDependencies: { '@types/node': '^24', '@types/ws': '^8', typescript: '^5.9' },
 };
 const TSCONFIG = {
   compilerOptions: {
@@ -86,11 +86,14 @@ export class DesktopSelf implements Self {
       ...(existsSync(types) ? readdirSync(types) : [])
         .filter((file) => file.endsWith('.d.ts'))
         .map((file): [string, string] => [`aluminium/${file}`, readFileSync(join(types, file), 'utf8')]),
-      [FIXED, readFileSync(join(this.root, 'src', FIXED), 'utf8')],
+      ...readdirSync(join(this.root, 'src', FIXED)).map((file): [string, string] => {
+        const path = `${FIXED}/${file}`;
+        return [path, readFileSync(join(this.root, 'src', path), 'utf8')];
+      }),
       ...this.source(),
       [BASE, base],
     ];
-    await this.put(name, files, `rm -rf ${FOLDER} && mkdir -p ${FOLDER} aluminium ${dirname(FIXED)} .appliance/shell`);
+    await this.put(name, files, `rm -rf ${FOLDER} && mkdir -p ${FOLDER} aluminium ${FIXED} .appliance/shell`);
   }
   private source = () => [...this.running].map(([file, text]): [string, string] => [`${FOLDER}/${file}`, text]);
 

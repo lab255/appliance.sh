@@ -20,6 +20,9 @@ export interface Way {
   readonly needsTicket: boolean;
 }
 
+/** Where Appliance itself asks, to see that it is its server that answers there. It gets what any unknown path gets. */
+export const HERE = '/here';
+
 /** The sign-in returns to an address that is registered letter by letter, with its port, so it is always this one. */
 export const PORT = 43105;
 

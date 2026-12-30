@@ -17,6 +17,7 @@ import { selfBrief } from '../src/feedback.ts';
 import { SELF } from '../src/host.ts';
 import { addNote, newBoard } from '../src/model.ts';
 import { digest, edited, readSource } from '../src/self-files.ts';
+import { LOADS } from './keeper.ts';
 import { errorsIn, failsOn, NO_SIGNAL, UNKNOWN_SIGNAL } from './known.ts';
 
 const package_ = fileURLToPath(new URL('..', import.meta.url));
@@ -170,7 +171,7 @@ async function launch(
   for (const file of ['appliance-shell.mjs', 'parent.mjs'])
     await cp(join(package_, 'bin', file), join(root, 'bin', file));
   await mkdir(join(root, 'src'));
-  for (const file of ['build.ts', 'self-files.ts', 'applets.ts', 'windows.ts']) {
+  for (const file of LOADS) {
     await cp(join(package_, 'src', file), join(root, 'src', file));
   }
   await writeFile(join(root, 'src/desktop.ts'), '// 0\n');

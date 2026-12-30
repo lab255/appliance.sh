@@ -5,7 +5,8 @@ import { randomBytes } from 'node:crypto';
 import type * as net from 'node:net';
 import type * as readline from 'node:readline';
 import { Duplex } from 'node:stream';
-import { endGroup, spawnCli, spawnProblem } from './session.ts';
+import { spawnProblem } from './problem.ts';
+import { endGroup, spawnCli } from './session.ts';
 
 /**
  * The other end, run by Node inside the machine. Each line is a connection's

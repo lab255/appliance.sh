@@ -15,9 +15,13 @@ const files = readdirSync(SRC).filter((name) => name.endsWith('.ts'));
 const ELSEWHERE = [
   'words.ts',
   'agents.ts',
+  // Between the programs of Appliance.
+  'browser-asks.ts',
+  'browser-use.ts',
   'demo-host.ts',
   'demo-plugins.ts',
   'demo-store.ts',
+  'desktop-account.ts',
   'desktop-agents.ts',
   'desktop-host.ts',
   'desktop-pages.ts',
@@ -28,6 +32,7 @@ const ELSEWHERE = [
   'sample-plugin.ts',
   'self-files.ts',
   'session.ts',
+  'talk.ts',
   // Names of keys, colours, cursors and sizes.
   'terminal-input.ts',
   'terminal.ts',

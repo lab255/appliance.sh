@@ -54,6 +54,10 @@ export class Tickets {
     const its = this.all.get(ticket);
     if (its) its.isDelivered = true;
   }
+  /** Nothing was opened with it. */
+  drop(ticket: string): void {
+    this.all.delete(ticket);
+  }
   /** None is good any more. */
   clear(): void {
     this.all.clear();
