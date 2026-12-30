@@ -101,7 +101,7 @@ An app inside a package that is updated as a whole must not look for updates, no
 
 - The updater is not in the program, in what its page may ask for, in the page, or in its settings. That is the Cargo
   feature `updater`, which is on by default, and Vite's mode `inside`.
-- Settings says that updates come with Appliance.
+- Settings says that updates come with the package.
 - `ApplianceInside` is `true` in its `Info.plist`, so that a packager can tell the two apart.
 
 Only the `.app` is made, without a disk image or an archive for updates, and it needs no key for updates. It is signed

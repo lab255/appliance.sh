@@ -36,7 +36,7 @@ it.each([
   );
   expect(container.textContent).toContain('Settings');
   expect(container.textContent!.includes('Check for updates')).toBe(button);
-  expect(container.textContent!.includes('Updates come with Appliance.')).toBe(line);
+  expect(container.textContent!.includes('Updates for Appliance Classic come with Appliance.')).toBe(line);
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
 });

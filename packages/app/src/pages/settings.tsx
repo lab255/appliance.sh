@@ -45,7 +45,7 @@ export function SettingsPage() {
       {canSelfUpdate ? <UpdatesSection /> : null}
       {host.updatedWithPackage ? (
         <SectionCard title="Updates">
-          <p className="text-sm">Updates come with Appliance.</p>
+          <p className="text-sm">Updates for Appliance Classic come with Appliance.</p>
         </SectionCard>
       ) : null}
 
