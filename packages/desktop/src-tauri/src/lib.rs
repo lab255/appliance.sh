@@ -4440,6 +4440,11 @@ async fn microvm_install(app: AppHandle) -> Result<String, String> {
     let bin_dir = home.join(SHARED_PROFILES_DIR).join("bin");
     fs::create_dir_all(&bin_dir).map_err(|e| format!("create {}: {e}", bin_dir.display()))?;
     let dest = bin_dir.join(VM_BIN_NAME);
+    // In the app with both desktops the launcher has put it there, with the
+    // signature that it was released with, which one made here would replace.
+    if is_installed(&source, &dest) {
+        return Ok(dest.to_string_lossy().to_string());
+    }
     // Unlink first: overwriting in place would truncate the inode a
     // still-running VM host process executes from.
     let _ = fs::remove_file(&dest);
@@ -4455,13 +4460,31 @@ async fn microvm_install(app: AppHandle) -> Result<String, String> {
     Ok(dest.to_string_lossy().to_string())
 }
 
+/// Whether the engine is there already: with the same bytes, and as a program.
+fn is_installed(source: &std::path::Path, dest: &std::path::Path) -> bool {
+    let its = |path| fs::metadata(path).ok().filter(|its| its.is_file());
+    let (Some(ours), Some(there)) = (its(source), its(dest)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if there.permissions().mode() & 0o100 == 0 {
+            return false;
+        }
+    }
+    // The size first, before reading both in full.
+    ours.len() == there.len()
+        && matches!((fs::read(source), fs::read(dest)), (Ok(ours), Ok(there)) if ours == there)
+}
+
 /// Ensure the managed engine binary in ~/.appliance/bin matches the one
 /// this build bundles, (re)installing when it's **missing or stale**.
 /// The engine reports a fixed `--version`, so a version string can't
 /// tell builds apart; we compare bytes against the bundled source
-/// instead — `microvm_install` copies that source and re-signs it with
-/// the same ad-hoc entitlement it already carries, so an up-to-date
-/// install is byte-identical. A no-op when the build ships no
+/// instead. The launcher of the app with both desktops, and `microvm_install`
+/// for a build that is signed ad hoc, leave a byte-identical one. Of a released
+/// app by itself it is signed again each time. A no-op when the build ships no
 /// installable source (we then use whatever is already on PATH/managed).
 ///
 /// This is what keeps `appliance vm dev up` (spawned via the bundled CLI,
@@ -4475,13 +4498,7 @@ async fn ensure_vm_installed(
         return Ok(());
     };
     let dest = home_dir().map(|h| h.join(SHARED_PROFILES_DIR).join("bin").join(VM_BIN_NAME));
-    let up_to_date = dest.as_ref().is_some_and(|dest| {
-        dest.is_file()
-            // Cheap length gate before reading both binaries in full.
-            && fs::metadata(&source).map(|m| m.len()).ok() == fs::metadata(dest).map(|m| m.len()).ok()
-            && fs::read(&source).ok() == fs::read(dest).ok()
-    });
-    if up_to_date {
+    if dest.is_some_and(|dest| is_installed(&source, &dest)) {
         return Ok(());
     }
     let _ = on_event.send(serde_json::json!({
@@ -8356,6 +8373,47 @@ mod tests {
                 .collect();
             assert_eq!(serde_json::Value::Array(owners), login["of"], "{url}");
         }
+    }
+
+    #[test]
+    fn only_an_engine_with_the_same_bytes_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("appliance-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let (ours, there) = (dir.join("ours"), dir.join("there"));
+        let can = |path: &std::path::Path, mode: u32| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            #[cfg(not(unix))]
+            let _ = (path, mode);
+        };
+        let write = |path: &std::path::Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            can(path, 0o755);
+        };
+        write(&ours, "engine 2");
+        assert!(!is_installed(&ours, &there), "none is there");
+        assert!(!is_installed(&there, &there));
+        for other in ["engine 1", "engine 20", ""] {
+            write(&there, other);
+            assert!(!is_installed(&ours, &there), "{other}");
+        }
+        write(&there, "engine 2");
+        assert!(is_installed(&ours, &there));
+        assert!(!is_installed(&dir, &dir), "folders");
+        #[cfg(unix)]
+        {
+            can(&there, 0o644);
+            assert!(!is_installed(&ours, &there), "nobody can run it");
+            // What can't be read is not taken for the same.
+            write(&there, "engine 1");
+            can(&ours, 0o100);
+            can(&there, 0o100);
+            assert!(!is_installed(&ours, &there), "neither can be read");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// An engine from before a VM could have two systems. It writes down what

@@ -21,21 +21,27 @@ describe('when there is no engine that runs', () => {
     fs.writeFileSync(path.join(home, '.appliance', 'bin', name), '');
   };
 
-  it.each(['darwin', 'win32'] as const)('says where it comes from, and nothing about building it (%s)', (platform) => {
-    expect(missingEngineText(missingEngine(platform, false))).toBe(
+  it.each([
+    ['darwin', 'arm64', 'and open it once'],
+    ['darwin', 'x64', 'and open it and choose "Set up hosting"'],
+    ['win32', 'x64', 'and open it and choose "Set up hosting"'],
+  ] as const)('says where it comes from, and nothing about building it (%s, %s)', (platform, arch, what) => {
+    expect(missingEngineText(missingEngine(platform, false, arch))).toBe(
       'The VM engine is not installed. It comes with the Appliance desktop app, and not with this command.\n' +
-        'Next: Get the desktop app from https://github.com/lab255/appliance.sh/releases/latest, open it and choose ' +
-        '"Set up hosting". Then run this command again.'
+        `Next: Get the desktop app from https://github.com/lab255/appliance.sh/releases/latest ${what}. ` +
+        'Then run this command again.'
     );
   });
 
   it.each([
-    ['darwin', 'appliance-vm'],
-    ['win32', 'appliance-vm.exe'],
-  ] as const)('says so if it is there and does not run (%s)', (platform, name) => {
+    ['darwin', 'arm64', 'appliance-vm', 'Quit the Appliance desktop app and open it again'],
+    ['darwin', 'x64', 'appliance-vm', 'Open the Appliance desktop app and start the Sandbox'],
+    ['win32', 'x64', 'appliance-vm.exe', 'Open the Appliance desktop app and start the Sandbox'],
+  ] as const)('says so if it is there and does not run (%s, %s)', (platform, arch, name, what) => {
     installed(name);
-    const { detail, remediation } = missingEngine(platform, false);
+    const { detail, remediation } = missingEngine(platform, false, arch);
     expect(detail).toContain('is installed, but it does not run');
+    expect(remediation).toContain(what);
     expect(remediation).toContain('installs the engine again');
   });
 

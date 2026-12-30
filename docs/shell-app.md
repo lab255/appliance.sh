@@ -87,6 +87,21 @@ node scripts/package.mjs --build app/appliance.json --inside <Appliance.app>
 updater. The released one is refused. With `--identity` it has to be signed by Appliance's team. For tests
 `node app/stand-in.mjs` makes a stand-in from the released app that the packager got before.
 
+**The engine for the command.** An `appliance` command that was installed by itself, with npm for example, looks for the
+engine in `~/.appliance/bin`. Before either desktop opens, the launcher puts the engine of the package there if that very
+one is not there yet. It copies the bytes, which keeps the signature, and signs nothing. The copy only takes the name once
+macOS has confirmed that Appliance released it and that starting VMs is the only right it has, so a package made without
+`--identity` from an engine of your own puts none there. The folder may not be a link or be open to others for writing. A
+VM that is running goes on with the engine that it has. If anything is wrong, the desktop opens all the same, and the
+system log says why:
+
+```sh
+log show --last 1h --predicate 'subsystem == "sh.appliance.app" && category == "engine"'
+```
+
+Appliance Classic leaves that engine alone. If it differs from the one in the package, it installs its own as before, and
+signs that on this computer.
+
 **Which one opens.** The launcher reads `~/.appliance/desktop-choice.json` each time:
 
 ```json
@@ -187,8 +202,8 @@ The preview takes over no links, puts no command on the `PATH`, and does not loo
 takes a lock that the released app respects from 1.69.0 on. An older one can overwrite what the preview saved.
 
 **The engine.** The preview uses the engine inside it and never writes to `~/.appliance/bin`. So on a Mac that has
-only the preview, an `appliance` command installed separately finds no engine. The released app still puts its own
-engine there. From the release after 1.70.0 an engine says which version it is from (`engineVersion` in
+only the preview, an `appliance` command installed separately finds no engine. The released app puts its own engine
+there. From the release after 1.70.0 an engine says which version it is from (`engineVersion` in
 [`capabilities --json`](capabilities.md)), so that a newer one can be told from an older one.
 
 **If you delete the preview.** Nothing you made goes with it. One thing stops working: a machine in which the preview

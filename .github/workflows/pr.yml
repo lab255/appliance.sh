@@ -167,7 +167,7 @@ jobs:
         run: |
           mkdir -p binaries vm-bin apiserver-bin ../dist
           touch binaries/appliance-{,credhelper-}aarch64-apple-darwin vm-bin/appliance-vm
-          cargo test --locked --lib -- start:: switch:: app_window
+          cargo test --locked --lib -- start:: switch:: app_window same_bytes
           cargo test --locked --no-default-features --features inside --lib -- start:: switch:: app_window
 
   windows:

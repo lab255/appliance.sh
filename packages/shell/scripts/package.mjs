@@ -392,7 +392,7 @@ run(
   '-O',
   '-target',
   `arm64-apple-macos${macos}`,
-  ...['main', 'choice', 'start'].map((file) => join(here, `app/launcher/${file}.swift`)),
+  ...['main', 'choice', 'engine', 'start'].map((file) => join(here, `app/launcher/${file}.swift`)),
   '-o',
   inside('MacOS', LAUNCHER)
 );

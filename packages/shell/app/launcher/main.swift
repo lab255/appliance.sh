@@ -7,6 +7,7 @@
 // of the two, and never both. Only a person changes which, in a question that
 // this shows itself.
 import AppKit
+import os
 
 let app = NSApplication.shared
 
@@ -21,6 +22,7 @@ let contents = place.path + "/Contents"
 let earlier = contents + "/Helpers/Appliance.app"
 let hasBoth = FileManager.default.fileExists(atPath: earlier)
 let released = hasBoth ? earlier + "/Contents" : contents
+let engine = released + "/Resources/vm-bin/appliance-vm"
 let newRunsHere = ProcessInfo.processInfo.isOperatingSystemAtLeast(.init(majorVersion: 13, minorVersion: 5, patchVersion: 0))
 
 let variables = ProcessInfo.processInfo.environment
@@ -161,6 +163,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
   // MARK: Opening and ending
 
   private func start(_ desktop: Desktop) {
+    placeEngine()
     var its = environment(from: variables, home: home)
     let process: pid_t
     do {
@@ -170,7 +173,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
         if lock != nil { its["APPLIANCE_SHELL_LOCK"] = String(LOCK) }
         let command = try JSONSerialization.data(withJSONObject: [released + "/MacOS/appliance"])
         its["APPLIANCE_CLI"] = String(decoding: command, as: UTF8.self)
-        its["APPLIANCE_VM"] = released + "/Resources/vm-bin/appliance-vm"
+        its["APPLIANCE_VM"] = engine
         let node = bundle.object(forInfoDictionaryKey: "ApplianceNode") as! String
         // Without the first, any program could have Node open a port for a debugger.
         let words = ["--disable-sigusr1", contents + "/Resources/shell/bin/appliance-shell.mjs"] + arguments
@@ -187,6 +190,19 @@ final class Launcher: NSObject, NSApplicationDelegate {
     end.resume()
     open = Open(desktop: desktop, process: process, end: end)
     watch(process)
+  }
+
+  /// For an `appliance` command that was installed by itself. Whatever goes wrong
+  /// with it, the desktop opens. Without the lock another Appliance could do the same now.
+  private func placeEngine() {
+    guard let folder, lock != nil else { return }
+    do {
+      try Engine.place(from: engine, in: folder, requirement: Engine.released)
+    } catch {
+      let why = (error as? Failure)?.why ?? "\(error)"
+      Logger(subsystem: bundle.bundleIdentifier!, category: "engine")
+        .error("The engine was not put in .appliance/bin. \(why, privacy: .public)")
+    }
   }
 
   /// Until it has a window, which then comes to the front.
