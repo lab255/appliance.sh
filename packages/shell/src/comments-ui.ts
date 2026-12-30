@@ -7,7 +7,6 @@ import {
   Dyn,
   Row,
   Scroll,
-  Select,
   Show,
   signal,
   Surface,
@@ -20,7 +19,7 @@ import { AGENTS_PAGE, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
 import type { Board, Note } from './model.ts';
-import { caption, heading, iconButton, pressedByReturn, type Reached } from './parts.ts';
+import { caption, heading, iconButton, pressedByReturn, select, type Reached } from './parts.ts';
 import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -501,15 +500,17 @@ function list(desk: Desk, live: Live, width: number, focus: Focus) {
       }).minHeight(0),
       line(),
       Row(
-        Select([...gone, ...kinds.map((a) => a.name)])
-          .selected(() => using() + gone.length)
-          .accessibilityLabel(words.comments.agent)
-          .testId('comments.agent')
-          .onSelect((n) => {
+        select({
+          items: [...gone, ...kinds.map((a) => a.name)],
+          selected: () => using() + gone.length,
+          a11yLabel: words.comments.agent,
+          testId: 'comments.agent',
+          grow: true,
+          onSelect: (n) => {
             const kind = kinds[n - gone.length];
             if (kind) void desk.saveSettings({ use: kind.id });
-          })
-          .grow(),
+          },
+        }),
         Button(() => (count.get() > 1 ? words.comments.sendAll(count.get()) : words.comments.send))
           .role('default')
           .testId('comments.send')

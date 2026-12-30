@@ -6,7 +6,6 @@ import {
   Column,
   Dyn,
   Row,
-  Select,
   signal,
   Surface,
   Text,
@@ -18,7 +17,7 @@ import {
 import { SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { plainly } from './diff.ts';
-import { caption, checkbox, formError, heading, message, mono, scroll, title } from './parts.ts';
+import { caption, checkbox, formError, heading, message, mono, scroll, select, title } from './parts.ts';
 import {
   contents,
   CODE_OFF,
@@ -132,11 +131,13 @@ function parts(desk: Desk): Child {
     return [
       Row(
         Text(PARTS[part]).grow(),
-        Select([words.product, ...able.map((p) => p.name)])
-          .selected(() => at + 1)
-          .accessibilityLabel(words.plugins.whoLabel(PARTS[part]))
-          .testId(`plugins.part.${part}`)
-          .onSelect((n) => void desk.pickPart(part, n ? able[n - 1].id : ''))
+        select({
+          items: [words.product, ...able.map((p) => p.name)],
+          selected: at + 1,
+          a11yLabel: words.plugins.whoLabel(PARTS[part]),
+          testId: `plugins.part.${part}`,
+          onSelect: (n) => void desk.pickPart(part, n ? able[n - 1].id : ''),
+        })
       )
         .gap(8)
         .align('center'),
@@ -286,12 +287,14 @@ function adding(desk: Desk, { draft, name, folder, error }: Fields, read: Read, 
     ...(boards.length
       ? [
           Row(
-            Select([words.plugins.fromBoardPick, ...boards.map((live) => live.board.peek().name)])
-              .selected(() => 0)
-              .accessibilityLabel(words.plugins.fromBoard)
-              .testId('plugins.board')
-              .onSelect((n) => n > 0 && edit(pluginFrom(boards[n - 1].board.peek())))
-              .grow()
+            select({
+              items: [words.plugins.fromBoardPick, ...boards.map((live) => live.board.peek().name)],
+              selected: 0,
+              a11yLabel: words.plugins.fromBoard,
+              testId: 'plugins.board',
+              grow: true,
+              onSelect: (n) => void (n > 0 && edit(pluginFrom(boards[n - 1].board.peek()))),
+            })
           ),
         ]
       : []),

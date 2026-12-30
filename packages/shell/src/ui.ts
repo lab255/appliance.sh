@@ -18,7 +18,6 @@ import {
   Show,
   signal,
   SecureInput,
-  Select,
   Surface,
   Text,
   TextArea,
@@ -64,6 +63,7 @@ import {
   mono,
   own,
   scroll,
+  select,
   setCommands,
   setCommandState,
   setToolbar,
@@ -1147,15 +1147,17 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
     rows.push(
       Row(
         caption(pick),
-        Select([words.agents.pick, ...picks.map((c) => c.title)])
-          .selected(() => picked() + 1)
-          .accessibilityLabel(words.agents.pickFor(pick, name))
-          .testId(`agents.${id}.pick`)
-          .onSelect((n) => {
+        select({
+          items: [words.agents.pick, ...picks.map((c) => c.title)],
+          selected: () => picked() + 1,
+          a11yLabel: words.agents.pickFor(pick, name),
+          testId: `agents.${id}.pick`,
+          grow: true,
+          onSelect: (n) => {
             const { [id]: _, ...others } = desk.settings.peek().picks;
             void desk.saveSettings({ picks: n > 0 ? { ...others, [id]: picks[n - 1].id } : others });
-          })
-          .grow()
+          },
+        })
       )
         .gap(8)
         .align('center')
