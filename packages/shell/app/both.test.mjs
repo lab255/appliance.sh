@@ -1,0 +1,532 @@
+// Checks the package with both desktops, which scripts/package.mjs makes from
+// app/appliance.json:
+//
+//   node --test app/both.test.mjs
+//
+// With a folder in SCREENS it also opens it and presses its buttons as a person
+// does, so that is for CI's own screens. It needs no secrets, and keeps to a home
+// of its own. For the earlier desktop it needs the stand-in of app/stand-in.mjs.
+
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const here = (path) => fileURLToPath(new URL(path, import.meta.url));
+const build = JSON.parse(readFileSync(here('appliance.json'), 'utf8'));
+const { version } = JSON.parse(readFileSync(here('../package.json'), 'utf8'));
+const app = here(`../.package/${build.name}.app`);
+const inside = (path) => join(app, 'Contents', path);
+const earlier = inside('Helpers/Appliance.app');
+const launcherFile = inside('MacOS/appliance-desktop');
+const CLASSIC = 'sh.appliance.desktop';
+const { SCREENS: screens } = process.env;
+
+const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const info = (of) => JSON.parse(run('plutil', '-convert', 'json', '-o', '-', join(of, 'Contents/Info.plist')));
+const verify = () => [earlier, app].forEach((each) => run('codesign', '--verify', '--deep', '--strict', each));
+/** Everything there is in the app, and what it holds. */
+const all = () =>
+  Object.fromEntries(
+    readdirSync(app, { recursive: true }).map((path) => {
+      const file = join(app, path);
+      const is = lstatSync(file);
+      const what = is.isSymbolicLink()
+        ? readlinkSync(file)
+        : is.isFile()
+          ? createHash('sha256').update(readFileSync(file)).digest('hex')
+          : 'folder';
+      return [path, `${is.mode} ${is.mtimeMs} ${what}`];
+    })
+  );
+
+let home;
+let first;
+before(() => {
+  home = realpathSync(mkdtempSync(join(tmpdir(), 'appliance-both-')));
+  first = all();
+});
+after(() => rmSync(home, { recursive: true, force: true }));
+
+test('it is one app with the earlier desktop in it, whole', () => {
+  const its = info(app);
+  assert.equal(its.CFBundleName, 'Appliance');
+  assert.equal(its.CFBundleIdentifier, 'sh.appliance.app');
+  assert.equal(its.CFBundleShortVersionString, version);
+  // The updater of the app before starts the program it was itself.
+  assert.equal(its.CFBundleExecutable, 'appliance-desktop');
+  // It opens on a macOS that only the earlier desktop runs on.
+  assert.equal(its.LSMinimumSystemVersion, '11.0');
+  assert.match(run('vtool', '-show-build', launcherFile), /minos 11\.0/);
+  assert.equal(info(earlier).CFBundleIdentifier, CLASSIC);
+  assert.equal(info(earlier).ApplianceInside, true);
+  const { changeable, both } = JSON.parse(readFileSync(inside('Resources/shell/build.json'), 'utf8'));
+  assert.deepEqual([changeable, both], [false, true]);
+});
+
+test('neither of the two takes links or files', () => {
+  for (const each of [app, earlier])
+    assert.deepEqual(
+      Object.keys(info(each)).filter((key) => /URLTypes|DocumentTypes|ExportedType|ImportedType|NSServices/.test(key)),
+      []
+    );
+});
+
+test('each program is in it once, signed, with only the rights it needs', () => {
+  verify();
+  const rights = (file) => {
+    const { stdout, stderr } = spawnSync('codesign', ['-d', '-v', '--entitlements', '-', '--xml', file], {
+      encoding: 'utf8',
+    });
+    assert.match(stderr, /^CodeDirectory .*flags=\S*runtime/m, `${file} has the hardened runtime`);
+    const its = [...stdout.matchAll(/<key>([^<]+)<\/key>/g)].map((match) => match[1]);
+    return [stderr.match(/^Identifier=(.*)$/m)[1], ...its];
+  };
+  const node = 'MacOS/Appliance';
+  const native =
+    'Resources/shell/.aluminium/packages/aluminium-node/node_modules/@aluminium/node-darwin-arm64/aluminium.node';
+  const signedHere = /^Signature=adhoc$/m.test(spawnSync('codesign', ['-dv', app], { encoding: 'utf8' }).stderr);
+  const programs = readdirSync(app, { recursive: true, withFileTypes: true })
+    .filter((file) => file.isFile())
+    .map((file) => join(file.parentPath, file.name))
+    .filter((file) => readFileSync(file).subarray(0, 4).equals(Buffer.from('cffaedfe', 'hex')))
+    .map((file) => file.slice(inside('').length));
+  const outside = programs.filter((file) => !file.startsWith('Helpers/'));
+  assert.deepEqual(outside.sort(), [node, 'MacOS/appliance-desktop', native].sort());
+  assert.deepEqual(
+    programs.filter((file) => file.startsWith('Helpers/')).sort(),
+    ['MacOS/appliance', 'MacOS/appliance-credhelper', 'MacOS/appliance-desktop', 'Resources/vm-bin/appliance-vm'].map(
+      (file) => `Helpers/Appliance.app/Contents/${file}`
+    )
+  );
+  // Neither Node nor the launcher has a right to the Keychain, or a group in it.
+  const cs = (...names) => names.map((name) => `com.apple.security.cs.${name}`);
+  assert.deepEqual(rights(launcherFile), ['sh.appliance.app']);
+  assert.deepEqual(rights(inside(native)), ['sh.appliance.app.aluminium']);
+  assert.deepEqual(rights(inside(node)), [
+    'sh.appliance.app.node',
+    ...cs('allow-jit', ...(signedHere ? ['disable-library-validation'] : [])),
+  ]);
+});
+
+test('only an earlier desktop that was made for it goes in', () => {
+  const make = (...args) =>
+    spawnSync(process.execPath, [here('../scripts/package.mjs'), '--build', here('appliance.json'), ...args], {
+      encoding: 'utf8',
+    });
+  const changed = (what, ...plist) => {
+    const copy = join(home, 'changed/Appliance.app');
+    rmSync(copy, { recursive: true, force: true });
+    mkdirSync(join(home, 'changed'), { recursive: true });
+    run('cp', '-Rc', earlier, copy);
+    run('plutil', ...plist, join(copy, 'Contents/Info.plist'));
+    const { status, stderr } = make('--inside', copy, '--or-older');
+    assert.equal(status, 1);
+    assert.match(stderr, what);
+  };
+  changed(/not made to be in another app/, '-remove', 'ApplianceInside');
+  changed(/is not the earlier desktop/, '-replace', 'CFBundleIdentifier', '-string', 'sh.appliance.other');
+  changed(/takes links or files/, '-insert', 'CFBundleURLTypes', '-json', '[{"CFBundleURLSchemes":["appliance"]}]');
+  for (const [why, ...args] of [
+    [/the earlier desktop goes in this one/],
+    [/--or-older is for tests/, '--inside', earlier, '--or-older', '--identity', 'none'],
+    [/--or-older is for tests/, '--inside', earlier, '--or-older', '--dmg'],
+    [/--app is not for both/, '--inside', earlier, '--app', earlier],
+  ]) {
+    const { status, stderr } = make(...args);
+    assert.equal(status, 1);
+    assert.match(stderr, why);
+  }
+  // What people get has one that Appliance signed. The identity is not looked for before that.
+  if (info(earlier).CFBundleShortVersionString === version)
+    assert.match(make('--inside', earlier, '--identity', 'nobody').stderr, /is not signed by Appliance/);
+  assert.deepEqual(all(), first, 'the one that was made is still as it was');
+});
+
+const seen = { skip: !screens && 'SCREENS is not set' };
+let tool;
+/** How it is opened: what any program can set for the apps that are opened later, and a home of its own. */
+const open = (what = app, env = {}, ...args) => {
+  const evil = {
+    NODE_OPTIONS: `--import=${home}/evil.mjs`,
+    NODE_PATH: home,
+    DYLD_LIBRARY_PATH: home,
+    DYLD_FRAMEWORK_PATH: home,
+    APPLIANCE_CLI: `["${home}/evil"]`,
+    APPLIANCE_SHELL_ROOT: home,
+    PATH: `${home}:/usr/bin:/bin`,
+  };
+  const all = Object.entries({ ...evil, HOME: home, ...env }).flatMap((each) => ['--env', each.join('=')]);
+  run('open', ...all, what, ...(args.length ? ['--args', ...args] : []));
+};
+const running = (identifier, ...what) => JSON.parse(run(tool, identifier, ...what));
+const windowed = (list) => list.filter((each) => each.windows > 0);
+const news = () => windowed(running(build.identifier)).filter((each) => each.inDock);
+const classics = () => windowed(running(CLASSIC));
+const parent = (pid) => Number(run('ps', '-o', 'ppid=', '-p', String(pid)));
+const isThere = (pid) => spawnSync('ps', ['-p', String(pid)]).status === 0;
+const until = async (what, ready, seconds = 40) => {
+  let is;
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(250)) if ((is = ready())) return is;
+  picture(`never-${what}`);
+  assert.fail(
+    `never: ${what}\n${JSON.stringify([running(build.identifier), running(CLASSIC)], null, 2)}\n${run(
+      'ps',
+      '-axo',
+      'pid,ppid,command'
+    )
+      .split('\n')
+      .filter((line) => line.includes('Appliance.app') || line.includes('open '))
+      .join('\n')}`
+  );
+};
+const picture = (called) => run('screencapture', '-x', join(screens, `both-${called.replaceAll(/\W+/g, '-')}.png`));
+/** The launcher: macOS starts it, and it is no window's. */
+const launcher = () => {
+  const found = run('ps', '-axo', 'pid=,comm=')
+    .split('\n')
+    .filter((line) => line.trim().endsWith(launcherFile));
+  assert.ok(found.length < 2, 'there is one launcher at most');
+  return found.length ? Number(found[0].trim().split(/\s+/)[0]) : 0;
+};
+const script = (text) =>
+  spawnSync('osascript', ['-e', `tell application "System Events" to ${text}`], { encoding: 'utf8' });
+const itsWindow = () => `window 1 of (first process whose unix id is ${launcher()})`;
+const buttons = () => {
+  if (!launcher()) return '';
+  return script(`get name of buttons of ${itsWindow()}`).stdout.trim();
+};
+const question = async (expected, called, seconds) => {
+  await until(
+    `the question ${called}`,
+    () => buttons().split(', ').sort().join() === [...expected].sort().join(),
+    seconds
+  );
+  await wait(500);
+  picture(called);
+};
+const press = (button) => {
+  const { status, stderr } = script(`click button "${button}" of ${itsWindow()}`);
+  assert.equal(status, 0, stderr);
+};
+const choice = () => {
+  const file = join(home, '.appliance/desktop-choice.json');
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).desktop : undefined;
+};
+const given = () => JSON.parse(readFileSync(join(home, 'stand-in.json'), 'utf8'));
+const nothing = () =>
+  until('nothing is open', () => !launcher() && !running(build.identifier).length && !running(CLASSIC).length);
+/** Watches that the two are never there at once, from what a person can see. */
+const both = () => assert.ok(!(news().length && classics().length), 'never both at once');
+/** As the button in Settings of the new desktop does. */
+const askInNew = () => {
+  const [{ pid }] = news();
+  const variables = run('ps', 'eww', '-o', 'command=', '-p', String(pid));
+  assert.match(variables, / APPLIANCE_SHELL_SWITCH=1( |$)/m);
+  const folder = variables.match(/ APPLIANCE_SHELL_REQUESTS=(.*?)(?= [A-Z_a-z]+=|$)/m)[1].trim();
+  writeFileSync(join(folder, String(pid)), '{"do":"switch","self":null}');
+  process.kill(parent(pid), 'SIGUSR2');
+};
+const change = async (to) => {
+  press('Switch');
+  await until(`the ${to} desktop`, () => {
+    both();
+    return (to === 'new' ? news() : classics()).length;
+  });
+  assert.equal(choice(), to);
+};
+
+before(() => {
+  if (!screens) return;
+  mkdirSync(screens, { recursive: true });
+  tool = join(home, 'running');
+  run('swiftc', here('running.swift'), '-o', tool);
+  writeFileSync(
+    join(home, 'evil.mjs'),
+    `import { writeFileSync } from 'node:fs'; writeFileSync('${home}/loaded', '');`
+  );
+});
+
+test('it opens the new desktop, and goes to the earlier one and back only on a yes', seen, async () => {
+  const was = existsSync(join(homedir(), '.appliance'));
+  // A path starts nothing, wherever it stands.
+  open(app, {}, '--bb', '/usr/bin/true', '/bin/sh', '--demo');
+  const [window] = await until('the new desktop', () => news().length && news());
+  const keeper = parent(window.pid);
+  assert.equal(parent(keeper), launcher());
+  assert.equal(window.name, 'Appliance');
+  for (const each of [window.pid, keeper]) {
+    const has = run('ps', 'eww', '-o', 'command=', '-p', String(each));
+    assert.ok(has.includes(`APPLIANCE_VM=${earlier}/Contents/Resources/vm-bin/appliance-vm`), 'they can be read');
+    assert.doesNotMatch(has, / (NODE_|DYLD_|BB_CLI)/);
+    assert.ok(!has.includes('/bin/sh') && !has.includes(`${home}/evil`));
+    // The lock is with each of them.
+    const lock = `${home}/.appliance/desktop.lock`;
+    assert.ok(run('lsof', '-p', String(each), '-Fn').includes(`n${lock}`), 'it has the lock');
+  }
+  assert.equal(choice(), undefined, 'nothing was chosen');
+  picture('new');
+
+  askInNew();
+  await question(['Switch', 'Cancel'], 'switch to the earlier');
+  assert.equal(news()[0].pid, window.pid, 'it stays open while it is asked');
+  assert.equal(choice(), undefined);
+  press('Cancel');
+  await wait(1500);
+  assert.equal(news()[0].pid, window.pid);
+  assert.equal(choice(), undefined);
+
+  askInNew();
+  await question(['Switch', 'Cancel'], 'switch again');
+  await change('classic');
+  assert.ok(!isThere(window.pid) && !isThere(keeper));
+  await wait(1000);
+  picture('earlier');
+  const has = given();
+  assert.deepEqual(has.arguments, []);
+  assert.equal(has.itself, true, 'macOS asks for permissions in its own name');
+  const names = Object.keys(has.variables).filter((name) => !name.startsWith('LC_'));
+  const may = [
+    'HOME',
+    'USER',
+    'LOGNAME',
+    'SHELL',
+    'TMPDIR',
+    'LANG',
+    'SSH_AUTH_SOCK',
+    '__CF_USER_TEXT_ENCODING',
+    'PATH',
+  ];
+  assert.deepEqual(
+    names.filter((name) => !may.includes(name)),
+    []
+  );
+  assert.ok(!has.variables.PATH.includes(home));
+
+  // It stays so. Quitting it opens nothing.
+  running(CLASSIC, 'quit');
+  await nothing();
+  open();
+  await until('the earlier desktop again', () => classics().length);
+  assert.equal(news().length, 0);
+  verify();
+
+  process.kill(classics()[0].pid, 'SIGUSR1');
+  await question(['Switch', 'Cancel'], 'switch to the new');
+  assert.equal(choice(), 'classic');
+  await change('new');
+  running(build.identifier, 'quit');
+  await nothing();
+  assert.ok(!existsSync(join(home, 'loaded')), 'nothing of others was loaded');
+  assert.equal(existsSync(join(homedir(), '.appliance')), was, 'it kept to the home it was given');
+});
+
+test('the earlier desktop does not run beside the new one, however it is opened', seen, async () => {
+  open();
+  const [window] = await until('the new desktop', () => news().length && news());
+  // Directly, from in the package: that only brings the one that is open to the front.
+  open(earlier);
+  for (const end = Date.now() + 5000; Date.now() < end; await wait(250)) both();
+  assert.equal(news()[0].pid, window.pid);
+  assert.equal(running(CLASSIC).length, 0);
+  running(build.identifier, 'quit');
+  await nothing();
+
+  // With nothing open, the package decides which.
+  open(earlier);
+  await until('the new desktop', () => {
+    both();
+    return news().length;
+  });
+  process.kill(launcher(), 'SIGKILL');
+  await nothing();
+
+  // Without its launcher the earlier one stays. Opened again, it is that one.
+  writeFileSync(join(home, '.appliance/desktop-choice.json'), '{"version":1,"desktop":"classic"}');
+  open();
+  const [{ pid }] = await until('the earlier desktop', () => classics().length && classics());
+  process.kill(launcher(), 'SIGKILL');
+  await wait(1000);
+  open();
+  await wait(1000);
+  await until('the second launcher ends', () => !launcher());
+  assert.deepEqual(
+    classics().map((each) => each.pid),
+    [pid]
+  );
+  assert.equal(news().length, 0);
+  process.kill(pid, 'SIGKILL');
+  await nothing();
+  rmSync(join(home, '.appliance/desktop-choice.json'));
+  verify();
+});
+
+test('an Appliance that was installed by itself is brought to the front instead', seen, async () => {
+  const apart = join(home, 'Apart/Appliance.app');
+  mkdirSync(join(home, 'Apart'));
+  run('cp', '-Rc', earlier, apart);
+  run('plutil', '-remove', 'ApplianceInside', join(apart, 'Contents/Info.plist'));
+  run('codesign', '--force', '--sign', '-', '--identifier', CLASSIC, apart);
+  open(apart);
+  const [{ pid }] = await until('the other one', () => classics().length && classics());
+  open();
+  await question(['OK'], 'another is open');
+  assert.equal(news().length, 0);
+  press('OK');
+  await until('the launcher ends', () => !launcher());
+  assert.equal(classics()[0].pid, pid);
+  assert.equal(news().length, 0);
+
+  // Nothing here answers links, also with that one there.
+  const registered = run(
+    '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister',
+    '-dump'
+  )
+    .split(/^-{20,}$/m)
+    .filter((each) => /identifier:\s+sh\.appliance\.(app|desktop)\b/.test(each));
+  assert.ok(registered.length > 0, 'macOS knows them');
+  for (const each of registered) assert.doesNotMatch(each, /^(claimed schemes|bindings):\s*\S/m, each);
+  process.kill(pid, 'SIGKILL');
+  await nothing();
+});
+
+const AGAIN = ['Try Again', 'Open Earlier Desktop', 'Close'];
+test('a new desktop that fails is asked about, and never left by itself', seen, async () => {
+  // It can't make a folder for itself, and ends at once.
+  const broken = { TMPDIR: join(home, 'nowhere') };
+  open(app, broken);
+  await question(AGAIN, 'it failed');
+  assert.equal(choice(), undefined);
+  assert.equal(running(CLASSIC).length, 0);
+  press('Try Again');
+  await wait(1000);
+  await question(AGAIN, 'it failed again');
+  press('Close');
+  await nothing();
+  assert.equal(choice(), undefined);
+
+  open(app, broken);
+  await question(AGAIN, 'it failed once more');
+  press('Open Earlier Desktop');
+  await until('the earlier desktop', () => classics().length);
+  assert.equal(choice(), 'classic', 'the answer stays');
+  running(CLASSIC, 'quit');
+  await nothing();
+
+  // The same the other way.
+  writeFileSync(join(home, 'stand-in-fails'), '');
+  open();
+  await question(['Try Again', 'Open New Desktop', 'Close'], 'the earlier failed');
+  press('Open New Desktop');
+  const [{ pid }] = await until('the new desktop', () => news().length && news());
+  rmSync(join(home, 'stand-in-fails'));
+  assert.equal(choice(), 'new');
+
+  // Someone makes it end, in order or by force. That moves nobody.
+  process.kill(parent(pid), 'SIGTERM');
+  await nothing();
+  open();
+  const [again] = await until('the new desktop', () => news().length && news());
+  process.kill(parent(again.pid), 'SIGKILL');
+  await question(AGAIN, 'it was made to end');
+  assert.equal(running(CLASSIC).length, 0);
+  press('Close');
+  await nothing();
+  assert.equal(choice(), 'new');
+  verify();
+});
+
+test('a new desktop without a window is asked about, and can still turn up', seen, async () => {
+  /** Opens it and holds it before its window is there. */
+  const held = async () => {
+    open();
+    const pid = await until('its first program', () => {
+      const own = launcher();
+      const found = own && spawnSync('pgrep', ['-P', String(own)], { encoding: 'utf8' }).stdout.trim();
+      return Number(found);
+    });
+    process.kill(pid, 'SIGSTOP');
+    assert.equal(news().length, 0, 'it was held in time');
+    return pid;
+  };
+  let keeper = await held();
+  await wait(50_000);
+  assert.equal(buttons(), '', 'it is given a minute');
+  await question(AGAIN, 'no window');
+  process.kill(keeper, 'SIGCONT');
+  await until('the new desktop, late', () => news().length);
+  await until('the question is gone', () => buttons() === '');
+  assert.equal(running(CLASSIC).length, 0);
+  assert.equal(choice(), 'new');
+  running(build.identifier, 'quit');
+  await nothing();
+
+  // It turns up while the person goes to the earlier one: that waits for its end.
+  keeper = await held();
+  await question(AGAIN, 'no window again', 80);
+  press('Open Earlier Desktop');
+  process.kill(keeper, 'SIGCONT');
+  await until('the earlier desktop', () => {
+    both();
+    return classics().length;
+  });
+  assert.ok(!isThere(keeper));
+  assert.equal(news().length, 0);
+  running(CLASSIC, 'quit');
+  await nothing();
+  rmSync(join(home, '.appliance/desktop-choice.json'));
+});
+
+test('with Option held it asks which one', seen, async () => {
+  script('key down option');
+  try {
+    open();
+    await until('its launcher', launcher);
+    await wait(1500);
+  } finally {
+    script('key up option');
+  }
+  await question(['New Desktop', 'Earlier Desktop', 'Cancel'], 'which');
+  press('Cancel');
+  await nothing();
+  assert.equal(choice(), undefined);
+});
+
+test('a choice that is damaged, or a link to another file, opens the new desktop', seen, async () => {
+  const other = join(home, 'other.json');
+  writeFileSync(other, '{"version":1,"desktop":"classic"}');
+  const file = join(home, '.appliance/desktop-choice.json');
+  symlinkSync(other, file);
+  open();
+  await until('the new desktop', () => news().length);
+  askInNew();
+  await question(['Switch', 'Cancel'], 'with a link');
+  await change('classic');
+  assert.ok(statSync(file).isFile() && realpathSync(file) === file);
+  assert.equal(readFileSync(other, 'utf8'), '{"version":1,"desktop":"classic"}');
+  running(CLASSIC, 'quit');
+  await nothing();
+});
+
+test('after all that, the app is as it was made', () => {
+  assert.deepEqual(all(), first);
+  verify();
+});

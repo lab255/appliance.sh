@@ -17,7 +17,7 @@ import { LEAVE, readPrefs, writePrefs } from '../src/windows.ts';
 import { whenGone } from './parent.mjs';
 
 const APPLETS = ['catalogue', 'workspace'];
-const { changeable } = readBuild();
+const { changeable, both } = readBuild();
 const OPTIONS = ['--demo', ...(changeable !== 'never' ? ['--original', '--no-plugins'] : [])];
 const args = process.argv.slice(2);
 const wanted = args.filter((arg) => APPLETS.includes(arg));
@@ -50,6 +50,13 @@ if (args.includes('--original')) {
   rmSync(copyIn(), { recursive: true, force: true });
 }
 
+// What starts a packaged app, and the lock that says it is open: see
+// app/launcher. Neither is for what is started from a window.
+const launcher = Number(process.env.APPLIANCE_SHELL_LAUNCHER);
+const lock = Number(process.env.APPLIANCE_SHELL_LOCK);
+delete process.env.APPLIANCE_SHELL_LAUNCHER;
+delete process.env.APPLIANCE_SHELL_LOCK;
+
 /** The open windows, by process. `applet` is null for one with both. */
 const windows = new Map();
 const requests = mkdtempSync(join(tmpdir(), 'appliance-shell-'));
@@ -66,8 +73,9 @@ function open(applet, note, useCopy = true, retry = false) {
   const folder = copy?.folder ?? original;
   const began = Date.now();
   const child = spawn(process.execPath, [...process.execArgv, `${root}bin/window.mjs`, `${folder}/desktop.ts`], {
-    // The last is what it is told to end by: see `whenToEnd`.
-    stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
+    // The fourth is what it is told to end by: see `whenToEnd`. A window keeps the
+    // lock too, as it can be there a little longer than this.
+    stdio: ['inherit', 'inherit', 'inherit', 'pipe', ...(lock ? [lock] : [])],
     env: {
       ...process.env,
       APPLIANCE_SHELL_ROOT: root,
@@ -75,6 +83,7 @@ function open(applet, note, useCopy = true, retry = false) {
       APPLIANCE_SHELL_REQUESTS: requests,
       APPLIANCE_SHELL_APPLET: applet ?? '',
       APPLIANCE_SHELL_NOTE: note ?? '',
+      ...(both && launcher ? { APPLIANCE_SHELL_SWITCH: '1' } : {}),
       ...(args.includes('--demo') ? { APPLIANCE_SHELL_DEMO: '1' } : {}),
       ...(args.includes('--no-plugins') ? { APPLIANCE_SHELL_PLAIN: '1' } : {}),
     },
@@ -129,6 +138,10 @@ process.on('SIGUSR2', () => {
     if (!existsSync(file)) continue;
     const { do: what, applet, self, every } = JSON.parse(readFileSync(file, 'utf8'));
     rmSync(file);
+    if (what === 'switch') {
+      if (both && launcher && process.ppid === launcher) process.kill(launcher, 'SIGUSR2');
+      continue;
+    }
     window.applet = self;
     if (what === 'reopen') {
       for (const each of every ? windows.values() : [window]) {
@@ -149,9 +162,6 @@ process.on('SIGUSR2', () => {
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(signal, leave);
 }
-// A packaged app's launcher. Not for what is started from a window.
-const launcher = Number(process.env.APPLIANCE_SHELL_LAUNCHER);
-delete process.env.APPLIANCE_SHELL_LAUNCHER;
 if (launcher) {
   // It ended before this one began.
   if (process.ppid !== launcher) leave();

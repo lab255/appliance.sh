@@ -16,6 +16,8 @@ export interface Build {
   packaged: boolean;
   /** A checkout is changed anyway. An app asks in Settings, or can't be changed. */
   changeable: Changeable;
+  /** The earlier desktop is in the app too, and a person can go there. */
+  both: boolean;
   /** What the installed app is called, and its version. */
   release?: Release;
 }
@@ -27,13 +29,14 @@ export function readBuild(folder = join(import.meta.dirname, '..')): Build {
   } catch (error) {
     const isPackaged = /\.app[\\/]Contents[\\/]/i.test(folder);
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !isPackaged)
-      return { packaged: false, changeable: 'always' };
+      return { packaged: false, changeable: 'always', both: false };
     throw error;
   }
-  const { changeable, name, version } = JSON.parse(json) as Record<string, unknown>;
+  const { changeable, both, name, version } = JSON.parse(json) as Record<string, unknown>;
   return {
     packaged: true,
     changeable: changeable === true ? 'asked' : 'never',
+    both: both === true,
     ...(typeof name === 'string' && typeof version === 'string' ? { release: { name, version } } : {}),
   };
 }

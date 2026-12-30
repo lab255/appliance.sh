@@ -1,0 +1,37 @@
+// For launcher.test.mjs: runs one part of the launcher, and shows nothing.
+import Foundation
+
+let words = Array(CommandLine.arguments.dropFirst())
+func say(_ what: Any) { print(what) }
+do {
+  switch words[0] {
+  case "read": say(try Folder(in: words[1]).read().rawValue)
+  case "write": try Folder(in: words[1]).write(Desktop(rawValue: words[2])!)
+  case "opens": say(Desktop.opens(Desktop(rawValue: words[1])!, newRunsHere: words[2] == "yes").rawValue)
+  case "lock":
+    guard let _ = try Folder(in: words[1]).lock() else { say("busy"); break }
+    say("held")
+    fflush(stdout)
+    // Until what started it lets go.
+    _ = readLine()
+  case "start":
+    // Starts the rest of the words with the lock, ends, and leaves it with that.
+    guard let lock = try Folder(in: words[1]).lock() else { say("busy"); break }
+    let variables = environment(from: ProcessInfo.processInfo.environment)
+    let itself = words[2] == "itself"
+    let started = try run(words[3], Array(words.dropFirst(4)), variables, lock: lock, itself: itself)
+    if words[2] == "leave" { break }
+    var status: Int32 = 0
+    waitpid(started, &status, 0)
+    exit(status == 0 ? 0 : 1)
+  case "responsible":
+    // Who macOS asks for permissions for: this process, or what started it.
+    typealias Responsible = @convention(c) (pid_t) -> pid_t
+    let found = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid")!
+    say(unsafeBitCast(found, to: Responsible.self)(getpid()) == getpid() ? "itself" : "another")
+  default: exit(64)
+  }
+} catch let failure as Failure {
+  FileHandle.standardError.write(Data("\(failure.why)\n".utf8))
+  exit(1)
+}

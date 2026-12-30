@@ -1,5 +1,5 @@
-# The new desktop as a Mac app, packages/shell/scripts/package.mjs. It is made
-# and opened here, with a signature that is good for this computer only: there
+# The new desktop as a Mac app, packages/shell/scripts/package.mjs, by itself and
+# in one package with the earlier desktop. Both are made and opened here, with a signature that is good for this computer only: there
 # are no secrets, and nothing is published.
 name: Shell app
 on:
@@ -60,6 +60,9 @@ jobs:
           set -o pipefail
           # The Mac app of a release is there about an hour after its version.
           node scripts/package.mjs --or-older | tee "$RUNNER_TEMP/made"
+          # The one with both desktops, with a stand-in for the earlier one.
+          node scripts/package.mjs --or-older --build app/appliance.json --inside "$(node app/stand-in.mjs)" \
+            | tee -a "$RUNNER_TEMP/made"
           { echo '```'; grep -E ' MB|^FOR TESTS ONLY' "$RUNNER_TEMP/made"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Make the screen large enough
         run: swift screens/enlarge.swift
@@ -67,6 +70,15 @@ jobs:
         env:
           SCREENS: ${{ runner.temp }}/screens
         run: node --test app/package.test.mjs
+      - name: Check the launcher
+        if: ${{ !cancelled() }}
+        run: node --test app/launcher.test.mjs
+      - name: Check the one with both desktops, and go from one to the other
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        env:
+          SCREENS: ${{ runner.temp }}/screens
+        run: node --test app/both.test.mjs
       - name: Upload the pictures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
