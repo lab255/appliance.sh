@@ -212,7 +212,7 @@ jobs:
             echo "Release ${TAG} already exists."
           else
             echo "Creating release ${TAG}."
-            gh release create "${TAG}" --title "${TAG}" --generate-notes
+            gh release create "${TAG}" --title "${TAG}" --generate-notes --latest=false
           fi
 
       # release-cli-binaries.yml owns publishing shared credential-helper assets.

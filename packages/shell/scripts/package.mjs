@@ -5,6 +5,7 @@
 //                            [--identity <Developer ID>] [--dmg] [--or-older]
 //   node scripts/package.mjs --build app/appliance.json --inside <Appliance.app>
 //                            [--identity <Developer ID>] [--dmg] [--or-older]
+//                            [--release <folder>]
 //
 // `--build`     its name, identifier, icon and update address, and whether
 //               people can change Appliance itself in it
@@ -16,6 +17,9 @@
 //               With an identity it has to be signed by Appliance's team
 // `--identity`  what to sign with. Without it the app runs on this computer
 //               only. It is never looked up, so no key is used by accident
+// `--release`   has Apple check the app, and leaves what people download in this
+//               new or empty folder: a disk image and the archive for updates.
+//               It needs an identity, and APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID
 // `--or-older`  for tests only: right after a release its app is not there yet,
 //               and the newest one that is there goes in instead. With
 //               `--inside`, that one may be of another version
@@ -27,6 +31,7 @@ import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -85,9 +90,12 @@ const { values: options } = parseArgs({
     inside: { type: 'string' },
     identity: { type: 'string' },
     dmg: { type: 'boolean', default: false },
+    release: { type: 'string' },
     'or-older': { type: 'boolean', default: false },
   },
 });
+// What is checked is then also what is used: `missing/../folder` is there for some calls and not for others.
+for (const each of ['app', 'inside', 'release']) if (options[each]) options[each] = resolve(options[each]);
 const { version } = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
 const build = JSON.parse(readFileSync(options.build, 'utf8'));
 const { name, identifier, icon, updates, changeable, both = false } = build;
@@ -107,6 +115,18 @@ if (TAKEN.includes(identifier)) fail(`${identifier} is the released app’s`);
 if (options.identity !== undefined && !options.identity.trim()) fail('--identity is empty');
 if (options['or-older'] && (options.identity || options.dmg))
   fail('--or-older is for tests: not with --identity or --dmg');
+const { APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID } = process.env;
+// None of the programs started from here gets them on its own.
+delete process.env.APPLE_ID;
+delete process.env.APPLE_PASSWORD;
+if (options.release !== undefined) {
+  if (!options.release) fail('--release needs a folder');
+  if (!both || changeable) fail('only the app with both desktops is released, and people can’t change that itself');
+  if (!options.identity) fail('--release needs --identity');
+  if (!APPLE_ID || !APPLE_PASSWORD || !APPLE_TEAM_ID)
+    fail('--release needs APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID');
+  if (APPLE_TEAM_ID !== TEAM) fail('APPLE_TEAM_ID is not Appliance’s');
+}
 if (both !== !!options.inside) fail(both ? 'the earlier desktop goes in this one: --inside' : '--inside is for both');
 if (both && options.app) fail('--app is not for both: its programs come with --inside');
 if (updates) fail('it has no updater yet, so there is nothing to give an address');
@@ -118,9 +138,17 @@ const inside = (...path) => join(bundle, 'Contents', ...path);
 // Before anything is made or got. Whatever goes in stays as it is: it may neither
 // be deleted with the app of the last time, nor have this folder in it.
 for (const from of [options.app, options.inside].filter(Boolean))
-  if (isIn(place, from) || [bundle, join(place, 'dmg')].some((each) => isIn(from, each)))
+  if (isIn(place, from) || [bundle, join(place, 'dmg'), join(place, 'unpacked')].some((each) => isIn(from, each)))
     fail(`${from} is where this app is made, so that would change it`);
 mkdirSync(cache, { recursive: true });
+// What people download is written last, and all that is in the folder is published.
+if (options.release !== undefined) {
+  const folder = options.release;
+  if ([place, options.inside].some((each) => isIn(folder, each)))
+    fail(`${folder} is where this app or what goes into it is, so that would change it`);
+  const its = lstatSync(folder, { throwIfNoEntry: false });
+  if (its && (!its.isDirectory() || readdirSync(folder).length)) fail(`${folder} is not a new or an empty folder`);
+}
 
 /** Into the cache. With `optional`, nothing if it is not there. */
 async function download(url, file, { sha256, optional = false } = {}) {
@@ -157,7 +185,7 @@ async function olderReleases() {
 /** The released app of this version, once it is known to be that, and its version. */
 async function released() {
   let wanted = version;
-  let app = options.app && resolve(options.app);
+  let app = options.app;
   let archive;
   // One that is no good is got again the next time.
   const refuse = (why) => {
@@ -178,6 +206,16 @@ async function released() {
     mkdirSync(folder);
     if (spawnSync('tar', ['-xzf', archive, '-C', folder]).status !== 0) refuse(`${archive} can’t be unpacked`);
     app = join(folder, 'Appliance.app');
+  }
+  // One with both desktops has the earlier one in it, with the programs.
+  const itsEarlier = join(app, 'Contents/Helpers/Appliance.app');
+  if (existsSync(itsEarlier)) {
+    try {
+      run('codesign', '--verify', '--deep', '--strict', `-R=identifier "sh.appliance.app" and ${RELEASED}`, app);
+    } catch {
+      refuse(`${app} is not a released Appliance`);
+    }
+    app = itsEarlier;
   }
   try {
     run('codesign', '--verify', '--deep', '--strict', `-R=identifier "${TAKEN[0]}" and ${RELEASED}`, app);
@@ -220,7 +258,7 @@ const hasExactly = (folder, rights) => {
 
 /** The earlier desktop for this app, once it is known to be that, and its version. */
 function earlier() {
-  const app = resolve(options.inside);
+  const app = options.inside;
   const info = JSON.parse(run('plutil', '-convert', 'json', '-o', '-', join(app, 'Contents/Info.plist')));
   // The released one would replace itself in here, and so break the signature of the whole.
   if (info.ApplianceInside !== true) fail(`${app} is not made to be in another app`);
@@ -402,12 +440,13 @@ sign(bundle, identifier);
 run('codesign', '--verify', '--deep', '--strict', bundle);
 const inHelpers = (rights) =>
   Object.fromEntries(Object.entries(rights).map((each) => [`Helpers/Appliance.app/Contents/${each[0]}`, each[1]]));
-hasExactly(inside(), {
+const all = {
   [`MacOS/${LAUNCHER}`]: [],
   [`MacOS/${nodeName}`]: nodeRights.map((right) => `com.apple.security.cs.${right}`),
   [relative(inside(), join(native, 'aluminium.node'))]: [],
   ...(both ? inHelpers(EARLIER_RIGHTS) : RIGHTS),
-});
+};
+hasExactly(inside(), all);
 
 // It builds its first window, with sample data and nothing on screen.
 const home = mkdtempSync(join(tmpdir(), 'appliance-package-'));
@@ -442,7 +481,44 @@ const parts = {
 for (const [part, bytes] of Object.entries(parts)) console.log(`  ${part}: ${megabytes(bytes)}`);
 console.log(`${bundle}\n  in all: ${megabytes(size(bundle))}`);
 
-if (options.dmg) {
+/** Has Apple check it, and puts the answer on it, so that it opens without a network too. */
+function notarize(path) {
+  let sent = path;
+  if (path.endsWith('.app')) {
+    sent = join(place, 'to-check.zip');
+    run('ditto', '-c', '-k', '--keepParent', path, sent);
+  }
+  const who = ['--apple-id', APPLE_ID, '--password', APPLE_PASSWORD, '--team-id', APPLE_TEAM_ID];
+  const notary = (...args) => {
+    // Never the arguments in an error: the password is one of them.
+    const { status, stdout } = spawnSync('xcrun', ['notarytool', ...args, ...who], { encoding: 'utf8' });
+    return { status, stdout };
+  };
+  const { stdout } = notary('submit', sent, '--wait', '--timeout', '30m', '--output-format', 'json');
+  let answer = {};
+  try {
+    answer = JSON.parse(stdout);
+  } catch {
+    // It says why below.
+  }
+  if (answer.status !== 'Accepted') {
+    if (answer.id) console.error(notary('log', answer.id).stdout);
+    fail(`Apple did not accept ${path}: ${answer.status ?? 'no answer'}`);
+  }
+  if (sent !== path) rmSync(sent);
+  run('xcrun', 'stapler', 'staple', '-q', path);
+  run('xcrun', 'stapler', 'validate', '-q', path);
+}
+
+if (options.release !== undefined) {
+  const team = (path) => run('codesign', '--verify', '--deep', '--strict', `-R=${RELEASED}`, path);
+  [inside('Helpers/Appliance.app'), bundle].forEach(team);
+  notarize(bundle);
+  // As macOS looks at what was downloaded.
+  run('spctl', '--assess', '--type', 'execute', bundle);
+}
+
+if (options.dmg || options.release !== undefined) {
   const image = join(place, `${name.replaceAll(' ', '-')}_${version}_aarch64.dmg`);
   const contents = join(place, 'dmg');
   rmSync(contents, { recursive: true, force: true });
@@ -453,4 +529,27 @@ if (options.dmg) {
   rmSync(contents, { recursive: true, force: true });
   if (options.identity) run('codesign', '--sign', options.identity, '--timestamp', image);
   console.log(`${image}\n  to download: ${megabytes(size(image))}`);
+  if (options.release !== undefined) {
+    notarize(image);
+    const folder = options.release;
+    mkdirSync(folder, { recursive: true });
+    // The download page and the updater of the app before know them by these names.
+    cpSync(image, join(folder, 'Appliance_aarch64.dmg'));
+    const archive = join(folder, 'Appliance_aarch64.app.tar.gz');
+    // Without the files that macOS makes for what other systems can't keep.
+    execFileSync('tar', ['--no-mac-metadata', '--no-xattrs', '-czf', archive, '-C', place, `${name}.app`], {
+      env: { ...process.env, COPYFILE_DISABLE: '1' },
+    });
+    // As that updater unpacks it, it is still whole.
+    const unpacked = join(place, 'unpacked');
+    rmSync(unpacked, { recursive: true, force: true });
+    mkdirSync(unpacked);
+    run('tar', '-xzf', archive, '-C', unpacked);
+    const again = join(unpacked, `${name}.app`);
+    run('codesign', '--verify', '--deep', '--strict', `-R=${RELEASED}`, again);
+    run('xcrun', 'stapler', 'validate', '-q', again);
+    hasExactly(join(again, 'Contents'), all);
+    rmSync(unpacked, { recursive: true });
+    console.log(`${folder}\n  what people download`);
+  }
 }

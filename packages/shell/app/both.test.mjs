@@ -202,13 +202,49 @@ test('only an earlier desktop that was made for it goes in', () => {
     [/--or-older is for tests/, '--inside', earlier, '--or-older', '--identity', 'none'],
     [/--or-older is for tests/, '--inside', earlier, '--or-older', '--dmg'],
     [/--app is not for both/, '--inside', earlier, '--app', earlier],
+    [/--release needs --identity/, '--inside', earlier, '--release', home],
+    [/--release needs APPLE_ID/, '--inside', earlier, '--identity', 'nobody', '--release', home],
+    [/only the app with both desktops is released/, '--build', here('preview.json'), '--release', home],
   ]) {
     const { status, stderr } = make(...args);
     assert.equal(status, 1);
     assert.match(stderr, why);
   }
+  // Nothing is signed or sent: it ends before that.
+  const apple = { ...process.env, APPLE_ID: 'nobody', APPLE_PASSWORD: 'none', APPLE_TEAM_ID: 'CPSYSMAZTA' };
+  rmSync(copy, { recursive: true, force: true });
+  mkdirSync(join(home, 'changed'), { recursive: true });
+  run('cp', '-Rc', earlier, copy);
+  const link = join(home, 'link');
+  symlinkSync(copy, link);
+  const taken = /is where this app or what goes into it is/;
+  const full = join(home, 'full');
+  mkdirSync(full);
+  writeFileSync(join(full, 'Appliance_aarch64.dmg'), 'from before');
+  for (const [why, folder] of [
+    [taken, join(copy, 'Contents/Resources/download')],
+    [taken, join(link, 'Contents/Resources/download')],
+    [taken, here('../.package/unpacked')],
+    [taken, join(app, 'Contents/download')],
+    [/is not a new or an empty folder/, full],
+    [/is not a new or an empty folder/, `${home}/missing/../full`],
+    [taken, link],
+    [/is not a new or an empty folder/, here('appliance.json')],
+  ]) {
+    const args = ['--build', here('appliance.json'), '--inside', copy, '--identity', 'nobody', '--release', folder];
+    const { status, stderr } = spawnSync(process.execPath, [here('../scripts/package.mjs'), ...args], {
+      encoding: 'utf8',
+      env: apple,
+    });
+    assert.equal(status, 1);
+    assert.match(stderr, why, folder);
+  }
+  assert.ok(!existsSync(join(copy, 'Contents/Resources/download')));
+  assert.equal(readFileSync(join(full, 'Appliance_aarch64.dmg'), 'utf8'), 'from before');
   // What people get has one that Appliance signed. The identity is not looked for before that.
-  if (info(earlier).CFBundleShortVersionString === version)
+  // One that is signed would go in, in the place of the app that is checked here.
+  const isSignedHere = /^Signature=adhoc$/m.test(spawnSync('codesign', ['-dv', earlier], { encoding: 'utf8' }).stderr);
+  if (info(earlier).CFBundleShortVersionString === version && isSignedHere)
     refused(/is not signed by Appliance/, () => {}, '--identity', 'nobody');
   assert.deepEqual(all(), first, 'the one that was made is still as it was');
 });
@@ -534,9 +570,9 @@ test('while the server for browsers is still closing, the earlier one does not s
   run('cp', '-Rc', app, changed);
   const file = join(changed, 'Contents/Resources/shell/bin/serve.mjs');
   const itself = readFileSync(file, 'utf8');
-  const ends = 'const end = () => close()';
+  const ends = 'const end = () => {';
   assert.equal(itself.split(ends).length, 2);
-  const late = 'const end = () => new Promise((done) => setTimeout(done, 120_000)).then(close)';
+  const late = `const end = () => setTimeout(soon, 120_000);\nconst soon = () => {`;
   writeFileSync(file, itself.replace(ends, late));
   run('codesign', '--force', '--options', 'runtime', '--sign', '-', '--identifier', 'sh.appliance.app', changed);
   mkdirSync(join(homedir(), '.appliance'), { recursive: true });

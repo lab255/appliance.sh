@@ -17,9 +17,8 @@
 // Reads:  dist-artifacts/desktop-<arch>/Appliance_<arch>.app.tar.gz.sig
 // Writes: latest.json (cwd)
 //
-// Skips any arch whose .sig is missing (e.g. an unsigned dry-run build)
-// rather than failing — but errors if NO platform could be assembled, so
-// a misconfigured signing setup doesn't silently publish an empty feed.
+// Fails if a platform has no file or no .sig in this run, or an empty one. It replaces the
+// feed that is there, so that platform would get no more updates.
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -52,24 +51,19 @@ const platforms = {};
 for (const { artifactDir, asset, key } of PLATFORMS) {
   const dir = path.join(artifactsRoot, artifactDir);
   const sigPath = path.join(dir, `${asset}.sig`);
-  if (!fs.existsSync(sigPath)) {
-    console.warn(`[updater-manifest] no signature for ${key} (${sigPath}) — skipping this platform.`);
-    continue;
+  const signature = fs.existsSync(sigPath) ? fs.readFileSync(sigPath, 'utf8').trim() : '';
+  const file = fs.statSync(path.join(dir, asset), { throwIfNoEntry: false });
+  if (!signature || !file?.isFile() || !file.size) {
+    console.error(
+      `[updater-manifest] ${asset} or its signature is missing or empty in ${dir}, so there is no update for ${key}.`
+    );
+    process.exit(1);
   }
-  const signature = fs.readFileSync(sigPath, 'utf8').trim();
   // The updater downloads from the release's asset URL. The artifact is
   // uploaded under its platform-tagged name by the publish job.
   const url = `https://github.com/${REPO}/releases/download/${TAG}/${asset}`;
   platforms[key] = { signature, url };
   console.log(`[updater-manifest] + ${key} -> ${url}`);
-}
-
-if (Object.keys(platforms).length === 0) {
-  console.error(
-    '[updater-manifest] no signed platforms found — refusing to publish an empty manifest. ' +
-      'Was TAURI_SIGNING_PRIVATE_KEY set on the build job?'
-  );
-  process.exit(1);
 }
 
 const manifest = {

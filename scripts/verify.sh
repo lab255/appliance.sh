@@ -31,6 +31,9 @@ node scripts/check-handler-anchors.mjs
 step "the check of the published server image"
 node --test scripts/check-server-image.test.mjs
 
+step "a release becomes the latest once its files are there"
+node --test .github/scripts/latest-release.test.mjs
+
 step "the Windows test only deletes what it made"
 node --test packages/vm/scripts/windows-open-app.test.mjs
 

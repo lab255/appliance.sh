@@ -11,7 +11,7 @@ on:
         required: false
         default: ''
       unsigned:
-        description: Build UNSIGNED, un-notarized macOS bundles (skips the Developer ID keychain import + notarization). Updater .sig generation via TAURI_SIGNING_PRIVATE_KEY is unaffected.
+        description: Build UNSIGNED, un-notarized macOS bundles (skips the Developer ID keychain import + notarization). Updater .sig generation via TAURI_SIGNING_PRIVATE_KEY is unaffected. Only with publish and rehearsal off.
         type: boolean
         required: false
         default: false
@@ -20,6 +20,11 @@ on:
         type: boolean
         required: false
         default: true
+      rehearsal:
+        description: Only make the signed and notarized Mac app with both desktops, to try it by hand. Nothing is published, and the updater key is not used.
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write # to upload DMGs + the updater manifest to the release
@@ -29,7 +34,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Before anything is built.
+  inputs:
+    name: Check what was asked for
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Refuse to publish or try out what is not signed
+        if: ${{ inputs.unsigned && (inputs.publish || inputs.rehearsal) }}
+        run: |
+          echo "::error::unsigned goes only with publish and rehearsal off"
+          exit 1
+
   credential-helper:
+    if: ${{ !inputs.rehearsal }}
+    needs: inputs
     uses: ./.github/workflows/credential-helper.yml
 
   # ----------------------------------------------------------------------
@@ -41,17 +61,13 @@ jobs:
   # cross-compiles the CLI.
   # ----------------------------------------------------------------------
   build:
+    if: ${{ !inputs.rehearsal }}
+    needs: inputs
     name: Build ${{ matrix.arch }} bundle
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: aarch64
-            rust_target: aarch64-apple-darwin
-            # Apple-Silicon runner. macos-14 was retired by GitHub (jobs are
-            # cancelled instantly: "configuration macos-14-arm64-us-default
-            # is not supported"); macos-15 is the supported arm64 image.
-            runs_on: macos-15
           - arch: x86_64
             rust_target: x86_64-apple-darwin
             # Intel runner. macos-13 was retired by GitHub (jobs never
@@ -306,6 +322,175 @@ jobs:
           if-no-files-found: warn
 
   # ----------------------------------------------------------------------
+  # Apple silicon: one app with both desktops, packages/shell/scripts/package.mjs.
+  # Its files keep the names that the desktop alone had, so the update list and
+  # the download page need no change. See docs/shell-app.md.
+  # ----------------------------------------------------------------------
+  package:
+    name: Package for Apple silicon
+    needs: inputs
+    runs-on: macos-26
+    timeout-minutes: 90
+    # As for the bundles above. A rehearsal signs too, so it needs it as well.
+    environment: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish || inputs.rehearsal) && 'publish' || '' }}
+    permissions:
+      contents: read # for checkout
+    env:
+      SIGNED: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish || inputs.rehearsal) && !inputs.unsigned }}
+      KEYCHAIN: ${{ github.workspace }}/../appliance-signing.keychain-db
+      # Nothing of the build goes on in the background once the certificate is there.
+      NX_DAEMON: 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Full history so the SDK postbuild can `git describe` a tag.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - name: Install Bun
+        uses: ./.github/actions/bun
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, wasm32-unknown-unknown
+      # No cache of what is built: it goes into what people download.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build Aluminium
+        run: node packages/shell/scripts/setup.mjs
+      - name: Build what the earlier desktop needs
+        run: pnpm exec nx run-many -t build -p '@appliance.sh/cli' '@appliance.sh/app'
+
+      # From here on the certificate is there. It is only in this keychain, which
+      # the last step deletes.
+      - name: Import the certificate
+        if: env.SIGNED == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$APPLE_CERTIFICATE" || { echo "::error::APPLE_CERTIFICATE is not there"; exit 1; }
+          password=$(uuidgen)
+          security create-keychain -p "$password" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$password" "$KEYCHAIN"
+          certificate=$(mktemp)
+          trap 'rm -f "$certificate"' EXIT
+          base64 --decode <<< "$APPLE_CERTIFICATE" > "$certificate"
+          # -x: what runs in this job can sign with the key, but not take it out.
+          security import "$certificate" -x -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$KEYCHAIN"
+          security list-keychain -d user -s "$KEYCHAIN" login.keychain
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$KEYCHAIN" > /dev/null
+
+      - name: Build the earlier desktop for the package
+        run: pnpm --filter @appliance.sh/desktop tauri:build:inside
+      - name: Make the package, and have Apple check it
+        working-directory: packages/shell
+        env:
+          INSIDE: ${{ github.workspace }}/packages/desktop/src-tauri/target/release/bundle/macos/Appliance.app
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          options=(--build app/appliance.json --inside "$INSIDE")
+          if [ "$SIGNED" = true ]; then
+            identity=$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p')
+            test "$(wc -l <<< "$identity")" -eq 1 && test -n "$identity" || { echo "::error::There is not exactly one Developer ID"; exit 1; }
+            options+=(--identity "$identity" --release "$RUNNER_TEMP/release-assets")
+          fi
+          node scripts/package.mjs "${options[@]}"
+      - name: Delete the certificate
+        if: always()
+        run: if [ -f "$KEYCHAIN" ]; then security delete-keychain "$KEYCHAIN"; fi
+
+      - name: Check it
+        working-directory: packages/shell
+        run: node --test app/rights.test.mjs app/launcher.test.mjs app/both.test.mjs
+
+      - name: Write the checksums
+        if: env.SIGNED == 'true'
+        working-directory: ${{ runner.temp }}/release-assets
+        run: |
+          set -euo pipefail
+          # Not with a pipe into the folder: then the list could be in itself.
+          sums=$(shasum -a 256 ./*)
+          echo "$sums" | tee checksums-aarch64.txt
+
+      - name: Upload what people download
+        if: ${{ env.SIGNED == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.rehearsal && 'rehearsal' || 'package-aarch64' }}
+          path: ${{ runner.temp }}/release-assets
+          if-no-files-found: error
+          retention-days: ${{ inputs.rehearsal && 1 || 90 }}
+
+  # For the updater of the app that people have now: it takes this archive.
+  # On a computer of its own, so that the key is never where something was built
+  # or tested. Nothing else of the package is signed with it.
+  sign-update:
+    name: Sign the update for Apple silicon
+    if: ${{ inputs.publish && !inputs.rehearsal }}
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: publish
+    permissions:
+      contents: read # for checkout
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+      # No cache here either.
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Install Tauri's command
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter @appliance.sh/desktop
+      - name: Download the package
+        uses: actions/download-artifact@v4
+        with:
+          name: package-aarch64
+          path: ${{ runner.temp }}/release-assets
+      - name: Compare it with its checksums
+        working-directory: ${{ runner.temp }}/release-assets
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict checksums-aarch64.txt
+          grep -qF ' ./Appliance_aarch64.app.tar.gz' checksums-aarch64.txt
+      - name: Sign the archive for updates
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is not there"; exit 1; }
+          pnpm --filter @appliance.sh/desktop exec tauri signer sign "$RUNNER_TEMP/release-assets/Appliance_aarch64.app.tar.gz" > /dev/null
+          test -s "$RUNNER_TEMP/release-assets/Appliance_aarch64.app.tar.gz.sig"
+      - name: Add the signature to the checksums
+        working-directory: ${{ runner.temp }}/release-assets
+        run: sha256sum ./Appliance_aarch64.app.tar.gz.sig >> checksums-aarch64.txt
+      - name: Upload what people download
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-aarch64
+          path: ${{ runner.temp }}/release-assets
+          if-no-files-found: error
+
+  # ----------------------------------------------------------------------
   # Windows x86_64 bundle. Produces the NSIS installer (the artifact a
   # non-technical user downloads and double-clicks) plus its updater
   # signature. The WSL2 microVM backend (packages/vm/src/backend/wsl.rs)
@@ -313,6 +498,7 @@ jobs:
   # macOS job runs — they are platform-aware.
   # ----------------------------------------------------------------------
   build-windows:
+    if: ${{ !inputs.rehearsal }}
     needs: credential-helper
     env:
       APPLIANCE_CREDHELPER_BINARY: ${{ github.workspace }}/credential-helper/appliance-credhelper.exe
@@ -794,8 +980,8 @@ jobs:
   # ----------------------------------------------------------------------
   publish:
     name: Publish bundles + updater manifest
-    if: inputs.publish
-    needs: [build, build-windows]
+    if: ${{ inputs.publish && !inputs.rehearsal }}
+    needs: [build, build-windows, sign-update]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -851,7 +1037,7 @@ jobs:
             echo "Release ${TAG} already exists."
           else
             echo "Creating release ${TAG}."
-            gh release create "${TAG}" --title "${TAG}" --generate-notes
+            gh release create "${TAG}" --title "${TAG}" --generate-notes --latest=false
           fi
 
       - name: Upload bundles + manifest
@@ -866,3 +1052,10 @@ jobs:
           ASSETS=$(find dist-artifacts -type f)
           # latest.json must be present for the updater endpoint to resolve.
           gh release upload "${TAG}" --clobber latest.json $ASSETS
+
+      # Last: from here on the updater and the download page lead to it.
+      - name: Mark the release as the latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: node .github/scripts/latest-release.mjs mark "${TAG}"

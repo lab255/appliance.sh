@@ -26,7 +26,11 @@ const { opened, hear, close } = main({
   send: (message) => process.connected && process.send(message, () => undefined),
   write: (line) => console.error(line),
 });
-const end = () => close().finally(() => process.exit());
+const end = () => {
+  // Whoever started it may not be there to end it, and the lock is kept as long as this runs.
+  setTimeout(() => process.exit(1), 3000).unref();
+  return close().finally(() => process.exit());
+};
 process.on('message', hear);
 process.on('disconnect', end);
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, end);
