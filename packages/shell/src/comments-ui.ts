@@ -20,7 +20,7 @@ import { AGENTS_PAGE, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
 import type { Board, Note } from './model.ts';
-import { caption, heading, iconButton, pressedByReturn } from './parts.ts';
+import { caption, heading, iconButton, pressedByReturn, type Reached } from './parts.ts';
 import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -81,12 +81,14 @@ const raised = (...children: Child[]) =>
     .borderWidth(1)
     .shadow({ color: colors.shadow, blur: 32, x: 0, y: 12 });
 
+/** Between the parts of a panel. */
+const GAP = 12;
 /** It may be shorter than what is in it: what scrolls gives way. */
 const panel = (width: number, ...children: Child[]) =>
   raised(...children)
     .cornerRadius(14)
     .padding(12)
-    .gap(12)
+    .gap(GAP)
     .align('stretch')
     .width(width)
     .minHeight(0)
@@ -94,11 +96,37 @@ const panel = (width: number, ...children: Child[]) =>
 
 const line = () => Surface().background(colors.separator).height(1).shrink(0);
 
-const panelHead = (text: string, close: () => void, ...actions: Child[]) =>
+/**
+ * Which button of a panel has the focus, while the panel is drawn anew: when the
+ * window is resized, say. Its widgets stay, and so does the focus, but each would
+ * begin as one without it. A comment's button goes by its place in the list.
+ */
+class Focus {
+  private readonly at = signal<string | number>('');
+  private shape = '';
+  /** What is drawn now. With other buttons in it the widgets are others too, and the focus is gone. */
+  drawn(shape: string): void {
+    if (shape !== this.shape) this.at.set('');
+    this.shape = shape;
+  }
+  /** How many comments there are now. */
+  rows(count: number): void {
+    const at = this.at.peek();
+    if (typeof at === 'number' && at >= count) this.at.set('');
+  }
+  on(button: string | number): Reached {
+    return {
+      get: () => this.at.get() === button,
+      set: (on) => (on || this.at.peek() === button) && this.at.set(on ? button : ''),
+    };
+  }
+}
+
+const panelHead = (focus: Focus, text: string, close: () => void, ...actions: Child[]) =>
   Row(
     heading(text).truncation('end').grow().minWidth(0).margin([4, 0]),
     ...actions,
-    iconButton('close', words.close, close, { cancels: true }).testId('comments.close')
+    iconButton('close', words.close, close, { cancels: true, reached: focus.on('close') }).testId('comments.close')
   )
     .gap(2)
     .align('center');
@@ -119,15 +147,20 @@ export function floating(
 ) {
   const shown = computed(() => live.machine.power.get() === 'running' && !desk.customizing.get());
   const wide = computed(() => Math.min(PANEL, width() - 24));
+  const focus = new Focus();
   return Column(
     Column(
       // Apart from the buttons below, which stay as they are while this comes and goes.
       Dyn(() => {
         const thread = desk.thread.get();
         // In a small window the popover has them.
-        if (small()) return Column();
-        if (thread && !thread.at) return Column(comments(desk, live, thread, wide.get(), mac)).margin({ bottom: 7 });
-        return desk.listing.get() ? Column(list(desk, live, wide.get())).margin({ bottom: 7 }) : Column();
+        if (!small()) {
+          if (thread && !thread.at)
+            return Column(comments(desk, live, thread, wide.get(), mac, focus)).margin({ bottom: 7 });
+          if (desk.listing.get()) return Column(list(desk, live, wide.get(), focus)).margin({ bottom: 7 });
+        }
+        focus.drawn('');
+        return Column();
       }),
       Show(
         () => shown.get(),
@@ -238,11 +271,15 @@ export function popover(
   small: () => boolean,
   mac: boolean
 ) {
+  const focus = new Focus();
   return Dyn(() => {
     const thread = desk.thread.get();
     const live = desk.current();
     const board = live && !live.problem.get();
-    if (thread ? !thread.at && board && !small() : !(live && desk.listing.get() && small())) return Column();
+    if (thread ? !thread.at && board && !small() : !(live && desk.listing.get() && small())) {
+      focus.drawn('');
+      return Column();
+    }
     const { width, height } = size.get();
     const wide = Math.min(PANEL, width - 24);
     const room = height - 2 * EDGE;
@@ -250,16 +287,10 @@ export function popover(
     const at = thread?.at;
     const below = !!at && at.y < height / 2;
     const left = at ? Math.max(EDGE, Math.min(at.x, width - wide - EDGE)) : (width - wide) / 2;
-    const parts: Child[] = [
-      Column(thread ? comments(desk, live, thread, wide, mac) : list(desk, live!, wide))
-        .maxHeight(room)
-        .shrink(0),
-    ];
-    // As far from the edge as the pointer is, or as there is room for.
-    if (at) {
-      const space = Column().height(Math.max(0, (below ? at.y : height - at.y) + 6 - EDGE));
-      parts.splice(below ? 0 : 1, 0, space);
-    }
+    // As far from the edge as the pointer is, or as there is room for. The panel stays between the two, so
+    // that it is the same one, with the same focus, when it changes sides.
+    const space = (here: boolean) =>
+      Column().height(at && here ? Math.max(0, (below ? at.y : height - at.y) + 6 - EDGE) : 0);
     // From here, the end of the window, everything is placed backwards.
     return Column(
       Surface()
@@ -272,7 +303,13 @@ export function popover(
         .onClick(() => desk.closeComments())
         // Close and Escape do the same, so the keyboard has no need to stop here.
         .focusable(false),
-      Column(...parts)
+      Column(
+        space(below),
+        Column(thread ? comments(desk, live, thread, wide, mac, focus) : list(desk, live!, wide, focus))
+          .maxHeight(room)
+          .shrink(0),
+        space(!below)
+      )
         .height(room)
         .width(wide)
         .shrink(0)
@@ -283,7 +320,7 @@ export function popover(
 }
 
 /** One part's comments, and a place to write another. */
-function comments(desk: Desk, live: Live | null, thread: Thread, width: number, mac: boolean) {
+function comments(desk: Desk, live: Live | null, thread: Thread, width: number, mac: boolean, focus: Focus) {
   const { part, spot, about } = thread;
   const own = about === 'spot';
   const board = live?.board.peek();
@@ -292,12 +329,22 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
     ? (n: Note) => n.on === 'desktop' && n.spot?.page === spot!.page && n.spot.element === spot!.element
     : (n: Note) => n.on === part;
   const item = !own && part!.includes('.') ? part!.split('.')[1] : null;
+  const some = !!to?.board.peek().notes.some(here);
+  focus.drawn(JSON.stringify([part, spot, about]));
+  if (!some) focus.rows(0);
   return panel(
     width,
     panelHead(
+      focus,
       own ? spotName(spot!) : partName(board!, part!),
       () => desk.closeComments(),
-      ...(item ? [iconButton('edit', words.comments.edit, () => desk.customize(item)).testId('comments.edit')] : [])
+      ...(item
+        ? [
+            iconButton('edit', words.comments.edit, () => desk.customize(item), { reached: focus.on('edit') }).testId(
+              'comments.edit'
+            ),
+          ]
+        : [])
     ),
     // The same place is a part of someone's board and of the app that shows it.
     ...(part && spot
@@ -311,13 +358,23 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
             .testId('comments.about'),
         ]
       : []),
-    ...(to?.board.peek().notes.some(here) ? [commentRows(desk, to, here)] : []),
-    composer(desk, own ? words.comments.asksAppliance : words.comments.asks, mac, () => desk.addComment(live, thread))
+    Column(
+      // Its place stays without any comments, so that what is below it does too.
+      Column(...(some ? [commentRows(desk, to!, focus, here)] : []))
+        .align('stretch')
+        .minHeight(0)
+        .margin({ bottom: some ? GAP : 0 }),
+      composer(desk, focus, own ? words.comments.asksAppliance : words.comments.asks, mac, () =>
+        desk.addComment(live, thread)
+      )
+    )
+      .align('stretch')
+      .minHeight(0)
   );
 }
 
 /** Where a comment is written. ⌘ or Ctrl with Return adds it; Return alone starts a line. */
-function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boolean>) {
+function composer(desk: Desk, focus: Focus, asks: string, mac: boolean, add: () => Promise<boolean>) {
   const focused = signal(false);
   const empty = computed(() => desk.words.get().trim() === '');
   const busy = signal(false);
@@ -354,6 +411,7 @@ function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boo
         enabled: () => !empty.get() && !busy.get(),
         hint: () => words.comments.hint(keys),
         round: true,
+        reached: focus.on('add'),
       })
         .testId('comments.add')
         .keyEquivalent('enter', mac ? { meta: true } : { control: true })
@@ -371,13 +429,11 @@ function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boo
     .testId('comments.composer');
 }
 
-function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
+function commentRows(desk: Desk, live: Live, focus: Focus, only?: (note: Note) => boolean) {
   const shown = computed(() => JSON.stringify(live.board.get().notes.filter(only ?? (() => true))));
-  // The buttons stay when the rows are drawn anew, and with them the focus: by their place, not by their comment.
-  const reached = signal(-1);
   return Dyn(() => {
     const all = JSON.parse(shown.get()) as Board['notes'];
-    if (reached.peek() >= all.length) reached.set(-1);
+    focus.rows(all.length);
     if (all.length === 0) return Column();
     const rows = Column(
       ...all.flatMap((note, n) => [
@@ -394,10 +450,7 @@ function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
             .margin([4, 0]),
           iconButton('check', words.comments.resolves(note.text), () => void desk.resolve(live, note.id), {
             hint: () => words.comments.resolve,
-            reached: {
-              get: () => reached.get() === n,
-              set: (on) => (on || reached.peek() === n) && reached.set(on ? n : -1),
-            },
+            reached: focus.on(n),
           }).testId(`comments.resolve.${note.id}`)
         )
           .gap(8)
@@ -413,11 +466,13 @@ function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
   }).minHeight(0);
 }
 
-function list(desk: Desk, live: Live, width: number) {
+function list(desk: Desk, live: Live, width: number, focus: Focus) {
   return Dyn(() => {
     const close = () => desk.closeComments();
     const proposal = live.proposal.get();
-    if (proposal) return panel(width, panelHead(words.comments.proposed, close), ...review(desk, live, proposal));
+    focus.drawn(JSON.stringify([live.name, !!proposal]));
+    if (proposal)
+      return panel(width, panelHead(focus, words.comments.proposed, close), ...review(desk, live, proposal));
     const count = computed(() => live.board.get().notes.length);
     const none = computed(() => count.get() === 0);
     const kinds = desk.kinds.get();
@@ -427,18 +482,23 @@ function list(desk: Desk, live: Live, width: number) {
     return panel(
       width,
       panelHead(
+        focus,
         words.comments.title,
         close,
-        iconButton('refresh', words.comments.check, () => void desk.checkProposal(live)).testId('comments.check'),
-        iconButton('settings', words.comments.agents, () => desk.go(AGENTS_PAGE)).testId('comments.agents')
+        iconButton('refresh', words.comments.check, () => void desk.checkProposal(live), {
+          reached: focus.on('check'),
+        }).testId('comments.check'),
+        iconButton('settings', words.comments.agents, () => desk.go(AGENTS_PAGE), {
+          reached: focus.on('agents'),
+        }).testId('comments.agents')
       ),
-      Dyn(() =>
-        none.get()
-          ? caption(live.name === SELF ? words.comments.noneAppliance : words.comments.none)
-              .wrap()
-              .margin([4, 0])
-          : commentRows(desk, live)
-      ).minHeight(0),
+      Dyn(() => {
+        if (!none.get()) return commentRows(desk, live, focus);
+        focus.rows(0);
+        return caption(live.name === SELF ? words.comments.noneAppliance : words.comments.none)
+          .wrap()
+          .margin([4, 0]);
+      }).minHeight(0),
       line(),
       Row(
         Select([...gone, ...kinds.map((a) => a.name)])

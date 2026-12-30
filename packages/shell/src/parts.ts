@@ -221,7 +221,7 @@ export function chip(state: () => State, of: string, { id, says }: { id: string;
 /** Where Return is for the default button, wherever the focus is. */
 const RETURN_IS_DEFAULT = systemOf(navigator.platform) === 'mac';
 
-interface Reached {
+export interface Reached {
   get(): boolean;
   set(on: boolean): void;
 }
