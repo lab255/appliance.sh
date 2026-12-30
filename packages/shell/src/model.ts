@@ -55,9 +55,9 @@ export function parseSpot(value: unknown): Spot {
 }
 
 /** What HTML has for a page to be built of. Any other name is the page's own. */
-const TAGS = new Set(
+export const TAGS = new Set(
   (
-    'a abbr address article aside audio b body br button canvas caption code col colgroup data dd del details dfn ' +
+    'a abbr address article aside audio b blockquote body br button canvas caption code col colgroup data dd del details dfn ' +
     'dialog div dl dt em fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr html i iframe img ' +
     'input ins kbd label legend li main mark menu meter nav ol optgroup option output p path picture pre progress q ' +
     's samp search section select small span strong sub summary sup svg table tbody td textarea tfoot th thead time ' +
@@ -264,10 +264,19 @@ export function setApart(board: Board): void {
   }
 }
 
-/** A person says that this one is theirs. What the page said of the place goes. */
-export function claimNote(board: Board, id: string): void {
-  const note = board.notes.find((n) => n.id === id);
+/** Whether a comment is on this part. Those on the page in a card are on the card too. */
+export function isOn(part: string): (note: Note) => boolean {
+  const [kind, id] = part.split('.');
+  const parts = kind === 'block' ? partsOf(id) : [part];
+  return ({ on }) => parts.includes(on);
+}
+
+/** A person says that the comment that was `shown` is theirs. What the page said of the place goes. */
+export function claimNote(board: Board, shown: Note): void {
+  const note = board.notes.find((n) => n.id === shown.id);
   if (!note || writer(note) !== 'unknown') return;
+  // Another window may have put another one there.
+  if (JSON.stringify([note.on, note.text, note.spot]) !== JSON.stringify([shown.on, shown.text, shown.spot])) return;
   note.on = note.on.replace('page', installedApp(cardOf(board, note.on)?.source.trim() ?? '') ? 'app' : 'block');
   delete note.spot;
 }

@@ -3,7 +3,7 @@
  * text, so they use nothing from outside themselves.
  */
 
-import type { Note, Spot } from './model.ts';
+import { TAGS, type Note, type Spot } from './model.ts';
 import { cssRoles, PALETTES, systemOf, TARGETS, type Marks, type System } from './tokens.ts';
 
 /** How the page and the shell talk. The page can add a comment and see them; no more. */
@@ -51,7 +51,7 @@ export function frameBridge(): Bridge {
 }
 
 /** Right-click anything on the page to comment on it. `roles` is what `cssRoles` gives. */
-export function commentLayer(bridge: Bridge, roles: string): void {
+export function commentLayer(bridge: Bridge, roles: string, tags: string[] = []): void {
   const MAX = 4000;
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, name = '', text = '') => {
     const made = document.createElement(tag);
@@ -167,16 +167,22 @@ export function commentLayer(bridge: Bridge, roles: string): void {
   let picking = false;
   let panel: HTMLElement | null = null;
   let back: Element | null = null;
-  const page = () => location.pathname + (bridge.point ? '' : location.search);
+  const page = () => {
+    if (!bridge.point) return location.pathname + location.search;
+    // What an address may have as it is, like @, Appliance takes only as a number.
+    const plain = (sign: string) => `%${sign.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`;
+    return location.pathname.replace(/[^\w./~%-]/g, plain).slice(0, 201);
+  };
 
   /** The shortest path that finds only this element, by what HTML calls it and nothing that the page does. */
   const placeOf = (element: Element): string => {
     const steps: string[] = [];
     for (let at: Element | null = element; at; at = at.parentElement) {
       const nth = at.parentElement ? `:nth-child(${[...at.parentElement.children].indexOf(at) + 1})` : '';
-      steps.unshift((/^[a-z][a-z0-9]*$/.test(at.localName) ? at.localName : '*') + nth);
+      steps.unshift((tags.includes(at.localName) ? at.localName : '*') + nth);
       const path = steps.join(' > ');
-      if (document.querySelectorAll(path).length === 1) return path;
+      const found = document.querySelectorAll(path);
+      if (found.length === 1 && found[0] === element) return path;
     }
     return steps.join(' > ');
   };
@@ -462,4 +468,4 @@ const roles = (own: Marks = {}) => {
 export const sampleScript = () => `(${commentLayer})((${frameBridge})(), ${roles()});`;
 /** The script for a page that came through the proxy. It leaves no tag behind. */
 export const proxyScript = (marks?: Marks, points = false) =>
-  `document.currentScript.remove();\n(${commentLayer})((${proxyBridge})(${JSON.stringify(HERE)}, ${points}), ${roles(marks)});`;
+  `document.currentScript.remove();\n(${commentLayer})((${proxyBridge})(${JSON.stringify(HERE)}, ${points}), ${roles(marks)}, ${JSON.stringify([...TAGS])});`;

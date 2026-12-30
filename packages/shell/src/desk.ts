@@ -49,8 +49,10 @@ import {
   addAction,
   addBlock,
   addNote,
+  cardOf,
   installedApp,
   claimNote,
+  isOn,
   partsOf,
   setApart,
   toSend,
@@ -130,6 +132,8 @@ export interface Live {
 interface Asks {
   unused: number;
   closed: number;
+  /** What was begun in another box before, which is not for this one. */
+  draft: string;
 }
 
 /** A part's comments, open: at a point in the window, or in their own place without one. */
@@ -141,6 +145,8 @@ export interface Thread {
   about: 'part' | 'spot';
   /** The place on an installed app's page that was pointed at. */
   place?: Spot;
+  /** What the card showed then. */
+  source?: string;
   asks?: Asks;
   at?: { x: number; y: number };
 }
@@ -794,10 +800,10 @@ export class Desk {
     run.status.set({ is: 'running' });
     const on = `block.${id}`;
     try {
-      const asks: Asks = { unused: 0, closed: -Infinity };
+      const asks: Asks = { unused: 0, closed: -Infinity, draft: '' };
       const comments: PageComments = installedApp(address)
         ? {
-            point: (spot) => this.commentOnPage(live, id, spot, asks),
+            point: (spot) => this.commentOnPage(live, id, { place: spot, source: address, asks }),
             // Where they are, for its marks, and no word of them.
             watch: (heard) =>
               this.watchNotes(live, `app.${id}`, (notes) => heard(notes.map((n) => ({ ...n, text: '' })))),
@@ -863,7 +869,10 @@ export class Desk {
   closeComments(): void {
     this.pick(false);
     const asks = this.thread.peek()?.asks;
-    if (asks) Object.assign(asks, { unused: asks.unused + 1, closed: performance.now() });
+    if (asks) {
+      Object.assign(asks, { unused: asks.unused + 1, closed: performance.now() });
+      if (!this.words.peek()) this.words.set(asks.draft);
+    }
     batch(() => {
       this.thread.set(null);
       this.listing.set(false);
@@ -887,11 +896,7 @@ export class Desk {
     // Where a pointer opened them the keyboard was elsewhere.
     const part = thread.at ? null : thread.part;
     // Without a comment there is no mark, and one that comes later is not to take it.
-    const marked =
-      !!part &&
-      !!this.now()
-        ?.board.peek()
-        .notes.some((n) => n.on === part);
+    const marked = !!part && !!this.now()?.board.peek().notes.some(isOn(part));
     if (marked) this.openers.get(part)?.focus();
   }
 
@@ -929,13 +934,16 @@ export class Desk {
   }
 
   /** An installed app's page was pointed at. It has no say in what is written, nor over what is open. */
-  private commentOnPage(live: Live, id: string, place: Spot, asks: Asks): boolean {
+  private commentOnPage(live: Live, id: string, its: { place: Spot; source: string; asks: Asks }): boolean {
+    const { asks } = its;
     if (!this.prefs.peek()?.workspace || this.now() !== live) return false;
-    if (this.thread.peek() || this.customizing.peek()) return false;
+    if (this.thread.peek() || this.listing.peek() || this.customizing.peek()) return false;
     // It may ask without a person.
     if (asks.unused >= 3 || performance.now() - asks.closed < 2000) return false;
     this.closeComments();
-    this.thread.set({ part: `app.${id}`, spot: null, about: 'part', place, asks });
+    asks.draft = this.words.peek();
+    this.words.set('');
+    this.thread.set({ part: `app.${id}`, spot: null, about: 'part', ...its });
     return true;
   }
 
@@ -971,13 +979,18 @@ export class Desk {
 
   /** Returns whether it was kept, which closes it. */
   async addComment(live: Live | null, thread: Thread): Promise<boolean> {
-    const { part, spot, about, place } = thread;
+    const { part, spot, about, place, source } = thread;
     const text = this.words.peek().trim();
     if (!text) return false;
     const own = about === 'spot';
     const to = own ? await this.makeSelf() : live;
     if (!to) return false;
-    const add = (b: Board) => void (own ? addNote(b, 'desktop', text, spot!) : addNote(b, part!, text, place));
+    const add = (b: Board) => {
+      if (own) return void addNote(b, 'desktop', text, spot!);
+      // Another window may have taken the card away, or had it show another app.
+      if (place && cardOf(b, part!)?.source.trim() !== source) throw new Error(words.comments.cardChanged);
+      addNote(b, part!, text, place);
+    };
     if (!(await this.edit(add, to))) return false;
     // That may take a while, and the person may be at something else by now.
     if (this.words.peek().trim() === text) this.words.set('');
@@ -993,8 +1006,8 @@ export class Desk {
   }
 
   /** A person says that a comment on an installed app's page is theirs. */
-  async claim(live: Live, id: string): Promise<void> {
-    await this.edit((b) => claimNote(b, id), live);
+  async claim(live: Live, note: Note): Promise<void> {
+    await this.edit((b) => claimNote(b, note), live);
   }
 
   /** Read what there is, and have its code run or not. `again`: one to start anew. */

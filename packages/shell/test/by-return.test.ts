@@ -272,6 +272,15 @@ test('what opened the comments has the keyboard again when the person closes the
     await settle();
     assert.deepEqual(given, [called(opener)], opener);
   }
+  // Its only comment may be one on the page that the card shows.
+  live.board.set({ ...live.board.peek(), notes: [{ id: 'n1', on: 'app.tests', text: 'Hello' }] });
+  await settle();
+  desk.comment(['block.tests']);
+  await settle();
+  given.length = 0;
+  press('comments.close');
+  await settle();
+  assert.deepEqual(given, [called('block.tests.pin')]);
   // Where the pointer was, there is nothing that opened them.
   desk.comment(['block.tests'], { x: 150, y: 310 });
   await settle();

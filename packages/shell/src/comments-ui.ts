@@ -18,7 +18,7 @@ import {
 import { AGENTS_PAGE, LIST, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
-import { partsOf, toSend, writer, type Board, type Note } from './model.ts';
+import { isOn, toSend, writer, type Board, type Note } from './model.ts';
 import { caption, heading, iconButton, pressedByReturn, select, type Reached } from './parts.ts';
 import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
@@ -31,12 +31,6 @@ const ROOM = { thread: 2, list: 4 };
 /** How far the ring of a button with the focus is outside it. What is round it leaves that, besides its own border. */
 const RING = 4;
 
-/** Those of a card are also those on its page. */
-const isOn = (part: string) => {
-  const [kind, id] = part.split('.');
-  const parts = kind === 'block' ? partsOf(id) : [part];
-  return ({ on }: Note) => parts.includes(on);
-};
 export const notesOn = (live: Live, part: string): Note[] => live.board.get().notes.filter(isOn(part));
 
 const number = (count: () => number) =>
@@ -378,7 +372,7 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
         .align('stretch')
         .minHeight(0)
         .margin({ bottom: some ? GAP : 0 }),
-      composer(desk, focus, own ? words.comments.asksAppliance : words.comments.asks, mac, () =>
+      composer(desk, focus, own ? words.comments.asksAppliance : words.comments.asks, mac, !place, () =>
         desk.addComment(live, thread)
       )
     )
@@ -387,8 +381,11 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
   );
 }
 
-/** Where a comment is written. ⌘ or Ctrl with Return adds it; Return alone starts a line. */
-function composer(desk: Desk, focus: Focus, asks: string, mac: boolean, add: () => Promise<boolean>) {
+/**
+ * Where a comment is written. ⌘ or Ctrl with Return adds it; Return alone starts a line. `takes`: it has the
+ * keyboard at once. One that a page had opened has not, as a person may be typing somewhere else.
+ */
+function composer(desk: Desk, focus: Focus, asks: string, mac: boolean, takes: boolean, add: () => Promise<boolean>) {
   const focused = signal(false);
   const empty = computed(() => desk.words.get().trim() === '');
   const busy = signal(false);
@@ -399,15 +396,16 @@ function composer(desk: Desk, focus: Focus, asks: string, mac: boolean, add: () 
     if (!(await add())) busy.set(false);
   };
   const keys = words.comments.addKeys;
+  const area = TextArea()
+    .bind(desk.words)
+    .borderless()
+    .accessibilityLabel(asks)
+    .testId('comments.text')
+    .onFocus((on) => focused.set(on))
+    .height(66);
+  if (takes) area.autofocus();
   return Surface(
-    TextArea()
-      .bind(desk.words)
-      .borderless()
-      .accessibilityLabel(asks)
-      .testId('comments.text')
-      .autofocus()
-      .onFocus((on) => focused.set(on))
-      .height(66),
+    area,
     // Over the empty field, which has no placeholder of its own.
     Column(
       Show(
@@ -468,7 +466,7 @@ function commentRows(desk: Desk, live: Live, focus: Focus, only?: (note: Note) =
                         .controlSize('small')
                         .accessibilityLabel(words.comments.claims(note.text))
                         .testId(`comments.claim.${note.id}`)
-                        .onClick(() => void desk.claim(live, note.id))
+                        .onClick(() => void desk.claim(live, note))
                     ).margin([4, 0]),
                   ]
                 : [])

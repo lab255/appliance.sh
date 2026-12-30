@@ -2,8 +2,18 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { addBlock, addNote, boardJson, newBoard, parseBoard, removeItem, writer, type Note } from '../src/model.ts';
-import { click, finish, has, start, ui, until, widgets } from './driver.ts';
+import {
+  addBlock,
+  addNote,
+  boardJson,
+  claimNote,
+  newBoard,
+  parseBoard,
+  removeItem,
+  writer,
+  type Note,
+} from '../src/model.ts';
+import { click, finish, focused, has, input, start, ui, until, widgets } from './driver.ts';
 
 const page = new BroadcastChannel('shell-page');
 interface Said {
@@ -21,7 +31,7 @@ const does = (what: object) =>
     page.postMessage(what);
   });
 const point = async (element = 'main > p') => (await does({ point: element })).kept;
-const asks = () => has('What should change?');
+const asks = () => has('What should change?') || has('What should change in Appliance?');
 const type = async (text: string) => {
   await until('the box', asks);
   const area = widgets().find((w) => w.kind === 'TextArea')!;
@@ -69,6 +79,67 @@ test('the page points, and the person writes in Appliance’s box', async () => 
   });
   // The page hears where it is, and not what was written.
   assert.deepEqual(told.journal, [{ ...notes.at(-1), text: '' }]);
+});
+
+test('the page’s box does not take the keyboard, nor what was begun in another box', async () => {
+  const area = () => widgets().find((w) => w.kind === 'TextArea')!;
+  const comment = async () => {
+    await click('Comment');
+    await click('Stop');
+    await until('a box of ours', asks);
+  };
+  await comment();
+  assert.equal(focused(), 'comments.text');
+  await type('Half a comm');
+  await close();
+  await pause();
+  // The button of the list has it, once a person closes that.
+  await click('All Comments (2)');
+  await until('the list', () => has('May be written by the page'));
+  assert.equal(await point(), false, 'nor does it close the list');
+  await closePanel();
+  await until('the button has it', () => focused() === 'comments.list');
+  // And something is being typed in the terminal.
+  await ui.act({ cmd: 'type', id: input().id, text: 'ls' });
+  assert.equal(await point(), true);
+  await until('the box', asks);
+  assert.equal(focused(), 'comments.list');
+  assert.equal(input().text, 'ls');
+  assert.equal(area().text, '');
+  await close();
+  await comment();
+  assert.equal(area().text, 'Half a comm');
+  await type('');
+  await close();
+});
+
+test('what is written stays with the person when the card has gone or shows another app', async () => {
+  await pause();
+  assert.equal(await point(), true);
+  await type('Mine');
+  assert.equal((await does({ elsewhere: 'app:other' })).kept, true);
+  await click('Add Comment');
+  await until('why', () => widgets().some((w) => w.text?.startsWith('The card shows something else now')));
+  assert.equal(widgets().find((w) => w.kind === 'TextArea')!.text, 'Mine');
+  assert.ok((await does({})).notes.every((n) => n.text !== 'Mine'));
+  await type('');
+  await close();
+  await does({ source: 'app:journal' });
+  await click('Load Journal');
+});
+
+test('only the comment that is shown can be claimed', () => {
+  const read = (text: string) => {
+    const board = newBoard('Tide Clock');
+    addBlock(board, 'Journal', 'preview', 'app:journal');
+    addNote(board, 'block.journal', text, { page: '/', element: 'p', shows: '' });
+    return parseBoard(boardJson(board));
+  };
+  const [first, other] = [read('First'), read('Different')];
+  claimNote(other, first.notes[0]);
+  assert.deepEqual(other.notes.map(writer), ['unknown']);
+  claimNote(first, structuredClone(first.notes[0]));
+  assert.deepEqual(first.notes.map(writer), ['person']);
 });
 
 test('nobody can say who wrote one from before, whatever its card shows by now', () => {

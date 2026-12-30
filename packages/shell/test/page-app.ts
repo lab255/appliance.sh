@@ -37,12 +37,22 @@ const desk = app(host, { mac: true, drawToolbar: true });
 const page = new BroadcastChannel('shell-page');
 page.unref();
 page.onmessage = async (event) => {
-  const { data } = event as unknown as { data: { go?: string; point?: string; add?: string; source?: string } };
+  const { data } = event as unknown as {
+    data: { go?: string; point?: string; add?: string; source?: string; elsewhere?: string };
+  };
   let kept: unknown;
   const at = { page: '/', element: data.point ?? 'p', shows: '' };
   if (data.go) desk.go(data.go);
   if (data.point) kept = pages.get('journal')!.point!(at);
   if (data.add) kept = await pages.get('site')!.add!(data.add, at);
+  // Another window saves the board: this one hears of it when it saves next.
+  if (data.elsewhere) {
+    const other = structuredClone(saved);
+    other.blocks.find((c) => c.id === 'journal')!.source = data.elsewhere;
+    let left = 1;
+    Object.assign(host, { changed: async (name: string) => (name === 'tide-clock' && left-- > 0 ? other : null) });
+    kept = true;
+  }
   if (data.source)
     kept = await desk.edit((b) => void (b.blocks.find((c) => c.id === 'journal')!.source = data.source!));
   page.postMessage({ kept, told, task, notes: saved.notes, can: [...pages].map(([id, c]) => [id, ...Object.keys(c)]) });

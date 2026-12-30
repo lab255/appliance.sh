@@ -616,6 +616,7 @@ export function wordsFor(system: System) {
       send: 'Send',
       sendAll: (n: number) => `${t('Send all')} ${n}`,
       place: (page: string, element: string) => `On ${page}, at ${element}`,
+      cardChanged: 'The card shows something else now. Copy what you wrote if you still need it.',
       byPage: 'Written by the page',
       maybeByPage: 'May be written by the page',
       claim: t('I wrote this'),
