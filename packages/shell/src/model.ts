@@ -24,7 +24,12 @@ export interface Board {
 /** Feedback on a part of the board. */
 export interface Note {
   id: string;
-  /** The part: `block.<id>`, `run.<id>` (a button), `board`, `toolbar`, `shell` or `desktop`. */
+  /**
+   * The part: `block.<id>`, `run.<id>` (a button), `board`, `toolbar`, `shell` or `desktop`.
+   * `app.<id>` is the page of the installed app that a card shows, written in Appliance's own box, and
+   * `page.<id>` one that the page may have written: see `setApart`.
+   * With a `spot`, one on a `block.<id>` came from the page in that card.
+   */
   on: string;
   /** Where inside it: in the page a preview shows, or in Appliance's own window. */
   spot?: Spot;
@@ -47,6 +52,33 @@ export function parseSpot(value: unknown): Spot {
   const from = fields(value, 'a spot', Object.keys(SPOT));
   const part = (name: keyof typeof SPOT) => text(from, name, 'a spot').slice(0, SPOT[name]);
   return { page: part('page'), element: part('element'), shows: part('shows') };
+}
+
+/** What HTML has for a page to be built of. Any other name is the page's own. */
+const TAGS = new Set(
+  (
+    'a abbr address article aside audio b body br button canvas caption code col colgroup data dd del details dfn ' +
+    'dialog div dl dt em fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr html i iframe img ' +
+    'input ins kbd label legend li main mark menu meter nav ol optgroup option output p path picture pre progress q ' +
+    's samp search section select small span strong sub summary sup svg table tbody td textarea tfoot th thead time ' +
+    'tr u ul var video'
+  ).split(' ')
+);
+const STEP = /^([a-z][a-z0-9-]*|\*)(:nth-child\([0-9]{1,5}\))?$/;
+
+/** What the page of an installed app may say: which element, by its place, and nothing in its own words. */
+export function parsePoint(value: unknown): Spot {
+  const from = fields(value, 'a place', ['page', 'element']);
+  const [page, element] = [text(from, 'page', 'a place'), text(from, 'element', 'a place')];
+  if (element.length > SPOT.element) throw new Error('a place is too long');
+  const steps = element.split(' > ').map((step) => {
+    const [, tag, nth = ''] = STEP.exec(step) ?? [];
+    if (!tag) throw new Error('a place is not one');
+    return (TAGS.has(tag) ? tag : '*') + nth;
+  });
+  // No query and nothing after a #, which may carry more than a place.
+  if (!/^\/[\w./~%-]{0,200}$/.test(page)) throw new Error('the page of a place is not one');
+  return { page, element: steps.join(' > '), shows: '' };
 }
 
 /** A toolbar button: a command typed into the shell for you. */
@@ -152,6 +184,7 @@ export function parseBoard(json: string): Board {
       text: text(from, 'text', 'a note'),
     });
   }
+  setApart(board);
   const seen = new Set<string>();
   for (const { id } of [...board.toolbar, ...board.blocks, ...board.notes]) {
     if (!id || seen.has(id)) throw new Error(`the id “${id}” is empty or used twice`);
@@ -204,7 +237,39 @@ export function addBlock(board: Board, title: string, kind: BlockKind, source: s
 export function removeItem(board: Board, id: string): void {
   board.toolbar = board.toolbar.filter((item) => item.id !== id);
   board.blocks = board.blocks.filter((item) => item.id !== id);
-  board.notes = board.notes.filter((note) => note.on !== `block.${id}` && note.on !== `run.${id}`);
+  board.notes = board.notes.filter((note) => !partsOf(id).includes(note.on) && note.on !== `run.${id}`);
+}
+
+/** What a comment can be on, of the card `id`. */
+export const partsOf = (id: string): string[] => [`block.${id}`, `app.${id}`, `page.${id}`];
+/** Which card a comment is on, or on the page of. */
+export const cardOf = (board: Board, on: string): Block | undefined =>
+  board.blocks.find(({ id }) => partsOf(id).includes(on));
+
+/** Who wrote a comment: a person, the page it is on, or nobody can say. */
+export const writer = ({ on, spot }: Note): 'person' | 'page' | 'unknown' =>
+  on.startsWith('page.') ? 'unknown' : spot && on.startsWith('block.') ? 'page' : 'person';
+
+/** An agent is sent only those whose writer is known. */
+export const toSend = (board: Board): Note[] => board.notes.filter((note) => writer(note) !== 'unknown');
+
+/**
+ * Comments on an installed app's page were once written in that page. They are kept as ones that nobody can say
+ * the writer of, and stay so whatever the card shows later.
+ */
+export function setApart(board: Board): void {
+  for (const note of board.notes) {
+    if (writer(note) === 'page' && installedApp(cardOf(board, note.on)?.source.trim() ?? ''))
+      note.on = note.on.replace('block', 'page');
+  }
+}
+
+/** A person says that this one is theirs. What the page said of the place goes. */
+export function claimNote(board: Board, id: string): void {
+  const note = board.notes.find((n) => n.id === id);
+  if (!note || writer(note) !== 'unknown') return;
+  note.on = note.on.replace('page', installedApp(cardOf(board, note.on)?.source.trim() ?? '') ? 'app' : 'block');
+  delete note.spot;
 }
 
 export function addNote(board: Board, on: string, note: string, spot?: Spot): string {

@@ -84,10 +84,12 @@ export interface Appliance {
   problem?: string;
 }
 
-/** The comments on one page: what its script may see and do. */
+/** The comments on one page: what its script may see and do. It has one of the first two. */
 export interface PageComments {
-  /** Returns whether it was kept. */
-  add(text: string, spot: Spot): Promise<boolean>;
+  /** For a project's own page, which has a box to write in. Returns whether it was kept. */
+  add?(text: string, spot: Spot): Promise<boolean>;
+  /** For an installed app's: open Appliance's own box for that place. Returns whether it did. */
+  point?(spot: Spot): boolean;
   /** Hear of them now and whenever they change. Returns how to stop. */
   watch(heard: (notes: Note[]) => void): () => void;
 }

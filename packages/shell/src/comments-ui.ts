@@ -18,7 +18,7 @@ import {
 import { AGENTS_PAGE, LIST, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
-import type { Board, Note } from './model.ts';
+import { partsOf, toSend, writer, type Board, type Note } from './model.ts';
 import { caption, heading, iconButton, pressedByReturn, select, type Reached } from './parts.ts';
 import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
@@ -31,7 +31,13 @@ const ROOM = { thread: 2, list: 4 };
 /** How far the ring of a button with the focus is outside it. What is round it leaves that, besides its own border. */
 const RING = 4;
 
-export const notesOn = (live: Live, part: string): Note[] => live.board.get().notes.filter((n) => n.on === part);
+/** Those of a card are also those on its page. */
+const isOn = (part: string) => {
+  const [kind, id] = part.split('.');
+  const parts = kind === 'block' ? partsOf(id) : [part];
+  return ({ on }: Note) => parts.includes(on);
+};
+export const notesOn = (live: Live, part: string): Note[] => live.board.get().notes.filter(isOn(part));
 
 const number = (count: () => number) =>
   Surface(caption(() => String(count())).color(colors.onMark))
@@ -325,16 +331,18 @@ export function popover(
 
 /** One part's comments, and a place to write another. */
 function comments(desk: Desk, live: Live | null, thread: Thread, width: number, mac: boolean, focus: Focus) {
-  const { part, spot, about } = thread;
+  const { part, spot, about, place } = thread;
   const own = about === 'spot';
   const board = live?.board.peek();
   const to = own ? desk.self() : live;
   const here = own
     ? (n: Note) => n.on === 'desktop' && n.spot?.page === spot!.page && n.spot.element === spot!.element
-    : (n: Note) => n.on === part;
+    : place
+      ? (n: Note) => n.on === part && n.spot?.page === place.page && n.spot.element === place.element
+      : isOn(part!);
   const item = !own && part!.includes('.') ? part!.split('.')[1] : null;
   const some = !!to?.board.peek().notes.some(here);
-  focus.drawn(JSON.stringify([part, spot, about]));
+  focus.drawn(JSON.stringify([part, spot, about, place]));
   if (!some) focus.rows(0);
   return panel(
     width,
@@ -362,6 +370,8 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
           }),
         ]
       : []),
+    // It goes to the agent too, and is all that the page has said.
+    ...(place ? [caption(words.comments.place(place.page, place.element)).wrap().margin([0, 4])] : []),
     Column(
       // Its place stays without any comments, so that what is below it does too.
       Column(...(some ? [commentRows(desk, to!, focus, here)] : []))
@@ -440,26 +450,42 @@ function commentRows(desk: Desk, live: Live, focus: Focus, only?: (note: Note) =
     focus.rows(all.length);
     if (all.length === 0) return Column();
     const rows = Column(
-      ...all.flatMap((note, n) => [
-        ...(n ? [line()] : []),
-        Row(
-          Column(
-            ...(only && !note.spot ? [] : [caption(noteName(live.board.peek(), note)).truncation('end')]),
-            Text(note.text).wrap()
+      ...all
+        .map((note) => ({ note, by: writer(note) }))
+        .flatMap(({ note, by }, n) => [
+          ...(n ? [line()] : []),
+          Row(
+            Column(
+              ...(only && !note.spot ? [] : [caption(noteName(live.board.peek(), note)).truncation('end')]),
+              Text(note.text).wrap(),
+              ...(by === 'person'
+                ? []
+                : [caption(by === 'page' ? words.comments.byPage : words.comments.maybeByPage).wrap()]),
+              ...(by === 'unknown'
+                ? [
+                    Row(
+                      Button(words.comments.claim)
+                        .controlSize('small')
+                        .accessibilityLabel(words.comments.claims(note.text))
+                        .testId(`comments.claim.${note.id}`)
+                        .onClick(() => void desk.claim(live, note.id))
+                    ).margin([4, 0]),
+                  ]
+                : [])
+            )
+              .gap(2)
+              .grow()
+              .width(0)
+              .minWidth(0)
+              .margin([4, 0]),
+            iconButton('check', words.comments.resolves(note.text), () => void desk.resolve(live, note.id), {
+              hint: () => words.comments.resolve,
+              reached: focus.on(n),
+            }).testId(`comments.resolve.${note.id}`)
           )
-            .gap(2)
-            .grow()
-            .width(0)
-            .minWidth(0)
-            .margin([4, 0]),
-          iconButton('check', words.comments.resolves(note.text), () => void desk.resolve(live, note.id), {
-            hint: () => words.comments.resolve,
-            reached: focus.on(n),
-          }).testId(`comments.resolve.${note.id}`)
-        )
-          .gap(8)
-          .align('start'),
-      ])
+            .gap(8)
+            .align('start'),
+        ])
     )
       .gap(8)
       .align('stretch');
@@ -478,6 +504,7 @@ function list(desk: Desk, live: Live, width: number, focus: Focus) {
     if (proposal)
       return panel(width, panelHead(focus, words.comments.proposed, close), ...review(desk, live, proposal));
     const count = computed(() => live.board.get().notes.length);
+    const ready = computed(() => toSend(live.board.get()).length);
     const none = computed(() => count.get() === 0);
     const kinds = desk.kinds.get();
     const using = () => kinds.findIndex((a) => a.id === desk.settings.get().use);
@@ -516,14 +543,22 @@ function list(desk: Desk, live: Live, width: number, focus: Focus) {
             if (kind) void desk.saveSettings({ use: kind.id });
           },
         }),
-        Button(() => (count.get() > 1 ? words.comments.sendAll(count.get()) : words.comments.send))
+        Button(() => (ready.get() > 1 ? words.comments.sendAll(ready.get()) : words.comments.send))
           .role('default')
           .testId('comments.send')
-          .enabled(() => count.get() > 0 && !live.asked.get())
+          .enabled(() => ready.get() > 0 && !live.asked.get())
           .onClick(() => void desk.send(live))
       )
         .gap(8)
         .align('center'),
+      Show(
+        () => count.get() > ready.get(),
+        () =>
+          caption(() => words.comments.leftOut(count.get() - ready.get()))
+            .wrap()
+            .margin([4, 0])
+            .testId('comments.left-out')
+      ).shrink(0),
       caption(() => {
         const asked = live.asked.get();
         if (asked) return words.comments.working(asked);

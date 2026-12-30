@@ -1,0 +1,53 @@
+// What the script in an installed app's page says to Appliance, in a real browser.
+
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { connect, type AddressInfo } from 'node:net';
+import { test } from 'node:test';
+import { Page } from '../src/desktop-pages.ts';
+import type { Note, Spot } from '../src/model.ts';
+import { browsers } from './browser.ts';
+
+const chrome = browsers.Chrome as (typeof browsers)[string] | undefined;
+if (process.env.SHELL_REQUIRED) assert.ok(chrome, 'there has to be a Chrome here');
+
+test('it points at what is pressed, by its place alone', { skip: !chrome && 'there is no Chrome here' }, async (t) => {
+  const app = createServer((_, to) => {
+    to.writeHead(200, { 'content-type': 'text/html' });
+    to.end(
+      `<!doctype html><title>Journal</title><main id="words"><p>One <b>x</b></p><my-words><b class="words" title="words">Two</b></my-words></main>`
+    );
+  }).listen(0, '127.0.0.1');
+  await new Promise((done) => app.once('listening', done));
+  const { port } = app.address() as AddressInfo;
+  const pointed: Spot[] = [];
+  let opens = true;
+  let tell: (notes: Note[]) => void = () => undefined;
+  const page = new Page(
+    { host: `127.0.0.1:${port}`, connect: async () => connect(port, '127.0.0.1') },
+    { point: (spot) => (pointed.push(spot), opens), watch: (heard) => ((tell = heard), () => undefined) }
+  );
+  t.after(() => {
+    page.close();
+    app.close();
+    app.closeAllConnections();
+  });
+  const tab = await chrome!(t);
+  await tab.go(await page.start('/entries/3?token=words#words'));
+  const point = `document.querySelector('b.words').dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, composed: true, clientX: 20, clientY: 20 }))`;
+  const until = async (what: string, ready: () => boolean) => {
+    for (const end = Date.now() + 10_000; !ready(); await new Promise((r) => setTimeout(r, 20)))
+      assert.ok(Date.now() < end, `never: ${what}`);
+  };
+  await until('its script', () => tell.length === 1);
+  await tab.run(point);
+  await until('a place', () => pointed.length === 1);
+  const place = { page: '/entries/3', element: '*:nth-child(2) > b:nth-child(1)', shows: '' };
+  assert.deepEqual(pointed, [place]);
+  // It takes a mark there without a word of the comment.
+  tell([{ id: 'note', on: 'app.journal', spot: place, text: '' }]);
+  opens = false;
+  await tab.run(point);
+  await until('it was refused', () => pointed.length === 2);
+});

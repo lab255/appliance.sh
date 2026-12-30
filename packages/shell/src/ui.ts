@@ -37,6 +37,7 @@ import {
   addAction,
   addBlock,
   isAddress,
+  partsOf,
   runs,
   shiftItem,
   SOURCE,
@@ -854,7 +855,7 @@ function card(desk: Desk, live: Live, block: Block) {
   )
     .background(colors.groupBackground)
     .borderColor(() =>
-      desk.thread.get()?.about === 'part' && desk.thread.get()?.part === `block.${id}`
+      desk.thread.get()?.about === 'part' && partsOf(id).includes(desk.thread.get()?.part ?? '')
         ? colors.mark
         : colors.groupBorder
     )

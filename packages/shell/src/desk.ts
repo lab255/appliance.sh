@@ -39,6 +39,7 @@ import {
   type Appliance,
   type Converts,
   type Host,
+  type PageComments,
   type Power,
   type Sink,
   type Status,
@@ -48,6 +49,11 @@ import {
   addAction,
   addBlock,
   addNote,
+  installedApp,
+  claimNote,
+  partsOf,
+  setApart,
+  toSend,
   isAddress,
   newBoard,
   parseBoard,
@@ -120,6 +126,12 @@ export interface Live {
   runs: Map<string, Run>;
 }
 
+/** How often a page had the box opened and nothing came of it, and when it was closed last. Until its card runs anew. */
+interface Asks {
+  unused: number;
+  closed: number;
+}
+
 /** A part's comments, open: at a point in the window, or in their own place without one. */
 export interface Thread {
   /** The part of the board, if it is one, and of Appliance itself, if that can be changed. */
@@ -127,6 +139,9 @@ export interface Thread {
   spot: Spot | null;
   /** Which of the two the comment is for. */
   about: 'part' | 'spot';
+  /** The place on an installed app's page that was pointed at. */
+  place?: Spot;
+  asks?: Asks;
   at?: { x: number; y: number };
 }
 
@@ -654,6 +669,7 @@ export class Desk {
         await this.catchUp(live);
         next = structuredClone(live.board.peek());
         change(next);
+        setApart(next);
         await this.host.save(live.name, next);
       } catch (error) {
         fail(words.window.notSaved, error);
@@ -778,13 +794,22 @@ export class Desk {
     run.status.set({ is: 'running' });
     const on = `block.${id}`;
     try {
-      const url = await this.host.page(live.name, id, address, {
-        add: async (text, spot) => {
-          const { notes } = live.board.peek();
-          return notes.length < MOST && this.edit((b) => void addNote(b, on, text, spot), live);
-        },
-        watch: (heard) => this.watchNotes(live, on, heard),
-      });
+      const asks: Asks = { unused: 0, closed: -Infinity };
+      const comments: PageComments = installedApp(address)
+        ? {
+            point: (spot) => this.commentOnPage(live, id, spot, asks),
+            // Where they are, for its marks, and no word of them.
+            watch: (heard) =>
+              this.watchNotes(live, `app.${id}`, (notes) => heard(notes.map((n) => ({ ...n, text: '' })))),
+          }
+        : {
+            add: async (text, spot) => {
+              const { notes } = live.board.peek();
+              return notes.length < MOST && this.edit((b) => void addNote(b, on, text, spot), live);
+            },
+            watch: (heard) => this.watchNotes(live, on, heard),
+          };
+      const url = await this.host.page(live.name, id, address, comments);
       batch(() => {
         run.status.set({ is: 'idle' });
         run.page.set(url);
@@ -837,6 +862,8 @@ export class Desk {
 
   closeComments(): void {
     this.pick(false);
+    const asks = this.thread.peek()?.asks;
+    if (asks) Object.assign(asks, { unused: asks.unused + 1, closed: performance.now() });
     batch(() => {
       this.thread.set(null);
       this.listing.set(false);
@@ -901,6 +928,17 @@ export class Desk {
     return true;
   }
 
+  /** An installed app's page was pointed at. It has no say in what is written, nor over what is open. */
+  private commentOnPage(live: Live, id: string, place: Spot, asks: Asks): boolean {
+    if (!this.prefs.peek()?.workspace || this.now() !== live) return false;
+    if (this.thread.peek() || this.customizing.peek()) return false;
+    // It may ask without a person.
+    if (asks.unused >= 3 || performance.now() - asks.closed < 2000) return false;
+    this.closeComments();
+    this.thread.set({ part: `app.${id}`, spot: null, about: 'part', place, asks });
+    return true;
+  }
+
   /** The appliance that holds Appliance's own source, if it was made. Tracked. */
   self(): Live | null {
     return this.all.get().find((l) => l.name === SELF) ?? null;
@@ -933,17 +971,18 @@ export class Desk {
 
   /** Returns whether it was kept, which closes it. */
   async addComment(live: Live | null, thread: Thread): Promise<boolean> {
-    const { part, spot, about } = thread;
+    const { part, spot, about, place } = thread;
     const text = this.words.peek().trim();
     if (!text) return false;
     const own = about === 'spot';
     const to = own ? await this.makeSelf() : live;
     if (!to) return false;
-    const add = (b: Board) => void (own ? addNote(b, 'desktop', text, spot!) : addNote(b, part!, text));
+    const add = (b: Board) => void (own ? addNote(b, 'desktop', text, spot!) : addNote(b, part!, text, place));
     if (!(await this.edit(add, to))) return false;
     // That may take a while, and the person may be at something else by now.
     if (this.words.peek().trim() === text) this.words.set('');
     if (this.thread.peek() === thread) this.leaveComments();
+    if (thread.asks) thread.asks.unused = 0;
     if (own && this.now() !== to) {
       toast(words.self.kept, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
     }
@@ -951,6 +990,11 @@ export class Desk {
   }
   async resolve(live: Live, id: string): Promise<void> {
     await this.edit((b) => void (b.notes = b.notes.filter((n) => n.id !== id)), live);
+  }
+
+  /** A person says that a comment on an installed app's page is theirs. */
+  async claim(live: Live, id: string): Promise<void> {
+    await this.edit((b) => claimNote(b, id), live);
   }
 
   /** Read what there is, and have its code run or not. `again`: one to start anew. */
@@ -1118,7 +1162,8 @@ export class Desk {
   async send(live: Live): Promise<void> {
     const board = live.board.peek();
     const { use, picks } = this.settings.peek();
-    if (board.notes.length === 0 || live.asked.peek()) return;
+    const notes = toSend(board);
+    if (notes.length === 0 || live.asked.peek()) return;
     // It would go to the agent as any project, and nobody would be shown the change.
     if (live.name === SELF && !this.host.self) return;
     const fail = this.failures.attempt(`appliance:${live.name}`);
@@ -1144,17 +1189,17 @@ export class Desk {
       else await this.host.remove(live.name, PROPOSAL);
       let done: Promise<unknown>;
       if (inside) {
-        await this.host.write(live.name, FEEDBACK, write(board));
+        await this.host.write(live.name, FEEDBACK, write({ ...board, notes }));
         const command = run ? commandFor(run, TASK) : await this.host.prepare(live.name, use, TASK);
         done = this.runInShell(live, command, `❯ ${name}: ${TASK}`).then((code) => {
           if (code !== 0) throw new Error(code === null ? words.agents.notStarted : words.agents.terminalSays);
         });
       } else {
-        const task = write(board, this.host.reach(live.name));
+        const task = write({ ...board, notes }, this.host.reach(live.name));
         ({ done } = await this.host.handOff(live.name, use, picks[use] ?? '', words.agents.comments(board.name), task));
         toast(words.agents.has(name));
       }
-      live.sent = new Set(board.notes.map((n) => n.id));
+      live.sent = new Set(notes.map((n) => n.id));
       live.proposal.set(null);
       live.edits.set(null);
       await done;
@@ -1258,7 +1303,8 @@ export class Desk {
     const used = await this.edit((b) => {
       const { name, toolbar, blocks } = structuredClone(next);
       const has = (on: string) =>
-        !on.includes('.') || [...toolbar.map((a) => `run.${a.id}`), ...blocks.map((c) => `block.${c.id}`)].includes(on);
+        !on.includes('.') ||
+        [...toolbar.map((a) => `run.${a.id}`), ...blocks.flatMap((c) => partsOf(c.id))].includes(on);
       Object.assign(b, { name, toolbar, blocks, notes: b.notes.filter((n) => !live.sent.has(n.id) && has(n.on)) });
     }, live);
     if (!used) return;

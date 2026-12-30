@@ -12,7 +12,7 @@ import { createServer, request, type IncomingMessage, type OutgoingHttpHeaders, 
 import { connect, type AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { PageComments } from './host.ts';
-import { parseSpot } from './model.ts';
+import { parsePoint, parseSpot } from './model.ts';
 import { HERE, proxyScript } from './page-comments.ts';
 import { cssRoles, systemOf, type Marks } from './tokens.ts';
 
@@ -109,7 +109,7 @@ export class Page {
       const path = from.url!.split('?')[0];
       if (path === SCRIPT) {
         to.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-        return void to.end(proxyScript(marks?.()));
+        return void to.end(proxyScript(marks?.(), !!comments.point));
       }
       if (path === HERE && from.method === 'GET') {
         to.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
@@ -244,9 +244,16 @@ export class Page {
       if (body.length > LONGEST) return 413;
     }
     try {
-      const { text, spot } = JSON.parse(body) as { text: unknown; spot: unknown };
+      const { point, add } = this.comments;
+      const said = JSON.parse(body) as { text?: unknown; spot: unknown };
+      if (point) {
+        // Not even beside a place: nothing that this page writes is a comment.
+        if (Object.keys(said).join() !== 'spot') return 400;
+        return point(parsePoint(said.spot)) ? 204 : 409;
+      }
+      const { text, spot } = said;
       if (typeof text !== 'string' || !text.trim()) return 400;
-      return (await this.comments.add(text.trim().slice(0, 4000), parseSpot(spot))) ? 204 : 500;
+      return (await add?.(text.trim().slice(0, 4000), parseSpot(spot))) ? 204 : 500;
     } catch {
       return 400;
     }

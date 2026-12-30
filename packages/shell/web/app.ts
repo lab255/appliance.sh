@@ -10,7 +10,7 @@ addEventListener('message', ({ source, data }) => {
   // Only the sample page, which is in a frame of ours.
   const from = [...document.querySelectorAll('iframe')].find((f) => f.src === PAGE)?.contentWindow;
   if (!from || source !== from) return;
-  if (data.spot) return void now?.add(data.text, data.spot);
+  if (data.spot) return void now?.add?.(data.text, data.spot);
   // It is new, or was loaded again.
   stop();
   stop = now?.watch((notes) => from.postMessage({ notes }, '*')) ?? stop;

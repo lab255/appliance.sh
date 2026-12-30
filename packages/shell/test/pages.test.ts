@@ -180,6 +180,44 @@ test('an installed app opens by its name, another site as it is', async () => {
   assert.equal(await host.page('shop', 'site2', 'https://example.com/', comments), 'https://example.com/');
 });
 
+test('the page of an installed app only points: Appliance’s own box is where a comment is written', async () => {
+  process.env.JOURNAL_URL = `${at.replace('localhost', '127.0.0.1')}/`;
+  const pointed: Spot[] = [];
+  let opens = true;
+  const journal = await host.page('shop', 'journal', 'app:journal', {
+    point: (spot) => opens && pointed.push(spot) > 0,
+    watch: () => () => undefined,
+  });
+  const say = (body: object) =>
+    fetch(new URL('/.appliance/comments', journal), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: new URL(journal).origin },
+      body: JSON.stringify(body),
+    }).then((r) => r.status);
+  const spot = { page: '/entries/3', element: 'main > my-words:nth-child(2) > p' };
+  const refused = [
+    { text: 'x', spot },
+    { spot, text: '' },
+    { spot, on: 'app.journal' },
+    { spot, on: 'desktop' },
+    { spot: { ...spot, shows: 'x' } },
+    ...['main#words', 'p.words', '[title=words]', 'p, words', 'p words', '', '*'.repeat(501)].map((element) => ({
+      spot: { ...spot, element },
+    })),
+    ...['/?words', '/#words', 'words', '/some words', `/${'x'.repeat(201)}`].map((page) => ({
+      spot: { ...spot, page },
+    })),
+  ];
+  for (const body of refused) assert.equal(await say(body), 400, JSON.stringify(body));
+  assert.deepEqual(pointed, []);
+  assert.equal(await say({ spot }), 204);
+  assert.deepEqual(pointed, [{ page: '/entries/3', element: 'main > *:nth-child(2) > p', shows: '' }]);
+  opens = false;
+  assert.equal(await say({ spot }), 409);
+  const script = await (await fetch(new URL('/.appliance/comments.js', journal))).text();
+  assert.match(script, /"\/\.appliance\/comments", true\)/);
+});
+
 test('closing a preview closes its port', async () => {
   host.stop('shop', 'site');
   await assert.rejects(fetch(page));
