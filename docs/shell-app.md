@@ -124,6 +124,13 @@ one, it ends with status 83, and the new desktop opens instead.
 **For the new desktop.** `canSwitch()` in `src/windows.ts` says whether there is an earlier one to go to, and
 `switchDesktop()` has the launcher ask.
 
+**A newer version.** The app with both desktops asks `https://www.appliance.sh/desktop/version.json` once a day. It says
+only which version it is itself, and takes only a version from the answer: `{"version":"1.77.0"}`, of at most 1 KB and
+with nothing else in it. When it looked and what it found is in `~/.appliance/shell-version.json`, written before it asks,
+so a failure or a restart does not make it ask again that day. `src/newer.ts` tells the window (`newerVersion()`,
+`onNewerVersion()`), and its button opens `https://www.appliance.sh/download` (`openDownloadPage()`). Nothing is
+downloaded or installed. A checkout and Appliance Preview do not ask.
+
 ## Rights
 
 Everything has the hardened runtime. Node is signed as `<identifier>.node`, not as the app, because it runs any script it
