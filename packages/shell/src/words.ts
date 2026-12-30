@@ -615,6 +615,16 @@ export function wordsFor(system: System) {
       agent: 'Agent',
       send: 'Send',
       sendAll: (n: number) => `${t('Send all')} ${n}`,
+      place: (page: string, element: string) => `On ${page}, at ${element}`,
+      cardChanged: 'The card shows something else now. Copy what you wrote if you still need it.',
+      byPage: 'Written by the page',
+      maybeByPage: 'May be written by the page',
+      claim: t('I wrote this'),
+      claims: (text: string) => `I wrote this: ${text}`,
+      leftOut: (n: number) =>
+        n === 1
+          ? '1 comment may be written by the page. It isn’t sent until you say that you wrote it.'
+          : `${n} comments may be written by the page. They aren’t sent until you say that you wrote them.`,
       none: 'Right-click a button, a card or anything else to say what should change. In a preview, right-click the page itself.',
       noneAppliance: 'Right-click any part of the window, on any page, to say what should change.',
       working: (agent: string) => `${agent} is working on it.`,
@@ -645,6 +655,7 @@ export function wordsFor(system: System) {
         board: 'The board',
         toolbar: 'The toolbar',
         button: (title: string) => `Button “${title}”`,
+        page: (title: string) => `The page in “${title}”`,
         card: (title: string) => `Card “${title}”`,
       },
     },

@@ -1,6 +1,6 @@
 /** Comments: what they point at, and how an agent hears of them. */
 
-import { boardJson, installedApp, SOURCE, type Board, type Note, type Spot } from './model.ts';
+import { boardJson, cardOf, installedApp, SOURCE, writer, type Board, type Note, type Spot } from './model.ts';
 import { words } from './words.ts';
 
 /** Where an agent finds the comments and leaves a new board, in the appliance's folder. */
@@ -51,6 +51,7 @@ export const noteName = (board: Board, { on, spot }: Note): string => {
 export function partName(board: Board, part: string): string {
   const [kind, id] = part.split('.');
   if (kind === 'run') return PARTS.button(board.toolbar.find((a) => a.id === id)?.title ?? id);
+  if (kind === 'app' || kind === 'page') return PARTS.page(cardOf(board, part)?.title ?? id);
   if (kind === 'block') return PARTS.card(board.blocks.find((b) => b.id === id)?.title ?? id);
   return { board: PARTS.board, toolbar: PARTS.toolbar, shell: PARTS.terminal }[part] ?? part;
 }
@@ -64,8 +65,11 @@ const noteText = (board: Board, note: Note): string => {
   const where: string[] = [];
   if (spot && on === 'desktop') where.push(`- Screen: ${code(spot.page)}`, `- \`testId\`: ${code(spot.element)}`);
   else if (spot) {
-    const block = board.blocks.find((b) => `block.${b.id}` === on);
-    where.push(`- Page: ${code(spot.page)}`, `- Element: ${code(spot.element)}`, `- It was: ${code(spot.shows)}`);
+    const block = cardOf(board, on);
+    const by = on.startsWith('app.') ? ', given by the page' : '';
+    where.push(`- Page${by}: ${code(spot.page)}`, `- Element${by}: ${code(spot.element)}`);
+    if (spot.shows) where.push(`- It was: ${code(spot.shows)}`);
+    if (writer(note) === 'page') where.push('- Written by the page, or on it');
     if (block && installedApp(block.source)) {
       where.push(`- This is the installed app ${code(block.source.slice(4))}, packaged from a project`);
     }

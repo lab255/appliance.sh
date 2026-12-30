@@ -263,7 +263,9 @@ opened as it is, without comments inside it.
 `/persist/workspace/appliances` on the `appliance` machine, and can read each
 other's files. `notes` are the comments. One is `on` `run.<id>`, `block.<id>`, `board`, `toolbar`,
 `shell`, or `desktop` for Appliance itself. `spot` says where on a page or in the
-window it was made.
+window it was made. `app.<id>` is the page of the installed app in a card: the page only says
+which element, and the comment is typed in Appliance's own box. `page.<id>` is one from before that,
+which is sent to an agent once the person says that they wrote it.
 
 ## Test it
 
