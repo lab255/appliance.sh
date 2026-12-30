@@ -50,6 +50,15 @@ const infoOf = (app) => JSON.parse(read('plutil', '-convert', 'json', '-o', '-',
 const requirementOf = (id, team) =>
   new RegExp(`^designated => identifier "?${id}"? and anchor apple generic and .* = "?${team}"?\\s*$`);
 
+/** What codesign says of a program with these rights, in the newer and the older form, without white space. */
+const entitlementsOf = (rights) =>
+  rights.length
+    ? [
+        `[Dict]${rights.map((right) => `[Key]${right}[Value][Bool]true`).join('')}`,
+        `<plistversion="1.0"><dict>${rights.map((right) => `<key>${right}</key><true/>`).join('')}</dict></plist>`,
+      ]
+    : ['', ''];
+
 /**
  * Each program has its name, the hardened runtime, and exactly its entitlements.
  * `codesign` also succeeds when it has nothing to say, so each answer is compared
@@ -62,12 +71,14 @@ export function checkPrograms(app, ask = read) {
     const signature = ask('codesign', '-dv', program);
     assert.equal(/^Identifier=(.*)$/m.exec(signature)?.[1], id, say('another identifier'));
     assert.match(signature, /flags=0x\w+\([^)]*\bruntime\b/, say('no hardened runtime'));
-    const keys = (text, key) => [...text.matchAll(key)].map(([, name]) => name).sort();
-    const newer = keys(ask('codesign', '-d', '--entitlements', '-', program), /\[Key\] (\S+)/g);
-    assert.deepEqual(newer, rights, say('entitlements'));
-    // The older form. A program may have only the newer one.
-    const older = keys(ask('codesign', '-d', '--entitlements', '-', '--xml', program), /<key>([^<]+)<\/key>/g);
-    if (older.length) assert.deepEqual(older, rights, say('entitlements in the older form'));
+    // The whole answers count, not only the names in them: a right may also be there as false.
+    const entitlements = (...form) => ask('codesign', '-d', '--entitlements', '-', ...form, program).replace(/\s/g, '');
+    const [newer, older] = entitlementsOf(rights);
+    assert.equal(entitlements(), newer, say('entitlements'));
+    // A program may have only the newer form.
+    const xml = entitlements('--xml');
+    if (xml)
+      assert.equal(xml.replace(/^<\?xml[^>]*><!DOCTYPE[^>]*>/, ''), older, say('entitlements in the older form'));
   }
 }
 

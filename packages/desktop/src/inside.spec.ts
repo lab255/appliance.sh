@@ -56,14 +56,22 @@ it('changes nothing in Info.plist but the shown name and its own mark', () => {
   ]);
 });
 
+const VIRTUALIZATION = 'com.apple.security.virtualization';
+/** What codesign answers for a program with this one right. */
+const NEWER = `[Dict]\n\t[Key] ${VIRTUALIZATION}\n\t[Value]\n\t\t[Bool] true\n`;
+const OLDER =
+  '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">' +
+  `<plist version="1.0"><dict><key>${VIRTUALIZATION}</key><true/></dict></plist>\n`;
+/** The path that a command is about. The scripts run on a Mac, the tests also on Windows. */
+const pathIn = (options: string[]) => options.at(-1)!.replaceAll('\\', '/');
+
 it('compares what macOS knows the app by, and takes no empty answer', () => {
   const ordinary = { CFBundleName: 'Appliance', CFBundleDisplayName: 'Appliance' };
   const inside = { CFBundleName: 'Classic', CFBundleDisplayName: 'Classic', ApplianceInside: true };
-  const virtualization = 'com.apple.security.virtualization';
   /** Stands in for the system's programs. `change` may change what one says of a program. */
   const compare = (change: (right: string, asked: string, app: string) => string, team: string | null = 'ABCDE12345') =>
     checkLike('/in', '/out', team, (program: string, ...options: string[]) => {
-      const path = options.at(-1)!;
+      const path = pathIn(options);
       const app = path.startsWith('/in') ? 'in' : 'out';
       if (program === 'plutil') return JSON.stringify(app === 'in' ? inside : ordinary);
       const file = path.split('/').at(-1)!;
@@ -71,8 +79,8 @@ it('compares what macOS knows the app by, and takes no empty answer', () => {
       const vm = file === 'appliance-vm';
       const answers: Record<string, string> = {
         '-d -r-': `designated => identifier "${id}" and anchor apple generic and certificate leaf[subject.OU] = ABCDE12345\n`,
-        '-d --entitlements -': vm ? `[Dict]\n\t[Key] ${virtualization}\n\t[Value]\n\t\t[Bool] true\n` : '',
-        '-d --entitlements - --xml': vm ? `<dict><key>${virtualization}</key><true/></dict>` : '',
+        '-d --entitlements -': vm ? NEWER : '',
+        '-d --entitlements - --xml': vm ? OLDER : '',
         '-dv': `Identifier=${id}\nCodeDirectory v=20500 flags=0x10000(runtime) hashes=1\n`,
       };
       const what = options.slice(0, -1).join(' ');
@@ -98,6 +106,15 @@ it('compares what macOS knows the app by, and takes no empty answer', () => {
       /entitlements/
     );
   expect(only('appliance -d --entitlements - --xml', () => '<key>x</key>')).toThrow(/older form/);
+  // The right name with another value, or with none.
+  for (const wrong of ['\t\t[Bool] false\n', '\t\t[String] true\n', ''])
+    expect(only('appliance-vm -d --entitlements -', (right) => right.replace(/\t\t.*\n/, wrong))).toThrow(
+      /entitlements/
+    );
+  for (const wrong of ['<false/>', '<string>true</string>', ''])
+    expect(only('appliance-vm -d --entitlements - --xml', (right) => right.replace('<true/>', wrong))).toThrow(
+      /older form/
+    );
   expect(only('appliance -d -r-', (right) => right.replace('"appliance"', '"appliance-vm"'))).toThrow(/requirement/);
   expect(only('appliance-vm -d -r-', (right) => right.replace('ABCDE', 'XYZAB'))).toThrow(/requirement/);
   // Only one of the two.
@@ -113,12 +130,12 @@ it('needs no other app to look at the programs, nor somebody who signed them', (
   const answer =
     (rights: string) =>
     (_: string, ...options: string[]) => {
-      const file = options.at(-1)!.split('/').at(-1)!;
+      const file = pathIn(options).split('/').at(-1)!;
       if (options[0] === '-dv')
         return `Identifier=${file === 'in' ? 'sh.appliance.desktop' : file}\nCodeDirectory flags=0x10002(adhoc,runtime)\n`;
       if (options.includes('--xml')) return '';
-      return file === 'appliance-vm' ? '[Key] com.apple.security.virtualization\n' : rights;
+      return file === 'appliance-vm' ? NEWER : rights;
     };
   checkPrograms('/in', answer(''));
-  expect(() => checkPrograms('/in', answer('[Key] com.apple.security.cs.allow-jit\n'))).toThrow(/entitlements/);
+  expect(() => checkPrograms('/in', answer(NEWER))).toThrow(/entitlements/);
 });
