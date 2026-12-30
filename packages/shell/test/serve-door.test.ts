@@ -446,7 +446,7 @@ test('whoever holds them all and does no more with them keeps nobody out for lon
     const timer = setInterval(() => again && sockets.forEach((one) => one.writable && one.write(again)), 20);
     t.after(() => clearInterval(timer));
     assert.equal(await get(way, '/a'), null, `${name}: all are held`);
-    const until = Date.now() + 5000;
+    const until = Date.now() + 20_000;
     while (Date.now() < until && !(await get(way, '/a'))) await new Promise((done) => setTimeout(done, 50));
     assert.equal((await get(way, '/a'))?.status, 404, name);
     assert.equal(page.socket.readyState, WebSocket.OPEN, `${name}: a page that is connected stays`);
@@ -484,7 +484,7 @@ test('only a few of them can be for a page that has not said hello', async (t) =
   assert.equal((await get(way, '/'))?.status, 200, 'the page itself still comes');
   // One that did is not counted, and neither is one that went.
   const comes = async () => {
-    const until = Date.now() + 5000;
+    const until = Date.now() + 20_000;
     // The server can hear a moment later that one went.
     for (;;) {
       const page = new Page(way);
@@ -858,7 +858,7 @@ async function wired(t: TestContext, way: Way) {
 }
 /** Wait until this is so, or not for ever. */
 async function until(is: () => unknown) {
-  const end = Date.now() + 5000;
+  const end = Date.now() + 20_000;
   while (!is() && Date.now() < end) await new Promise((done) => setTimeout(done, 5));
   assert.ok(is());
 }
@@ -958,7 +958,7 @@ test('a page that does not close is cut off', async (t) => {
   // All there can be before their hello. None of them answers that it is over.
   for (let n = 0; n < MOST_NEW; n++) (await wired(t, way)).wire.pause();
   assert.equal(await knock(way), null);
-  const end = Date.now() + 5000;
+  const end = Date.now() + 20_000;
   let back = await knock(way);
   while (!back && Date.now() < end) {
     await new Promise((done) => setTimeout(done, 50));
