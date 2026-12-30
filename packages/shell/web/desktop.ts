@@ -8,7 +8,7 @@ import { dropKey, readKey } from './key.ts';
 /** What this tab keeps while it is at the account site, and for which build it was loaded again. */
 const [LEFT, RENEWED] = ['appliance.sign-in', 'appliance.renewed'];
 
-const { ticket, its, refused, address } = arrive(location.href, sessionStorage.getItem(LEFT));
+const { ticket, its, refused, isBack, address } = arrive(location.href, sessionStorage.getItem(LEFT));
 sessionStorage.removeItem(LEFT);
 // A code is not to stay in the address, nor in the history.
 history.replaceState(null, '', address);
@@ -16,7 +16,7 @@ history.replaceState(null, '', address);
 const isSeen = () => document.visibilityState === 'visible';
 const key = await readKey();
 const connection = new Connection(() => new WebSocket(`ws://${location.host}${SOCKET}`), key, {
-  ...{ origin: location.origin, ticket, its, refused, isSeen },
+  ...{ origin: location.origin, ticket, its, refused, isBack, isSeen },
   build: document.querySelector<HTMLMetaElement>('meta[name=build]')!.content,
   leave(url, state) {
     sessionStorage.setItem(LEFT, JSON.stringify({ state, ticket } satisfies Kept));

@@ -54,6 +54,8 @@ export interface Around {
   readonly its?: Hello['with'];
   /** The person was there, and did not sign in. */
   readonly refused?: boolean;
+  /** It came from the account site just now. */
+  readonly isBack?: boolean;
   /** Go to the account site. It sends the browser back with `state`. */
   leave(url: string, state: string): void;
   /** Load the page again, as Appliance is of another build now. Returns false if it was, and that did not help. */
@@ -104,6 +106,8 @@ export class Connection {
   /** What the next `hello` brings. */
   private its: Hello['with'];
   private fresh = false;
+  /** It was at the account site and is not in. Going there by itself once more could go on for ever. */
+  private wasThere: boolean;
   /** Only here, so that whoever reads what the browser keeps does not find it. */
   private session: string | null = null;
   private socket: Socket | null = null;
@@ -120,6 +124,7 @@ export class Connection {
     this.key = key;
     this.around = around;
     this.its = around.its;
+    this.wasThere = !!around.isBack;
   }
 
   /** Get in for the first time. */
@@ -143,6 +148,7 @@ export class Connection {
   /** The person wants to get in again. `fresh`: maybe as somebody else. */
   again(fresh = false): void {
     this.fresh = fresh;
+    this.wasThere = false;
     this.session = null;
     this.tries = 0;
     this.stand.set({ is: 'joining' });
@@ -189,6 +195,10 @@ export class Connection {
         if (said.build !== this.around.build || said.api !== API) return this.old(said.build);
         return void this.hello(said.nonce, socket);
       case 'signin':
+        if (this.wasThere) {
+          this.ended('try-later');
+          return socket.close();
+        }
         this.stand.set({ is: 'leaving' });
         return this.around.leave(said.url, said.state);
       case 'wait':

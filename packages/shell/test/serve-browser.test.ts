@@ -40,10 +40,13 @@ after(() => folder && rmSync(folder, { recursive: true, force: true }));
 async function start(t: TestContext, options: Partial<SessionsOptions> = {}) {
   /** What the site does: send the browser back with a code, or without. */
   const site = { says: 'code=good', visits: 0 };
+  const begun = new Set<string>();
   const way = thisComputer(await freePort());
   const other = createServer((request, response) => {
-    site.visits++;
     const state = new URL(request.url!, 'http://site').searchParams.get('state');
+    // Any program on this computer can ask at a port. Only the page has one of these.
+    if (!state || !begun.has(state)) return void response.writeHead(404).end();
+    site.visits++;
     const Location = `${way.origin}/signin/return?${site.says}&state=${state}`;
     response.writeHead(302, { Location }).end();
   }).listen(0, '127.0.0.1');
@@ -60,6 +63,7 @@ async function start(t: TestContext, options: Partial<SessionsOptions> = {}) {
     async begin(_key, _ticket, fresh) {
       signIn.fresh.push(fresh);
       const state = token(String(Math.random()));
+      begun.add(state);
       return { url: `http://127.0.0.1:${port}/?state=${state}`, state };
     },
     finish: async (_key, { code }) => (code === 'good' ? signIn.is : 'not good'),
@@ -301,6 +305,38 @@ test('a code that another page sent the browser here with goes nowhere', { skip 
   assert.equal(await tab.run('location.search'), '');
   assert.equal(asked.length, 1);
 });
+
+test(
+  'a page that the account site sends back with nothing of use does not go there again by itself',
+  { skip },
+  async (t) => {
+    const { tab, open, site, asked, signIn, sessions } = await start(t);
+    const stays = async (what: string) => {
+      site.visits = 0;
+      await open();
+      await showsUp(tab, 'You can’t be let in right now');
+      await new Promise((done) => setTimeout(done, 1000));
+      assert.equal(site.visits, 1, what);
+    };
+    for (const says of ['', 'code=', 'code=a%20b', `code=${'a'.repeat(2049)}`]) {
+      site.says = says;
+      await stays(says.slice(0, 20));
+    }
+    site.says = 'code=good';
+    // Its code is gone, and nobody hears what became of it.
+    const { finish } = signIn;
+    signIn.finish = async () => {
+      for (const { line } of (sessions as unknown as { visitors: Set<{ line: { drop(): void } }> }).visitors)
+        line.drop();
+      return 'not good';
+    };
+    await stays('it breaks');
+    signIn.finish = finish;
+    await press(tab, 'Try again');
+    await showsUp(tab, 'Allow this browser on your computer');
+    assert.deepEqual([site.visits, asked.length], [2, 1]);
+  }
+);
 
 test('a page goes on after its connection broke, and is loaded again after an update', { skip }, async (t) => {
   const { tab, enter, doors, listen, sessions, site } = await start(t);

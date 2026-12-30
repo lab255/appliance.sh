@@ -14,6 +14,8 @@ export interface Arrival {
   its?: Hello['with'];
   /** The person was there, and did not sign in. */
   refused: boolean;
+  /** It is the way back from the account site, whatever that sent along. */
+  isBack: boolean;
   /** What is to be in the address from now on. */
   address: string;
 }
@@ -43,6 +45,7 @@ export function arrive(href: string, kept: string | null): Arrival {
     ...(good && { ticket: good }),
     ...(isOurs && fits(brings.of[0], its) && { its }),
     refused: isOurs && said.has('error'),
+    isBack,
     address: good ? `/?open=${good}` : '/',
   };
 }

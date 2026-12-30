@@ -259,6 +259,37 @@ test('a session that is over is followed by another, if somebody is there', asyn
   }
 });
 
+test('a page that came from the account site does not go there again by itself', async () => {
+  const left: string[] = [];
+  const signin = { is: 'signin', url: 'https://account.example/', state: token('state') } as const;
+  const { connection, sockets, sent, say, challenge, stand } = pretend({
+    ...{ isBack: true, its: { code: 'good', state: token('state') } },
+    leave: (url) => void left.push(url),
+  });
+  connection.start();
+  await challenge();
+  // Its code was good for once, and nobody knows whether it was used.
+  sockets[0].onclose!({} as CloseEvent);
+  connection.wake();
+  await challenge();
+  assert.equal(sent()[0].with, undefined);
+  await say(signin);
+  assert.deepEqual([left, stand(), sockets.at(-1)!.closed], [[], { is: 'over', why: 'try-later' }, true]);
+  // The person can.
+  connection.again();
+  await challenge();
+  await say(signin);
+  assert.deepEqual([left.length, stand().is], [1, 'leaving']);
+
+  // Once it was in, a session that is over is followed by another.
+  const later = pretend({ isBack: true, leave: (url) => void left.push(url) });
+  await later.enter();
+  await later.say({ is: 'end', why: 'expired' });
+  await later.challenge();
+  await later.say(signin);
+  assert.deepEqual([left.length, later.stand().is], [2, 'leaving']);
+});
+
 test('nothing is asked before it is in, and a code from the account site is used once', async () => {
   const its = { code: 'good', state: token('state') };
   const { connection, sockets, sent, say, challenge } = pretend({ its });
@@ -456,25 +487,37 @@ test('only what this tab began is gone on with after the sign-in', () => {
   const back = (query: string, left: string | null = kept) =>
     arrive(`http://localhost:43105/signin/return?${query}`, left);
   const address = `/?open=${ticket}`;
-  assert.deepEqual(back(`code=good&state=${state}`), { ticket, its: { code: 'good', state }, refused: false, address });
-  assert.deepEqual(back(`error=access_denied&state=${state}`), { ticket, refused: true, address });
+  assert.deepEqual(back(`code=good&state=${state}`), {
+    ticket,
+    its: { code: 'good', state },
+    refused: false,
+    isBack: true,
+    address,
+  });
+  assert.deepEqual(back(`error=access_denied&state=${state}`), { ticket, refused: true, isBack: true, address });
   // A page of somebody else can send the browser here, with a code and a state that are good.
   for (const query of [`code=good&state=${token('other')}`, 'code=good', `error=x&state=${token('other')}`, ''])
-    assert.deepEqual(back(query), { ticket, refused: false, address }, query);
+    assert.deepEqual(back(query), { ticket, refused: false, isBack: true, address }, query);
   for (const query of [`code=good&state=${state}`, 'code=good&state=undefined', 'code=good&state='])
-    assert.deepEqual(back(query, null), { refused: false, address: '/' }, query);
+    assert.deepEqual(back(query, null), { refused: false, isBack: true, address: '/' }, query);
   // What Appliance would not even read is not sent.
-  assert.deepEqual(back(`code=${'a'.repeat(2049)}&state=${state}`), { ticket, refused: false, address });
+  assert.deepEqual(back(`code=${'a'.repeat(2049)}&state=${state}`), { ticket, refused: false, isBack: true, address });
 
   const opened = (query: string) => arrive(`http://localhost:43105/${query}`, kept);
-  assert.deepEqual(opened(`?open=${ticket}&code=good&state=${state}`), { ticket, refused: false, address });
+  assert.deepEqual(opened(`?open=${ticket}&code=good&state=${state}`), {
+    ticket,
+    refused: false,
+    isBack: false,
+    address,
+  });
   for (const bad of ['{', '', 'null', '5', '{"state":5}'])
     assert.deepEqual(arrive('http://localhost:43105/signin/return?code=good&state=5', bad), {
       refused: false,
+      isBack: true,
       address: '/',
     });
   for (const query of ['', '?open=', '?open=short', `?open=${ticket}A`, `#open=${ticket}`])
-    assert.deepEqual(opened(query), { refused: false, address: '/' }, query);
+    assert.deepEqual(opened(query), { refused: false, isBack: false, address: '/' }, query);
 });
 
 /** A host whose calls are answered with this. */
