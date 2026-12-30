@@ -72,8 +72,9 @@ test('installing it again never brings another release', async () => {
   await click('Allow and Install');
   await until('that it changed', () => widgets().some((w) => w.text.startsWith('This app changed while')));
   assert.deepEqual([(await kept()).version, (await kept()).digest], ['1.2.0', 'sha256:1']);
-  // There is only the other one now, which is an update and says so.
-  assert.ok(has('1.3.0') && !button('Install Again') && !!button('Update'));
+  // There is only the other one now, which is an update and says so once this try is over.
+  await until('the update', () => !!button('Update'));
+  assert.ok(has('1.3.0') && !button('Install Again'));
   await rm(join(home, 'next-release'));
   await replace(file, { [id]: app });
   await click('Back');
