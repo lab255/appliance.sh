@@ -52,6 +52,7 @@ async function window() {
   return {
     desk,
     live,
+    home,
     own: (card = 'tests') => desk.comment([`block.${card}`]),
     page: () => {
       const place = { page: '/', element: 'p', shows: '' };
@@ -71,14 +72,14 @@ async function window() {
       await settle();
       await settle();
     },
-    leave: () => (desk.go('agents'), desk.go(home)),
+    leave: () => desk.go('agents'),
+    back: () => desk.go(home),
     kept: () => desk.all.peek().flatMap(({ board }) => board.peek().notes.map(({ text }) => text)),
     /** What the box that the person opens next begins with, or the one that is open has. */
     draft: () => desk.words.peek(),
-    message: () => {
-      const now = desk.failures.at(home);
-      return now && [now.title, now.why, now.said].join(' ');
-    },
+    message: () => desk.failures.at(home)?.why,
+    /** What the page has for the person that is nowhere else. */
+    lost: (place = home) => desk.failures.lostAt(place).map(({ title, why }) => `${title} ${why}`),
   };
 }
 
@@ -156,71 +157,121 @@ test('another box is not touched, also with the same words in it', async () => {
   }
 });
 
-test('words that could not be kept are where they came from', async () => {
-  const { own, page, type, add, end, desk, draft, message } = await window();
-  own();
-  type('Lost');
-  void add();
-  await settle();
-  await end(false);
-  assert.ok(desk.thread.peek(), 'the box is still open');
-  assert.equal(draft(), 'Lost');
-  void add();
-  await settle();
-  desk.closeComments();
-  page();
-  await end(false);
-  assert.equal(draft(), '', 'not in the box of a page');
-  desk.closeComments();
-  assert.equal(draft(), 'Lost');
-  assert.doesNotMatch(message()!, /You wrote/);
+const LOST = (text: string) => `Your comment wasn’t kept You wrote: “${text}”`;
+
+test('words that could not be kept are still in their box', async () => {
+  for (const kind of ['own', 'page'] as const) {
+    const its = await window();
+    its[kind]();
+    its.type('Lost');
+    void its.add();
+    await settle();
+    await its.end(false);
+    assert.ok(its.desk.thread.peek(), 'it is still open');
+    assert.deepEqual([its.draft(), its.lost()], ['Lost', []]);
+    void its.add();
+    await settle();
+    await its.end(true);
+    assert.deepEqual([its.kept(), its.draft()], [['Lost'], '']);
+  }
 });
 
-test('the message has them where there is no place for them', async () => {
-  // Something else is written there by then, in the same box or in the next.
-  for (const again of [false, true]) {
-    const { own, type, add, end, desk, draft, message } = await window();
-    own();
-    type('Lost\nwith a second line');
+test('where the box has others by then, or is closed, the page has them', async () => {
+  for (const kind of ['own', 'page'] as const) {
+    for (const then of ['others', 'none', 'closed', 'next', 'same in the next', 'the box of a page'] as const) {
+      const its = await window();
+      its[kind]();
+      its.type('Lost\nwith a second line');
+      void its.add();
+      await settle();
+      if (!['others', 'none'].includes(then)) its.desk.closeComments();
+      if (then.includes('next')) its.own('lint');
+      if (then === 'the box of a page') its.page();
+      const now =
+        { others: 'Another', next: 'Another', 'same in the next': 'Lost\nwith a second line' }[then as 'next'] ?? '';
+      if (then !== 'closed') its.type(now);
+      await its.end(false);
+      assert.deepEqual([its.draft(), its.lost()], [now, [LOST('Lost\nwith a second line')]], `${kind}: ${then}`);
+    }
+  }
+});
+
+test('they stay there until the person closes them, whatever else is done or fails', async () => {
+  const { own, type, add, end, desk, lost, kept, message, draft } = await window();
+  for (const [card, text] of [
+    ['tests', 'First'],
+    ['lint', 'Second'],
+  ]) {
+    own(card);
+    type(text);
     void add();
     await settle();
-    if (again) {
-      desk.closeComments();
-      own('lint');
-    }
-    type('Another');
-    await end(false);
-    assert.equal(draft(), 'Another');
-    assert.match(message()!, /^Your comment wasn’t kept You wrote: “Lost.*with a second line”/s);
+    desk.closeComments();
   }
-  // The box of the page is gone.
-  const { page, type, add, end, desk, draft, message } = await window();
-  page();
-  type('On the page');
+  await end(false);
+  assert.deepEqual(lost(), [LOST('First')]);
+  await end(false);
+  assert.deepEqual(lost(), [LOST('First'), LOST('Second')]);
+  assert.match(message()!, /No space left/, 'and why');
+  own();
+  type('Third');
   void add();
   await settle();
-  desk.closeComments();
-  await end(false);
-  assert.equal(draft(), '');
-  assert.match(message()!, /You wrote: “On the page”/);
+  await end(true);
+  assert.deepEqual([kept(), draft(), message()], [['Third'], '', undefined]);
+  desk.failures.attempt()('Not removed', 'why');
+  const [first] = desk.failures.lostAt(desk.place.peek());
+  desk.failures.letGo(desk.place.peek(), first);
+  assert.deepEqual(lost(), [LOST('Second')]);
+  desk.failures.clear(desk.place.peek());
+  assert.deepEqual(lost(), [LOST('Second')]);
 });
 
 test('another page ends the draft, and not what is being kept', async () => {
-  const { own, type, add, end, leave, draft, kept } = await window();
+  const { own, type, add, end, leave, back, draft, kept, lost, desk } = await window();
   own();
   type('Begun');
   leave();
   assert.equal(draft(), '');
-  for (const works of [true, false]) {
+  back();
+  assert.equal(draft(), '');
+  own();
+  type('It works');
+  void add();
+  await settle();
+  leave();
+  await end(true);
+  assert.deepEqual([kept(), draft(), lost()], [['It works'], '', []]);
+  // It fails while another page is shown, with a box or without, or once the person is back.
+  for (const then of ['there', 'there, in a box', 'back'] as const) {
+    back();
     own();
-    type(`It works: ${works}`);
+    type(then);
     void add();
     await settle();
     leave();
-    assert.equal(draft(), '');
-    await end(works);
+    if (then === 'there, in a box') assert.ok(desk.comment(['agents.codex.use']));
+    if (then === 'back') back();
+    await end(false);
+    assert.equal(draft(), '', then);
+    assert.equal(lost().at(-1), LOST(then));
+    assert.deepEqual([lost('agents'), desk.failures.at('agents')], [[], undefined]);
+    assert.deepEqual(desk.failures.unseen('appliance:corner-shop').length, then === 'back' ? 0 : 1);
   }
-  assert.deepEqual([kept(), draft()], [['It works: true'], 'It works: false']);
+  assert.equal(lost().length, 3);
+});
+
+test('what fails after its project was made says so where the comment was written', async () => {
+  const { desk, type, add, end, leave, lost, home } = await window();
+  desk.comment(['shell.stop', 'shell']);
+  type('On Appliance');
+  void add();
+  await settle();
+  leave();
+  await end(true);
+  await end(false);
+  assert.deepEqual([lost(), lost('agents')], [[LOST('On Appliance')], []]);
+  assert.ok(desk.failures.at(home) && !desk.failures.at('agents'));
 });
 
 test('two windows: what one adds stays, and words for a card that is gone come back', async () => {
@@ -257,8 +308,8 @@ test('in any order nothing is lost, doubled or in the wrong box', { timeout: 60_
     const done: string[] = [];
     /** Each is written once. Those that the person ended are not looked for. */
     const written = new Map<string, 'own' | 'page'>();
+    const pages = new Map<string, string>();
     const ended = new Set<string>();
-    const told = new Set<string>();
     let own = '';
     const box = () => desk.thread.peek();
     const kind = () => (box()?.asks ? 'page' : 'own');
@@ -275,6 +326,7 @@ test('in any order nothing is lost, doubled or in the wrong box', { timeout: 60_
         ends();
         const text = `${kind()} ${written.size}`;
         written.set(text, kind());
+        pages.set(text, desk.place.peek());
         its.type(text);
       },
       add: () => void its.add(),
@@ -286,20 +338,36 @@ test('in any order nothing is lost, doubled or in the wrong box', { timeout: 60_
         ends();
         its.leave();
       },
+      back: () => {
+        ends();
+        desk.closeComments();
+        ends();
+        its.back();
+      },
       works: () => its.end(true),
       fails: () => its.end(false),
     };
     const names = Object.keys(steps);
     const check = (last = false) => {
       const why = `round ${round}: ${done.join(', ')}`;
-      for (const [text] of written) if (its.message()?.includes(`“${text}”`)) told.add(text);
+      const told = [its.home, 'agents'].flatMap((place) =>
+        its.lost(place).map((all) => {
+          const text = /“(.*)”/.exec(all)![1];
+          assert.equal(pages.get(text), place, `on the wrong page, ${why}`);
+          return text;
+        })
+      );
       const kept = its.kept();
       assert.equal(new Set(kept).size, kept.length, `twice, ${why}`);
       const field = its.draft();
       if (field) assert.equal(written.get(field), kind(), `in the wrong box, ${why}`);
       if (kind() === 'own') own = field;
       for (const [text] of written) {
-        const there = [kept.includes(text), field === text || own === text, told.has(text)].filter(Boolean).length;
+        const there = [
+          kept.includes(text),
+          field === text || own === text,
+          ...told.filter((one) => one === text),
+        ].filter(Boolean).length;
         assert.ok(there <= 1 || !last, `“${text}” in two places, ${why}`);
         if (last) assert.ok(there === 1 || ended.has(text), `“${text}” is lost, ${why}`);
       }

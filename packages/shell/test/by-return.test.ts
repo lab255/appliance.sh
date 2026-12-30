@@ -365,7 +365,7 @@ test('a comment that takes a while to keep closes only its own panel', async () 
     assert.equal(await again, true);
     assert.deepEqual([desk.thread.peek()?.part, desk.words.peek()], ['block.lint', 'Again']);
     desk.words.set('');
-    // It could not be kept, and was closed: the words are there for another try.
+    // It could not be kept, and was closed: the page has the words.
     let fail = () => {};
     host.save = () => new Promise((_, no) => (fail = () => no(new Error('no space left'))));
     desk.comment(['block.tests']);
@@ -375,7 +375,10 @@ test('a comment that takes a while to keep closes only its own panel', async () 
     desk.closeComments();
     fail();
     assert.equal(await lost, false);
-    assert.equal(desk.words.peek(), 'Lost');
+    assert.equal(desk.words.peek(), '');
+    const [its] = desk.failures.lostAt(desk.place.peek());
+    assert.match(its.why, /“Lost”/);
+    desk.failures.letGo(desk.place.peek(), its);
     // The person writes another one, on another card.
     const third = add('Three');
     await settle();

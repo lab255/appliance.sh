@@ -26,7 +26,7 @@ import {
 } from './applets.ts';
 import type { Edit } from './diff.ts';
 import { Extensions, type Reach, type View } from './extend.ts';
-import { Failures, type Ways, withWhy } from './failures.ts';
+import { Failures, type Tried, type Ways, withWhy } from './failures.ts';
 import { brief, FEEDBACK, partAt, PROPOSAL, selfBrief, spotAt, TASK } from './feedback.ts';
 import {
   APPS,
@@ -156,8 +156,8 @@ interface Asks {
  * 3. Once the comment is kept its words are gone and the box closes, unless something else is written there by then:
  *    that stays, and the box with it. No other box and no other draft is touched.
  * 4. A box that is closed while its words are being kept leaves none of them as a draft.
- * 5. If the comment can't be kept, its words are in the box or the draft that they came from. Where that has other
- *    words by then, or is gone, the message has them.
+ * 5. If the comment can't be kept, its words are still in its box. If that has others by then, or is closed, they are
+ *    on the page where they were written until the person closes them there, and never in another box or draft.
  * 6. Going to another page ends the draft, but not what is being kept.
  */
 export interface Box {
@@ -697,8 +697,8 @@ export class Desk {
   }
 
   /** Change the board and save it. Nothing changes on screen unless it was saved. */
-  edit(change: (board: Board) => void, live = this.now()): Promise<boolean> {
-    const fail = this.failures.attempt(undefined, words.window.notSaved);
+  edit(change: (board: Board) => void, live = this.now(), from?: Tried): Promise<boolean> {
+    const fail = this.failures.attempt(from, words.window.notSaved);
     const work = async () => {
       if (!live) return false;
       // What is on screen is not what the file says: never save over it.
@@ -1026,7 +1026,7 @@ export class Desk {
     if (!text || box.keeps.peek() !== null) return false;
     const from = this.failures.from();
     box.keeps.set(text);
-    const to = await this.keepComment(live, thread, text);
+    const to = await this.keepComment(live, thread, text, from);
     // That may take a while, and the person may be at something else by now.
     const open = this.thread.peek()?.box === box;
     const now = draft.peek().trim();
@@ -1036,11 +1036,7 @@ export class Desk {
     }
     box.keeps.set(null);
     if (!to) {
-      if (open || !asks) {
-        if (!now) draft.set(text);
-        if (!now || now === text) return false;
-      }
-      this.failures.attempt(from)(words.comments.notKept, words.comments.wrote(text));
+      if (!open || now !== text) this.failures.lose(from, words.comments.notKept, words.comments.wrote(text));
       return false;
     }
     if (asks) asks.unused = 0;
@@ -1050,7 +1046,7 @@ export class Desk {
     return true;
   }
   /** Returns the project that has it now, or null. */
-  private async keepComment(live: Live | null, thread: Thread, text: string): Promise<Live | null> {
+  private async keepComment(live: Live | null, thread: Thread, text: string, from: Tried): Promise<Live | null> {
     const { part, spot, about, place, source } = thread;
     const own = about === 'spot';
     const to = own ? await this.makeSelf() : live;
@@ -1061,7 +1057,7 @@ export class Desk {
       if (place && cardOf(b, part!)?.source.trim() !== source) throw new Error(words.comments.cardChanged);
       addNote(b, part!, text, place);
     };
-    return (await this.edit(add, to)) ? to : null;
+    return (await this.edit(add, to, from)) ? to : null;
   }
   async resolve(live: Live, id: string): Promise<void> {
     await this.edit((b) => void (b.notes = b.notes.filter((n) => n.id !== id)), live);

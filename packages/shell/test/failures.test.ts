@@ -157,6 +157,30 @@ test('Try Again installs the same file, and asks everything that was asked befor
   host.store.install = install;
 });
 
+test('what a person wrote and nothing else has is there beside it, until that is closed by itself', async () => {
+  desk.go(BROWSE);
+  const drawn = async () => (await settle(), JSON.stringify(ops.splice(0)));
+  await drawn();
+  const here = desk.failures.from();
+  for (const text of ['One', 'Two\nwith a second line']) desk.failures.lose(here, 'Not kept', `You wrote: “${text}”`);
+  desk.failures.attempt()('Not saved', new Error('disk is full'));
+  const all = await drawn();
+  for (const text of ['Not saved', 'Disk is full.', 'You wrote: “One”', 'with a second line”']) {
+    assert.ok(all.includes(text), `${text}: ${all}`);
+  }
+  // Something is done here again, and works.
+  desk.failures.attempt();
+  assert.deepEqual([now(), desk.failures.lostAt(BROWSE).length], [undefined, 2]);
+  assert.ok((await drawn()).includes('You wrote: “One”'));
+  const [one, two] = desk.failures.lostAt(BROWSE);
+  assert.equal(two.why, 'You wrote: “Two\nwith a second line”');
+  desk.failures.letGo(BROWSE, two);
+  assert.deepEqual(desk.failures.lostAt(BROWSE), [one]);
+  assert.ok(!(await drawn()).includes('with a second line”'));
+  desk.failures.letGo(BROWSE, one);
+  assert.deepEqual(desk.failures.lostAt(BROWSE), []);
+});
+
 test('for a file that is no app another can be chosen, in the same dialog', async () => {
   desk.go(INSTALLED);
   const { install } = host.store;

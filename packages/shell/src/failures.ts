@@ -47,6 +47,8 @@ const CAUSES: Record<string, { why: string; forGood?: true }> = (() => {
 /** The last one of each page. It stays until it is closed, or until something is done there again. */
 export class Failures {
   private readonly all = signal<ReadonlyMap<string, Failure>>(new Map());
+  /** What a person wrote that could not be kept and is nowhere else, the latest last. Only closing it ends it. */
+  private readonly lost = signal<ReadonlyMap<string, readonly Failure[]>>(new Map());
   /** The pages whose failure was not seen yet, the latest last, each with the row of the sidebar that it is under. */
   private readonly missed = signal<ReadonlyMap<string, string>>(new Map());
   /** The page that is shown. */
@@ -91,19 +93,41 @@ export class Failures {
       const what = { title, ...this.about(error, ways) };
       batch(() => {
         this.all.update((all) => new Map(all).set(place, what));
-        this.see(place);
-        if (place !== this.here()) this.missed.update((all) => new Map(all).set(place, row));
+        this.miss({ place, row });
       });
       tell(withWhy(title, what.why));
     };
+  }
+  private miss({ place, row }: Tried): void {
+    this.see(place);
+    if (place !== this.here()) this.missed.update((all) => new Map(all).set(place, row));
   }
 
   clear(place: string): void {
     if (!this.all.peek().has(place)) return;
     batch(() => {
       this.all.update((all) => without(all, place));
-      this.see(place);
+      if (!this.lost.peek().has(place)) this.see(place);
     });
+  }
+
+  /** `why` has all that the person wrote. It stays beside the failure of the page, whatever is done there next. */
+  lose(at: Tried, title: string, why: string): void {
+    const what = { title, why };
+    batch(() => {
+      this.lost.update((all) => new Map(all).set(at.place, [...(all.get(at.place) ?? []), what]));
+      this.miss(at);
+    });
+    tell(withWhy(title, why));
+  }
+  /** Tracked. */
+  lostAt(place: string): readonly Failure[] {
+    return this.lost.get().get(place) ?? [];
+  }
+  /** The person has read it. */
+  letGo(place: string, what: Failure): void {
+    const rest = (this.lost.peek().get(place) ?? []).filter((one) => one !== what);
+    this.lost.update((all) => (rest.length ? new Map(all).set(place, rest) : without(all, place)));
   }
 
   private about(error: unknown, { again, instead, next }: Ways = {}): Omit<Failure, 'title'> {

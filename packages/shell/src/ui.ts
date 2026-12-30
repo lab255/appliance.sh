@@ -464,28 +464,57 @@ function workspaceRows(desk: Desk): Rows {
   };
 }
 
+/** How high what could not be kept may be, in points: two short comments. */
+const LOST = 160;
+
 /** What did not work on this page, above all of it, so that it is in view however far the rest is scrolled. */
 const failure = (desk: Desk) =>
   Dyn(() => {
     const place = desk.place.get();
     const now = desk.failures.at(place);
-    if (!now) return Column();
-    const { title, why: message, said, again, instead } = now;
+    const lost = desk.failures.lostAt(place);
+    if (!now && !lost.length) return Column();
+    const { again, instead } = now ?? {};
     // In line with what is below it.
     const side = place.startsWith('appliance:') ? 16 : 20;
     return Column(
-      banner('failed', {
-        id: 'failure',
-        title,
-        message,
-        actions: [
-          ...(again ? [{ title: words.tryAgain, id: 'failure.again', run: again }] : []),
-          ...(instead ? [{ ...instead, id: 'failure.instead' }] : []),
-        ],
-        said,
-        close: () => desk.failures.clear(place),
-      })
+      ...(now
+        ? [
+            banner('failed', {
+              id: 'failure',
+              title: now.title,
+              message: now.why,
+              actions: [
+                ...(again ? [{ title: words.tryAgain, id: 'failure.again', run: again }] : []),
+                ...(instead ? [{ ...instead, id: 'failure.instead' }] : []),
+              ],
+              said: now.said,
+              close: () => desk.failures.clear(place),
+            }),
+          ]
+        : []),
+      // It may be long, and the page needs room too.
+      ...(lost.length
+        ? [
+            Scroll(
+              Column(
+                ...lost.map((one, n) =>
+                  banner('failed', {
+                    id: `lost.${n}`,
+                    title: one.title,
+                    message: one.why,
+                    copied: true,
+                    close: () => desk.failures.letGo(place, one),
+                  })
+                )
+              )
+                .gap(8)
+                .align('stretch')
+            ).maxHeight(LOST),
+          ]
+        : [])
     )
+      .gap(8)
       .padding({ left: side, top: 16, right: side, bottom: 0 })
       .align('stretch');
   });
