@@ -65,12 +65,17 @@ fn refused(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, why)
 }
 
-/// `~/.appliance`, which has to be the user's own folder and not a link.
+/// `~/.appliance`, or where a link of that name leads. Nobody else may change what is in it.
 fn folder(home: &Path) -> io::Result<File> {
-    let path = CString::new(home.join(".appliance").into_os_string().into_vec())?;
+    let path = home.join(".appliance").canonicalize()?;
+    let path = CString::new(path.into_os_string().into_vec())?;
     let folder = open(libc::AT_FDCWD, &path, libc::O_RDONLY | libc::O_DIRECTORY)?;
-    if folder.metadata()?.uid() != unsafe { libc::getuid() } {
-        return Err(refused("~/.appliance belongs to another user"));
+    let about = folder.metadata()?;
+    if about.uid() != unsafe { libc::getuid() } {
+        return Err(refused("the folder belongs to another user"));
+    }
+    if about.mode() & 0o022 != 0 {
+        return Err(refused("other users may change the folder"));
     }
     Ok(folder)
 }
@@ -108,13 +113,20 @@ mod inside {
     /// Where the package has this app, and where it has the program that starts it.
     const OWN: &str = "/Contents/Helpers/Appliance.app/Contents/MacOS/appliance-desktop";
     const STARTER: &str = "Contents/MacOS/appliance-desktop";
+    /// check-inside.mjs looks for this in the program.
+    const ONLY_INSIDE: &str = "This app starts only as part of its package";
     /// The descriptor with the lock.
     const HANDED: RawFd = 3;
+
+    /// How this app ends then, so that the package does not start it again.
+    const NOT_CHOSEN: i32 = 83;
 
     #[derive(Debug, PartialEq)]
     pub enum Stop {
         /// Open the package instead: it starts what the user chose.
         OpenPackage(PathBuf),
+        /// The package started this app, which the user did not choose.
+        NotChosen,
         End(String),
     }
 
@@ -122,14 +134,7 @@ mod inside {
     #[serde(deny_unknown_fields)]
     struct Choice {
         version: u8,
-        desktop: Desktop,
-    }
-
-    #[derive(serde::Deserialize, PartialEq)]
-    #[serde(rename_all = "lowercase")]
-    enum Desktop {
-        New,
-        Classic,
+        desktop: String,
     }
 
     pub fn check() {
@@ -152,8 +157,12 @@ mod inside {
                     .status();
                 std::process::exit(1);
             }
+            Err(Stop::NotChosen) => {
+                eprintln!("{ONLY_INSIDE}: another desktop app is chosen");
+                std::process::exit(NOT_CHOSEN);
+            }
             Err(Stop::End(why)) => {
-                eprintln!("This app starts only as part of its package: {why}");
+                eprintln!("{ONLY_INSIDE}: {why}");
                 std::process::exit(1);
             }
         }
@@ -186,7 +195,7 @@ mod inside {
             return Err(open_package());
         }
         if !any_choice && !folder(home).is_ok_and(|folder| is_chosen(&folder)) {
-            return Err(open_package());
+            return Err(Stop::NotChosen);
         }
         handed_lock(&folder(home).map_err(end)?, handed).map_err(end)
     }
@@ -201,9 +210,13 @@ mod inside {
             if text.len() as u64 > MOST {
                 return Err(refused("too long"));
             }
+            // Read as well otherwise: an array of the values, and words written with escapes.
+            if !text.trim_ascii_start().starts_with(b"{") || text.contains(&b'\\') {
+                return Err(refused("written in another way"));
+            }
             Ok(serde_json::from_slice(&text)?)
         };
-        read().is_ok_and(|choice| choice.version == 1 && choice.desktop == Desktop::Classic)
+        read().is_ok_and(|choice| choice.version == 1 && choice.desktop == "classic")
     }
 
     /// Any program can hand over any file, so this looks whether it is the lock.
@@ -368,10 +381,10 @@ mod window {
             )
         } else {
             (
-                "Appliance Classic can’t open",
+                "Appliance can’t open",
                 format!(
                     "It can’t use the file desktop.lock in the folder .appliance of your home \
-                     folder. Both must belong to you, and neither may be a link.\n\n{error}"
+                     folder. Both must belong to you, and only you may change them.\n\n{error}"
                 ),
             )
         };

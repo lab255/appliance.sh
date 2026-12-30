@@ -115,7 +115,8 @@ On a Mac, only one desktop app of Appliance is open at a time. The one that open
 front and ends. A build from the source with debug assertions, as in `pnpm tauri dev`, does not look.
 
 The app inside a package gets the lock from the program of the package, on descriptor 3, and starts in no other way.
-Opened by itself, it opens its package instead. `src-tauri/src/start.rs` has the rules, and comes before anything else
+Opened by itself, it opens its package instead. If the user has not chosen it, in `~/.appliance/desktop-choice.json`,
+it ends with the status 83. `testdata/desktop-choice.json` lists what such a file can say, for both programs. `src-tauri/src/start.rs` has the rules, and comes before anything else
 in the app.
 
 ### Generating the updater keypair (one time, per project)

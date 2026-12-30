@@ -63,6 +63,8 @@ mod inspection;
 mod new_key;
 #[cfg(target_os = "macos")]
 mod start;
+#[cfg(all(feature = "inside", feature = "updater"))]
+compile_error!("The app inside a package has no updater: build with --no-default-features.");
 mod terminal;
 
 #[cfg(not(any(windows, target_os = "macos")))]

@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{symlink, MetadataExt};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -75,10 +75,6 @@ fn only_one_app_has_the_lock() {
 #[test]
 fn a_lock_that_is_not_the_users_own_file_is_refused() {
     let elsewhere = Home::new(CLASSIC);
-    let linked = Home::empty();
-    symlink(elsewhere.0.join(".appliance"), linked.0.join(".appliance")).unwrap();
-    assert!(take(&linked).is_err());
-
     let things: [fn(&Path, &Path); 3] = [
         |lock, other| symlink(other, lock).unwrap(),
         |lock, _| fs::create_dir(lock).unwrap(),
@@ -99,23 +95,43 @@ fn a_lock_that_is_not_the_users_own_file_is_refused() {
 }
 
 #[test]
+fn the_folder_may_be_elsewhere_but_only_the_user_may_change_it() {
+    let elsewhere = Home::new(CLASSIC);
+    let linked = Home::empty();
+    symlink(elsewhere.0.join(".appliance"), linked.0.join(".appliance")).unwrap();
+    let lock = take(&linked).unwrap();
+    let there = take(&elsewhere).unwrap_err();
+    assert_eq!(there.kind(), io::ErrorKind::WouldBlock);
+    drop(lock);
+
+    for (mode, right) in [(0o700, true), (0o755, true), (0o775, false), (0o757, false)] {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(elsewhere.0.join(".appliance"), mode).unwrap();
+        assert_eq!(folder(&linked.0).is_ok(), right);
+    }
+    // Where root's folder is, for example.
+    fs::remove_file(linked.0.join(".appliance")).unwrap();
+    symlink("/usr/lib", linked.0.join(".appliance")).unwrap();
+    assert!(folder(&linked.0).is_err());
+}
+
+#[test]
 fn only_a_whole_choice_counts() {
     let chosen = |home: &Home| inside::is_chosen(&folder(&home.0).unwrap());
-    assert!(chosen(&Home::new(CLASSIC)));
-    let long = format!("{CLASSIC}{}", " ".repeat(4096));
-    for other in [
-        r#"{"version":1,"desktop":"new"}"#,
-        r#"{"version":2,"desktop":"classic"}"#,
-        r#"{"version":1,"desktop":"classic","more":1}"#,
-        r#"{"version":1,"desktop":"new","desktop":"classic"}"#,
-        r#"{"version":1,"desktop":"Classic"}"#,
-        r#"{"desktop":"classic"}"#,
-        r#"{"version":1,"desktop":"classic"}{}"#,
-        &long,
-        "",
-    ] {
-        assert!(!chosen(&Home::new(other)), "{other}");
+    // The program that starts this app reads the same list.
+    let list = include_str!("../../testdata/desktop-choice.json");
+    let list: serde_json::Value = serde_json::from_str(list).unwrap();
+    for case in list["cases"].as_array().unwrap() {
+        let text = case["text"].as_str().unwrap();
+        assert_eq!(
+            chosen(&Home::new(text)),
+            case["means"] == "classic",
+            "{text}"
+        );
     }
+    let padded = |length: usize| format!("{CLASSIC:<length$}");
+    assert!(chosen(&Home::new(&padded(4096))));
+    assert!(!chosen(&Home::new(&padded(4097))));
 
     let home = Home::new(CLASSIC);
     let choice = home.file("desktop-choice.json");
@@ -229,7 +245,7 @@ impl Package {
     }
     /// Runs one of the two roles at the end of this file.
     fn run(&self, program: &str, role: &str, handed: &str) -> String {
-        let Output { stdout, .. } = Command::new(self.app.join(program))
+        let Output { stdout, status, .. } = Command::new(self.app.join(program))
             .args(["--ignored", "--exact", "--nocapture"])
             .arg(format!("start::tests::{role}"))
             .env("START_HOME", &self.home.0)
@@ -241,6 +257,7 @@ impl Package {
             .output()
             .unwrap();
         let said = String::from_utf8(stdout).unwrap();
+        assert!(status.success(), "{said}");
         let said = said.lines().find_map(|line| line.split_once("SAID "));
         said.expect("the app says what it does").1.to_string()
     }
@@ -252,7 +269,7 @@ fn the_app_inside_starts_only_from_its_package_and_with_the_lock() {
     let home = &package.home;
     let open = format!("{:?}", Stop::OpenPackage(package.app.clone()));
 
-    let started = package.run(STARTER, "as_starter", "lock");
+    let started = package.run(STARTER, "as_starter", "locked");
     let path = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";
     let own = home.0.display();
     assert!(started.starts_with("starts, "), "{started}");
@@ -280,12 +297,10 @@ fn the_app_inside_starts_only_from_its_package_and_with_the_lock() {
     drop(other);
 
     // The user chose the other one.
-    fs::write(
-        home.file("desktop-choice.json"),
-        r#"{"version":1,"desktop":"new"}"#,
-    )
-    .unwrap();
-    assert_eq!(package.run(STARTER, "as_starter", "lock"), open);
+    let new = r#"{"version":1,"desktop":"new"}"#;
+    fs::write(home.file("desktop-choice.json"), new).unwrap();
+    let not_chosen = format!("{:?}", Stop::NotChosen);
+    assert_eq!(package.run(STARTER, "as_starter", "lock"), not_chosen);
 }
 
 #[test]
@@ -295,6 +310,8 @@ fn as_starter() {
     let file = |name: &str| home.join(".appliance").join(name);
     let handed = match std::env::var("START_HANDED").unwrap().as_str() {
         "lock" => Some(File::open(file("desktop.lock")).unwrap()),
+        // As the package does it: the app has to use this very file, not open it anew.
+        "locked" => Some(alone::take_lock(&home, Duration::ZERO).unwrap()),
         "copy" => {
             fs::copy(file("desktop.lock"), file("copy")).unwrap();
             Some(File::open(file("copy")).unwrap())
