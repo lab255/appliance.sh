@@ -317,10 +317,12 @@ export function iconButton(
 
 /**
  * In a browser, the browser's own checkboxes: it draws a ring round the box. Round
- * one that Aluminium draws there, the ring has an empty place in it too.
+ * one that Aluminium draws there, the ring has an empty place in it too. And its
+ * own lists, which a phone shows in its way.
  */
 const controlStyle = typeof document === 'undefined' ? 'auto' : 'native';
 export const checkbox = (of: ui.CheckboxProps) => ui.Checkbox({ ...of, controlStyle });
+export const select = (of: ui.SelectProps) => ui.Select({ ...of, controlStyle });
 
 /** A view that takes the space left over, however tall its content is. */
 export const fill = (child: Child) => Column(child).grow().height(0).minHeight(0).alignSelf('stretch');
