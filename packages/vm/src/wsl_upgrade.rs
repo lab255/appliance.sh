@@ -38,6 +38,8 @@ const CLUSTER: &[&str] = &["buildkit", "buildctl", "runc", "socat"];
 const RUNTIME_BEFORE: &[&str] = &[
     "alpine-base=3.21.7-r0", "busybox-extras=1.37.0-r14", "ca-certificates=20260413-r0", "jq=1.7.1-r0",
     "openssl=3.3.7-r0", "libssl3=3.3.7-r0", "libcrypto3=3.3.7-r0",
+    // From 3.23.
+    "musl>=1.2.5-r24",
 ];
 
 /// The entries that Appliance itself has put into a VM with these settings,
@@ -700,6 +702,28 @@ mod tests {
         assert!(error.contains("--without 'nodejs@edge'") && !error.contains("jq"), "{error}");
         assert!(error.contains("without the condition"), "{error}");
         assert_eq!(agreed(all(), &["jq=1.7.1-r0".into(), "nodejs@edge".into()]).unwrap(), ["socat", "docker"]);
+    }
+
+    /// Every entry that a VM for apps ever got from Appliance, since Alpine 3.23.
+    /// Only add to it: a VM can have an entry long after Appliance names another.
+    const EVER_NAMED: &[&str] = &[
+        "alpine-base>=3.23.8-r0", "e2fsprogs>=1.47.3-r0", "ca-certificates>=20261020-r0", "busybox-extras>=1.37.0-r34",
+        "socat>=1.8.1.3-r0", "sudo>=1.9.17_p2-r0", "tmux>=3.6-r0", "libstdc++>=15.2.0-r2", "libgcc>=15.2.0-r2",
+        "unzip>=6.0-r16", "containerd>=2.2.0-r8", "containerd-ctr>=2.2.0-r8", "runc>=1.4.5-r0", "iproute2>=6.17.0-r0",
+        "nftables>=1.1.5-r2", "jq>=1.8.2-r0", "openssl>=3.5.10-r0", "libssl3>=3.5.10-r0", "libcrypto3>=3.5.10-r0",
+        "musl>=1.2.5-r24", "musl>=1.2.5-r25", "zlib>=1.4-r0",
+    ];
+
+    #[test]
+    fn a_version_that_was_replaced_is_still_known_as_ours() {
+        use crate::alpine::{CURRENT, V3_21};
+        for entry in CURRENT.runtime_world {
+            assert!(EVER_NAMED.contains(entry), "add \"{entry}\" to EVER_NAMED, and leave there what it replaces");
+        }
+        for entry in EVER_NAMED {
+            let known = [CURRENT.runtime_world, V3_21.runtime_world, RUNTIME_BEFORE].iter().any(|list| list.contains(entry));
+            assert!(known, "\"{entry}\" was replaced: add it to RUNTIME_BEFORE, or an upgrade takes it for a person's own");
+        }
     }
 
     #[test]
