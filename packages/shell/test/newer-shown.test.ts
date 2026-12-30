@@ -5,6 +5,10 @@ import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { DemoHost } from '../src/demo-host.ts';
 import type { Newer } from '../src/host.ts';
+import { systemOf } from '../src/tokens.ts';
+
+/** What a button with the keyboard is. Only a Mac gives Return to another one: see by-return.test.ts. */
+const FOCUSED = systemOf(navigator.platform) === 'mac' ? 'Default' : 'Normal';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- what Aluminium is sent, of which this looks at a part
 type Op = Record<string, any>;
@@ -147,10 +151,10 @@ test('a button that has the keyboard keeps it, and Return, when another version 
   const close = find('newer.close')!;
   focus(close, true);
   await settle();
-  assert.equal(role(close), 'Default');
+  assert.equal(role(close), FOCUSED);
   await comes('1.78.0');
   assert.match(texts(), /Appliance 1\.78\.0 is available/);
-  assert.deepEqual([find('newer.close'), role(close)], [close, 'Default']);
+  assert.deepEqual([find('newer.close'), role(close)], [close, FOCUSED]);
   focus(close, false);
   for (const [place, id] of [
     [BROWSE, 'newer.open'],
