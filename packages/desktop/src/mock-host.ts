@@ -189,6 +189,11 @@ function mockPlatform(): HostPlatform {
   return platform === 'windows' || platform === 'linux' ? platform : 'macos';
 }
 
+const mockSwitch: NonNullable<ConsoleHost['desktopSwitch']> = {
+  state: async () => ({ offered: true, work: ['deploy'] }),
+  ask: () => sleep(300),
+};
+
 const mockUpdater: NonNullable<ConsoleHost['updater']> = {
   async check() {
     await sleep(700);
@@ -1063,7 +1068,9 @@ export function createMockHost(): ConsoleHost {
     // `?scenario=` doesn't gate this — it always offers an update so the
     // happy path is reachable; flip `MOCK_UPDATE_AVAILABLE` to false to
     // QA the "you're up to date" branch.
-    ...(scenario() === 'inside-package' ? { updatedWithPackage: true } : { updater: mockUpdater }),
+    ...(scenario() === 'inside-package'
+      ? { updatedWithPackage: true, desktopSwitch: mockSwitch }
+      : { updater: mockUpdater }),
 
     // Agent credential login (Phase 5, L3). In-memory stand-in for the host
     // Keychain so the launcher's keyless path + the Settings panel can be

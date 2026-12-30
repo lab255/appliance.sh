@@ -65,6 +65,8 @@ mod new_key;
 mod start;
 #[cfg(all(feature = "inside", feature = "updater"))]
 compile_error!("The app inside a package has no updater: build with --no-default-features.");
+#[cfg_attr(not(feature = "inside"), allow(dead_code))]
+mod switch;
 mod terminal;
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -755,6 +757,7 @@ async fn runtime_install_bundle(
     app: AppHandle,
     input: RuntimeInstallBundleInput,
 ) -> Result<serde_json::Value, String> {
+    let _work = switch::Work::Install.begin();
     if input.source.trim().is_empty() || input.target.trim().is_empty() {
         return Err("a bundle source and workspace target are required".to_string());
     }
@@ -853,6 +856,7 @@ async fn runtime_uninstall_bundle(
     app: AppHandle,
     input: RuntimeUninstallBundleInput,
 ) -> Result<(), String> {
+    let _work = switch::Work::Install.begin();
     let mut args = vec![
         "runtime".into(),
         "uninstall".into(),
@@ -2668,6 +2672,7 @@ async fn local_helper_install(
     input: serde_json::Value,
     on_event: Channel<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
+    let _work = switch::Work::Install.begin();
     let payload = match input {
         serde_json::Value::Object(map) => map,
         serde_json::Value::Null => serde_json::Map::new(),
@@ -2824,6 +2829,7 @@ async fn run_bootstrap(
     input: serde_json::Value,
     on_event: Channel<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
+    let _work = switch::Work::ClusterChange.begin();
     // It ends with a key that the new server gives out once.
     check_can_add_cluster(app).map_err(|error| error.to_string())?;
     let mut payload = match input {
@@ -2850,6 +2856,7 @@ async fn promote_state(
     input: serde_json::Value,
     on_event: Channel<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
+    let _work = switch::Work::ClusterChange.begin();
     let mut payload = match input {
         serde_json::Value::Object(map) => map,
         other => {
@@ -2875,6 +2882,7 @@ async fn demote_state(
     input: serde_json::Value,
     on_event: Channel<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
+    let _work = switch::Work::ClusterChange.begin();
     let mut payload = match input {
         serde_json::Value::Object(map) => map,
         other => {
@@ -2900,6 +2908,7 @@ async fn update_api_server(
     input: serde_json::Value,
     on_event: Channel<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
+    let _work = switch::Work::ClusterChange.begin();
     let mut payload = match input {
         serde_json::Value::Object(map) => map,
         other => {
@@ -2924,6 +2933,7 @@ async fn update_baseline(
     input: serde_json::Value,
     on_event: Channel<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
+    let _work = switch::Work::ClusterChange.begin();
     let mut payload = match input {
         serde_json::Value::Object(map) => map,
         other => {
@@ -2979,6 +2989,7 @@ async fn teardown_cluster(
     input: serde_json::Value,
     on_event: Channel<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
+    let _work = switch::Work::ClusterChange.begin();
     let mut payload = match input {
         serde_json::Value::Object(map) => map,
         serde_json::Value::Null => serde_json::Map::new(),
@@ -4220,6 +4231,7 @@ async fn bootstrap_in_cluster_api_server(
     app: AppHandle,
     input: BootstrapInClusterInput,
 ) -> Result<BootstrapInClusterResult, String> {
+    let _work = switch::Work::ClusterChange.begin();
     let image = input.image.ok_or("the api-server image is missing")?;
     let runtime_input = input.runtime.unwrap_or_default();
     let cfg = resolve_runtime_config(&app, &runtime_input)?;
@@ -5763,6 +5775,7 @@ async fn microvm_update(
     version: Option<String>,
     on_event: Channel<serde_json::Value>,
 ) -> Result<String, String> {
+    let _work = switch::Work::ClusterChange.begin();
     let name = vm_name(name);
     let mut argv = vec![
         "vm".to_string(),
@@ -5838,6 +5851,7 @@ async fn run_microvm_up(
     mount: Option<String>,
     on_event: Channel<serde_json::Value>,
 ) -> Result<(), String> {
+    let _work = switch::Work::SandboxStart.begin();
     // Inspection trust boundary: a later ancestor mount must not expose any
     // previously captured baseline. This does not gate launch on baseline I/O.
     if let Some(directory) = mount.as_deref().filter(|value| !value.trim().is_empty()) {
@@ -6915,6 +6929,7 @@ struct AgentStartInput {
 /// failure so the launcher can show it.
 #[tauri::command]
 async fn microvm_agent_start(app: AppHandle, input: AgentStartInput) -> Result<(), String> {
+    let _work = switch::Work::SandboxStart.begin();
     let vm = vm_name(input.name);
     let session_id = input.session_id.trim().to_string();
     if session_id.is_empty() {
@@ -7687,6 +7702,7 @@ async fn package_and_upload_build(
     input: PackageAndUploadInput,
     on_event: Channel<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
+    let _work = switch::Work::Deploy.begin();
     let dir = PathBuf::from(&input.path);
     if !dir.is_dir() {
         return Err(format!("not a directory: {}", dir.display()));
@@ -7820,6 +7836,7 @@ async fn deploy_to_cloud(
     input: DeployToCloudInput,
     on_event: Channel<serde_json::Value>,
 ) -> Result<(), String> {
+    let _work = switch::Work::Deploy.begin();
     let path = input.path.trim();
     let profile = input.profile.trim();
     let project = input.project.trim();
@@ -8210,6 +8227,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(all(target_os = "macos", feature = "inside"))]
+            switch::desktop_switch_state,
+            #[cfg(all(target_os = "macos", feature = "inside"))]
+            switch::desktop_switch_ask,
             // ---- Workbench Package (W2) ----
             workbench_package::workbench_package,
             workbench_forget,

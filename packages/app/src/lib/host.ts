@@ -423,6 +423,16 @@ export interface WorkbenchHost {
 // tab can do on its own isn't here. Desktop-only hooks (OS keychain,
 // system tray, native notifications, bootstrap driver) are optional
 // fields so the web host can omit them entirely.
+/** Work that stops in the middle when this app ends. What runs in a VM goes on. */
+export type DesktopWork = 'deploy' | 'sandbox-start' | 'cluster-change' | 'install';
+
+export interface DesktopSwitchHost {
+  /** Not offered where the other desktop app cannot run. */
+  state(): Promise<{ offered: boolean; work: DesktopWork[] }>;
+  /** Asks the package for the switch. It asks the user, and does nothing without a yes. */
+  ask(): Promise<void>;
+}
+
 export interface ConsoleHost extends InspectionHost {
   /** Workbench bindings (desktop only). */
   workbench?: WorkbenchHost;
@@ -490,6 +500,8 @@ export interface ConsoleHost extends InspectionHost {
   updater?: UpdaterHost;
   /** This app is part of a package that is updated as a whole. It has no `updater` then. */
   updatedWithPackage?: boolean;
+  /** The way to the other desktop app of that package. */
+  desktopSwitch?: DesktopSwitchHost;
   /** Optional host identity. This never authorizes local apps or grants. */
   account?: {
     status(): Promise<AbleAccountStatus>;

@@ -9,6 +9,7 @@ use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const CLASSIC: &str = r#"{"version":1,"desktop":"classic"}"#;
@@ -237,6 +238,9 @@ fn no_program_that_the_app_starts_has_the_lock() {
     assert!(has_open(std::process::id(), &file));
 }
 
+/// In the process that starts the app: the app asked for the other one.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
 /// A package with copies of this test program, where the first starts the second.
 struct Package {
     home: Home,
@@ -358,7 +362,17 @@ fn as_starter() {
             }
         });
     }
-    assert!(app.status().unwrap().success());
+    extern "C" fn asked(_: libc::c_int) {
+        ASKED.store(true, Ordering::SeqCst);
+    }
+    unsafe { libc::signal(libc::SIGUSR2, asked as *const () as libc::sighandler_t) };
+    let app = app.output().unwrap();
+    let said = String::from_utf8(app.stdout).unwrap();
+    println!("{said}");
+    assert!(app.status.success());
+    // An app that started has asked for the other one.
+    let started = said.contains("SAID starts");
+    assert_eq!(ASKED.load(Ordering::SeqCst), started);
     if file("real").exists() {
         fs::rename(file("real"), file("desktop.lock")).unwrap();
     }
@@ -377,6 +391,7 @@ fn as_app() {
             let all: Vec<_> = std::env::vars_os()
                 .map(|(name, value)| format!("{}={}", name.display(), value.display()))
                 .collect();
+            inside::ask_starter().unwrap();
             println!("\nSAID starts, {all:?}");
             drop(lock);
         }

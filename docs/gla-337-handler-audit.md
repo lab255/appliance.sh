@@ -12,7 +12,7 @@ Catalogue Install is the sole manager-approved new pending presentation, mirrori
 
 ## Complete binding inventory
 
-255 bindings: 133 fixed (including six fixed-in-GLA-338 and 22 fixed-in-GLA-339), 6 deferred-with-reason, 116 clean. “Fixed” is a source/order verdict, not a claim that every surface has hardware timing or CLS evidence.
+256 bindings: 134 fixed (including six fixed-in-GLA-338 and 22 fixed-in-GLA-339), 6 deferred-with-reason, 116 clean. “Fixed” is a source/order verdict, not a claim that every surface has hardware timing or CLS evidence.
 
 | Component: handler                                                                                       | File                                                                                                                       | Verdict              | Property / reason                                                                                                                         |
 | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -271,6 +271,7 @@ Catalogue Install is the sole manager-approved new pending presentation, mirrori
 | `WorkbenchPage: () => { setOpen(true); void existing(); }`                                               | [pages/workbench/index.tsx](../packages/app/src/pages/workbench/index.tsx)                                                 | fixed                | Immediacy: existing pending state commits/yields before work (including delegates).                                                       |
 | `WorkbenchPage: async () => { await paintPending(() => { setRemoving(workspace.directory); setRe…`       | [pages/workbench/index.tsx](../packages/app/src/pages/workbench/index.tsx)                                                 | fixed                | Immediacy: existing pending state commits/yields before work (including delegates).                                                       |
 | `InvitePage: async () => { await paintPending(() => setPhase('redeeming')); await save(notSav…`          | [pages/invite.tsx](../packages/app/src/pages/invite.tsx)                                                                   | fixed                | Immediacy: existing pending state commits/yields before work (including delegates).                                                       |
+| `DesktopSwitchSection: onSwitch`                                                                         | [pages/settings-desktop.tsx](../packages/app/src/pages/settings-desktop.tsx)                                               | fixed                | Immediacy: the busy state commits/yields before the host is asked for the work under way.                                                 |
 
 ## Additional owning callbacks
 

@@ -11,6 +11,7 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { useHost } from '@/providers/host-provider';
 import { dismissOnboarding, resetOnboarding } from '@/lib/local-runtime';
 import { AccountSection } from '@/pages/settings-account';
+import { DesktopSwitchSection } from '@/pages/settings-desktop';
 import { TeamSection } from '@/pages/settings-team';
 import type { AvailableUpdate, UpdateProgress } from '@/lib/host';
 import { cn } from '@/lib/utils';
@@ -35,6 +36,8 @@ export function SettingsPage() {
   return (
     <PageShell rail="detail" className="space-y-6">
       <PageHeader title="Settings" description="Mode, updates, team access, and preferences for this desktop app." />
+
+      {host.desktopSwitch ? <DesktopSwitchSection desktop={host.desktopSwitch} /> : null}
 
       {host.appMode ? <ModeSection /> : null}
 

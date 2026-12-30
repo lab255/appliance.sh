@@ -99,6 +99,8 @@ export type {
   UpdaterHost,
   AvailableUpdate,
   UpdateProgress,
+  DesktopSwitchHost,
+  DesktopWork,
 } from './lib/host';
 
 export type { Inspection, InspectionEntry, InspectionPreview } from './lib/inspection';

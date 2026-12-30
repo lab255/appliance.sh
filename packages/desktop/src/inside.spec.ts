@@ -21,12 +21,14 @@ it('has an updater, unless it is built for the inside of a package', async () =>
   const { tauriHost } = await import('./host');
   expect(tauriHost.updater).toBeDefined();
   expect(tauriHost.updatedWithPackage).toBeUndefined();
+  expect(tauriHost.desktopSwitch).toBeUndefined();
 
   vi.resetModules();
   vi.stubEnv('MODE', 'inside');
   const { tauriHost: inside } = await import('./host');
   expect(inside.updater).toBeUndefined();
   expect(inside.updatedWithPackage).toBe(true);
+  expect(inside.desktopSwitch).toBeDefined();
 });
 
 it('names the updater only where a build without it does not look', () => {
