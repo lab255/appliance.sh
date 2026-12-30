@@ -1,9 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 // @ts-expect-error a script without types
 import { buildInside } from '../scripts/build-inside.mjs';
+
+const entitlements = fileURLToPath(new URL('../../vm/vz.entitlements', import.meta.url));
 
 let desktop: string;
 let app: string;
@@ -15,7 +18,7 @@ const put = (path: string, text: string) => {
 };
 
 /** Builds with stand-ins. `built` is where the app of this build goes. */
-const build = (identity: string | null, built = app, env = {}) =>
+const build = (identity: string | null, built = app, env = { PATH: 'x' }) =>
   buildInside({
     desktop,
     env,
@@ -23,8 +26,8 @@ const build = (identity: string | null, built = app, env = {}) =>
     check: (path: string, version: string) => steps.push(['check', path, version]),
     run: (command: string[], given: Record<string, string>) => {
       steps.push(command);
-      expect(given).not.toHaveProperty('TAURI_SIGNING_PRIVATE_KEY');
-      expect(given).not.toHaveProperty('APPLE_ID');
+      // Nothing with which Tauri would sign, or have something notarised, by itself.
+      expect(given).toEqual({ PATH: 'x' });
       if (command.includes('tauri')) put(built, 'new');
     },
   });
@@ -46,17 +49,35 @@ afterEach(() => {
 });
 
 it.each([
-  ['a Developer ID', 'Developer ID Application: Some (ABCDE12345)', ['notarize-macos']],
-  ['no Developer ID', null, ['codesign', 'sign-macos']],
-])('signs and checks the app that it built, with %s', (_, identity, signing) => {
-  const env = { TAURI_SIGNING_PRIVATE_KEY: 'x', APPLE_ID: 'x' };
+  ['a Developer ID', 'Developer ID Application: Some (ABCDE12345)', ['--timestamp']],
+  ['no Developer ID', null, []],
+])('signs and checks the app that it built, with %s', (_, identity, timestamp) => {
+  const env = {
+    PATH: 'x',
+    TAURI_SIGNING_PRIVATE_KEY: 'x',
+    APPLE_ID: 'x',
+    APPLE_CERTIFICATE: 'x',
+    APPLE_SIGNING_IDENTITY: 'x',
+  };
   expect(build(identity, app, env)).toBe(app);
   expect(readFileSync(join(app, 'made'), 'utf8')).toBe('new');
-  const after = steps.slice(steps.findIndex((step) => step.includes('tauri')) + 1);
-  expect(after).toHaveLength(signing.length + 1);
-  signing.forEach((name, index) => expect(after[index].join(' ')).toContain(name));
-  for (const step of after.slice(0, -1)) expect(step.at(-1)).toBe(app);
-  expect(after.at(-1)).toEqual(['check', app, '1.2.3']);
+  const sign = (id: string, path: string, ...rights: string[]) => [
+    ...['codesign', '--force', '--options', 'runtime', '--identifier', id, '--sign', identity ?? '-'],
+    ...timestamp,
+    ...rights,
+    join(app, path),
+  ];
+  // Each on its own, the app last, and only one with an entitlement.
+  expect(steps.slice(steps.findIndex((step) => step.includes('tauri')) + 1)).toEqual([
+    sign('appliance', 'Contents/MacOS/appliance'),
+    sign('appliance-credhelper', 'Contents/MacOS/appliance-credhelper'),
+    sign('appliance-vm', 'Contents/Resources/vm-bin/appliance-vm', '--entitlements', entitlements),
+    sign('sh.appliance.desktop', ''),
+    ['check', app, '1.2.3'],
+  ]);
+  expect(readFileSync(entitlements, 'utf8').match(/<key>.*<\/key>/g)).toEqual([
+    '<key>com.apple.security.virtualization</key>',
+  ]);
 });
 
 it('signs nothing when the build put its app elsewhere', () => {

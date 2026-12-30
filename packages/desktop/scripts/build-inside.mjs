@@ -1,24 +1,40 @@
 // Builds the Mac app for a package that is updated as a whole: without its own
 // updater, and with `ApplianceInside` in its Info.plist. It makes only the .app.
-// That is signed as a release is when a Developer ID is there, and not notarised,
-// as Apple looks at the whole package. No key for updates is needed.
+// That is signed with the Developer ID when there is one, and not notarised, as
+// Apple looks at the whole package. No key for updates is needed.
 //
 //   pnpm --filter @appliance.sh/desktop tauri:build:inside
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkInside } from './check-inside.mjs';
+import { checkInside, PROGRAMS } from './check-inside.mjs';
 import { resolveSigningIdentity } from './macos-signing.mjs';
+
+const virtualization = fileURLToPath(new URL('../../vm/vz.entitlements', import.meta.url));
+
+/**
+ * Signs each program on its own, and the app with its main program last. They
+ * have the hardened runtime also when there is no identity, as that decides what
+ * they can do. Any signature and entitlement from before is gone.
+ */
+export function signInside(app, identity, step) {
+  for (const { path, id, rights } of PROGRAMS) {
+    const options = ['--force', '--options', 'runtime', '--identifier', id, '--sign', identity ?? '-'];
+    if (identity) options.push('--timestamp');
+    if (rights.length) options.push('--entitlements', virtualization);
+    step('codesign', ...options, join(app, path));
+  }
+}
 
 /** Makes the app and returns its path. `run` starts a program in `desktop`. */
 export function buildInside({ desktop, run, identity, check, env = process.env }) {
   const target = join(desktop, 'src-tauri/target');
   const app = join(target, 'release/bundle/macos/Appliance.app');
-  env = { ...env, APPLE_NOTARIZE: '0' };
-  // With these, Tauri would have the app notarised by itself, or sign updates.
-  for (const name of Object.keys(env))
-    if (/^(APPLE_ID|APPLE_PASSWORD|APPLE_API_\w+|TAURI_SIGNING_\w+)$/.test(name)) delete env[name];
+  const signer = identity();
+  env = { ...env };
+  // With these, Tauri would sign the app or have it notarised by itself, or sign updates.
+  for (const name of Object.keys(env)) if (/^(APPLE|TAURI_SIGNING)_/.test(name)) delete env[name];
   const step = (...command) => run(command, env);
 
   // The same steps as for a release: see tauri:build:release.
@@ -38,15 +54,8 @@ export function buildInside({ desktop, run, identity, check, env = process.env }
   step('pnpm', 'exec', 'tauri', 'build', ...options, '--', ...cargo);
   if (!existsSync(app)) throw new Error(`The build did not put the app in ${app}`);
 
-  if (identity()) {
-    // As a release. If that fails, so does this build.
-    step('node', 'scripts/notarize-macos.mjs', app);
-  } else {
-    console.log('No Developer ID is here, so the app is signed for this computer only.');
-    step('codesign', '--force', '--deep', '--sign', '-', app);
-    // Signs again if the certificate for development is there.
-    step('node', 'scripts/sign-macos.mjs', app);
-  }
+  if (!signer) console.log('No Developer ID is here, so the app is signed for this computer only.');
+  signInside(app, signer, step);
   check(app, version);
   return app;
 }

@@ -102,11 +102,18 @@ An app inside a package that is updated as a whole must not look for updates, no
 - The updater is not in the program, in what its page may ask for, in the page, or in its settings. That is the Cargo
   feature `updater`, which is on by default, and Vite's mode `inside`.
 - Settings says that updates come with the package.
+- The menu bar, the Dock and the windows call it Appliance Classic. The file and the identifier keep their names.
 - `ApplianceInside` is `true` in its `Info.plist`, so that a packager can tell the two apart.
 
-It opens only from its package: see the next section. Only the `.app` is made, without a disk image or an archive for updates, and it needs no key for updates. It is signed
-as a release is when a Developer ID is there, and not notarised: that is for the whole package.
-`scripts/check-inside.mjs` checks it at the end.
+It opens only from its package: see the next section. Only the `.app` is made, without a disk image or an archive for
+updates, and it needs no key for updates. The build signs each program on its own and then the app, with the Developer ID
+when there is one and otherwise for this computer only. All have the hardened runtime. Only `appliance-vm` has an
+entitlement, the one for virtual machines, as in our disk image. It is not notarised: that is for the whole package.
+
+`scripts/check-inside.mjs` checks all this at the end. Run it again with the app from the disk image of the same version as a
+second path, and with the team that signed both as a third word: then it also checks that macOS takes the two for the
+same app, so that saved keys and permissions fit both. The app that a release build leaves in `bundle/macos` is not the one to compare with:
+`notarize-macos.mjs` signs that one once more, with other entitlements, after it was packed.
 
 ### One desktop app at a time
 
