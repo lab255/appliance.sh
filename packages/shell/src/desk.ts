@@ -897,14 +897,19 @@ export class Desk {
 
   /** Read what there is, and have its code run or not. `again`: one to start anew. */
   async findPlugins(again?: string): Promise<void> {
-    // One after the other: an earlier one that ends late would put back what was there before.
-    const read = this.reading.then(() => this.readPlugins());
-    this.reading = read.catch(() => undefined);
-    const found = await read;
-    // Not waited for by the next one, as a plugin may never be done with its start.
-    if (!this.host.plugins.plain) await this.extensions.follow(found, again);
+    await this.followPlugins(await this.pluginsNow(), again);
   }
   private reading: Promise<unknown> = Promise.resolve();
+  /** One after the other: an earlier one that ends late would put back what was there before. */
+  private pluginsNow(): Promise<Installed[]> {
+    const read = this.reading.then(() => this.readPlugins());
+    this.reading = read.catch(() => undefined);
+    return read;
+  }
+  /** Not part of the reading, nor to be waited for by what has to be said: a plugin may never be done with its start. */
+  private async followPlugins(found: Installed[], again?: string): Promise<void> {
+    if (!this.host.plugins.plain) await this.extensions.follow(found, again);
+  }
   private async readPlugins(): Promise<Installed[]> {
     // This also runs by itself, which ends nothing else that failed there.
     const fail = this.failures.attempt(PLUGINS, words.plugins.cantRead);
@@ -934,31 +939,40 @@ export class Desk {
       toast([...crashed, words.settings.changesAreOn].join('. '), settings);
     } else if (crashed.length) toast(crashed[0]);
   }
-  private async changePlugins(change: Promise<void>): Promise<boolean> {
+  private changing: Promise<unknown> = Promise.resolve();
+  /** One after the other, too, as each is made to what the last one left. */
+  private async changePlugins(change: () => Promise<void>): Promise<boolean> {
     const fail = this.failures.attempt(PLUGINS);
-    const problem = await change.then(
+    const changed = this.changing.then(change).then(
       () => null,
       (error: Error) => error
     );
+    this.changing = changed;
+    const problem = await changed;
     // What is on screen is what there is, also when it did not work.
-    await this.findPlugins();
+    const found = await this.pluginsNow();
     if (problem) {
       // The list shows what was chosen, so it is drawn anew though nothing changed.
       this.extensions.picks.update((picks) => ({ ...picks }));
       fail(words.window.notSaved, problem);
     }
+    await this.followPlugins(found);
     return !problem;
   }
-  addPlugin = (plugin: Plugin): Promise<boolean> => this.changePlugins(this.host.plugins.save(plugin));
-  turnPlugin = (id: string, on: boolean): Promise<boolean> => this.changePlugins(this.host.plugins.turn(id, on));
+  addPlugin = (plugin: Plugin): Promise<boolean> => this.changePlugins(() => this.host.plugins.save(plugin));
+  turnPlugin = (id: string, on: boolean): Promise<boolean> => this.changePlugins(() => this.host.plugins.turn(id, on));
   pickPart = (part: Part, id: string): Promise<boolean> =>
-    this.changePlugins(this.host.plugins.savePicks({ ...this.extensions.picks.peek(), [part]: id }));
+    this.changePlugins(async () => {
+      const { plugins } = this.host;
+      // What is saved, as what is on screen may be from before the last choice.
+      await plugins.savePicks({ ...(await plugins.picks()), [part]: id });
+    });
   removePlugin(id: string, name: string): void {
     ask(
       words.plugins.askRemove(name),
       words.plugins.askRemoveHelp,
       { title: words.remove, destructive: true },
-      () => void this.changePlugins(this.host.plugins.remove(id))
+      () => void this.changePlugins(() => this.host.plugins.remove(id))
     );
   }
 

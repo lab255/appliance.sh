@@ -2,9 +2,13 @@
 // after each change, so two readings can overlap, and either may be the slow one.
 
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { DemoHost } from '../src/demo-host.ts';
+import { DesktopPlugins } from '../src/desktop-plugins.ts';
 import { parsePlugin } from '../src/plugins.ts';
 
 // Without a window: nothing here is drawn.
@@ -21,6 +25,8 @@ registerHooks({
 });
 const { Desk } = await import('../src/desk.ts');
 const { effect } = await import('aluminium');
+const { PLUGINS } = await import('../src/applets.ts');
+const { words } = await import('../src/words.ts');
 
 const settle = () => new Promise((done) => setTimeout(done, 5));
 const named = (id: string, code: string) => parsePlugin(JSON.stringify({ version: 1, id, name: id }), code);
@@ -103,6 +109,38 @@ test('the lists to choose from are drawn anew only for another choice, or one th
   stop();
 });
 
+test('a choice for one part does not undo the one for another', async () => {
+  const { desk, plugins } = await open();
+  const answer = late(plugins, 'picks');
+  const opening = desk.findPlugins();
+  await settle();
+  // Saved, and not on screen yet.
+  const first = desk.pickPart('board', '');
+  await settle();
+  const second = desk.pickPart('sidebar', '');
+  await settle();
+  answer();
+  await Promise.all([opening, first, second]);
+  assert.deepEqual(await plugins.picks(), { board: '', sidebar: '' });
+  assert.deepEqual(desk.extensions.picks.peek(), { board: '', sidebar: '' });
+});
+
+test('changes that are made at once are all kept', async (t) => {
+  const { desk } = await open();
+  // As on a computer, where all of it is in one file.
+  const home = await mkdtemp(join(tmpdir(), 'choice-'));
+  t.after(() => rm(home, { recursive: true }));
+  const plugins = new DesktopPlugins(home, true, '');
+  Object.assign(desk.host, { plugins });
+  await plugins.save(named('focus', 'export default () => {};'));
+  await Promise.all([desk.turnPlugin('focus', false), desk.pickPart('board', ''), desk.pickPart('sidebar', '')]);
+  assert.deepEqual(await plugins.picks(), { board: '', sidebar: '' });
+  assert.deepEqual(
+    (await plugins.list()).map(({ on }) => on),
+    [false]
+  );
+});
+
 test('one that is never done with its start does not hold up the page', async () => {
   const { desk, plugins } = await open();
   await plugins.save(named('slow', 'export default () => new Promise(() => {});'));
@@ -117,4 +155,18 @@ test('one that is never done with its start does not hold up the page', async ()
       ['slow', false],
     ]
   );
+  // Nor what is said of a choice that was not saved, and the list that goes back.
+  let drawn = 0;
+  const stop = effect(() => {
+    desk.extensions.drawer('board');
+    drawn++;
+  });
+  plugins.savePicks = async () => {
+    throw new Error('the disk is full');
+  };
+  void desk.pickPart('board', '');
+  await settle();
+  assert.equal(drawn, 2);
+  assert.equal(desk.failures.at(PLUGINS)?.title, words.window.notSaved);
+  stop();
 });
