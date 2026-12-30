@@ -14,7 +14,7 @@ registerHooks({
 });
 const { app } = await import('../src/ui.ts');
 
-/** What the test answers to each thing that is asked for. An error is thrown, so is `too old`, and `wait` is no answer. */
+/** What the test answers to each thing that is asked for. An error is thrown, so is `too old`, `wait` is no answer, and `late` comes later. */
 const answers: Record<string, unknown> = {};
 const door = new BroadcastChannel('shell-door');
 door.unref();
@@ -22,6 +22,11 @@ const does =
   (name: string) =>
   async (...its: unknown[]): Promise<never> => {
     door.postMessage({ did: [name, ...its] });
+    const answer = answers[name];
+    if (answer instanceof Object && 'late' in answer) {
+      await new Promise((done) => setTimeout(done, 100));
+      return answer.late as never;
+    }
     while (answers[name] === 'wait') await new Promise((done) => setTimeout(done, 5));
     if (answers[name] === 'too old') throw new Unsure('too old');
     if (answers[name] instanceof Error) throw answers[name];

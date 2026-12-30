@@ -7,6 +7,8 @@ import { alert, button, click, finish, has, press, start, ui, until, widgets } f
 
 /** After so long an Allow counts: READ in src/parts.ts. */
 const READ = 1000;
+/** See browsers-app.ts. */
+const LATE = 100;
 const ADDRESS = 'http://localhost:43105/?open=AAAAAAAAAAAAAAAAAAAAAA';
 const question = { browser: 'Chrome', code: 'K7QM-2XTR' } as const;
 const since = new Date().toISOString();
@@ -241,6 +243,61 @@ test('it is turned on only on a computer that is signed in', async () => {
   assert.ok(!has('You weren’t signed in'));
 });
 
+test('pressed twice it is one sign-in, and off is off if that is pressed in between', async () => {
+  answers({ isSignedIn: 'wait' });
+  await click('Turn on use from a browser');
+  await click('Turn on use from a browser');
+  answers({ isSignedIn: false, signIn: 'wait' });
+  await until('the sign-in', () => names().includes('signIn'));
+  await wait(50);
+  assert.deepEqual(await asks(), ['isSignedIn', 'isSignedIn', 'signIn']);
+  answers({ isSignedIn: true, signIn: undefined });
+  await until('that it is turned on', () => names().includes('choose'));
+
+  await now({ ...ON, use: 'taken' });
+  await until('that it is taken', () => !!button('Try Again'));
+  await wait(50);
+  answers({ isSignedIn: 'wait' });
+  did = [];
+  await click('Try Again');
+  await click('Turn off use from a browser');
+  answers({ isSignedIn: true });
+  await wait(50);
+  await asks();
+  assert.deepEqual(
+    did.filter(([name]) => name === 'choose').map(([, on]) => on),
+    [false]
+  );
+});
+
+test('an answer that comes late does not take the place of a later one', async () => {
+  const isOut = () => has('This computer is signed out');
+  const late = async () => {
+    did = [];
+    answers({ isSignedIn: { late: false } });
+    await ui.act({ cmd: 'activate' });
+    await until('that it is asked', () => names().includes('isSignedIn'));
+    answers({ isSignedIn: true });
+  };
+  await now(ON);
+  await until('the button', () => !!button('Open in Browser'));
+  await late();
+  await ui.act({ cmd: 'activate' });
+  await wait(2 * LATE);
+  await ui.settle();
+  assert.ok(!isOut());
+  // Nor of what is known after a sign-in.
+  answers({ isSignedIn: false });
+  await ui.act({ cmd: 'activate' });
+  await until('that it is signed out', isOut);
+  await late();
+  await click('Sign In');
+  await until('that it is signed in', () => !isOut());
+  await wait(2 * LATE);
+  await ui.settle();
+  assert.ok(!isOut());
+});
+
 test('if it went off as the command is too old, that is beside the switch', async () => {
   const why = 'The appliance command on this computer is too old for this. Update it, then try again.';
   await now(ON);
@@ -341,15 +398,16 @@ test('a browser is opened at an address of its own, that is worth nothing if thi
 
 test('nothing is opened or copied where it is not sure that Appliance answers', async () => {
   answers({ address: null });
+  await now(ON);
   for (const what of ['Open in Browser', 'Copy Address']) {
-    await now(ON);
-    await now({ ...ON, use: 'starting' });
-    await now(ON);
     await until('the button', () => !!button(what));
     asked = [];
     await click(what);
     await until('that it is taken', () => has('The port is taken'));
     assert.deepEqual([dump().urls, asked], [[], []]);
+    assert.ok(!button(what));
+    // It is as before for the program that opened the window, so that says nothing new.
+    await click('Try Again');
   }
 });
 

@@ -19,6 +19,9 @@ export class BrowserDesk {
   /** An address was asked for just now, and it is not sure that Appliance answers there. */
   readonly isUnsure = signal(false);
   private isStopped = false;
+  /** Counted, as only the last one says how it is. */
+  private looks = 0;
+  private turns = 0;
   private readonly its: Browsers;
   private readonly failures: Failures;
 
@@ -53,7 +56,9 @@ export class BrowserDesk {
   /** See whether this computer is signed in. */
   async look(): Promise<void> {
     if (!this.now.peek()?.on || this.signingIn.peek()) return;
-    this.isSignedIn.set(await this.its.isSignedIn().catch((error) => (this.finds(error), null)));
+    const look = ++this.looks;
+    const is = await this.its.isSignedIn().catch((error) => (this.finds(error), null));
+    if (look === this.looks) this.isSignedIn.set(is);
   }
   /** Whether it is that the command is too old. The switch goes off, and that is said beside it. */
   private finds(error: unknown): boolean {
@@ -67,9 +72,17 @@ export class BrowserDesk {
   async turn(on: boolean): Promise<void> {
     if (this.signingIn.peek()) return;
     const fail = this.failures.attempt(SETTINGS);
+    const turn = ++this.turns;
     this.isTooOld.set(false);
+    // By now another program may be gone. The next address says.
+    this.isUnsure.set(false);
     try {
-      if (on && !(await this.its.isSignedIn()) && !(await this.signIn())) return;
+      if (on) {
+        const is = await this.its.isSignedIn();
+        // It was pressed twice, or turned off by now.
+        if (turn !== this.turns) return;
+        if (!is && !(await this.signIn())) return;
+      }
       await this.its.choose(on);
     } catch (error) {
       if (!this.finds(error))
@@ -91,7 +104,8 @@ export class BrowserDesk {
       this.signingIn.set(false);
     }
     if (this.isStopped) return false;
-    // Only now can the command say which sign-in it is.
+    // Only now can the command say which sign-in it is. What was asked before is over.
+    this.looks++;
     try {
       this.isSignedIn.set(await this.its.isSignedIn());
     } catch (error) {
