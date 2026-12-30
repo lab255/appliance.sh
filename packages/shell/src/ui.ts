@@ -32,6 +32,7 @@ import { floating, notesOn, pin, popover } from './comments-ui.ts';
 import { cataloguePage, catalogueRows, settingsPage, switcher } from './catalogue-ui.ts';
 import { AGENTS_PAGE, Desk, NEW, type Live, type Sending } from './desk.ts';
 import { hunks, plainly, type Edit, type Run } from './diff.ts';
+import { TASK } from './feedback.ts';
 import { SELF, type Host } from './host.ts';
 import {
   addAction,
@@ -76,7 +77,7 @@ import {
   type Rows,
   type State,
 } from './parts.ts';
-import { active, BUILT_IN, type Plugin } from './plugins.ts';
+import { active, BUILT_IN, commandFor, type Plugin } from './plugins.ts';
 import { pluginsPage } from './plugins-ui.ts';
 import { guarded, remoteSettings } from './remote-ui.ts';
 import { banner, empty, failed, loading, trouble, troubleSays, ways } from './states.ts';
@@ -1044,11 +1045,12 @@ const code = ({ is, lines }: Run) => {
 function reviewSending(desk: Desk, live: Live, sending: Sending) {
   const { use, pick, text } = sending;
   const kind = desk.kinds.get().find((a) => a.id === use);
-  const name = kind?.name ?? use;
+  // What came with a plugin, or from another program, is not to read otherwise than it is.
+  const name = plainly(kind?.name ?? use);
   const choices = desk.agents.get()?.find((a) => a.id === use)?.choices;
-  const picked = choices?.find((c) => c.id === pick)?.title ?? pick;
+  const picked = plainly(choices?.find((c) => c.id === pick)?.title ?? pick);
   const goes = kind?.run
-    ? words.agents.goesByPlugin(kind.from ?? name, kind.run)
+    ? words.agents.goesByPlugin(plainly(kind.from ?? name))
     : kind?.company
       ? words.agents.goesTo(name, kind.company)
       : use === 'bb'
@@ -1058,6 +1060,14 @@ function reviewSending(desk: Desk, live: Live, sending: Sending) {
     title(words.agents.askSend(name)),
     Text(words.agents.whole(name)).wrap(),
     Text(goes).wrap().testId('review.goes'),
+    ...(kind?.run
+      ? [
+          mono(plainly(commandFor(kind.run, TASK)))
+            .wrap()
+            .selectable()
+            .testId('review.command'),
+        ]
+      : []),
     Text(desk.host.self?.use ? words.comments.mayAppliance : words.comments.readsAppliance).wrap(),
     Row(
       Button(words.comments.send)
@@ -1075,7 +1085,9 @@ function reviewSending(desk: Desk, live: Live, sending: Sending) {
       .cornerRadius(8)
       .padding(12)
       .align('stretch')
-      .testId('review.text')
+      .testId('review.text'),
+    // Its command, above, has that line. One outside the project gets the text itself.
+    ...(kind?.inside && !kind.run ? [caption(words.agents.andLine(TASK)).wrap()] : [])
   );
 }
 

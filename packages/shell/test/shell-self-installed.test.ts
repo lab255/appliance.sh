@@ -2,6 +2,7 @@
 // its source, a person reads that, and none of it runs.
 
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -26,6 +27,9 @@ before(() =>
       await put('keys/claude-code', 'sk-secret');
       // An edited copy that a checkout left.
       await put('.appliance/shell-desktop/src/desktop.ts', 'throw 1;');
+      const agent = { id: 'scribe', name: 'Scribe\u200b', run: 'echo {task} #\u202e\necho done' };
+      const plugin = { version: 1, id: 'tools', name: 'Tools\u2066', agents: [agent] };
+      await put('.appliance/shell-plugins/tools/plugin.json', JSON.stringify(plugin));
       process.env.CHANGEABLE = 'never';
       process.env.EDIT_SELF = `sed "s/Button(words.stop)/Button('Halt')/" src/ui.ts > u && mv u src/ui.ts`;
     },
@@ -56,6 +60,7 @@ test('point at the window, send that, and read the change, which can’t be used
   await until('what will be sent', () => has('Send this to Claude Code?'));
   assert.ok(widgets().some((w) => w.text?.startsWith('It leaves this computer: Claude Code works inside the project')));
   assert.ok(widgets().some((w) => stays(w.text)));
+  assert.ok(has('And this line: Read .appliance/shell/feedback.md and do what it asks.'));
   const shown = widgets().find((w) => w.text?.startsWith('# Comments on Appliance'))!.text;
   await assert.rejects(readFile(join(home, project, '.appliance/shell/feedback.md')), 'nothing went yet');
   await click('Send');
@@ -70,6 +75,20 @@ test('point at the window, send that, and read the change, which can’t be used
   const copy = join(home, '.appliance/shell-desktop/src/desktop.ts');
   assert.equal(await readFile(copy, 'utf8'), 'throw 1;');
   await click('Discard');
+  await until('its board again', () => has('Build This Board'));
+});
+
+test('what a plugin says of its agent reads as it is', async () => {
+  await click('All Comments (2)');
+  await until('the list', () => has('Send'));
+  const picker = widgets().find((w) => w.a11yLabel === 'Agent')!;
+  await ui.act({ cmd: 'select', id: picker.id, index: picker.items!.findIndex((name) => name.startsWith('Scribe')) });
+  await until('it was chosen', () => existsSync(join(home, '.appliance/shell-agents.json')));
+  await click('Send');
+  await until('what will be sent', () => has('Send this to Scribe\\u{200b}?'));
+  assert.ok(widgets().some((w) => w.text?.startsWith('This agent is from the plugin “Tools\\u{2066}”.')));
+  assert.ok(has("echo 'Read .appliance/shell/feedback.md and do what it asks.' #\\u{202e}\\u{a}echo done"));
+  await click('Not Now');
   await until('its board again', () => has('Build This Board'));
 });
 

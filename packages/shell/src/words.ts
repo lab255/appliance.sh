@@ -552,8 +552,10 @@ export function wordsFor(system: System) {
         `It leaves this computer: it goes to your bb project “${project}”, and the agent that bb starts there sends it to the company whose model it uses.`,
       goesToHerdr: (agent: string) =>
         `It leaves this computer: herdr gives it to ${agent}, which sends it to the company whose model it uses.`,
-      goesByPlugin: (plugin: string, command: string) =>
-        `This agent is from the plugin “${plugin}”. Where the text goes is up to its command: ${command}`,
+      /** Its command is below. */
+      goesByPlugin: (plugin: string) =>
+        `This agent is from the plugin “${plugin}”. The command below runs in the project’s machine with this text, and where the text goes is up to it.`,
+      andLine: (line: string) => `And this line: ${line}`,
       connectFirst: 'Connect it in Agents, then send your comments again.',
       notStarted: 'it did not start',
       terminalSays: 'the terminal says why',
