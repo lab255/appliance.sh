@@ -78,3 +78,13 @@ func run(_ program: String, _ arguments: [String], _ variables: [String: String]
   try must(posix_spawn(&process, program, &files, &attributes, words, named), program)
   return process
 }
+
+/// How a program that this started ended, or nil as long as that is not known.
+/// macOS can say that it has ended a moment before it says how.
+func result(of process: pid_t) -> Int32? {
+  var status: Int32 = 0
+  let found = waitpid(process, &status, WNOHANG)
+  if found == process { return status }
+  // Nobody else asks for it. If it was lost all the same, it did not end well.
+  return found < 0 && errno != EINTR ? 1 << 8 : nil
+}

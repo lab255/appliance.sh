@@ -224,6 +224,13 @@ test('what it starts gets a short list of variables, and only the lock', onMac, 
   assert.ok(open.includes(`f3\nn${join(home, '.appliance/desktop.lock')}`), open);
 });
 
+test('it goes on asking how a program ended until that is known', onMac, () => {
+  const ended = (code) => says('ends', '/bin/sh', '-c', `/bin/sleep 0.3; exit ${code}`).split('\n');
+  // The number that it ended with is in the second byte. The last is for one that was asked for already.
+  assert.deepEqual(ended(0), ['not yet', '0', '256']);
+  assert.deepEqual(ended(83), ['not yet', String(83 * 256), '256']);
+});
+
 test('the home folder is the one that the computer knows', onMac, () => {
   assert.equal(says('home'), userInfo().homedir);
 });

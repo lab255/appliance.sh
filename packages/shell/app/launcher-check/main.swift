@@ -24,6 +24,14 @@ do {
     var status: Int32 = 0
     waitpid(started, &status, 0)
     exit(status == 0 ? 0 : 1)
+  case "ends":
+    // What is known of the rest of the words, a program, before it ended and after.
+    let started = try run(words[1], Array(words.dropFirst(2)), [:], lock: nil, itself: false)
+    say(result(of: started).map(String.init) ?? "not yet")
+    var status: Int32?
+    while status == nil { status = result(of: started) }
+    say(status!)
+    say(result(of: started)!)
   case "home": say(homeOfPerson())
   case "responsible":
     // Who macOS asks for permissions for: this process, or what started it.

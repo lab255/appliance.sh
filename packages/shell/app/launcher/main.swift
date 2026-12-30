@@ -192,8 +192,9 @@ final class Launcher: NSObject, NSApplicationDelegate {
   }
 
   private func ended(_ process: pid_t) {
-    var status: Int32 = 0
-    guard let open, open.process == process, waitpid(process, &status, WNOHANG) == process else { return }
+    guard let open, open.process == process else { return }
+    // It is only said once that it ended, so this has to go on asking.
+    guard let status = result(of: process) else { return soon(after: 0.05) { self.ended(process) } }
     self.open = nil
     open.end.cancel()
     if leaving { return app.reply(toApplicationShouldTerminate: true) }

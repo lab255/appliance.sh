@@ -546,17 +546,26 @@ test('a new desktop that fails is asked about, and never left by itself', seen, 
 });
 
 test('a new desktop without a window is asked about, and can still turn up', seen, async () => {
-  /** Opens it and holds it before its window is there. */
+  /** Opens it and holds it before its window is there. That can take more than one try. */
   const held = async () => {
-    open();
-    const pid = await until('its first program', () => {
-      const own = launcher();
-      const found = own && spawnSync('pgrep', ['-P', String(own)], { encoding: 'utf8' }).stdout.trim();
-      return Number(found);
-    });
-    process.kill(pid, 'SIGSTOP');
-    assert.equal(news().length, 0, 'it was held in time');
-    return pid;
+    for (let more = 5; more > 0; more--) {
+      open();
+      let pid = 0;
+      for (const end = Date.now() + 20_000; !pid && Date.now() < end; await wait(5)) {
+        const found = spawnSync('pgrep', ['-f', `^${inside('MacOS/Appliance')} .*/bin/appliance-shell\\.mjs`]);
+        pid = Number(String(found.stdout).trim().split('\n')[0]);
+      }
+      assert.ok(pid, 'its first program is there');
+      process.kill(pid, 'SIGSTOP');
+      await wait(1500);
+      const its = String(spawnSync('pgrep', ['-P', String(pid)]).stdout).trim();
+      if (!its) return pid;
+      // It had started its window already.
+      process.kill(pid, 'SIGCONT');
+      await until('the new desktop', () => news().length);
+      await quit(build.identifier);
+    }
+    assert.fail('it was never held in time');
   };
   let keeper = await held();
   await wait(50_000);
