@@ -409,4 +409,79 @@ test('the welcome is not above another note', async () => {
   tell('store=works');
 });
 
+test('the row of its list says that it failed, and opens it, also where that row is chosen already', async () => {
+  const row = (name: string) => widgets().find((w) => w.a11yLabel === name);
+  const choose = async (name: string) => {
+    const { id } = row(name)!;
+    for (const phase of ['down', 'up']) await ui.act({ cmd: 'pointer', id, phase });
+  };
+  /** On its page something fails, but not before one is back at the list. */
+  const missed = async () => {
+    await until('its page', () => has('Back') && !!button('Get'));
+    await click('Get');
+    await click('Back');
+    await until('the list', () => !!card('Feed Reader'));
+    tell('slow');
+    await until('that it failed', () => !!row('Browse, 1 failed'));
+  };
+  await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
+  await told('now=full');
+  tell('browse');
+  tell('app:feed-reader');
+  await missed();
+  // It is heard with the row, and not once more beside it.
+  const tree = ui.command({ cmd: 'a11y' }) as unknown as string;
+  assert.equal(tree.split('1 failed').length, 2);
+  await choose('Browse, 1 failed');
+  await until('its page', () => has('Feed Reader wasn’t installed') && has('Back'));
+  assert.ok(row('Browse') && !row('Browse, 1 failed'));
+  // The row that is chosen does nothing without a mark.
+  await choose('Browse');
+  await ui.settle();
+  assert.ok(has('Back'));
+
+  // By the keyboard it is gone to like any other, and the next key is still for the sidebar.
+  await missed();
+  await choose('Installed');
+  await until('what is installed', () => !card('Feed Reader'));
+  await press('ArrowUp');
+  await until('its page', () => has('Feed Reader wasn’t installed') && has('Back'));
+  await press('ArrowDown');
+  await until('what is installed', () => !has('Back'));
+  await told('now=works');
+});
+
+test('the sidebar of a narrow window says it too, also of what failed after it was closed', async () => {
+  const row = (name: string) => widgets().find((w) => w.a11yLabel === name);
+  /** A press beside it. */
+  const close = async () => {
+    const beside = widgets().filter(({ kind, frame }) => kind === 'Surface' && frame[2] === 380 && frame[3] === 760);
+    await ui.act({ cmd: 'clickId', id: beside.at(-1)!.id });
+    await until('that it is closed', () => !row('Installed'));
+  };
+  await ui.act({ cmd: 'resize', window: 1, width: 380, height: 760 });
+  await told('now=full');
+  tell('installed');
+  tell('browse');
+  tell('app:feed-reader');
+  await until('its page', () => !!button('Get'));
+  await click('Get');
+  tell('installed');
+  await until('what is installed', () => !button('Get'));
+  await click('Show Sidebar');
+  await until('the sidebar', () => !!row('Browse'));
+  await close();
+  tell('slow');
+  await ui.settle();
+  await click('Show Sidebar');
+  await until('that it failed', () => !!row('Browse, 1 failed'));
+  await close();
+  tell('app:feed-reader');
+  await until('its page', () => has('Feed Reader wasn’t installed'));
+  await click('Show Sidebar');
+  await until('that it was seen', () => !!row('Browse'));
+  await close();
+  await told('now=works');
+});
+
 test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));

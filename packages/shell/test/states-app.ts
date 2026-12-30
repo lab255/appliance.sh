@@ -20,7 +20,7 @@ let first = false;
 let less = false;
 /** The digest of what is at the path of a file. */
 let file = 'one';
-/** The answer about `/slow.zip` may come. */
+/** The answer about `/slow.zip` may come, or that there is no room for an app. */
 let answered = () => {};
 const next = (item: Listing): Listing => ({ ...item, version: '1.3.0', digest: `${item.digest}-next` });
 const answer = async <T>(works: () => Promise<T>): Promise<T> => {
@@ -56,6 +56,10 @@ Object.assign(host.store, {
       const box = (await browse.call(host.store)).listings.find(({ id }) => id === 'recipe-box')!;
       const question = await install.call(host.store, box.source, { ...consent, digest: box.digest });
       return question && { ...question, name: 'own', digest: file };
+    }
+    if (store === 'full') {
+      await new Promise<void>((answer) => (answered = answer));
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
     }
     if (store === 'old command') throw new Unavailable('it is too old');
     if (store !== 'next') return install.call(host.store, source, consent);

@@ -74,6 +74,7 @@ export function wordsFor(system: System) {
       stopping: 'Stopping',
       stopped: 'Stopped',
       failed: 'Failed',
+      failures: (count: number) => `${count} failed`,
       missing: 'Not set up',
       done: 'Done',
       idle: 'Not run yet',

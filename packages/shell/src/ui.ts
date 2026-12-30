@@ -374,8 +374,13 @@ function sidebar(desk: Desk, wide: () => boolean, chosen: () => void) {
       .get()
       .filter((page) => page.applet === applet)
       .map(({ place, title, icon }) => ({ key: place, title, icon, section: words.window.fromPlugins }));
-    return { items: [...items, ...pages], footer };
+    return { items: [...items, ...pages].map(marked), footer };
   });
+  /** With how much failed on the pages it leads to, until that was seen. What failed to start says that instead. */
+  const marked = (row: Rows['items'][number]) => {
+    const missed = desk.failures.unseen(row.key).length;
+    return missed && row.badge !== stateWord('failed') ? { ...row, badge: words.state.failures(missed) } : row;
+  };
   effect(() => desk.rows.set([...rows.get().items, ...rows.get().footer].map(({ key, title }) => ({ key, title }))));
   const list = () =>
     ui.Sidebar({
@@ -385,7 +390,13 @@ function sidebar(desk: Desk, wide: () => boolean, chosen: () => void) {
       selected: () => desk.row(),
       onSelect: (key) => {
         if (!key) return;
-        desk.go(key);
+        desk.choose(key);
+        chosen();
+      },
+      // The row that is shown already, whose failure is on another page.
+      onActivate: ([key]) => {
+        if (!desk.failures.unseen(key).length) return;
+        desk.choose(key);
         chosen();
       },
       grow: true,
