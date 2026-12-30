@@ -153,9 +153,12 @@ describe('Workbench file recovery', () => {
       const remove = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Remove from Workbench')!;
       expect(remove.closest('a')).toBeNull();
       await act(async () => remove.click());
-      await flush();
+      // The button shows first that it works. How long that takes depends on the computer.
+      await vi.waitFor(async () => {
+        await flush();
+        expect(container.textContent).toContain('No workspaces yet.');
+      }, 5000);
       expect(forget).toHaveBeenCalledWith('/project');
-      expect(container.textContent).toContain('No workspaces yet.');
     } finally {
       await act(async () => root.unmount());
       client.clear();
