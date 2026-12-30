@@ -26,7 +26,8 @@ before(() =>
 );
 after(finish);
 
-test('point at the window, have it changed, read the change, use it', async () => {
+// Longer than any step of it, or that would say only that the time is over.
+test('point at the window, have it changed, read the change, use it', { timeout: 150_000 }, async () => {
   const copy = join(home, '.appliance/shell-desktop/src/ui.ts');
   await until('its board', () => has('Build This Board'));
   await click('Comment');
@@ -50,7 +51,8 @@ test('point at the window, have it changed, read the change, use it', async () =
   assert.ok(!has('Done'));
   await click('Send');
   // One at a time: each starts programs for every file of the source, which takes Windows seconds.
-  await until('the agent is done', () => has('Done'));
+  // The first has two of them, putting the source there and the agent, and a busy runner took more than 20.
+  await until('the agent is done', () => has('Done'), 60_000);
   await until('the changes', () => has('Changes to Appliance'));
   assert.ok(widgets().some((w) => /^− .*Button\(words\.stop\)$/.test(w.text)));
   assert.ok(widgets().some((w) => /^\+ .*Button\('Halt'\)$/.test(w.text)));
