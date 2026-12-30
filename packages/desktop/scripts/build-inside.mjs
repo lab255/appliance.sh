@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Builds the Mac app for a package that is updated as a whole: without its own
 // updater, and with `ApplianceInside` in its Info.plist. It makes only the .app.
 // That is signed as a release is when a Developer ID is there, and not notarised,

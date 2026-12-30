@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Checks an app that build-inside.mjs made: node scripts/check-inside.mjs <Appliance.app>
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
