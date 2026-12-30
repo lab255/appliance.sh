@@ -10,9 +10,11 @@
 // through its own windows.
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   lstatSync,
@@ -257,6 +259,7 @@ const forget = () => rmSync(join(homedir(), '.appliance/desktop-choice.json'), {
 const AGAIN = ['Try Again', 'Open Appliance Classic', 'Close'];
 const seen = { skip: !screens && 'SCREENS is not set' };
 let tool;
+let holder;
 /** How it is opened: with what any program can set for the apps that are opened later, also another home. */
 const open = (what = app, env = {}, ...args) => {
   const evil = {
@@ -368,40 +371,40 @@ const askInNew = async () => {
   writeFileSync(join(folder, String(pid)), '{"do":"switch","self":null}');
   signal(parent(pid), 'SIGUSR2');
 };
-/** Presses a button or a link in the window of a program, by how its name begins. False if it is not there. */
-const pressIn = (pid, name) => {
-  const { status, stdout, stderr } = spawnSync('osascript', [here('press.applescript'), String(pid), name], {
-    encoding: 'utf8',
-  });
-  if (stdout.trim() === 'pressed') return true;
-  // What it changes while it is read is read again.
-  writeFileSync(join(screens, 'last-window.txt'), `${name}, ${status}\n${stdout}${stderr}`);
-  return false;
+/** Presses a button or a link in the window of a program: the first of these that is there, by how it begins. */
+const pressIn = (pid, ...names) => {
+  const args = ['-l', 'JavaScript', here('press.jxa.js'), String(pid), ...names];
+  const { status, stdout, stderr } = spawnSync('osascript', args, { encoding: 'utf8' });
+  // For who looks at a test that failed. What changes while it is read is read again.
+  appendFileSync(join(screens, 'pressed.txt'), `${names.join(', ')}: ${status}\n${stdout}${stderr}\n`);
+  return stdout.trim().match(/^pressed (.*)$/)?.[1];
 };
+const SWITCH = 'Switch to Appliance';
 /** The button in Settings of the earlier desktop. */
 const askInClassic = async () => {
   await settled();
   const [{ pid }] = classics();
   if (!isReal) return signal(pid, 'SIGUSR1');
-  const pressed = () => {
-    if (pressIn(pid, 'Switch to Appliance')) return true;
-    // On its first start it asks this before anything else, and Settings can't be opened yet.
-    if (!pressIn(pid, 'Use apps')) pressIn(pid, 'Settings');
-  };
-  await until('the button of the earlier desktop to switch', pressed, 90);
+  // On its first start it asks what it is for before anything else, and Settings can't be opened yet.
+  await until(
+    'the button of the earlier desktop to switch',
+    () => pressIn(pid, SWITCH, 'Use apps', 'Settings') === SWITCH,
+    90
+  );
   picture('Settings of the earlier');
 };
 /** Opens the app, and stops the earlier desktop before it has read anything. */
 const heldClassic = async () => {
   for (let more = 8; more > 0; more--) {
+    const holds = spawn(holder, [join(earlier, 'Contents/MacOS/appliance-desktop')]);
+    let said = '';
+    holds.stdout.on('data', (data) => (said += data));
+    const held = once(holds, 'close');
+    await until('it watches', () => said.startsWith('ready'));
     open();
-    let pid = 0;
-    for (const end = Date.now() + 20_000; !pid && Date.now() < end; ) {
-      const found = spawnSync('pgrep', ['-f', `^${join(earlier, 'Contents/MacOS/appliance-desktop')}`]);
-      pid = Number(String(found.stdout).trim().split('\n')[0]);
-    }
+    await held;
+    const pid = Number(said.split('\n')[1]);
     assert.ok(pid, 'the earlier desktop is there');
-    signal(pid, 'SIGSTOP');
     // It lets no program that it starts have the lock, first of all. Before that it has read nothing.
     const itsLock = run('lsof', '+fg', '-a', '-p', String(pid), '-d', '3');
     if (/desktop\.lock/.test(itsLock) && !/\bCX\b/.test(itsLock)) return pid;
@@ -438,6 +441,8 @@ before(() => {
   mkdirSync(screens, { recursive: true });
   tool = join(home, 'running');
   run('swiftc', here('running.swift'), '-o', tool);
+  holder = join(home, 'hold');
+  run('swiftc', '-O', here('hold.swift'), '-o', holder);
   writeFileSync(
     join(home, 'evil.mjs'),
     `import { writeFileSync } from 'node:fs'; writeFileSync('${home}/loaded', '');`
