@@ -1,3 +1,13 @@
+## 1.76.1 (2026-12-30)
+
+### Bug Fixes
+
+- **shell:** put the engine where the appliance command looks for it ([#345](https://github.com/lab255/appliance.sh/pull/345))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.76.0 (2026-12-30)
 
 ### Features
