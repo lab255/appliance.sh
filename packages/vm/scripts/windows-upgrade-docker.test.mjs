@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { isFirewallFault, LOG_ON_FAILURE, logIn, startReleased, wait } from './windows-upgrade-docker.mjs';
+import { isFirewallFault, LOG, logIn, startReleased, wait } from './windows-upgrade-docker.mjs';
 
 const START = 'failed to start daemon: Error initializing network controller: ';
 const BRIDGE = `${START}error obtaining controller instance: failed to register "bridge" driver: `;
@@ -108,14 +108,14 @@ test(
       const log = logIn(ask('exit 1').stdout);
       assert.match(log, /dockerd: none/);
       assert.equal(isFirewallFault(log), true);
-      // A script that uses Docker ends at the first command that fails, with its code.
-      const script = `${LOG_ON_FAILURE}\necho one\ndocker build || exit 7\necho two\n`;
-      const { status, stdout } = ask('exit 1', script);
-      assert.deepEqual([status, stdout.split('\n')[0]], [7, 'one']);
-      assert.match(logIn(stdout), /dockerd: none/);
-      assert.ok(!stdout.split('\n').includes('two'));
-      assert.equal(ask('exit 1', script.replace(' || exit 7', '')).status, 1);
-      assert.equal(ask('exit 0', script).stdout, 'one\ntwo\n');
+      // The question that ends the wait also decides: a later answer is not lost between two of them.
+      rmSync(join(folder, 'asked'));
+      const late = ask(`[ -f ${folder}/asked ] || { : > ${folder}/asked; exit 1; }`, wait(0)).stdout;
+      assert.match(logIn(late), /dockerd: none/);
+      assert.ok(!late.includes('DOCKER ANSWERS'));
+      // Without a wait it says nothing when Docker answers.
+      assert.equal(ask('exit 0', LOG).stdout, '');
+      assert.match(logIn(ask('exit 1', LOG).stdout), /dockerd: none/);
     } finally {
       rmSync(folder, { recursive: true });
     }

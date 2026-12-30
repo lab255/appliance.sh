@@ -24,7 +24,7 @@ import {
 import { get } from 'node:http';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { LOG, LOG_ON_FAILURE, logIn, startReleased, wait } from './windows-upgrade-docker.mjs';
+import { LOG, logIn, startReleased, wait } from './windows-upgrade-docker.mjs';
 
 if (process.platform !== 'win32' || !process.env.GITHUB_ACTIONS) {
   console.error('This ends WSL as a whole and deletes distros, so it runs only on a throwaway machine.');
@@ -122,7 +122,7 @@ RUN apk add -q --no-cache libcap && cp /bin/busybox /bb && setcap cap_net_raw+ep
 RUN mkdir /d && touch /d/a
 RUN rm -rf /d && mkdir /d && touch /d/b
 `;
-const MAKE_DOCKER = `${LOG_ON_FAILURE}
+const MAKE_DOCKER = `set -e
 mkdir -p /tmp/c; echo ${Buffer.from(DOCKERFILE).toString('base64')} | base64 -d > /tmp/c/Dockerfile
 docker build -q -t own:1 /tmp/c
 docker volume create keep; docker run --rm -v keep:/v own:1 sh -c 'echo in-volume > /v/note'
@@ -141,12 +141,18 @@ fact 'login user' "su appliance -c 'id -un; docker ps -q | wc -l'"
 `;
 const release = (distro) => inside(distro, 'cat /etc/alpine-release').out.trim();
 const encoded = (script) => `echo ${Buffer.from(script).toString('base64')} | base64 -d | sh`;
-function factsOf(engine, name) {
-  const { out } = run(engine, ['shell', name, '--root', '--', encoded(FILES + DOCKER + LOG)], { seconds: 330 });
-  const log = logIn(out);
-  if (log) quote(log);
-  return factsIn(out);
+/** Runs a script that uses Docker, and shows Docker's log when it does not answer after that. */
+function withDocker(engine, name, script) {
+  const shell = (text, options) => run(engine, ['shell', name, '--root', '--', encoded(text)], options);
+  try {
+    return shell(script, { seconds: 300 }).out;
+  } finally {
+    // A call of its own: the script may hang, or end early.
+    const { code, out, err } = shell(LOG, { seconds: 60, code: 'any' });
+    if (code !== 0 || logIn(out)) quote(logIn(out) ?? `The VM did not say how Docker is (${code}): ${out}${err}`);
+  }
 }
+const factsOf = (engine, name) => factsIn(withDocker(engine, name, FILES + DOCKER));
 /** For every VM with Docker that 1.70.0 starts. */
 const startOld = (name, start = () => up(OLD, name)) =>
   startReleased({
@@ -172,7 +178,7 @@ function madeByOld(name) {
 function fill(name) {
   assert.match(release(distroOf(name)), /^3\.21\./);
   inside(distroOf(name), MAKE_FILES);
-  run(OLD, ['shell', name, '--root', '--', encoded(MAKE_DOCKER)], { seconds: 300 });
+  withDocker(OLD, name, MAKE_DOCKER);
 }
 const upgrade = (name, args = [], options = {}) =>
   run(cli, ['vm', 'upgrade', '--name', name, ...args], { seconds: 900, ...options });

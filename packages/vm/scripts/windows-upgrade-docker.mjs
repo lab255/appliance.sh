@@ -3,31 +3,25 @@ import assert from 'node:assert/strict';
 
 const ANSWERS = 'DOCKER ANSWERS';
 const SILENT = 'DOCKER DOES NOT ANSWER';
-/** Runs in the VM. Says that Docker does not answer, and shows its log, up to the end of the output. */
-export const LOG = `
-timeout 10 docker info >/dev/null 2>&1 || {
+const ASK = 'timeout 10 docker info >/dev/null 2>&1';
+const REPORT = `
   echo '${SILENT}'
   echo "It is $(date). Processes of dockerd: $(pidof dockerd || echo none)"
   ls -l /var/log/appliance-docker.log 2>&1
   tail -n 60 /var/log/appliance-docker.log 2>&1
-}
 `;
-/** Waits until Docker answers, for `seconds`. */
+/** Runs in the VM. When Docker does not answer, it says so and shows its log. */
+export const LOG = `${ASK} || {${REPORT}}\n`;
+/** The same after a wait for the first answer, for `seconds`. It says also when Docker answers. */
 export const wait = (seconds = 120) => `
 end=$(($(date +%s) + ${seconds}))
 while :; do
-  timeout 10 docker info >/dev/null 2>&1 && { echo '${ANSWERS}'; exit 0; }
+  ${ASK} && { echo '${ANSWERS}'; exit 0; }
   [ $(date +%s) -lt $end ] || break
   sleep 1
 done
-${LOG}`;
-/** Before a script that uses Docker: shows the same when a command of it fails. */
-export const LOG_ON_FAILURE = `
-log() { ${LOG} }
-trap 'code=$?; set +e; [ $code = 0 ] || log; exit $code' EXIT
-set -e
-`;
-/** The log that is in the output of `LOG`, or nothing when Docker answered. */
+${REPORT}`;
+/** The log that is in the output of these, or nothing when Docker answered. */
 export const logIn = (out) => (out.includes(SILENT) ? out.slice(out.indexOf(SILENT)).trim() : undefined);
 
 /**
