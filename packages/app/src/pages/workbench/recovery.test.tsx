@@ -157,7 +157,7 @@ describe('Workbench file recovery', () => {
       await vi.waitFor(async () => {
         await flush();
         expect(container.textContent).toContain('No workspaces yet.');
-      }, 5000);
+      }, 3000);
       expect(forget).toHaveBeenCalledWith('/project');
     } finally {
       await act(async () => root.unmount());
