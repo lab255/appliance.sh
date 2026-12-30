@@ -207,14 +207,14 @@ impl Account {
             .get("able")
             .map(|v| {
                 serde_json::from_value::<Credential>(v.clone())
-                    .map_err(|_| "Invalid able credential entry")
+                    .map_err(|_| "Invalid account credential entry")
                     .and_then(|c| {
                         if c.version != 1
                             || c.issuer != ISSUER
                             || c.client_id != CLIENT_ID
                             || c.audience != CLIENT_ID
                         {
-                            Err("Invalid able credential entry")
+                            Err("Invalid account credential entry")
                         } else {
                             Ok(c)
                         }
@@ -368,11 +368,9 @@ impl Account {
         let verify = client
             .id_token_verifier()
             .set_allowed_algs([CoreJwsSigningAlgorithm::EdDsa]);
-        let claims = id
-            .claims(&verify, &nonce)
-            .map_err(|_| "Invalid able ID token")?;
+        let claims = id.claims(&verify, &nonce).map_err(|_| "Invalid ID token")?;
         if claims.subject().as_str().is_empty() || claims.email_verified() != Some(true) {
-            return Err("A verified able email is required");
+            return Err("A verified account email is required");
         }
         let userinfo_request = openidconnect::http::Request::builder()
             .uri(format!("{ISSUER}/oauth2/userinfo"))
@@ -384,31 +382,31 @@ impl Account {
             .map_err(|_| "Invalid userinfo request")?;
         let userinfo_response = http
             .call(userinfo_request)
-            .map_err(|_| "Cannot verify able profile")?;
+            .map_err(|_| "Cannot verify account profile")?;
         if !userinfo_response.status().is_success() {
-            return Err("Cannot verify able profile");
+            return Err("Cannot verify account profile");
         }
-        let userinfo: Value =
-            serde_json::from_slice(userinfo_response.body()).map_err(|_| "Invalid able profile")?;
+        let userinfo: Value = serde_json::from_slice(userinfo_response.body())
+            .map_err(|_| "Invalid account profile")?;
         if userinfo["sub"].as_str() != Some(claims.subject().as_str())
             || userinfo["email_verified"] != true
         {
-            return Err("able profile did not match verified identity");
+            return Err("Account profile did not match verified identity");
         }
         let email = userinfo["email"]
             .as_str()
-            .ok_or("A verified able email is required")?
+            .ok_or("A verified account email is required")?
             .trim()
             .to_lowercase();
         if email.is_empty() {
-            return Err("A verified able email is required");
+            return Err("A verified account email is required");
         }
         if response.scopes().is_some_and(|scopes| {
             SCOPES
                 .split(' ')
                 .any(|required| !scopes.iter().any(|scope| scope.as_str() == required))
         }) {
-            return Err("able did not grant the required identity scopes");
+            return Err("The sign-in service did not grant the required identity scopes");
         }
         if let Some(expected) = claims.access_token_hash() {
             let actual = openidconnect::AccessTokenHash::from_token(
@@ -426,7 +424,7 @@ impl Account {
         let refresh = response
             .refresh_token()
             .filter(|t| !t.secret().is_empty())
-            .ok_or("able did not grant offline access; retry sign-in")?;
+            .ok_or("The sign-in service did not grant offline access; retry sign-in")?;
         let ttl = response
             .expires_in()
             .ok_or("Missing access token expiry")?
@@ -635,33 +633,35 @@ fn http() -> Result<AbleHttp> {
         .timeout(Duration::from_secs(15))
         .build()
         .map(AbleHttp)
-        .map_err(|_| "Cannot initialize able connection")
+        .map_err(|_| "Cannot initialize sign-in connection")
 }
 fn get(http: &AbleHttp, url: &str) -> Result<Vec<u8>> {
     let request = openidconnect::http::Request::builder()
         .uri(url)
         .body(Vec::new())
-        .map_err(|_| "Invalid able request")?;
-    let response = http.call(request).map_err(|_| "Cannot connect to able")?;
+        .map_err(|_| "Invalid sign-in request")?;
+    let response = http
+        .call(request)
+        .map_err(|_| "Cannot connect to the sign-in service")?;
     if !response.status().is_success() || response.body().len() > 1024 * 1024 {
-        return Err("Invalid able response");
+        return Err("Invalid response from the sign-in service");
     }
     Ok(response.into_body())
 }
 fn metadata(http: &AbleHttp) -> Result<CoreProviderMetadata> {
-    let metadata: CoreProviderMetadata =
-        serde_json::from_slice(&get(http, DISCOVERY)?).map_err(|_| "Invalid able discovery")?;
+    let metadata: CoreProviderMetadata = serde_json::from_slice(&get(http, DISCOVERY)?)
+        .map_err(|_| "Invalid discovery from the sign-in service")?;
     if metadata.issuer().as_str() != ISSUER
         || metadata.authorization_endpoint().as_str() != format!("{ISSUER}/oauth2/authorize")
         || metadata.token_endpoint().map(|u| u.as_str())
             != Some(format!("{ISSUER}/oauth2/token").as_str())
         || metadata.jwks_uri().as_str() != format!("{ISSUER}/jwks")
     {
-        return Err("able discovery did not match the pinned contract");
+        return Err("Discovery of the sign-in service did not match the pinned contract");
     }
     Ok(metadata.set_jwks(
         serde_json::from_slice(&get(http, &format!("{ISSUER}/jwks"))?)
-            .map_err(|_| "Invalid able signing keys")?,
+            .map_err(|_| "Invalid signing keys from the sign-in service")?,
     ))
 }
 

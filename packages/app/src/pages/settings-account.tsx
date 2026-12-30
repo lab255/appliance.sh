@@ -50,7 +50,7 @@ export function AccountSection() {
       const next = await account[action]();
       setStatus(next);
       if (next.revocationFailed)
-        setNotice('Credentials erased from this host. able could not confirm upstream revocation.');
+        setNotice('Credentials erased from this host. The sign-in service could not confirm upstream revocation.');
     } catch (cause) {
       setError(typeof cause === 'string' ? cause : 'Sign-in could not finish. Please retry.');
     } finally {
@@ -58,7 +58,7 @@ export function AccountSection() {
     }
   }
   return (
-    <SectionCard title="Account" description="Your optional able identity, shared with the CLI on this host.">
+    <SectionCard title="Account" description="Your optional Appliance account, shared with the CLI on this host.">
       <div className="space-y-3">
         <p className="text-sm text-muted-foreground">
           Apps work without an account. Signing in does not activate grants or restore history.
@@ -74,7 +74,7 @@ export function AccountSection() {
           <p className="min-h-5 text-sm">
             {status
               ? status.signedIn
-                ? `Signed in with able as ${status.email}.`
+                ? `Signed in to Appliance as ${status.email}.`
                 : 'Signed out'
               : 'Account status unavailable'}
           </p>
@@ -87,7 +87,7 @@ export function AccountSection() {
         <div className="flex gap-2">
           {!status?.signedIn ? (
             <Button disabled={busy || !status} onClick={() => void run('signIn')}>
-              Sign in with able
+              Sign in to Appliance
             </Button>
           ) : null}
           {status?.signedIn || busy ? (

@@ -1,6 +1,6 @@
 # Optional able identity
 
-`appliance account login` and Desktop → Settings → Account → **Sign in with able** open the system browser on the same host. Accounts are optional. Signing in does not authorize a runtime feature, activate a grant, transfer a device, or restore history.
+`appliance account login` and Desktop → Settings → Account → **Sign in to Appliance** open the system browser on the same host. Accounts are optional. Signing in does not authorize a runtime feature, activate a grant, transfer a device, or restore history.
 
 The CLI and Tauri call one native implementation in `packages/credhelper/src/able.rs`, using `openidconnect` 4.0.1. The TypeScript helper and the webview receive redacted identity/status only. Native credentials are never returned over IPC. No client secret or introspection is used.
 
