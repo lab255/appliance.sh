@@ -1,6 +1,7 @@
 // Plugins with code: they change the window, and are gone from it when off.
 
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BroadcastChannel } from 'node:worker_threads';
@@ -102,7 +103,9 @@ test('Appliance’s own board is a choice away, and off is off', async () => {
   const picker = widgets().find((w) => w.a11yLabel === 'Who draws: Boards')!;
   assert.deepEqual(picker.items, ['Appliance', 'Focus']);
   await ui.act({ cmd: 'select', id: picker.id, index: 0 });
-  await until('it was kept', () => has('Watching 1'));
+  // The list shows it at once, so that says nothing.
+  const state = join(folder(), 'state.json');
+  await until('it was kept', () => existsSync(state) && JSON.parse(readFileSync(state, 'utf8')).picks.board === '');
   go('appliance:shop');
   await until('the board as it was', () => has('Build This Board') && !has('Focus on Shop'));
   go('plugins');

@@ -53,7 +53,16 @@ import {
 } from './model.ts';
 import { Transcript } from './output.ts';
 import { ask, commandSays, commandState, tell, toast, watchClears } from './parts.ts';
-import { active, agentsOf, CODE_OFF, commandFor, type Installed, type Part, type Plugin } from './plugins.ts';
+import {
+  active,
+  agentsOf,
+  CODE_OFF,
+  commandFor,
+  samePicks,
+  type Installed,
+  type Part,
+  type Plugin,
+} from './plugins.ts';
 import { Shelf } from './shelf.ts';
 import { words } from './words.ts';
 
@@ -888,18 +897,30 @@ export class Desk {
 
   /** Read what there is, and have its code run or not. `again`: one to start anew. */
   async findPlugins(again?: string): Promise<void> {
+    // One after the other: an earlier one that ends late would put back what was there before.
+    const read = this.reading.then(() => this.readPlugins());
+    this.reading = read.catch(() => undefined);
+    const found = await read;
+    // Not waited for by the next one, as a plugin may never be done with its start.
+    if (!this.host.plugins.plain) await this.extensions.follow(found, again);
+  }
+  private reading: Promise<unknown> = Promise.resolve();
+  private async readPlugins(): Promise<Installed[]> {
     // This also runs by itself, which ends nothing else that failed there.
     const fail = this.failures.attempt(PLUGINS, words.plugins.cantRead);
     const { plugins } = this.host;
+    const { picks } = this.extensions;
     let found: Installed[] = [];
     try {
       found = await plugins.list();
-      this.extensions.picks.set(await plugins.picks());
+      const read = await plugins.picks();
+      // The same ones would draw the lists anew, and take one away that a person is choosing from.
+      if (!samePicks(read, picks.peek())) picks.set(read);
     } catch (error) {
       fail(words.plugins.cantRead, error, { again: () => void this.findPlugins() });
     }
     this.plugins.set(found);
-    if (!plugins.plain) await this.extensions.follow(found, again);
+    return found;
   }
   private async startPlugins(): Promise<void> {
     // A browser may not have them read, and would be told that they can’t be.
@@ -921,7 +942,11 @@ export class Desk {
     );
     // What is on screen is what there is, also when it did not work.
     await this.findPlugins();
-    if (problem) fail(words.window.notSaved, problem);
+    if (problem) {
+      // The list shows what was chosen, so it is drawn anew though nothing changed.
+      this.extensions.picks.update((picks) => ({ ...picks }));
+      fail(words.window.notSaved, problem);
+    }
     return !problem;
   }
   addPlugin = (plugin: Plugin): Promise<boolean> => this.changePlugins(this.host.plugins.save(plugin));
