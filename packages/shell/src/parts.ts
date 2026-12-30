@@ -551,7 +551,11 @@ export function setToolbar(ids: string[], search?: ToolbarSearch): void {
     const { placeholder, text } = search;
     roles.push({ Search: { id: `search-${nextId++}`, placeholder, text } });
   }
-  sendOp({ SetToolbar: { window: 1, items: roles.map((role) => ({ role, placement: null })) } });
+  const items = roles.map((role) => ({ role, placement: null }));
+  // A Mac's window has a toolbar either way. With nothing in it, the button for
+  // the sidebar in a narrow window would be in the page, and elsewhere in the toolbar.
+  if (!items.length && systemOf(navigator.platform) === 'mac') items.push({ role: 'FlexibleSpace', placement: null });
+  sendOp({ SetToolbar: { window: 1, items } });
 }
 
 export const setCommandState = (command: string, enabled: boolean, checked: boolean | null = null) =>

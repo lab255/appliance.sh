@@ -3,7 +3,10 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { alert, button, click, finish, has, start, until, widgets } from './driver.ts';
+import { systemOf } from '../src/tokens.ts';
+import { alert, button, click, finish, has, start, ui, until, widgets } from './driver.ts';
+
+const MAC = systemOf(navigator.platform) === 'mac';
 
 interface Search {
   id: string;
@@ -46,10 +49,29 @@ test('it is empty again once everything is shown, and gone from other pages', as
   type('feed');
   await until('what was searched for', () => !has('Recipe Box'));
   go.postMessage('installed');
-  await until('a toolbar without it', () => set.at(-1)?.length === 0);
+  await until('a toolbar without it', () => !!set.length && !field());
   go.postMessage('browse');
   await until('it is back, with what it had', () => field()?.text === 'feed');
   assert.ok(!has('Recipe Box'));
+});
+
+test('in a narrow window the button for the sidebar has one place on a Mac, whatever else the toolbar holds', async () => {
+  const places = () => [
+    ...(ui.command({ cmd: 'toolbar', window: 1 }) as unknown as { title: string }[])
+      .filter(({ title }) => title === 'Show Sidebar')
+      .map(() => 'toolbar'),
+    ...widgets()
+      .filter((w) => w.a11yLabel === 'Show Sidebar')
+      .map(() => 'page'),
+  ];
+  await ui.act({ cmd: 'resize', window: 1, width: 380, height: 760 });
+  await until('Browse with its field', () => !!field() && has('Feed Reader'));
+  assert.deepEqual(places(), ['toolbar']);
+  go.postMessage('installed');
+  await until('a page without one', () => !field() && has('Uninstall…'));
+  assert.deepEqual(places(), [MAC ? 'toolbar' : 'page']);
+  await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
+  assert.deepEqual(places(), []);
 });
 
 test('what is taken back is gone, and the rest stays', async () => {
