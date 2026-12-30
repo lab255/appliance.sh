@@ -865,6 +865,214 @@ index 0cfdd28..977f90b 100644
              }
          }
      }
+diff --git a/crates/aluminium-windows/src/win32/keyboard.rs b/crates/aluminium-windows/src/win32/keyboard.rs
+index 4ed2b32..d4d286c 100644
+--- a/crates/aluminium-windows/src/win32/keyboard.rs
++++ b/crates/aluminium-windows/src/win32/keyboard.rs
+@@ -670,18 +670,21 @@ pub(super) fn next_stop(shared: &Shared, root: HWND, from: HWND, backwards: bool
+     stop_after(&order, Some(from), backwards)
+ }
+ 
+-/// Tab or Shift+Tab, where the dialog manager does not move the focus as it
+-/// should: while the top-level window itself has it (no control focused), in a
+-/// window with a focusable surface ([`tab_order`]), and behind a modal one,
+-/// whose stops are the only ones. Returns whether the key was handled.
++/// Tab or Shift+Tab, also with Ctrl, which leaves a terminal's grid too, where
++/// the dialog manager does not move the focus as it should: while the
++/// top-level window itself has it (no control focused), in a window with a
++/// focusable surface ([`tab_order`]), and behind a modal one, whose stops are
++/// the only ones. Returns whether the key was handled.
+ pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
+     if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
+         return false;
+     }
+     let modifiers = modifiers_now();
+-    if !(modifiers.is_empty() || modifiers == Modifiers::SHIFT) {
++    if (modifiers | Modifiers::CONTROL | Modifiers::SHIFT) != Modifiers::CONTROL | Modifiers::SHIFT
++    {
+         return false;
+     }
++    let backwards = modifiers.contains(Modifiers::SHIFT);
+     // SAFETY: plain query.
+     let focus = unsafe { GetFocus() };
+     let modal = modal_scope(shared, root);
+@@ -699,7 +702,7 @@ pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
+         }
+     }
+     let from = (focus != root).then_some(focus);
+-    let Some(target) = stop_after(&order, from, modifiers == Modifiers::SHIFT) else {
++    let Some(target) = stop_after(&order, from, backwards) else {
+         // The only stop keeps the focus.
+         return focus != root;
+     };
+diff --git a/crates/aluminium-windows/src/win32/log_view.rs b/crates/aluminium-windows/src/win32/log_view.rs
+index c2a442c..57a4fe3 100644
+--- a/crates/aluminium-windows/src/win32/log_view.rs
++++ b/crates/aluminium-windows/src/win32/log_view.rs
+@@ -58,8 +58,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
+     CreateWindowExW, DestroyWindow, GetParent, GetScrollInfo, GetWindowLongW, GetWindowRect,
+     SendMessageW, SetWindowPos, ES_AUTOHSCROLL, GWL_STYLE, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS,
+     SIF_RANGE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
+-    WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETFONT, WM_SETREDRAW,
+-    WM_SETTEXT, WM_VSCROLL, WS_BORDER, WS_CLIPSIBLINGS, WS_DISABLED, WS_TABSTOP, WS_VISIBLE,
++    WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETFONT,
++    WM_SETREDRAW, WM_SETTEXT, WM_VSCROLL, WS_BORDER, WS_CLIPSIBLINGS, WS_DISABLED, WS_TABSTOP,
++    WS_VISIBLE,
+ };
+ 
+ /// Every log view of one session, by widget id.
+@@ -751,6 +752,9 @@ unsafe extern "system" fn log_proc(
+         if panicked(&shared) {
+             return result;
+         }
++        if msg == WM_GETDLGCODE {
++            return super::subclass::multiline_code(result, lparam);
++        }
+         let user_scroll = match msg {
+             WM_VSCROLL | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR | WM_LBUTTONUP => true,
+             // A selection drag past the edge scrolls.
+diff --git a/crates/aluminium-windows/src/win32/subclass.rs b/crates/aluminium-windows/src/win32/subclass.rs
+index 04e1c7b..eedc13f 100644
+--- a/crates/aluminium-windows/src/win32/subclass.rs
++++ b/crates/aluminium-windows/src/win32/subclass.rs
+@@ -18,7 +18,8 @@
+ //! would otherwise turn Enter into a default-button command for the window
+ //! and never deliver it to the EDIT. Answering `WM_GETDLGCODE` with
+ //! `DLGC_WANTMESSAGE` for Enter keeps it; Tab and the other navigation keys
+-//! still go to the dialog manager.
++//! still go to the dialog manager. From a `TextArea` too, whose EDIT would
++//! keep Tab ([`multiline_code`]).
+ 
+ use std::rc::Rc;
+ 
+@@ -39,17 +40,18 @@ use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_UNDO};
+ use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR};
+ use windows::Win32::UI::Input::KeyboardAndMouse::{
+     GetKeyState, IsWindowEnabled, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
++    VK_TAB,
+ };
+ use windows::Win32::UI::Shell::SUBCLASSPROC;
+ use windows::Win32::UI::WindowsAndMessaging::{
+     GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect, SendMessageW, SetWindowPos,
+-    DLGC_WANTMESSAGE, ES_MULTILINE, GWL_STYLE, HTBORDER, HTCLIENT, HTNOWHERE, MSG,
+-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CHAR, WM_CLEAR,
+-    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE, WM_GETDLGCODE, WM_GETFONT,
+-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
+-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
+-    WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT,
+-    WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
++    DLGC_HASSETSEL, DLGC_WANTALLKEYS, DLGC_WANTMESSAGE, DLGC_WANTTAB, ES_MULTILINE, GWL_STYLE,
++    HTBORDER, HTCLIENT, HTNOWHERE, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
++    SWP_NOZORDER, WM_CHAR, WM_CLEAR, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE,
++    WM_GETDLGCODE, WM_GETFONT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
++    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
++    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT,
++    WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
+ };
+ 
+ /// Whether widget `id`'s input method has marked text.
+@@ -75,6 +77,25 @@ fn queries_enter(lparam: LPARAM) -> bool {
+         || (msg.message == WM_CHAR && msg.wParam.0 == '\r' as usize)
+ }
+ 
++/// What a multi-line EDIT answers to `WM_GETDLGCODE`, given its own `code`.
++///
++/// It wants every key (`DLGC_WANTALLKEYS`), and gives Tab back to its dialog
++/// (`WM_NEXTDLGCTL`), which our windows are not: the focus never left it. So
++/// it does not want Tab, which then moves the focus as from any other control.
++/// Nor is its text selected when Tab comes to it (`DLGC_HASSETSEL`), as the
++/// next key typed would replace all of it.
++pub(super) fn multiline_code(code: LRESULT, lparam: LPARAM) -> LRESULT {
++    let msg = lparam.0 as *const MSG;
++    // SAFETY: for WM_GETDLGCODE, a non-null lParam points at a live MSG.
++    let is_tab = !msg.is_null() && unsafe { (*msg).wParam.0 as u16 == VK_TAB.0 };
++    let keys = if is_tab {
++        DLGC_WANTTAB | DLGC_WANTALLKEYS
++    } else {
++        0
++    };
++    LRESULT(code.0 & !((keys | DLGC_HASSETSEL) as isize))
++}
++
+ /// Whether any modifier key is held with the key being processed.
+ fn modifier_held() -> bool {
+     [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+@@ -242,6 +263,11 @@ unsafe fn edit_subclass(
+                 wheel_lines(hwnd, wparam);
+                 LRESULT(0)
+             }
++            WM_GETDLGCODE if is_multiline(hwnd) => {
++                // SAFETY: standard forwarding along the subclass chain.
++                let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
++                multiline_code(code, lparam)
++            }
+             WM_GETDLGCODE if enter.is_some() => {
+                 // SAFETY: standard forwarding along the subclass chain.
+                 let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+diff --git a/crates/aluminium-windows/src/win32/tests_interaction.rs b/crates/aluminium-windows/src/win32/tests_interaction.rs
+index 90929fd..3301abe 100644
+--- a/crates/aluminium-windows/src/win32/tests_interaction.rs
++++ b/crates/aluminium-windows/src/win32/tests_interaction.rs
+@@ -340,6 +340,59 @@ fn tab_from_the_window_itself_enters_the_first_control() {
+     assert_eq!(focus_events(&driver.take_events()), vec![(first, true)]);
+ }
+ 
++/// Tab and Shift+Tab leave a text area and a log view, in a window with a
++/// focusable surface (`keyboard::tab`) and in one without (the dialog
++/// manager), and none of Tab's combinations types a tab. An EDIT with several
++/// lines wants every key, and hands Tab to a dialog that is not there.
++#[test]
++fn tab_leaves_a_control_with_several_lines() {
++    let _serial = serial();
++    for surface in [false, true] {
++        let mut driver = start(window(move || {
++            let log = LogHandle::new();
++            log.append("a line\n");
++            Column::new()
++                .child(TextInput::new())
++                .child(TextArea::new().bind(signal("kept".to_string())))
++                .child(LogView::new(&log))
++                .child(TextInput::new())
++                .child(Surface::new().focusable(surface))
++                .into()
++        }));
++        let stops = [
++            nth(&driver, WidgetKind::TextInput, 0),
++            nth(&driver, WidgetKind::TextArea, 0),
++            nth(&driver, WidgetKind::LogView, 0),
++            nth(&driver, WidgetKind::TextInput, 1),
++        ];
++        let area = stops[1];
++        driver.perform(stops[0], NativeAction::Focus);
++        driver.pump(SETTLE);
++        let mut press = |key, modifiers| {
++            driver.key_press(WindowId(1), key, modifiers).unwrap();
++            driver.pump(SETTLE);
++            let text = driver.snapshot(area).unwrap().text.unwrap();
++            (driver.focused().unwrap(), text)
++        };
++        let none = Modifiers::NONE;
++        let steps = [1, 2, 3].map(|n| (n, none)).into_iter();
++        let steps = steps.chain([2, 1].map(|n| (n, Modifiers::SHIFT)));
++        let steps = steps.chain([(2, Modifiers::CONTROL)]);
++        for (n, held) in steps.chain([(1, Modifiers::CONTROL | Modifiers::SHIFT)]) {
++            let (now, text) = press(Key::Tab, held);
++            assert_eq!(now, stops[n], "with {held:?}, surface: {surface}");
++            assert_eq!(text, "kept");
++        }
++        // Its text is not selected on the way in: the next key would replace it.
++        let (_, text) = press(Key::Character('x'), none);
++        assert!(
++            text.contains('x') && text.replace('x', "") == "kept",
++            "{text:?}"
++        );
++        assert!(driver.take_error().is_none());
++    }
++}
++
+ // ---- tooltips --------------------------------------------------------------
+ 
+ #[test]
 diff --git a/packages/aluminium-ts/index.d.ts b/packages/aluminium-ts/index.d.ts
 index ac7592d..99f338b 100644
 --- a/packages/aluminium-ts/index.d.ts
