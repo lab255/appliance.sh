@@ -596,6 +596,14 @@ export class Desk {
   current(): Live | null {
     return this.inView.get();
   }
+  /**
+   * What would go to an agent, or its changes to Appliance, is on the page, to be read all of it. Tracked.
+   * No comments are drawn over it, nor opened: those that are open are there again after it.
+   */
+  readonly reviewing = computed(() => {
+    const live = this.inView.get();
+    return !!live && !live.problem.get() && !!(live.sending.get() || live.edits.get());
+  });
   private now(): Live | null {
     return this.all.peek().find((l) => `appliance:${l.name}` === this.place.peek()) ?? null;
   }
@@ -732,7 +740,10 @@ export class Desk {
     batch(() => {
       this.all.update((all) => [...all, made].sort((a, b) => a.name.localeCompare(b.name)));
       // Unless they are at something else by now, or at the next one.
-      if (typed() === before && !this.thread.peek()) this.go(`appliance:${name}`);
+      if (typed() !== before) return;
+      this.naming.name.set('');
+      this.naming.isolated.set(false);
+      if (!this.thread.peek()) this.go(`appliance:${name}`);
     });
     // On a machine that is already up there is nothing to wait for.
     if (made.machine.power.peek() !== 'running') void this.start(made);
@@ -1065,10 +1076,12 @@ export class Desk {
     this.host.stop(live.name, id);
   }
 
+  /** With the details of this card or button. Without one, with those that were open when it was closed. */
   customize(id: string | null): void {
     this.closeComments();
     batch(() => {
-      this.edits(id);
+      // It may be open already, with something typed.
+      if (id && this.details.peek()?.shown.id !== id) this.edits(id);
       this.customizing.set(true);
     });
   }
@@ -1102,6 +1115,12 @@ export class Desk {
       this.thread.set(null);
       this.listing.set(false);
     });
+  }
+
+  /** Something of an agent is there to be read. It comes over what is typed, and ends none of it. */
+  private makeRoom(): void {
+    if (!this.thread.peek()?.box.draft.peek().trim()) this.closeComments();
+    if (!this.details.peek()) this.customizing.set(false);
   }
 
   /** Open a box, and close the one that is open. */
@@ -1138,7 +1157,7 @@ export class Desk {
 
   /** Have the next press pick what to comment on, where there is no right click. */
   pick(on: boolean): void {
-    if (on === this.picking.peek()) return;
+    if (on === this.picking.peek() || (on && this.reviewing.peek())) return;
     if (on) this.closeComments();
     this.picking.set(on);
     inspectPresses(
@@ -1156,6 +1175,7 @@ export class Desk {
   comment(path: string[], at?: Thread['at']): boolean {
     // The one that is open is being written in.
     if (this.thread.peek() && path.includes('comments.panel')) return false;
+    if (this.reviewing.peek()) return false;
     const live = this.now();
     const self = live?.name === SELF && !!this.host.self;
     const part = live && !self && !live.problem.peek() ? partAt(path) : null;
@@ -1492,8 +1512,7 @@ export class Desk {
       return live.sending.set({ ...shown, run });
     }
     if (own && !shown) {
-      this.closeComments();
-      this.customizing.set(false);
+      this.makeRoom();
       return live.sending.set({ use, pick: picks[use] ?? '', text, notes, run });
     }
     live.sending.set(null);
@@ -1540,7 +1559,10 @@ export class Desk {
       if (text === null) return toast(words.comments.noBoard);
       const { name, toolbar, blocks } = parseBoard(text);
       live.proposal.set({ ...newBoard(name), toolbar, blocks });
-      if (this.now() === live) {
+      // The list has it, which would take the place of a comment that is being written, and lie over open details.
+      const isTyped = this.thread.peek()?.box.draft.peek().trim();
+      const isEdited = this.customizing.peek() && this.details.peek();
+      if (this.now() === live && !isTyped && !isEdited) {
         this.closeComments();
         this.listing.set(true);
       } else toast(words.comments.newBoard(live.board.peek().name));
@@ -1555,10 +1577,8 @@ export class Desk {
       const edits = await this.host.self!.changes(live.name);
       if (!edits.length) return toast(words.self.nothing);
       live.edits.set(edits);
-      if (this.now() === live) {
-        this.closeComments();
-        this.customizing.set(false);
-      } else toast(words.self.toRead, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
+      if (this.now() === live) this.makeRoom();
+      else toast(words.self.toRead, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
     } catch (error) {
       fail(words.self.cantRead, error, { again: () => void this.checkEdits(live) });
     }

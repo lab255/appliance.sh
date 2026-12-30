@@ -7,7 +7,7 @@ import { registerHooks } from 'node:module';
 import { after, test } from 'node:test';
 import { SELF } from '../src/applets.ts';
 import { DemoHost } from '../src/demo-host.ts';
-import { addAction, addBlock, addNote, newBoard } from '../src/model.ts';
+import { addAction, addBlock, addNote, boardJson, newBoard } from '../src/model.ts';
 
 type Prop = Record<string, unknown>;
 interface Op {
@@ -70,7 +70,7 @@ const send = async (id: string, kind: object | string) => {
 const type = (id: string, text: string) => send(id, { TextChanged: { text } });
 const resize = (width: number) =>
   runtime.dispatch([{ Window: { window: 1, kind: { Resized: { width, height: 760 } } } }]);
-const live = () => desk.current()!;
+const live = () => desk.current();
 
 /** The projects of all the tests, each with a name of its own. */
 let count = 0;
@@ -124,7 +124,7 @@ const FIELDS: Record<string, Field> = {
   'a command': {
     type: () => type('shell.input', 'echo typed'),
     finish: () => send('shell.input', 'Submitted'),
-    kept: async () => live().last.peek(),
+    kept: async () => live()!.last.peek(),
     is: 'echo typed',
   },
   'the name of a project': {
@@ -185,11 +185,23 @@ const EVENTS: Record<string, (name: string) => Promise<unknown>> = {
       await new Promise((r) => setTimeout(r, 5));
     }
   },
-  'an agent has changes to read, which are put away': async (name) => {
-    const { edits } = desk.all.peek().find((l) => l.name === name)!;
-    edits.set([]);
-    await new Promise((r) => setTimeout(r, 5));
-    edits.set(null);
+  // Those are only to Appliance itself.
+  'an agent has changes to read, which are put away': async () => {
+    const its = desk.self()!;
+    await desk.checkProposal(its);
+    assert.ok(its.edits.peek()?.length);
+    if (live() === its) await send('review.later', 'Clicked');
+    its.edits.set(null);
+  },
+  'an agent has a new board': async (name) => {
+    const its = desk.all.peek().find((l) => l.name === name)!;
+    const { read } = host;
+    host.read = async () => boardJson(newBoard('Another'));
+    await desk.checkProposal(its);
+    host.read = read;
+    assert.ok(its.proposal.peek());
+    // The list shows it, but not over what is typed. A command is below it.
+    assert.equal(desk.listing.peek(), live() === its && !desk.thread.peek() && !desk.details.peek());
   },
   'a plugin comes and a setting changes': async () => {
     desk.plugins.set([...(desk.plugins.peek() ?? [])]);
@@ -200,14 +212,14 @@ const EVENTS: Record<string, (name: string) => Promise<unknown>> = {
 for (const [what, { type, finish, kept, is }] of Object.entries(FIELDS))
   for (const [when, happens] of Object.entries(EVENTS))
     test(`${what} stays as it is typed while ${when}`, async () => {
-      const name = `p${++count}`;
+      const name = when.startsWith('an agent has changes') ? SELF : `p${++count}`;
       const board = newBoard(name);
       addAction(board, 'Dev', 'npm run dev');
       addBlock(board, 'Tests', 'command', 'npm test');
       await host.change(name, () => board);
       await desk.load();
       desk.go(`appliance:${name}`);
-      live().machine.power.set('running');
+      live()!.machine.power.set('running');
       await type(name);
       await happens(name);
       await new Promise((r) => setTimeout(r, 5));
@@ -241,22 +253,149 @@ test('who goes to another page is done with what they typed', async () => {
   assert.equal(desk.naming.name.peek(), '');
 });
 
-test('a project that is made late leaves what is typed by then', async () => {
+test('what was typed in Customize is there again when that is', async () => {
+  desk.go('appliance:p1');
+  desk.customize('tests');
+  await type('edit.title', 'Half a');
+  desk.toggleCustomize();
+  desk.toggleCustomize();
+  await type('edit.source', 'npm run half');
+  // The button over the board does the same.
+  live()!.machine.power.set('running');
+  desk.toggleCustomize();
+  await send('comments.customize', 'Clicked');
+  // As where a card says that it has no command yet.
+  desk.customize('tests');
+  assert.equal(desk.details.peek()?.title.peek(), 'Half a');
+  await send('edit.save', 'Clicked');
+  await desk.edit(() => false);
+  const { title, source } = (await host.board('p1'))!.blocks[0]!;
+  assert.deepEqual([title, source], ['Half a', 'npm run half']);
+  assert.equal(desk.details.peek(), null);
+  desk.customize('tests');
+  desk.customize('dev');
+  assert.equal(desk.details.peek()?.title.peek(), 'Dev');
+});
+
+test('with nothing typed, what an agent has to read closes Customize', async () => {
+  await host.change(SELF, () => newBoard('Appliance'));
+  await desk.look();
+  desk.go(`appliance:${SELF}`);
+  desk.self()!.machine.power.set('running');
+  desk.customize(null);
+  await desk.checkProposal(desk.self()!);
+  assert.equal(desk.customizing.peek(), false);
+  await send('review.later', 'Clicked');
+  await host.forget(SELF);
+});
+
+/** What has to be read all of it before a person says yes, and the way out. */
+const REVIEWS: Record<string, [() => Promise<unknown>, string]> = {
+  'the changes of an agent': [() => desk.checkProposal(desk.self()!), 'review.later'],
+  'what would be sent': [() => desk.send(desk.self()!), 'review.not-sent'],
+};
+const drawnAnew = () => new Promise((r) => setTimeout(r, 5));
+/** Appliance's own project, in view, with a comment to send. */
+async function own() {
+  const board = newBoard('Appliance');
+  addBlock(board, 'Tests', 'command', 'npm test');
+  addNote(board, 'desktop', 'Larger', { page: 'board', element: 'shell', shows: '' });
+  await host.change(SELF, () => board);
+  await desk.load();
+  desk.go(`appliance:${SELF}`);
+  desk.self()!.machine.power.set('running');
+}
+
+for (const [what, [comes, out]] of Object.entries(REVIEWS))
+  for (const [how, at] of Object.entries({ 'by a right click': { x: 300, y: 300 }, 'without a pointer': undefined }))
+    for (const width of [1120, 500])
+      test(`a comment that was opened ${how} is not over ${what}, ${width} wide, and is there after it`, async () => {
+        resize(width);
+        await own();
+        desk.open({ part: 'block.tests', spot: null, about: 'part', at });
+        await type('comments.text', 'Typed');
+        await comes();
+        await until('the review', () => named(out) !== undefined);
+        await drawnAnew();
+        for (const id of ['comments.panel', 'comments.outside', 'comments.pill']) assert.equal(named(id), undefined);
+        await send(out, 'Clicked');
+        await until('the comment again', () => named('comments.text') !== undefined);
+        assert.equal(drawn.get(named('comments.text')!)!.Text, 'Typed');
+        await send('comments.add', 'Clicked');
+        await until('it is kept', async () => (await host.board(SELF))!.notes.some((n) => n.text === 'Typed'));
+        await desk.edit(() => false);
+        await host.forget(SELF);
+        resize(1120);
+      });
+
+test('nothing is opened over what is to be read', async () => {
+  resize(500);
+  await own();
+  for (const [comes, out] of Object.values(REVIEWS)) {
+    await comes();
+    await until('the review', () => named(out) !== undefined);
+    assert.equal(desk.comment(['review.text'], { x: 300, y: 300 }), false);
+    desk.pick(true);
+    assert.deepEqual([desk.thread.peek(), desk.picking.peek()], [null, false]);
+    desk.listing.set(true);
+    await drawnAnew();
+    assert.equal(named('comments.panel'), undefined);
+    desk.listing.set(false);
+    await send(out, 'Clicked');
+    assert.equal(desk.comment(['window'], { x: 300, y: 300 }), true);
+    desk.pick(true);
+    assert.equal(desk.picking.peek(), true);
+    desk.closeComments();
+  }
+  // It is not shown then.
+  desk.self()!.edits.set([]);
+  desk.self()!.problem.set('It is no board');
+  assert.equal(desk.comment(['window'], { x: 300, y: 300 }), true);
+  desk.closeComments();
+  await host.forget(SELF);
+  resize(1120);
+});
+
+/** Press Create, do this while another window saves, and then let it be made. */
+async function late(title: string, meanwhile: () => Promise<unknown> | void) {
   const { change } = host;
   let go = () => {};
   const freed = new Promise<void>((resolve) => (go = resolve));
+  desk.go('new');
+  await type('new.name', title);
   host.change = async (...all) => {
     await freed;
     return change.apply(host, all);
   };
-  desk.go('new');
-  await type('new.name', 'Apple');
   await send('new.create', 'Clicked');
-  await type('new.name', 'Pear');
+  await meanwhile();
   host.change = change;
   go();
-  await until('it is made', () => host.board('apple'));
+  await until('it is made', () => host.board(title.toLowerCase()));
   await desk.edit(() => false);
+}
+
+test('a project that is made late is only for the page that it was made on', async () => {
+  const is = () => [desk.place.peek(), desk.naming.name.peek(), desk.naming.isolated.peek()];
+  await late('Plum', () => {});
+  assert.deepEqual(is(), ['appliance:plum', '', false]);
+  await late('Fig', () => send('new.isolated', { Toggled: true }));
+  assert.deepEqual(is(), ['new', 'Fig', true]);
+  desk.go('appliance:p1');
+  await late('Lime', async () => {
+    desk.go('appliance:p1');
+    desk.go('new');
+    await type('new.name', 'Lime');
+  });
+  assert.deepEqual(is(), ['new', 'Lime', false]);
+  desk.go('appliance:p1');
+  await late('Date', () => desk.open({ part: null, spot: { page: 'new', element: 'p', shows: '' }, about: 'spot' }));
+  assert.deepEqual(is(), ['new', '', false], 'only a comment is written there');
+  desk.closeComments();
+});
+
+test('a project that is made late leaves what is typed by then', async () => {
+  await late('Apple', () => type('new.name', 'Pear'));
   assert.equal(desk.place.peek(), 'new');
   await until('the next one can be made', () => drawn.get(named('new.create')!)?.Enabled !== false);
   await send('new.create', 'Clicked');
