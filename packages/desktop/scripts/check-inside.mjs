@@ -23,26 +23,45 @@ export const differences = (one, other) =>
     .filter((key) => !isDeepStrictEqual(one[key], other[key]))
     .sort();
 
-/** The programs of the app. The package uses all but the first from inside it. */
-const PROGRAMS = [
-  'MacOS/appliance-desktop',
-  'MacOS/appliance',
-  'MacOS/appliance-credhelper',
-  'Resources/vm-bin/appliance-vm',
-];
+/** The programs of the app, and who they say they are. The package uses all but the first from inside it. */
+const PROGRAMS = {
+  'MacOS/appliance-desktop': 'sh.appliance.desktop',
+  'MacOS/appliance': 'appliance',
+  'MacOS/appliance-credhelper': 'appliance-credhelper',
+  'Resources/vm-bin/appliance-vm': 'appliance-vm',
+};
 
 const read = (...command) => execFileSync(command[0], command.slice(1), { encoding: 'utf8', stdio: 'pipe' });
 const infoOf = (app) => JSON.parse(read('plutil', '-convert', 'json', '-o', '-', join(app, 'Contents/Info.plist')));
 
-/** What saved keys and permissions depend on is the same as in the ordinary app. */
-export function checkLike(app, ordinary) {
-  assert.deepEqual(differences(infoOf(app), infoOf(ordinary)), DIFFERENT);
-  for (const program of ['', ...PROGRAMS]) {
-    const of = (one, ...what) => read('codesign', '-d', ...what, program ? join(one, 'Contents', program) : one);
-    assert.equal(of(app, '-r-'), of(ordinary, '-r-'), `another requirement: ${program || 'the app'}`);
-    const rights = ['--entitlements', '-', '--xml'];
-    assert.equal(of(app, ...rights), of(ordinary, ...rights), `other entitlements: ${program || 'the app'}`);
+/**
+ * What saved keys and permissions depend on is the same as in the ordinary app.
+ * `codesign` also succeeds when it has nothing to say, so each answer must have
+ * what it is known to have.
+ */
+export function checkLike(app, ordinary, ask = read) {
+  const info = (one) => JSON.parse(ask('plutil', '-convert', 'json', '-o', '-', join(one, 'Contents/Info.plist')));
+  assert.deepEqual(differences(info(app), info(ordinary)), DIFFERENT);
+  const teams = new Set();
+  for (const [program, id] of [['', 'sh.appliance.desktop'], ...Object.entries(PROGRAMS)]) {
+    const same = (...what) => {
+      const [one, other] = [app, ordinary].map((path) =>
+        ask('codesign', '-d', ...what, program ? join(path, 'Contents', program) : path)
+      );
+      assert.equal(one, other, `${program || 'the app'} differs: ${what.join(' ')}`);
+      return one;
+    };
+    const requirement = same('-r-');
+    const known = /^designated => identifier "?([\w.-]+)"? and .*certificate leaf\[subject\.OU\] = "?(\w{10})"?$/m;
+    const [, name, team] = known.exec(requirement) ?? [];
+    assert.equal(name, id, `no such requirement for ${program || 'the app'}: ${requirement}`);
+    teams.add(team);
+    const entitlements = [same('--entitlements', '-'), same('--entitlements', '-', '--xml')];
+    // The only program that needs one. The others have none.
+    if (id === 'appliance-vm') assert.match(entitlements[0], /com\.apple\.security\.virtualization/);
+    else assert.deepEqual(entitlements, ['', ''], `${program || 'the app'} has entitlements`);
   }
+  assert.equal(teams.size, 1, 'more than one team');
 }
 
 /** The page is packed inside the program, so it is looked at where it was built. */
@@ -51,11 +70,12 @@ export function checkInside(app, version, pages = page) {
   assert.equal(plist.ApplianceInside, true, 'ApplianceInside is not in Info.plist');
   assert.equal(plist.CFBundleIdentifier, 'sh.appliance.desktop');
   assert.equal(plist.CFBundleName, 'Appliance Classic');
+  assert.equal(plist.CFBundleDisplayName, 'Appliance Classic');
   assert.equal(plist.CFBundleExecutable, 'appliance-desktop');
   if (version) assert.equal(plist.CFBundleShortVersionString, version);
   assert.equal(plist.LSMinimumSystemVersion, '11.0');
   assert.ok(plist.NSAppTransportSecurity, 'the exception for appliance.localhost is not in Info.plist');
-  for (const program of PROGRAMS) accessSync(join(app, 'Contents', program), constants.X_OK);
+  for (const program of Object.keys(PROGRAMS)) accessSync(join(app, 'Contents', program), constants.X_OK);
 
   const scripts = readdirSync(pages).filter((file) => file.endsWith('.js'));
   assert.ok(scripts.length, `no page in ${pages}`);

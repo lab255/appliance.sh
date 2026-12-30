@@ -25,7 +25,9 @@ const build = (identity: string | null, built = app, env = {}) =>
       steps.push(command);
       expect(given).not.toHaveProperty('TAURI_SIGNING_PRIVATE_KEY');
       expect(given).not.toHaveProperty('APPLE_ID');
-      if (command.includes('tauri')) put(built, 'new');
+      if (!command.includes('tauri')) return;
+      expect(given.APPLE_SIGNING_IDENTITY ?? null).toBe(identity);
+      put(built, 'new');
     },
   });
 
@@ -46,7 +48,7 @@ afterEach(() => {
 });
 
 it.each([
-  ['a Developer ID', 'Developer ID Application: Some (ABCDE12345)', ['notarize-macos']],
+  ['a Developer ID', 'Developer ID Application: Some (ABCDE12345)', []],
   ['no Developer ID', null, ['codesign', 'sign-macos']],
 ])('signs and checks the app that it built, with %s', (_, identity, signing) => {
   const env = { TAURI_SIGNING_PRIVATE_KEY: 'x', APPLE_ID: 'x' };

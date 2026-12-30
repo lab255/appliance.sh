@@ -166,7 +166,7 @@ jobs:
           mkdir -p binaries vm-bin apiserver-bin ../dist
           touch binaries/appliance-{,credhelper-}aarch64-apple-darwin vm-bin/appliance-vm
           cargo test --locked --lib -- start::
-          cargo check --locked --no-default-features --features inside
+          cargo test --locked --no-default-features --features inside --lib -- start:: app_window
 
   windows:
     name: Windows desktop + CLI

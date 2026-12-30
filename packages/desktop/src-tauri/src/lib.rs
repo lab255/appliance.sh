@@ -9507,7 +9507,13 @@ case "$3" in --*) echo "error: unexpected argument '${3%%=*}' found" >&2; exit 2
             runtime_app_window_label("a.b").unwrap(),
             runtime_app_window_label("a-b").unwrap()
         );
+        #[cfg(not(feature = "inside"))]
         assert_eq!(runtime_app_window_title("Journal"), "Journal — Appliance");
+        #[cfg(feature = "inside")]
+        assert_eq!(
+            runtime_app_window_title("Journal"),
+            "Journal — Appliance Classic"
+        );
     }
 
     fn app_window_descriptor(url: &str, host_port: u16) -> RuntimeAppWindowDescriptor {

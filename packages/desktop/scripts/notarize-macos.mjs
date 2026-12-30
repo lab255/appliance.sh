@@ -100,8 +100,7 @@ function findDmgs() {
   }
 }
 
-// The .app that the caller names, or the freshly bundled one.
-const appPath = process.argv[2] ?? findApp();
+const appPath = findApp();
 if (!appPath) {
   log(`no .app found in ${macosBundleDir} — nothing to sign. (Did \`tauri build\` run?)`);
   process.exit(0);
