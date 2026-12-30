@@ -70,8 +70,8 @@ export const log = () =>
     .join('\n');
 /** Long enough for Windows, where the stand-in's shell takes seconds over many files. */
 const PATIENCE = 20_000;
-export async function until(what: string, ready: () => boolean): Promise<void> {
-  for (const end = Date.now() + PATIENCE; Date.now() < end; ) {
+export async function until(what: string, ready: () => boolean, patience = PATIENCE): Promise<void> {
+  for (const end = Date.now() + patience; Date.now() < end; ) {
     await ui.settle();
     if (ready()) return;
     await new Promise((r) => setTimeout(r, 10));

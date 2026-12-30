@@ -211,10 +211,16 @@ index f98ca4d..e4c6e2a 100644
      natural_cmp, take_rows_warnings, Activation, AfterReorder, BuildRows, Cell, CellProps,
      Insertion, RowHeight, RowInfo, RowsHandle, Separators, SortMode, SortOrder, Table, TableColumn,
 diff --git a/crates/aluminium-core/src/components/shell/navigation.rs b/crates/aluminium-core/src/components/shell/navigation.rs
-index 3594dbb..cc864cb 100644
+index 3594dbb..7bba572 100644
 --- a/crates/aluminium-core/src/components/shell/navigation.rs
 +++ b/crates/aluminium-core/src/components/shell/navigation.rs
-@@ -14,8 +14,8 @@ use crate::protocol::{
+@@ -9,13 +9,13 @@ use crate::components::content::{
+ };
+ use crate::controls::{Model, Segmented};
+ use crate::protocol::{
+-    AccessibilityRole, ButtonStyle, Icon, Key, SurfaceRole, SPLIT_DIVIDER_THICKNESS,
++    AccessibilityRole, ButtonRole, ButtonStyle, Icon, Key, SurfaceRole, SPLIT_DIVIDER_THICKNESS,
+ };
  use crate::reactive::{effect, memo, signal, untrack, Memo, Signal};
  use crate::style::{Align, Justify};
  use crate::theme::{
@@ -372,8 +378,37 @@ index 3594dbb..cc864cb 100644
  // ---------------------------------------------------------------------------
  // NavigationSplit and Inspector
  
+@@ -1218,12 +1224,14 @@ fn overlay_sidebar(
+             }
+         }
+     };
+-    let escape = dismiss.clone();
+     let mut scrim = Surface::new()
+         .background(ColorToken::Scrim)
+         .focusable(false)
+         .a11y_hidden(true)
+-        .on_click(dismiss.clone());
++        // Escape closes it from wherever the focus is: what showed it still
++        // has it.
++        .button_role(ButtonRole::Cancel)
++        .on_click(dismiss);
+     scrim.el_mut().style = crate::style::Style {
+         absolute: Some([Some(0.0); 4]), // pinned on all four edges
+         ..crate::style::Style::default()
+@@ -1232,11 +1240,6 @@ fn overlay_sidebar(
+     let mut panel = crate::view::overlay::takes_presses(Surface::new())
+         .role(SurfaceRole::Sidebar)
+         .width(width)
+-        .on_key_down(move |key, _| {
+-            if key == Key::Escape {
+-                escape();
+-            }
+-        })
+         .child({
+             crate::reactive::provide_context(TransientSidebar(close));
+             pane_slot(sidebar, shown_width)
 diff --git a/crates/aluminium-core/src/components/shell/tests/navigation.rs b/crates/aluminium-core/src/components/shell/tests/navigation.rs
-index 3bcd238..5cbebd7 100644
+index 3bcd238..5912c81 100644
 --- a/crates/aluminium-core/src/components/shell/tests/navigation.rs
 +++ b/crates/aluminium-core/src/components/shell/tests/navigation.rs
 @@ -5,7 +5,7 @@ use crate::components::shell::{
@@ -381,7 +416,7 @@ index 3bcd238..5cbebd7 100644
  };
  use crate::headless::HeadlessUi;
 -use crate::protocol::{Icon, ToolbarPlacement, WidgetKind, WindowId};
-+use crate::protocol::{Icon, Modifiers, ToolbarPlacement, WidgetKind, WindowId};
++use crate::protocol::{Icon, Key, Modifiers, ToolbarPlacement, WidgetKind, WindowId};
  use crate::reactive::{signal, Signal};
  use crate::theme::Platform;
  use crate::view::{self, Column, Dyn, Text, TextInput};
@@ -513,7 +548,37 @@ index 3bcd238..5cbebd7 100644
      let mut ui = ui;
      current.set(Some("trash"));
      ui.flush();
-@@ -1481,7 +1553,7 @@ fn the_windows_pane_marks_its_selection_and_aligns_its_headers() {
+@@ -716,6 +788,29 @@ fn a_press_in_a_compact_sidebar_beside_its_rows_leaves_it_open() {
+     }
+ }
+ 
++/// The focus stays where it was when the sidebar is shown, so Escape has to
++/// work from there too.
++#[test]
++fn escape_closes_a_compact_sidebar_wherever_the_focus_is() {
++    for (name, platform) in PLATFORMS {
++        let mut ui = mount(mail(signal(Some("inbox")), false), platform, Caps::Full);
++        ui.resize(W, 500.0, 500.0);
++        for in_it in [false, true] {
++            let show = tagged(&ui, tags::SIDEBAR_SHOW)[0];
++            ui.focus(show);
++            ui.click_id(show);
++            let row = ui.find_by_test_id("nav.sent").unwrap();
++            assert!(!ui.is_hidden(row), "{name}");
++            if in_it {
++                ui.focus(row);
++            }
++            ui.press_key(W, Key::Escape, Modifiers::NONE);
++            let row = ui.find_by_test_id("nav.sent").unwrap();
++            assert!(ui.is_hidden(row), "{name}, focus in it: {in_it}");
++        }
++    }
++}
++
+ // ---------------------------------------------------------------------------
+ // A detail pane (WS-11C2 notes: folders, notes, the note)
+ 
+@@ -1481,7 +1576,7 @@ fn the_windows_pane_marks_its_selection_and_aligns_its_headers() {
      let inbox = rows
          .iter()
          .copied()
@@ -522,6 +587,72 @@ index 3bcd238..5cbebd7 100644
          .expect("the Inbox row");
      let f = ui.absolute_frame(inbox);
      let pill = pills
+diff --git a/crates/aluminium-core/src/components/shell/toast.rs b/crates/aluminium-core/src/components/shell/toast.rs
+index 1a4fdc7..7776baa 100644
+--- a/crates/aluminium-core/src/components/shell/toast.rs
++++ b/crates/aluminium-core/src/components/shell/toast.rs
+@@ -3,9 +3,10 @@
+ use super::tags;
+ use crate::components::content::{paint_component, slot_tagged};
+ use crate::protocol::AccessibilityRole;
+-use crate::style::Align;
++use crate::style::{Align, Justify};
+ use crate::theme::{ColorToken, Space};
+ use crate::timer::IntervalHandle;
++use crate::view::overlay::EDGE_MARGIN;
+ use crate::view::{show_overlay, Button, OverlayHandle, OverlayPlacement, Surface, Text};
+ use std::cell::RefCell;
+ use std::collections::VecDeque;
+@@ -16,6 +17,9 @@ use std::rc::Rc;
+ /// not a theme value, so no token covers it.
+ pub const DEFAULT_TOAST_TIMEOUT_MS: u64 = 5_000;
+ 
++/// Between a toast and what it stays clear of.
++const ABOVE_GAP: f32 = 12.0;
++
+ /// The props of a [`Toast`].
+ #[derive(Clone, PartialEq, Eq, Debug)]
+ #[non_exhaustive]
+@@ -179,6 +183,7 @@ fn next(state: &Rc<RefCell<QueueState>>) {
+         return;
+     };
+     let Toast { props, on_action } = toast;
++    let above = crate::runtime::with_current_host(|host, window, _| host.kept_from_toasts(window?));
+     let weak = Rc::downgrade(state);
+     let message = props.message.clone();
+     let action = props.action.clone();
+@@ -204,10 +209,13 @@ fn next(state: &Rc<RefCell<QueueState>>) {
+                 tags::TOAST_ACTION,
+             ));
+         }
++        let mut margin = crate::theme::Insets::all(Space::WindowMargin);
++        if let Some(height) = above.flatten() {
++            margin.bottom = (height + ABOVE_GAP - EDGE_MARGIN).max(0.0).into();
++        }
+         let surface = paint_component(
+             Surface::new()
+                 .padding(crate::theme::Insets::ROW)
+-                .margin(Space::WindowMargin)
+                 // A status message: read out politely (below), without
+                 // taking focus.
+                 .a11y_role(AccessibilityRole::Status)
+@@ -215,7 +223,15 @@ fn next(state: &Rc<RefCell<QueueState>>) {
+                 .child(row),
+             |c| c.toast,
+         );
+-        slot_tagged(surface, tags::TOAST).into()
++        // In a row it wraps in a narrow window, where it would be as wide
++        // as its message otherwise.
++        crate::view::Row::new()
++            // The whole window's.
++            .width_percent(100.0)
++            .padding(margin)
++            .justify(Justify::Center)
++            .child(slot_tagged(surface, tags::TOAST))
++            .into()
+     });
+     // Assistive technology would not notice it otherwise.
+     crate::view::chrome::announce(props.message.clone());
 diff --git a/crates/aluminium-core/src/controls/indicator.rs b/crates/aluminium-core/src/controls/indicator.rs
 index c63b370..9a68df2 100644
 --- a/crates/aluminium-core/src/controls/indicator.rs
@@ -617,6 +748,20 @@ index 74c7d2f..47bcf13 100644
 +        });
 +    }
 +}
+diff --git a/crates/aluminium-core/src/runtime/context.rs b/crates/aluminium-core/src/runtime/context.rs
+index 16b6a4d..fee253d 100644
+--- a/crates/aluminium-core/src/runtime/context.rs
++++ b/crates/aluminium-core/src/runtime/context.rs
+@@ -215,6 +215,9 @@ impl PresentationHost for CoreInner {
+         self.tree.relayout_if_dirty();
+         self.tree.scrolled_out(id)
+     }
++    fn kept_from_toasts(&mut self, window: WindowId) -> Option<f32> {
++        self.tree.kept_from_toasts(window)
++    }
+     fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size> {
+         self.window_size_signal(window).map(|s| s.get_untracked())
+     }
 diff --git a/crates/aluminium-core/src/runtime/events.rs b/crates/aluminium-core/src/runtime/events.rs
 index e3916ac..b7a4361 100644
 --- a/crates/aluminium-core/src/runtime/events.rs
@@ -729,6 +874,26 @@ index 13910c3..ce1524e 100644
          // SystemFillColorCritical / Caution / Success.
          danger: adaptive(rgb(196, 43, 28), rgb(255, 153, 164)),
          warning: adaptive(rgb(157, 93, 0), rgb(252, 225, 0)),
+diff --git a/crates/aluminium-core/src/tree/apply.rs b/crates/aluminium-core/src/tree/apply.rs
+index 7dfce43..e0df542 100644
+--- a/crates/aluminium-core/src/tree/apply.rs
++++ b/crates/aluminium-core/src/tree/apply.rs
+@@ -85,6 +85,15 @@ impl Tree {
+                     });
+                 }
+             }
++            Op::KeepToastsAbove { window, id } => {
++                self.client_window(window)?;
++                if let Some(id) = id {
++                    self.owned(id)?;
++                }
++                if let Some(window) = self.windows.iter_mut().find(|w| w.id == window) {
++                    window.toasts_above = id;
++                }
++            }
+             // No cell grid exists outside the runtime: every node is the
+             // wrong kind.
+             Op::UpdateCells { id, .. } => {
 diff --git a/crates/aluminium-core/src/tree/composite/host.rs b/crates/aluminium-core/src/tree/composite/host.rs
 index a58afea..f7bdcea 100644
 --- a/crates/aluminium-core/src/tree/composite/host.rs
@@ -900,10 +1065,32 @@ index 05dfbe3..618520f 100644
  /// user's switch.
  #[test]
 diff --git a/crates/aluminium-core/src/tree/mod.rs b/crates/aluminium-core/src/tree/mod.rs
-index a4f7ddc..973b1a9 100644
+index a4f7ddc..8c6a1c6 100644
 --- a/crates/aluminium-core/src/tree/mod.rs
 +++ b/crates/aluminium-core/src/tree/mod.rs
-@@ -1010,6 +1010,14 @@ pub enum NodeEventKind {
+@@ -730,6 +730,13 @@ pub enum Op {
+         message: String,
+         priority: AnnouncementPriority,
+     },
++    /// Keep the toasts of `window` above the node `id`, a bar at the bottom
++    /// of the window that the user needs meanwhile, or no longer. Looked up
++    /// as each toast appears; a node that is gone by then counts as none.
++    KeepToastsAbove {
++        window: WindowId,
++        id: Option<NodeId>,
++    },
+ }
+ 
+ impl Op {
+@@ -740,6 +747,7 @@ impl Op {
+             Op::CancelDownload { .. } => "Op::CancelDownload",
+             Op::EndDownloads => "Op::EndDownloads",
+             Op::Announce { .. } => "Op::Announce",
++            Op::KeepToastsAbove { .. } => "Op::KeepToastsAbove",
+             Op::CreateNode { .. } => "Op::CreateNode",
+             Op::SetProp { .. } => "Op::SetProp",
+             Op::SetStyle { .. } => "Op::SetStyle",
+@@ -1010,6 +1018,14 @@ pub enum NodeEventKind {
          download: u64,
          state: crate::protocol::WebDownloadState,
      },
@@ -918,11 +1105,61 @@ index a4f7ddc..973b1a9 100644
  }
  
  /// What happened to a window. See the matching [`Event`] variants.
+diff --git a/crates/aluminium-core/src/tree/store.rs b/crates/aluminium-core/src/tree/store.rs
+index 98fc463..919c617 100644
+--- a/crates/aluminium-core/src/tree/store.rs
++++ b/crates/aluminium-core/src/tree/store.rs
+@@ -330,6 +330,8 @@ pub(crate) struct TreeWindow {
+     /// A status item's popover (`WindowPlacement::StatusItem`): it does
+     /// not keep the app running, nor does closing it quit the app.
+     pub transient: bool,
++    /// What its toasts stay clear of (`Op::KeepToastsAbove`).
++    pub toasts_above: Option<NodeId>,
+ }
+ 
+ /// A cell root (W6-C, by exception): the core widgets a table cell hosts
+@@ -865,7 +867,19 @@ impl Tree {
+     /// reports it ([`NativeGeometry`]): where it is on screen. For
+     /// anchoring overlays.
+     pub(crate) fn window_rect(&self, widget: WidgetId) -> Option<crate::protocol::Rect> {
+-        let mut key = *self.widget_lookup.get(&widget)?;
++        self.key_rect(*self.widget_lookup.get(&widget)?)
++    }
++
++    /// How much of the bottom of the window its toasts stay clear of
++    /// (`Op::KeepToastsAbove`).
++    pub(crate) fn kept_from_toasts(&mut self, window: WindowId) -> Option<f32> {
++        let key = self.owned(self.window(window)?.toasts_above?).ok()?;
++        self.relayout_if_dirty();
++        let height = self.window(window)?.size.1;
++        Some(height - self.key_rect(key)?.y)
++    }
++
++    fn key_rect(&self, mut key: LKey) -> Option<crate::protocol::Rect> {
+         let size = self.taffy.layout(self.nodes.get(key)?.taffy).ok()?.size;
+         let (mut x, mut y) = (0.0, 0.0);
+         let mut first = true;
+@@ -2399,6 +2413,7 @@ impl Tree {
+                 options.placement,
+                 crate::protocol::WindowPlacement::StatusItem { .. }
+             ),
++            toasts_above: None,
+         });
+         self.attach(root, NativeParent::Window(window), window);
+         self.layout_dirty = true;
 diff --git a/crates/aluminium-core/src/tree/wire/tags.rs b/crates/aluminium-core/src/tree/wire/tags.rs
-index 620de98..33c5385 100644
+index 620de98..01ce63a 100644
 --- a/crates/aluminium-core/src/tree/wire/tags.rs
 +++ b/crates/aluminium-core/src/tree/wire/tags.rs
-@@ -105,6 +105,7 @@ pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
+@@ -50,6 +50,7 @@ pub(super) fn index_op(value: &Op) -> u8 {
+         Op::CancelDownload { .. } => 31,
+         Op::EndDownloads => 32,
+         Op::Announce { .. } => 33,
++        Op::KeepToastsAbove { .. } => 34,
+     }
+ }
+ 
+@@ -105,6 +106,7 @@ pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
          NodeEventKind::RowMenuShown(..) => 29,
          NodeEventKind::DownloadRequested(..) => 30,
          NodeEventKind::DownloadChanged { .. } => 31,
@@ -930,7 +1167,21 @@ index 620de98..33c5385 100644
      }
  }
  
-@@ -1175,8 +1176,9 @@ fn every_variant_encodes_as_its_declaration_index() {
+@@ -1031,8 +1033,12 @@ fn every_variant_encodes_as_its_declaration_index() {
+             message: String::new(),
+             priority: AnnouncementPriority::Polite,
+         },
++        Op::KeepToastsAbove {
++            window: WindowId(1),
++            id: None,
++        },
+     ];
+-    assert_eq!(samples.len(), 34, "one sample per variant of Op");
++    assert_eq!(samples.len(), 35, "one sample per variant of Op");
+     for (i, value) in samples.iter().enumerate() {
+         assert_eq!(
+             index_op(value) as usize,
+@@ -1175,8 +1181,9 @@ fn every_variant_encodes_as_its_declaration_index() {
              download: 1,
              state: WebDownloadState::Cancelled,
          },
@@ -941,6 +1192,161 @@ index 620de98..33c5385 100644
      for (i, value) in samples.iter().enumerate() {
          assert_eq!(
              index_node_event_kind(value) as usize,
+@@ -3852,6 +3859,12 @@ fn download_payloads() {
+         },
+         &[24, 33, 1, 2, 1, b'm', 1],
+     );
++    let window = WindowId(2);
++    let above = Some(NodeId(3));
++    check(
++        Op::KeepToastsAbove { window, id: above },
++        &[24, 34, 2, 1, 3],
++    );
+     check(
+         Mutation::Announce {
+             window: None,
+diff --git a/crates/aluminium-core/src/view/overlay.rs b/crates/aluminium-core/src/view/overlay.rs
+index f91863e..b08a4ce 100644
+--- a/crates/aluminium-core/src/view/overlay.rs
++++ b/crates/aluminium-core/src/view/overlay.rs
+@@ -22,7 +22,7 @@ use std::rc::Rc;
+ /// The gap between a popover and its anchor, in points.
+ pub const POPOVER_GAP: f32 = 6.0;
+ /// The margin overlays keep from the window's edges, in points.
+-const EDGE_MARGIN: f32 = 8.0;
++pub(crate) const EDGE_MARGIN: f32 = 8.0;
+ 
+ /// The padding of a popover's panel, in points.
+ const POPOVER_PADDING: f32 = 12.0;
+diff --git a/crates/aluminium-core/src/view/presentation.rs b/crates/aluminium-core/src/view/presentation.rs
+index c46665d..3dac8f8 100644
+--- a/crates/aluminium-core/src/view/presentation.rs
++++ b/crates/aluminium-core/src/view/presentation.rs
+@@ -51,6 +51,8 @@ pub(crate) trait PresentationHost {
+     /// Whether a live, laid-out widget is scrolled out of view: outside
+     /// the visible region of a scroll view it is in.
+     fn widget_scrolled_out(&mut self, id: WidgetId) -> bool;
++    /// How much of the bottom of a window its toasts stay clear of.
++    fn kept_from_toasts(&mut self, window: WindowId) -> Option<f32>;
+     /// An open window's content size.
+     fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size>;
+     /// An open window's content-size signal (it changes as the window
+diff --git a/crates/aluminium-core/tests/wave6_ops.rs b/crates/aluminium-core/tests/wave6_ops.rs
+index 70cc760..594e7dc 100644
+--- a/crates/aluminium-core/tests/wave6_ops.rs
++++ b/crates/aluminium-core/tests/wave6_ops.rs
+@@ -1612,6 +1612,93 @@ fn the_client_appends_before_the_overlay_layer() {
+     );
+ }
+ 
++/// The top and the bottom of the toast that says this, in the window.
++fn toast_at(ui: &HeadlessUi, text: &str) -> (f32, f32) {
++    let label = ui.find_by_text(text).expect("it is shown");
++    let NativeParent::SurfaceContent(toast) = ui.widget(label).parent else {
++        panic!("it is in no surface");
++    };
++    let f = ui.absolute_frame(toast);
++    (f.y, f.y + f.height)
++}
++
++/// The client's root with something that fills it and a bar of 60 points
++/// (`BAR`) under that.
++const BAR: NodeId = NodeId(2);
++fn with_a_bar(ui: &mut HeadlessUi) {
++    use aluminium_core::style::{Dim, Style};
++    let label = |id, text: &str, style| {
++        [
++            Op::CreateNode {
++                id,
++                kind: NodeKind::Label,
++            },
++            Op::SetText {
++                id,
++                text: text.into(),
++                seq: 0,
++            },
++            Op::SetStyle { id, style },
++            Op::InsertChild {
++                parent: ROOT,
++                child: id,
++                before: None,
++            },
++        ]
++    };
++    let mut grow = Style::default();
++    grow.flex_grow = 1.0;
++    let mut bar = Style::default();
++    bar.height = Dim::Px(60.0);
++    bar.flex_shrink = 0.0;
++    ops(
++        ui,
++        [label(NodeId(3), "Page", grow), label(BAR, "Bar", bar)].concat(),
++    );
++}
++
++/// Where the toast ends and where the bar starts.
++fn toast_and_bar(ui: &HeadlessUi, text: &str) -> (f32, f32) {
++    let bar = ui.absolute_frame(ui.find_by_text("Bar").unwrap());
++    (toast_at(ui, text).1, bar.y)
++}
++
++#[test]
++fn toasts_keep_above_what_the_window_says() {
++    let mut ui = client();
++    with_a_bar(&mut ui);
++    let show = |text: &str| Op::ShowToast {
++        window: W,
++        toast: ToastSpec::new(text, text),
++    };
++    ops(&mut ui, vec![show("One"), show("Two"), show("Three")]);
++    let (toast, bar) = toast_and_bar(&ui, "One");
++    assert!(toast > bar, "it is over the bar otherwise");
++    // Told while others wait, in a window that has another size by then.
++    let keep = Op::KeepToastsAbove {
++        window: W,
++        id: Some(BAR),
++    };
++    ops(&mut ui, vec![keep]);
++    ui.resize(W, 380.0, 500.0);
++    ui.advance_timers(5_000);
++    let (toast, bar) = toast_and_bar(&ui, "Two");
++    assert_eq!((toast, bar), (bar - 12.0, 440.0));
++    // What is gone takes no room.
++    ops(&mut ui, vec![Op::RemoveNode { id: BAR }]);
++    ui.advance_timers(5_000);
++    assert!(toast_at(&ui, "Three").1 > 440.0);
++    // One that is not there is an error, as for every op.
++    let unknown = Op::KeepToastsAbove {
++        window: W,
++        id: Some(NodeId(99)),
++    };
++    assert_eq!(
++        ui.core().apply_ops(&[unknown]),
++        Err(OpError::UnknownNode(NodeId(99)))
++    );
++}
++
+ #[test]
+ fn a_toast_action_reports_and_its_callback_retires_after() {
+     let mut ui = client();
+@@ -1870,3 +1957,17 @@ fn a_range_adjusted_by_assistive_technology_is_told_to_its_node() {
+     let adjusted = NodeEventKind::AccessibilityAdjusted;
+     assert_eq!(told, [adjusted(0.75), adjusted(1.0)]);
+ }
++
++#[test]
++fn a_long_toast_stays_within_a_narrow_window() {
++    let mut ui = client();
++    ui.resize(W, 380.0, 600.0);
++    let message = "A name that is long enough for more than one line of it is on the toolbar now";
++    let mut toast = ToastSpec::new("t", message);
++    toast.action = Some(ToastActionSpec::new("Undo", CallbackId(1)));
++    ops(&mut ui, vec![Op::ShowToast { window: W, toast }]);
++    for text in [message, "Undo"] {
++        let f = ui.absolute_frame(ui.find_by_text(text).expect("it is shown"));
++        assert!(f.x >= 20.0 && f.x + f.width <= 360.0, "{text}: {f:?}");
++    }
++}
 diff --git a/crates/aluminium-macos/src/appkit/toolbar.rs b/crates/aluminium-macos/src/appkit/toolbar.rs
 index 0cfdd28..977f90b 100644
 --- a/crates/aluminium-macos/src/appkit/toolbar.rs
@@ -1764,7 +2170,7 @@ index 0635fc7..0b8d3df 100644
 +    ACCENT_OVERRIDE.with(|a| a.set(None));
 +}
 diff --git a/crates/aluminium-windows/src/win32/tests_drawing.rs b/crates/aluminium-windows/src/win32/tests_drawing.rs
-index c40aed2..e6030f1 100644
+index c40aed2..72efbcd 100644
 --- a/crates/aluminium-windows/src/win32/tests_drawing.rs
 +++ b/crates/aluminium-windows/src/win32/tests_drawing.rs
 @@ -433,6 +433,42 @@ fn a_dialog_shows_its_panel_over_the_dimmed_content() {
@@ -1810,7 +2216,7 @@ index c40aed2..e6030f1 100644
  /// A toast lies above the window's content, whose controls used to paint
  /// over it.
  #[test]
-@@ -1619,3 +1655,164 @@ fn a_classic_scroll_view_keeps_its_bar_and_gutter() {
+@@ -1619,3 +1655,165 @@ fn a_classic_scroll_view_keeps_its_bar_and_gutter() {
      driver.pump(SETTLE);
      check(&driver, false);
  }
@@ -1857,7 +2263,8 @@ index c40aed2..e6030f1 100644
 +            }
 +            Column::new()
 +                .child(opener("Tell", move || {
-+                    toasts.show(Toast::new("It is done"));
++                    // It stays for all that is compared below.
++                    toasts.show(Toast::new("It is done").timeout(60_000));
 +                }))
 +                .child(Scroll::new(column).grow())
 +                .into()
@@ -2199,19 +2606,30 @@ index 9fb7058..1a9546c 100644
        // The last window closed: the core quits, and the runner stops this
        // worker once the backend returns.
 diff --git a/packages/aluminium-ts/index.d.ts b/packages/aluminium-ts/index.d.ts
-index ac7592d..efe0d9d 100644
+index ac7592d..4607918 100644
 --- a/packages/aluminium-ts/index.d.ts
 +++ b/packages/aluminium-ts/index.d.ts
-@@ -641,6 +641,8 @@ export interface ViewMethods extends View {
+@@ -641,6 +641,10 @@ export interface ViewMethods extends View {
     * them. `true` asks for the platform's own, where the view has one.
     */
    contextMenu(menu?: boolean | Dynamic<readonly MenuEntry[]>): this;
 +  /** Take keyboard focus when it first appears. */
 +  autofocus(): this;
++  /** Let a handle from {@link createHandle} act on it, as a component's `handle` prop does. */
++  handledBy(handle: Handle): this;
    /** The name assistive technology announces. */
    accessibilityLabel(s: Reactive<string>): this;
    /** Extra help assistive technology reads after the name. */
-@@ -771,6 +773,12 @@ export interface SurfaceBuilder extends StackMethods, ViewMethods, SurfaceMethod
+@@ -690,6 +694,8 @@ export interface LayoutMethods extends BaseMethods {
+ 
+ /** Stack layout for `Column` and `Row` children. */
+ export interface StackMethods extends LayoutMethods {
++  /** Keep the window's toasts above it while it is there: a bar at the bottom that is needed meanwhile. */
++  belowToasts(): this;
+   /** Gap between children. */
+   gap(g: number): this;
+   /** Cross-axis alignment of children. */
+@@ -771,6 +777,12 @@ export interface SurfaceBuilder extends StackMethods, ViewMethods, SurfaceMethod
    clickable(b?: Reactive<boolean>): this;
    /** Whether the surface reports hover (set by `onHover`). */
    hoverable(b?: Reactive<boolean>): this;
@@ -2224,7 +2642,7 @@ index ac7592d..efe0d9d 100644
  }
  
  /** A `Shape`: an outline with a fill, a stroke or a gradient. */
-@@ -1187,3 +1195,32 @@ export interface RunOptions {
+@@ -1187,3 +1199,32 @@ export interface RunOptions {
   * (from a handler or effect) throws.
   */
  export function run(options: RunOptions, root: () => Child): void;
@@ -2258,7 +2676,7 @@ index ac7592d..efe0d9d 100644
 + */
 +export function onContextClick(f: ((path: string[], at: { x: number; y: number }) => void) | null): void;
 diff --git a/packages/aluminium-ts/index.js b/packages/aluminium-ts/index.js
-index f15c716..98da322 100644
+index f15c716..1836054 100644
 --- a/packages/aluminium-ts/index.js
 +++ b/packages/aluminium-ts/index.js
 @@ -18,6 +18,8 @@
@@ -2303,16 +2721,20 @@ index f15c716..98da322 100644
  /** An op that is written as JSON already. */
  class RawOp {
    constructor(json) {
-@@ -1274,6 +1302,8 @@ class V {
+@@ -1274,6 +1302,12 @@ class V {
    pointerEvents(m) {
      return this._set('PointerEvents', m, (v) => (v.press ? 1 : 0) | (v.drag ? 2 : 0) | (v.hover ? 4 : 0));
    }
 +  /** Take keyboard focus when it first appears. */
 +  autofocus() { this.focusFirst = true; return this; }
++  /** Let a handle act on it, as a component's `handle` prop does. */
++  handledBy(handle) { this.itsHandle = handle; return this; }
++  /** Keep the window's toasts above it while it is there: a bar at the bottom that is needed meanwhile. */
++  belowToasts() { this.isBelowToasts = true; return this; }
    contextMenu(menu = true) {
      if (typeof menu === 'boolean') return this._set('ContextMenu', menu, (v) => !!v);
      if (NO_TARGET.has(this.kind)) throw noTarget(this, 'contextMenu()');
-@@ -2630,6 +2660,9 @@ class M {
+@@ -2630,6 +2664,9 @@ class M {
      this.id = id;
      this.view = view;
      this.children = [];
@@ -2322,7 +2744,7 @@ index f15c716..98da322 100644
      this.seq = 0;
      this.on = view.on;
      this.keys = NONE; // its own part of the path of its keys (see `keysOf`)
-@@ -2686,6 +2719,7 @@ function mountInto(parent, view, before, win, content) {
+@@ -2686,6 +2723,7 @@ function mountInto(parent, view, before, win, content) {
  
  /** Put `child` (or move it) in `parent`: a node, or a component's slot. */
  function insert(parent, child, before) {
@@ -2330,7 +2752,7 @@ index f15c716..98da322 100644
    emit(
      parent.slot === undefined
        ? { InsertChild: { parent: parent.id, child: child.id, before } }
-@@ -2740,6 +2774,9 @@ function configureTheme(m, view) {
+@@ -2740,6 +2778,9 @@ function configureTheme(m, view) {
  
  function sendProp(m, name, value) {
    if (name === 'AccessibilityLabel') m.label = value;
@@ -2340,14 +2762,21 @@ index f15c716..98da322 100644
    emit({ SetProp: { id: m.id, prop: { [name]: value } } });
  }
  
-@@ -2817,6 +2854,92 @@ function configure(m, view, win, fresh, content) {
+@@ -2817,6 +2858,99 @@ function configure(m, view, win, fresh, content) {
    } else {
      reconcile(m, view.children, win);
    }
 +  if (inspector) arm(m);
 +  if (contextClick) askable(m);
-+  // It can take focus only once it is in the window.
-+  if (fresh && view.focusFirst) queueMicrotask(() => nodes.get(m.id) === m && emit({ Focus: { id: m.id } }));
++  if (m.handle !== view.itsHandle) {
++    m.handle?._detach(m);
++    m.handle = view.itsHandle;
++    m.handle?._attach(m);
++  }
++  // Only once it is in the window.
++  const then = (op) => queueMicrotask(() => nodes.get(m.id) === m && emit(op));
++  if (fresh && view.focusFirst) then({ Focus: { id: m.id } });
++  if (fresh && view.isBelowToasts) then({ KeepToastsAbove: { window: win.id, id: m.id } });
 +}
 +
 +// ---------------------------------------------------------------------------
@@ -2433,7 +2862,7 @@ index f15c716..98da322 100644
  }
  
  /**
-@@ -3427,6 +3550,7 @@ function nodeEvent({ id, seq, subject, kind }) {
+@@ -3427,6 +3561,7 @@ function nodeEvent({ id, seq, subject, kind }) {
    if (!m) return;
    if (subject === m.subject) heard(m);
    handlerWindow = m.win;
@@ -2441,7 +2870,7 @@ index f15c716..98da322 100644
    if (m.view instanceof Component) return componentEvent(m, seq, kind, subject);
    if (kind === 'Clicked') return call(m, 'click');
    if (kind === 'Submitted') return call(m, 'submit');
-@@ -3452,6 +3576,9 @@ function nodeEvent({ id, seq, subject, kind }) {
+@@ -3452,6 +3587,9 @@ function nodeEvent({ id, seq, subject, kind }) {
        return call(m, 'pointer', pointerEvent(value));
      case 'AccessibilityAdjusted':
        return call(m, 'adjust', value);
@@ -2451,7 +2880,7 @@ index f15c716..98da322 100644
      default:
        return undefined;
    }
-@@ -3512,6 +3639,7 @@ function dispatch(events) {
+@@ -3512,6 +3650,7 @@ function dispatch(events) {
          report('an event from the core was lost (a bug in aluminium)', `${name}: ${error}`);
        } else if (!event.Rejected) {
          shell.shellEvent(event);
@@ -2460,7 +2889,7 @@ index f15c716..98da322 100644
          refused();
          rejectedRequests(event.Rejected.error);
 diff --git a/packages/aluminium-ts/schema.js b/packages/aluminium-ts/schema.js
-index 149ad9b..1375145 100644
+index 149ad9b..2396f87 100644
 --- a/packages/aluminium-ts/schema.js
 +++ b/packages/aluminium-ts/schema.js
 @@ -6260,9 +6260,10 @@ export const schema = {
@@ -2505,6 +2934,31 @@ index 149ad9b..1375145 100644
          "4": {
            "ValueChanged": {
              "NEWTYPE": "F64"
+@@ -10102,6 +10116,24 @@ export const schema = {
+             ]
+           }
+         },
++        "34": {
++          "KeepToastsAbove": {
++            "STRUCT": [
++              {
++                "window": {
++                  "TYPENAME": "WindowId"
++                }
++              },
++              {
++                "id": {
++                  "OPTION": {
++                    "TYPENAME": "NodeId"
++                  }
++                }
++              }
++            ]
++          }
++        },
+         "4": {
+           "RemoveNode": {
+             "STRUCT": [
 diff --git a/packages/aluminium-ts/ui.d.ts b/packages/aluminium-ts/ui.d.ts
 index 502a51c..7ff99e9 100644
 --- a/packages/aluminium-ts/ui.d.ts
@@ -2525,7 +2979,7 @@ index 502a51c..7ff99e9 100644
  
  /** Props of {@link Tabs}. */
 diff --git a/packages/aluminium-ts/wire.d.ts b/packages/aluminium-ts/wire.d.ts
-index 65c4784..4f3d1a5 100644
+index 65c4784..e17a220 100644
 --- a/packages/aluminium-ts/wire.d.ts
 +++ b/packages/aluminium-ts/wire.d.ts
 @@ -766,6 +766,10 @@ export type NodeEventKind =
@@ -2539,3 +2993,14 @@ index 65c4784..4f3d1a5 100644
    } };
  
  export type NodeId = number;
+@@ -938,6 +942,10 @@ export type Op =
+     window: WindowId | null;
+     message: string;
+     priority: AnnouncementPriority;
++  } }
++  | { KeepToastsAbove: {
++    window: WindowId;
++    id: NodeId | null;
+   } };
+ 
+ export type OpError =

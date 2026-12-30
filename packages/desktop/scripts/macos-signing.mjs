@@ -70,6 +70,8 @@ export function isMachO(file) {
       0xcffaedfe, // MH_CIGAM_64 (how an arm64/x86_64 slice reads big-endian)
       0xcafebabe, // FAT_MAGIC (universal)
       0xbebafeca, // FAT_CIGAM
+      0xcafebabf, // FAT_MAGIC_64
+      0xbfbafeca, // FAT_CIGAM_64
     ].includes(magic);
   } finally {
     fs.closeSync(fd);

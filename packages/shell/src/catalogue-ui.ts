@@ -673,6 +673,7 @@ function build(desk: Desk) {
 
 export function settingsPage(desk: Desk): Child {
   const { release } = desk.host;
+  const newer = computed(() => desk.newer.get() !== null);
   return own(
     'settings',
     Dyn(() => {
@@ -751,13 +752,43 @@ export function settingsPage(desk: Desk): Child {
                 ),
               ]
             : []),
+          ...(desk.host.openClassic
+            ? [
+                card(
+                  'settings.classic.card',
+                  heading(words.settings.classic),
+                  caption(words.settings.classicHelp).wrap(),
+                  Row(
+                    Button(words.settings.openClassic)
+                      .controlSize('small')
+                      .testId('settings.classic')
+                      .onClick(() => desk.openClassic())
+                  )
+                ),
+              ]
+            : []),
           ...(release
             ? [
                 card(
                   'settings.about.card',
                   heading(release.name),
                   // To be copied when asking for help.
-                  caption(words.settings.version(release.version)).selectable().testId('settings.version')
+                  caption(words.settings.version(release.version)).selectable().testId('settings.version'),
+                  Show(
+                    () => newer.get(),
+                    () =>
+                      Column(
+                        Text(() => words.settings.newer(desk.newer.get() ?? '')).wrap(),
+                        Row(
+                          Button(words.settings.openDownload)
+                            .controlSize('small')
+                            .testId('settings.newer')
+                            .onClick(() => desk.host.newer!.openPage())
+                        )
+                      )
+                        .gap(8)
+                        .align('stretch')
+                  )
                 ),
               ]
             : [])
@@ -775,8 +806,8 @@ export function switcher(desk: Desk, thumb = false): Child {
   const applets = ['catalogue', 'workspace'] as const;
   return Show(
     () => desk.both.get(),
-    () =>
-      Row(
+    () => {
+      const row = Row(
         ui.Segmented({
           items: applets.map((applet) => words[applet]),
           selected: () => applets.indexOf(desk.applet.get()),
@@ -786,7 +817,10 @@ export function switcher(desk: Desk, thumb = false): Child {
           grow: true,
           onSelect: (n) => desk.switchTo(applets[n]),
         })
-      ).padding([8, 8])
+      ).margin([8, 8]);
+      // At the bottom, messages would lie on it.
+      return thumb ? row.belowToasts() : row;
+    }
   ).shrink(0);
 }
 

@@ -1,14 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capabilities granted to the main window: invoke the backend commands, open external URLs, send notifications, drive the bundled appliance CLI, self-update from the signed update feed.",
+  "description": "Capabilities granted to the main window: invoke the backend commands, open external URLs, send notifications, drive the bundled appliance CLI.",
   "windows": ["main", "app-*"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
     "shell:allow-open",
-    "updater:default",
-    "process:default",
     {
       "identifier": "shell:allow-execute",
       "allow": [

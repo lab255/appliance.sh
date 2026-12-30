@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "updater",
+  "description": "Self-update from the signed update feed, and start again after it. Left out of a build without the feature \"updater\".",
+  "windows": ["main", "app-*"],
+  "permissions": ["updater:default", "process:default"]
+}

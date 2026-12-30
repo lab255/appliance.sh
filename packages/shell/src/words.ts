@@ -349,6 +349,8 @@ export function wordsFor(system: System) {
       apartLater: 'Each has its own window the next time Appliance opens.',
       openPlugins: 'Open Plugins',
       version: (is: string) => `Version ${is}`,
+      newer: (is: string) => `Appliance ${is} is available`,
+      openDownload: t('Open the download page'),
       plugins: 'Add pages, commands and more to Appliance.',
       /** Asked about in an installed app, and off until then. */
       changes: t('Change Appliance itself'),
@@ -379,6 +381,13 @@ export function wordsFor(system: System) {
         title: 'Turn off changes to Appliance itself?',
         help: 'The original Appliance is used, and plugins with code stop. Your changes and plugins are kept. Appliance restarts, and commands running in terminals and cards stop.',
       },
+      /** The desktop app that was there before this one, by the name that people know it by. */
+      classic: 'Appliance Classic',
+      classicHelp:
+        'Servers and cloud, deploying, network rules, credential rules and teams are only in Appliance Classic.',
+      openClassic: t('Switch to Appliance Classic…'),
+      classicFailed: 'Appliance Classic didn’t open',
+      classicStays: 'Nothing was changed.',
       changesAreOn: 'Changes to Appliance itself are on.',
       changesLater: 'Appliance can be changed the next time it opens.',
     },

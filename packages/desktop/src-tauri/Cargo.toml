@@ -10,6 +10,14 @@ rust-version = "1.89"
 name = "appliance_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+default = ["updater"]
+# The app's own updater. Left out where the app is part of a package that is
+# updated as a whole: see "Inside a package" in the README.
+updater = ["dep:tauri-plugin-updater", "dep:tauri-plugin-process"]
+# The Mac app inside such a package: it starts only from there. See src/start.rs.
+inside = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -32,11 +40,11 @@ tauri-plugin-dialog = "2"
 # (@tauri-apps/plugin-updater); the public key + endpoints live in
 # tauri.conf.json's `plugins.updater`. Desktop-only and macOS/Windows/
 # Linux-AppImage capable — see the README's "Auto-update" section.
-tauri-plugin-updater = "2"
+tauri-plugin-updater = { version = "2", optional = true }
 # The updater installs the downloaded bundle via the OS; on macOS the
 # process is restarted with the new app, which needs the process
 # plugin's `relaunch`.
-tauri-plugin-process = "2"
+tauri-plugin-process = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
@@ -46,3 +54,21 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 base64 = "0.22.1"
 portable-pty = "0.8"
+
+# What the user sees when the app does not start: see src/start.rs.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "NSAlert",
+  "NSApplication",
+  "NSPanel",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSWindow",
+  "NSWorkspace",
+  "libc",
+] }
+objc2-foundation = "0.3"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+tauri = { version = "2", features = ["test"] }

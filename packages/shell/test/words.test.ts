@@ -28,6 +28,8 @@ const ELSEWHERE = [
   'desktop-plugins.ts',
   'desktop-self.ts',
   'feedback.ts',
+  // What it tells the website.
+  'newer.ts',
   'page-comments.ts',
   'sample-plugin.ts',
   'self-files.ts',

@@ -139,6 +139,7 @@ jobs:
           workspaces: |
             packages/credential-store
             packages/credhelper
+            packages/desktop/src-tauri
             packages/vm
       - name: cargo build / test / clippy (credential store)
         working-directory: packages/credential-store
@@ -158,6 +159,16 @@ jobs:
           cargo build
           cargo test
           cargo clippy -- -D warnings
+      # Tauri's build script needs only that these files are there.
+      - name: Test when the Mac app starts
+        working-directory: packages/desktop/src-tauri
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          mkdir -p binaries vm-bin apiserver-bin ../dist
+          touch binaries/appliance-{,credhelper-}aarch64-apple-darwin vm-bin/appliance-vm
+          cargo test --locked --lib -- start:: app_window
+          cargo test --locked --no-default-features --features inside --lib -- start:: app_window
 
   windows:
     name: Windows desktop + CLI
@@ -226,6 +237,8 @@ jobs:
           New-Item -ItemType File -Force packages/desktop/src-tauri/vm-bin/appliance-vm.exe | Out-Null
       - name: Test desktop Rust
         run: cargo test --locked --manifest-path packages/desktop/src-tauri/Cargo.toml --lib -- credential
+      - name: Check desktop Rust without its updater
+        run: cargo check --locked --manifest-path packages/desktop/src-tauri/Cargo.toml --no-default-features
       - name: Test credential store Rust
         run: >-
           cargo test --manifest-path packages/credential-store/Cargo.toml

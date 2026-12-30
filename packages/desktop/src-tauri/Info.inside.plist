@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- This app has no updater of its own. It is part of a package that is updated as a whole. -->
+  <key>ApplianceInside</key>
+  <true/>
+  <!-- Only the name that people see. The file and the identifier keep theirs. -->
+  <key>CFBundleName</key>
+  <string>Appliance Classic</string>
+  <key>CFBundleDisplayName</key>
+  <string>Appliance Classic</string>
+</dict>
+</plist>

@@ -63,12 +63,12 @@ if (!identityPresent(IDENTITY)) {
   process.exit(0);
 }
 
-// Resolve the freshly bundled .app. Tauri writes it under the release
+// The .app that the caller names, or the freshly bundled one. Tauri writes it under the release
 // bundle dir; glob for *.app so a productName change doesn't break us.
 const macosBundleDir = path.join(desktopRoot, 'src-tauri', 'target', 'release', 'bundle', 'macos');
-let appPath;
+let appPath = process.argv[2];
 try {
-  const app = fs.readdirSync(macosBundleDir).find((e) => e.endsWith('.app'));
+  const app = !appPath && fs.readdirSync(macosBundleDir).find((e) => e.endsWith('.app'));
   if (app) appPath = path.join(macosBundleDir, app);
 } catch {
   // bundle dir absent — nothing to sign

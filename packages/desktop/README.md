@@ -56,6 +56,7 @@ pnpm build               # Vite frontend build → dist/
 pnpm tauri dev           # Launch the Tauri window (runs `pnpm dev` first)
 pnpm tauri build         # Build installers for the current platform (dev re-sign)
 pnpm tauri:build:release # Release build: Developer ID sign + updater artifacts
+pnpm tauri:build:inside  # The Mac app without its own updater, for the inside of a package
 ```
 
 `tauri:build` is the day-to-day local build; it re-signs with the stable
@@ -92,6 +93,38 @@ available version + notes → "Download & install" (with a progress bar) →
 (`ConsoleHost.updater`, an optional desktop-only capability), so the web shell
 simply doesn't render the panel, and the browser mock host (`?mock-host`)
 simulates the whole flow for UI work.
+
+### Inside a package
+
+An app inside a package that is updated as a whole must not look for updates, nor put another app in its own place.
+`pnpm tauri:build:inside` makes such a Mac app. It is the ordinary one, with the same identifier and signature, but:
+
+- The updater is not in the program, in what its page may ask for, in the page, or in its settings. That is the Cargo
+  feature `updater`, which is on by default, and Vite's mode `inside`.
+- Settings says that updates come with the package.
+- The menu bar, the Dock and the windows call it Appliance Classic. The file and the identifier keep their names.
+- `ApplianceInside` is `true` in its `Info.plist`, so that a packager can tell the two apart.
+
+It opens only from its package: see the next section. Only the `.app` is made, without a disk image or an archive for
+updates, and it needs no key for updates. The build signs each program on its own and then the app, with the Developer ID
+when there is one and otherwise for this computer only. All have the hardened runtime. Only `appliance-vm` has an
+entitlement, the one for virtual machines, as in our disk image. It is not notarised: that is for the whole package.
+
+`scripts/check-inside.mjs` checks all this at the end. Run it again with the app from the disk image of the same version as a
+second path, and with the team that signed both as a third word: then it also checks that macOS takes the two for the
+same app, so that saved keys and permissions fit both. The app that a release build leaves in `bundle/macos` is not the one to compare with:
+`notarize-macos.mjs` signs that one once more, with other entitlements, after it was packed.
+
+### One desktop app at a time
+
+On a Mac, only one desktop app of Appliance is open at a time. The one that opens takes the lock
+`~/.appliance/desktop.lock` and has it until it ends. If another one has it, the app says so, brings that one to the
+front and ends. A build from the source with debug assertions, as in `pnpm tauri dev`, does not look.
+
+The app inside a package gets the lock from the program of the package, on descriptor 3, and starts in no other way.
+Opened by itself, it opens its package instead. If the user has not chosen it, in `~/.appliance/desktop-choice.json`,
+it ends with the status 83. `testdata/desktop-choice.json` lists what such a file can say, for both programs. `src-tauri/src/start.rs` has the rules, and comes before anything else
+in the app.
 
 ### Generating the updater keypair (one time, per project)
 

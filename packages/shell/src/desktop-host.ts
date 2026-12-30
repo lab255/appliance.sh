@@ -26,6 +26,7 @@ import {
   type Status,
 } from './host.ts';
 import { boardJson, installedApp, isLocal, newBoard, parseBoard, type Board } from './model.ts';
+import { newerVersion, onNewerVersion, openDownloadPage } from './newer.ts';
 import { Plain } from './output.ts';
 import { CODE_OFF, HAS_CODE } from './plugins.ts';
 import { edited } from './self-files.ts';
@@ -33,7 +34,7 @@ import { spawnProblem } from './problem.ts';
 import { quoted, Session, spawnCli } from './session.ts';
 import type { Marks } from './tokens.ts';
 import { Tunnel } from './tunnel.ts';
-import { readPrefs, request, writePrefs } from './windows.ts';
+import { canSwitch, readPrefs, request, switchDesktop, writePrefs } from './windows.ts';
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -72,7 +73,9 @@ export class DesktopHost implements Host {
 
   readonly packaged: boolean;
   readonly release?: Release;
+  readonly newer = { version: newerVersion, onChange: onNewerVersion, openPage: openDownloadPage };
   readonly asksChanges: boolean;
+  readonly openClassic = canSwitch() ? switchDesktop : undefined;
 
   private readonly marks?: () => Marks;
 

@@ -1,6 +1,16 @@
 /** What is open and what it has run. No views here. */
 
-import { batch, computed, effect, inspectPresses, signal, type Signal } from 'aluminium';
+import {
+  batch,
+  computed,
+  createHandle,
+  effect,
+  inspectPresses,
+  onCleanup,
+  signal,
+  type Handle,
+  type Signal,
+} from 'aluminium';
 import { AGENTS, DEFAULTS, type AgentId, type AgentKind, type AgentSettings, type AgentState } from './agents.ts';
 import {
   ABOUT,
@@ -53,7 +63,16 @@ import {
 } from './model.ts';
 import { Transcript } from './output.ts';
 import { ask, commandSays, commandState, tell, toast, watchClears } from './parts.ts';
-import { active, agentsOf, CODE_OFF, commandFor, type Installed, type Part, type Plugin } from './plugins.ts';
+import {
+  active,
+  agentsOf,
+  CODE_OFF,
+  commandFor,
+  samePicks,
+  type Installed,
+  type Part,
+  type Plugin,
+} from './plugins.ts';
 import { Shelf } from './shelf.ts';
 import { words } from './words.ts';
 
@@ -114,6 +133,8 @@ export interface Thread {
 /** The page that makes an appliance, and the one that connects agents. */
 export const NEW = 'new';
 export const AGENTS_PAGE = 'agents';
+/** The list of all comments, which is of no part. See `opener`. */
+export const LIST = 'list';
 /** As many comments as a page may fill a board with. */
 const MOST = 200;
 const idle = (): Signal<Status> => signal<Status>({ is: 'idle' });
@@ -184,6 +205,11 @@ export class Desk {
   private saving: Promise<unknown> = Promise.resolve();
   readonly host: Host;
 
+  /** A newer version that can be downloaded, and the one that the person closed the line about in this window. */
+  readonly newer = signal<string | null>(null);
+  readonly newerClosed = signal<string | null>(null);
+  private stopNewer = () => {};
+
   constructor(host: Host) {
     this.host = host;
     this.failures = new Failures(
@@ -194,6 +220,10 @@ export class Desk {
     effect(() => this.failures.see(this.place.get()));
     this.shelf = new Shelf(host.store, this.failures);
     this.extensions = new Extensions(this.reach());
+    const { newer } = host;
+    if (!newer) return;
+    this.newer.set(newer.version());
+    this.stopNewer = newer.onChange(() => this.newer.set(newer.version()));
   }
 
   async begin(): Promise<void> {
@@ -304,6 +334,18 @@ export class Desk {
         this.applet.set('workspace');
       });
     } else toast(words.settings.apartLater);
+  }
+
+  /** The program that opened Appliance asks the person, so nothing is asked here. */
+  openClassic(): void {
+    const fail = this.failures.attempt(SETTINGS);
+    let error = new Error(words.settings.classicStays);
+    try {
+      if (this.host.openClassic?.()) return;
+    } catch (why) {
+      error = why as Error;
+    }
+    fail(words.settings.classicFailed, error, { again: () => this.openClassic() });
   }
 
   /** Let Appliance itself be changed, or not any more. Every window opens again, as each has it or not from the start. */
@@ -801,6 +843,31 @@ export class Desk {
     });
   }
 
+  /** What opens comments and is drawn now: the mark of each part, and the button for the list. */
+  private readonly openers = new Map<string, Handle>();
+  /** Call it while building what opens the comments of `part`, or the list. It is given what is returned. */
+  opener(part: string): Handle {
+    const handle = createHandle();
+    this.openers.set(part, handle);
+    onCleanup(() => void (this.openers.get(part) === handle && this.openers.delete(part)));
+    return handle;
+  }
+  /** As the person is done with them: what opened them has the keyboard again. */
+  leaveComments(): void {
+    const [thread, listing] = [this.thread.peek(), this.listing.peek()];
+    this.closeComments();
+    if (!thread) return listing ? this.openers.get(LIST)?.focus() : undefined;
+    // Where a pointer opened them the keyboard was elsewhere.
+    const part = thread.at ? null : thread.part;
+    // Without a comment there is no mark, and one that comes later is not to take it.
+    const marked =
+      !!part &&
+      !!this.now()
+        ?.board.peek()
+        .notes.some((n) => n.on === part);
+    if (marked) this.openers.get(part)?.focus();
+  }
+
   /** Have the next press pick what to comment on, where there is no right click. */
   pick(on: boolean): void {
     if (on === this.picking.peek()) return;
@@ -865,7 +932,8 @@ export class Desk {
   }
 
   /** Returns whether it was kept, which closes it. */
-  async addComment(live: Live | null, { part, spot, about }: Thread): Promise<boolean> {
+  async addComment(live: Live | null, thread: Thread): Promise<boolean> {
+    const { part, spot, about } = thread;
     const text = this.words.peek().trim();
     if (!text) return false;
     const own = about === 'spot';
@@ -873,10 +941,9 @@ export class Desk {
     if (!to) return false;
     const add = (b: Board) => void (own ? addNote(b, 'desktop', text, spot!) : addNote(b, part!, text));
     if (!(await this.edit(add, to))) return false;
-    batch(() => {
-      this.words.set('');
-      this.thread.set(null);
-    });
+    // That may take a while, and the person may be at something else by now.
+    if (this.words.peek().trim() === text) this.words.set('');
+    if (this.thread.peek() === thread) this.leaveComments();
     if (own && this.now() !== to) {
       toast(words.self.kept, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
     }
@@ -888,18 +955,35 @@ export class Desk {
 
   /** Read what there is, and have its code run or not. `again`: one to start anew. */
   async findPlugins(again?: string): Promise<void> {
+    await this.followPlugins(await this.pluginsNow(), again);
+  }
+  private reading: Promise<unknown> = Promise.resolve();
+  /** One after the other: an earlier one that ends late would put back what was there before. */
+  private pluginsNow(): Promise<Installed[]> {
+    const read = this.reading.then(() => this.readPlugins());
+    this.reading = read.catch(() => undefined);
+    return read;
+  }
+  /** Not part of the reading, nor to be waited for by what has to be said: a plugin may never be done with its start. */
+  private async followPlugins(found: Installed[], again?: string): Promise<void> {
+    if (!this.host.plugins.plain) await this.extensions.follow(found, again);
+  }
+  private async readPlugins(): Promise<Installed[]> {
     // This also runs by itself, which ends nothing else that failed there.
     const fail = this.failures.attempt(PLUGINS, words.plugins.cantRead);
     const { plugins } = this.host;
+    const { picks } = this.extensions;
     let found: Installed[] = [];
     try {
       found = await plugins.list();
-      this.extensions.picks.set(await plugins.picks());
+      const read = await plugins.picks();
+      // The same ones would draw the lists anew, and take one away that a person is choosing from.
+      if (!samePicks(read, picks.peek())) picks.set(read);
     } catch (error) {
       fail(words.plugins.cantRead, error, { again: () => void this.findPlugins() });
     }
     this.plugins.set(found);
-    if (!plugins.plain) await this.extensions.follow(found, again);
+    return found;
   }
   private async startPlugins(): Promise<void> {
     // A browser may not have them read, and would be told that they can’t be.
@@ -913,27 +997,40 @@ export class Desk {
       toast([...crashed, words.settings.changesAreOn].join('. '), settings);
     } else if (crashed.length) toast(crashed[0]);
   }
-  private async changePlugins(change: Promise<void>): Promise<boolean> {
+  private changing: Promise<unknown> = Promise.resolve();
+  /** One after the other, too, as each is made to what the last one left. */
+  private async changePlugins(change: () => Promise<void>): Promise<boolean> {
     const fail = this.failures.attempt(PLUGINS);
-    const problem = await change.then(
+    const changed = this.changing.then(change).then(
       () => null,
       (error: Error) => error
     );
+    this.changing = changed;
+    const problem = await changed;
     // What is on screen is what there is, also when it did not work.
-    await this.findPlugins();
-    if (problem) fail(words.window.notSaved, problem);
+    const found = await this.pluginsNow();
+    if (problem) {
+      // The list shows what was chosen, so it is drawn anew though nothing changed.
+      this.extensions.picks.update((picks) => ({ ...picks }));
+      fail(words.window.notSaved, problem);
+    }
+    await this.followPlugins(found);
     return !problem;
   }
-  addPlugin = (plugin: Plugin): Promise<boolean> => this.changePlugins(this.host.plugins.save(plugin));
-  turnPlugin = (id: string, on: boolean): Promise<boolean> => this.changePlugins(this.host.plugins.turn(id, on));
+  addPlugin = (plugin: Plugin): Promise<boolean> => this.changePlugins(() => this.host.plugins.save(plugin));
+  turnPlugin = (id: string, on: boolean): Promise<boolean> => this.changePlugins(() => this.host.plugins.turn(id, on));
   pickPart = (part: Part, id: string): Promise<boolean> =>
-    this.changePlugins(this.host.plugins.savePicks({ ...this.extensions.picks.peek(), [part]: id }));
+    this.changePlugins(async () => {
+      const { plugins } = this.host;
+      // What is saved, as what is on screen may be from before the last choice.
+      await plugins.savePicks({ ...(await plugins.picks()), [part]: id });
+    });
   removePlugin(id: string, name: string): void {
     ask(
       words.plugins.askRemove(name),
       words.plugins.askRemoveHelp,
       { title: words.remove, destructive: true },
-      () => void this.changePlugins(this.host.plugins.remove(id))
+      () => void this.changePlugins(() => this.host.plugins.remove(id))
     );
   }
 
@@ -1144,6 +1241,7 @@ export class Desk {
   /** What it started ends with the window. */
   close(): void {
     this.stopGreeting();
+    this.stopNewer();
     this.extensions.close();
     this.host.close();
   }

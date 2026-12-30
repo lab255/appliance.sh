@@ -58,6 +58,7 @@ import {
   heading,
   hearShellEvents,
   icon,
+  iconButton,
   log,
   message,
   mono,
@@ -137,6 +138,31 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
           .justify('end');
     return strip.padding([12, 6]).gap(8);
   };
+  // Closed, it is there again in the next window, or for the next version. Settings says it, too.
+  const newer = computed(() => (desk.newer.get() === desk.newerClosed.get() ? null : desk.newer.get()));
+  tells(() => (newer.get() ? words.settings.newer(newer.get()!) : ''));
+  // Computed, or another version would draw its buttons anew, and lose Return on the one that has the keyboard.
+  const says = computed(() => newer.get() !== null && desk.place.get() !== SETTINGS);
+  const update = Show(
+    () => says.get(),
+    () =>
+      Row(
+        caption(() => words.settings.newer(newer.get() ?? ''))
+          .wrap()
+          .grow()
+          .minWidth(0),
+        Button(words.settings.openDownload)
+          .controlSize('small')
+          .testId('newer.open')
+          .onClick(() => desk.host.newer!.openPage()),
+        iconButton('close', words.close, () => desk.newerClosed.set(desk.newer.peek()), { quiet: true }).testId(
+          'newer.close'
+        )
+      )
+        .gap(8)
+        .align('center')
+        .padding([12, 6])
+  ).shrink(0);
   // Where the sidebar folds away the switch is at the thumb's end instead.
   const below = Show(
     () => narrow.get(),
@@ -155,7 +181,7 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
         ).align('stretch')
       : Column();
   });
-  return Surface(Dyn(above).shrink(0), both, strips.shrink(0), below, popover(desk, size, small, mac))
+  return Surface(Dyn(above).shrink(0), update, both, strips.shrink(0), below, popover(desk, size, small, mac))
     .align('stretch')
     .grow()
     .testId('window');

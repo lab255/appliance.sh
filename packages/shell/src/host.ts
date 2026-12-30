@@ -137,6 +137,15 @@ export interface Plugins {
   where?(id: string): string;
 }
 
+export interface Newer {
+  /** The version that can be downloaded, or null. */
+  version(): string | null;
+  /** Hear when that changes. Returns how to stop. */
+  onChange(callback: () => void): () => void;
+  /** Open the page to download it from, in the person's browser. */
+  openPage(): void;
+}
+
 /** An Appliance that was installed: what it is called, and which it is. */
 export interface Release {
   name: string;
@@ -163,6 +172,8 @@ export interface Host {
   readonly remote?: Connection;
   /** For Settings to say. There is none for a checkout, or sample data. */
   readonly release?: Release;
+  /** Whether there is a newer version, where one is looked for. Nothing is said of a look that failed. */
+  readonly newer?: Newer;
   /** This window is for one applet only. */
   readonly only: Applet | null;
   prefs(): Promise<Prefs>;
@@ -174,6 +185,11 @@ export interface Host {
   alone(): void;
   /** Start this window again now, which is for `self`, or `every` window. Returns whether it can. */
   reopen(self: Applet | null, every?: boolean): boolean;
+  /**
+   * Ask for Appliance Classic, the earlier desktop, where the app has it too. The question is asked by
+   * the program that opened Appliance, which closes this window on a yes. Returns whether it is there to ask.
+   */
+  readonly openClassic?: () => boolean;
   /** People choose in Settings whether Appliance itself can be changed. */
   readonly asksChanges?: boolean;
   /** An edited copy of Appliance is there, which runs once that is allowed. */

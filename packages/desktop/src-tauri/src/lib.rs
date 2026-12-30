@@ -61,6 +61,10 @@ mod cluster_gc;
 // ---- Inspection (W3): host-only baseline and read-only snapshot API ----
 mod inspection;
 mod new_key;
+#[cfg(target_os = "macos")]
+mod start;
+#[cfg(all(feature = "inside", feature = "updater"))]
+compile_error!("The app inside a package has no updater: build with --no-default-features.");
 mod terminal;
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -972,9 +976,16 @@ fn runtime_app_window_label(app_id: &str) -> Result<String, String> {
     Ok(format!("app-{safe}-{hash:08x}"))
 }
 
+/// The name that people see. Inside a package there is another desktop app beside this one.
+const SHOWN_NAME: &str = if cfg!(feature = "inside") {
+    "Appliance Classic"
+} else {
+    "Appliance"
+};
+
 fn runtime_app_window_title(name: &str) -> String {
     format!(
-        "{} — Appliance",
+        "{} — {SHOWN_NAME}",
         if name.trim().is_empty() {
             "App"
         } else {
@@ -8121,12 +8132,15 @@ async fn able_account(action: String, switch_account: bool) -> Result<appliance_
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // First of all: one desktop app at a time.
+    #[cfg(target_os = "macos")]
+    start::check();
     // Order matters: user paths are added first, then managed bins are
     // prepended so helpers win on PATH. `vm_binary()` independently prefers
     // its HOME-managed engine before consulting PATH.
     ensure_user_paths_on_path();
     ensure_managed_bins_on_path();
-    let mut builder = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init());
@@ -8136,12 +8150,21 @@ pub fn run() {
     // in place, and `process::relaunch` restarts into the new version.
     // Mobile targets have no equivalent (app-store managed), so gate
     // both plugins behind `#[cfg(desktop)]` to keep the mobile build
-    // compiling.
-    #[cfg(desktop)]
+    // compiling. A build without the feature `updater` has neither.
+    #[cfg(all(desktop, feature = "updater"))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    // For the menu and the window. The name in Info.plist is in Info.inside.plist.
+    #[cfg(feature = "inside")]
     {
-        builder = builder
-            .plugin(tauri_plugin_updater::Builder::new().build())
-            .plugin(tauri_plugin_process::init());
+        context.package_info_mut().name = SHOWN_NAME.into();
+        for window in &mut context.config_mut().app.windows {
+            window.title = SHOWN_NAME.into();
+        }
     }
 
     builder
@@ -8276,7 +8299,7 @@ pub fn run() {
             terminal_sessions,
             terminal_kill_session
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 
@@ -9484,7 +9507,13 @@ case "$3" in --*) echo "error: unexpected argument '${3%%=*}' found" >&2; exit 2
             runtime_app_window_label("a.b").unwrap(),
             runtime_app_window_label("a-b").unwrap()
         );
+        #[cfg(not(feature = "inside"))]
         assert_eq!(runtime_app_window_title("Journal"), "Journal — Appliance");
+        #[cfg(feature = "inside")]
+        assert_eq!(
+            runtime_app_window_title("Journal"),
+            "Journal — Appliance Classic"
+        );
     }
 
     fn app_window_descriptor(url: &str, host_port: u16) -> RuntimeAppWindowDescriptor {
