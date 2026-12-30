@@ -104,9 +104,19 @@ An app inside a package that is updated as a whole must not look for updates, no
 - Settings says that updates come with the package.
 - `ApplianceInside` is `true` in its `Info.plist`, so that a packager can tell the two apart.
 
-Only the `.app` is made, without a disk image or an archive for updates, and it needs no key for updates. It is signed
+It opens only from its package: see the next section. Only the `.app` is made, without a disk image or an archive for updates, and it needs no key for updates. It is signed
 as a release is when a Developer ID is there, and not notarised: that is for the whole package.
 `scripts/check-inside.mjs` checks it at the end.
+
+### One desktop app at a time
+
+On a Mac, only one desktop app of Appliance is open at a time. The one that opens takes the lock
+`~/.appliance/desktop.lock` and has it until it ends. If another one has it, the app says so, brings that one to the
+front and ends. A build from the source with debug assertions, as in `pnpm tauri dev`, does not look.
+
+The app inside a package gets the lock from the program of the package, on descriptor 3, and starts in no other way.
+Opened by itself, it opens its package instead. `src-tauri/src/start.rs` has the rules, and comes before anything else
+in the app.
 
 ### Generating the updater keypair (one time, per project)
 
