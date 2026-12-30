@@ -33,6 +33,8 @@ after(() => rm(home, { recursive: true, force: true }));
 test('who only uses appliances gets the Catalogue, and who has built gets both', async () => {
   assert.deepEqual(readPrefs(home), { workspace: false, together: true, changes: false });
   await mkdir(join(home, '.appliance/shell'), { recursive: true });
+  await writeFile(join(home, '.appliance/shell/appliance-desktop.json'), '{}');
+  assert.equal(readPrefs(home).workspace, false, 'who has only commented on Appliance has not built');
   await writeFile(join(home, '.appliance/shell/shop.json'), '{}');
   assert.deepEqual(readPrefs(home), { workspace: true, together: true, changes: false });
   writePrefs({ ...PREFS, together: false }, home);
@@ -382,17 +384,16 @@ test('the question about a publisher names the app whose data it gets', () => {
   });
 });
 
-test('a board changed by the other window is found, once', async () => {
+test('a board changed by the other window is found', async () => {
   const one = new DesktopHost({ cli, home });
   const two = new DesktopHost({ cli, home });
-  await one.save('tide', newBoard('Tide'));
+  await one.change('tide', () => newBoard('Tide'));
   await two.list();
-  assert.equal(await two.changed('tide'), null);
   const next = newBoard('Tide');
   addAction(next, 'Hello', 'echo hello');
-  await one.save('tide', next);
-  assert.deepEqual(await two.changed('tide'), next);
-  assert.equal(await two.changed('tide'), null);
+  await one.change('tide', () => next);
+  assert.deepEqual(await two.board('tide'), next);
+  assert.equal(await two.board('none'), null);
   one.close();
   two.close();
 });

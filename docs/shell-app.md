@@ -228,8 +228,8 @@ While they are off:
 - Plugins with code are listed, and say where to turn them on. Those that only add buttons, cards and agents work.
 - The project "Appliance Desktop" is there, and what an agent changed in it can be read and not used.
 
-People can comment on Appliance itself in every build, and have an agent change a copy of its source in the project
-"Appliance Desktop". They read the changes there. Only running them needs the switch.
+People can comment on Appliance itself in every build, also without the Workspace. With it an agent can change a copy
+of its source in the project "Appliance Desktop". They read the changes there. Only running them needs the switch.
 
 With `"changeable": false`, as in the released app, there is no switch, and they are always off. That is in `build.json`
 inside the app, which the signature covers, so no variable or setting changes it. An app without that file is damaged

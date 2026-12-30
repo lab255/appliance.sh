@@ -28,9 +28,9 @@ import {
 } from 'aluminium';
 import { appletOf, BROWSE, INSTALLED, PLUGINS, SETTINGS, type Applet } from './applets.ts';
 import type { AgentKind, AgentState } from './agents.ts';
-import { floating, notesOn, pin, popover } from './comments-ui.ts';
+import { floating, floats, notesOn, pin, popover, waits } from './comments-ui.ts';
 import { cataloguePage, catalogueRows, settingsPage, switcher } from './catalogue-ui.ts';
-import { AGENTS_PAGE, Desk, NEW, type Live, type Sending } from './desk.ts';
+import { AGENTS_PAGE, Desk, NEW, type Details, type Live, type Sending } from './desk.ts';
 import { hunks, plainly, spelled, type Edit, type Run } from './diff.ts';
 import { TASK } from './feedback.ts';
 import { SELF, type Host } from './host.ts';
@@ -38,6 +38,8 @@ import {
   addAction,
   addBlock,
   isAddress,
+  isItem,
+  itemOf,
   partsOf,
   runs,
   shiftItem,
@@ -143,10 +145,8 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
   // Closed, it is there again in the next window, or for the next version. Settings says it, too.
   const newer = computed(() => (desk.newer.get() === desk.newerClosed.get() ? null : desk.newer.get()));
   tells(() => (newer.get() ? words.settings.newer(newer.get()!) : ''));
-  // Computed, or another version would draw its buttons anew, and lose Return on the one that has the keyboard.
-  const says = computed(() => newer.get() !== null && desk.place.get() !== SETTINGS);
   const update = Show(
-    () => says.get(),
+    () => desk.newerShown.get(),
     () =>
       Row(
         caption(() => words.settings.newer(newer.get() ?? ''))
@@ -164,6 +164,30 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
         .gap(8)
         .align('center')
         .padding([12, 6])
+  ).shrink(0);
+  // One line at a time above the page.
+  const tellsHow = computed(() => desk.hint.get() && !desk.newerShown.get());
+  tells(() => (tellsHow.get() ? words.comments.how : ''));
+  const how = Show(
+    () => tellsHow.get(),
+    () =>
+      Row(
+        caption(words.comments.how).wrap().grow().minWidth(0),
+        iconButton('close', words.close, () => desk.hint.set(false), { quiet: true }).testId('comments.how.close')
+      )
+        .gap(8)
+        .align('center')
+        .padding([12, 6])
+  ).shrink(0);
+  // Elsewhere the toolbar over the board says it.
+  const picks = computed(() => {
+    const live = desk.loaded.get() && !desk.problem.get() ? desk.current() : null;
+    return desk.picking.get() && !(live && floats(desk, live));
+  });
+  tells(() => (picks.get() ? words.comments.press : ''));
+  const picking = Show(
+    () => picks.get(),
+    () => waits(desk).padding([12, 6])
   ).shrink(0);
   // Where the sidebar folds away the switch is at the thumb's end instead.
   const below = Show(
@@ -183,7 +207,16 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
         ).align('stretch')
       : Column();
   });
-  return Surface(Dyn(above).shrink(0), update, both, strips.shrink(0), below, popover(desk, size, small, mac))
+  return Surface(
+    Dyn(above).shrink(0),
+    update,
+    how,
+    picking,
+    both,
+    strips.shrink(0),
+    below,
+    popover(desk, size, small, mac)
+  )
     .align('stretch')
     .grow()
     .testId('window');
@@ -207,9 +240,9 @@ export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
       onCleanup(hearShellEvents());
       onCleanup(() => desk.close());
       commands(desk, mac, !drawToolbar);
-      // Commenting is building: without the Workspace a right click is the system's own.
-      const building = computed(() => !!desk.prefs.get()?.workspace);
-      effect(() => onContextClick(building.get() ? (path, at) => void desk.comment(path, at) : null));
+      // In a browser there is nothing to comment on without the Workspace, and a right click is the system's own.
+      const comments = computed(() => !!desk.prefs.get() && (desk.prefs.get()!.workspace || !!desk.host.self));
+      effect(() => onContextClick(comments.get() ? (path, at) => void desk.comment(path, at) : null));
       onCleanup(() => onContextClick(null));
       void desk.begin();
       // Another window may have the Catalogue, whose comments go to a board in this one.
@@ -343,7 +376,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     const [applet, builds] = shown.get().split(' ');
     const both = builds === 'true' ? [go('catalogue', '1'), go('workspace', '2')] : [];
     const building = applet === 'workspace';
-    const comment = workspace.filter((c) => c.id === 'comment' && builds === 'true');
+    const comment = workspace.filter((c) => c.id === 'comment' && (builds === 'true' || !!desk.host.self));
     const file = !building && native ? [openFile] : [];
     // Who only uses apps finds them in Settings.
     const more = builds === 'true' ? [settings, plugins] : [settings];
@@ -566,18 +599,21 @@ function page(desk: Desk, width: () => number, small: () => boolean, mac: boolea
 // Making and starting an appliance
 
 function newAppliance(desk: Desk) {
-  const name = signal('');
+  const { name, isolated } = desk.naming;
   const error = formError();
   const busy = signal(false);
-  const isolated = signal(false);
+  let isOpen = true;
+  onCleanup(() => (isOpen = false));
   const create = async () => {
     if (busy.peek()) return;
     busy.set(true);
-    const problem = await desk.create(name.peek(), isolated.peek());
-    // Made: this page is gone, and its signals with it.
-    if (problem === null) return;
+    const made = name.peek();
+    const problem = await desk.create(made, isolated.peek());
+    if (problem === null && name.peek() === made) name.set('');
+    // Once it is made this page is gone mostly, and its signals with it.
+    if (!isOpen) return;
     batch(() => {
-      error.set(problem);
+      error.set(problem ?? '');
       busy.set(false);
     });
   };
@@ -1343,11 +1379,9 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
 
 function customize(desk: Desk, live: Live) {
   return Dyn(() => {
+    const details = desk.details.get();
+    if (details) return scroll(editor(desk, live, details));
     const board = live.board.get();
-    const id = desk.editing.get();
-    const action = board.toolbar.find((a) => a.id === id);
-    const block = board.blocks.find((b) => b.id === id);
-    if (action || block) return scroll(editor(desk, live, action, block));
     const add = async (change: (id: (made: string) => void) => Parameters<Desk['edit']>[0], open: boolean) => {
       let made = '';
       if (
@@ -1355,9 +1389,13 @@ function customize(desk: Desk, live: Live) {
           change((id) => (made = id)),
           live
         )) &&
-        open
+        open &&
+        // The person may be at another one by now.
+        desk.current() === live &&
+        desk.customizing.peek() &&
+        desk.details.peek() === null
       )
-        desk.editing.set(made);
+        desk.edits(made);
     };
     // What is added is a copy: the board does not need the plugin after that.
     const offer = (title: string, does: string, picture: ui.IconName, id: string, onAdd: () => void) =>
@@ -1441,7 +1479,7 @@ function items(desk: Desk, live: Live, name: string, all: { id: string; title: s
       Row(
         icon(item.icon),
         Text(item.title).truncation('end').grow().minWidth(0).margin([8, 2]),
-        small(words.customize.edit, words.customize.edit, 'edit', item).onClick(() => desk.editing.set(item.id)),
+        small(words.customize.edit, words.customize.edit, 'edit', item).onClick(() => desk.edits(item.id)),
         small('↑', words.customize.up, 'move-up', item)
           .enabled(() => n > 0)
           .onClick(() => void desk.edit((b) => shiftItem(b, item.id, -1), live)),
@@ -1457,27 +1495,30 @@ function items(desk: Desk, live: Live, name: string, all: { id: string; title: s
 }
 
 /** The details of one button or block, saved together. */
-function editor(desk: Desk, live: Live, action?: Action, block?: Block) {
-  const id = (action ?? block)!.id;
-  const field = block ? SOURCE[block.kind] : 'run';
+function editor(desk: Desk, live: Live, details: Details) {
+  const { title: name, source, confirm } = details;
+  const action = 'run' in details.shown;
+  const field = 'run' in details.shown ? 'run' : SOURCE[details.shown.kind];
   const label = words.customize[field];
-  const name = signal((action ?? block)!.title);
-  const source = signal(action?.run ?? block!.source);
-  const confirm = signal(!!action?.confirm);
   const error = formError();
+  const typed = () => JSON.stringify([name.peek(), source.peek(), confirm.peek()]);
   const save = async () => {
+    const before = typed();
     const [text, value] = [name.peek().trim(), field === 'text' ? source.peek() : source.peek().trim()];
     const asks = confirm.peek();
     if (!text) return error.set(words.customize.needsTitle);
     if (field === 'run' && !value) return error.set(words.customize.needsCommand);
     if (field === 'url' && !isAddress(value)) return error.set(words.customize.needsAddress);
+    let next = details.shown;
     const saved = await desk.edit((b) => {
-      const button = b.toolbar.find((a) => a.id === id);
-      if (button) Object.assign(button, { title: text, run: value, confirm: asks || undefined });
-      const card = b.blocks.find((c) => c.id === id);
-      if (card) Object.assign(card, { title: text, source: value });
+      if (!isItem(b, details.shown)) throw new Error(words.window.changed);
+      const its = action ? { run: value, confirm: asks || undefined } : { source: value };
+      next = structuredClone(Object.assign(itemOf(b, details.shown.id)!, { title: text }, its));
     }, live);
-    if (saved) desk.editing.set(null);
+    if (!saved) return;
+    details.shown = next;
+    // Another one may be open by now, and more may have been typed in this one.
+    if (desk.details.peek() === details && typed() === before) desk.details.set(null);
   };
   const labelled = (what: string, control: Child) => Column(caption(what), control).gap(6).align('stretch');
   return Column(
@@ -1500,7 +1541,7 @@ function editor(desk: Desk, live: Live, action?: Action, block?: Block) {
       Button(words.cancel)
         .role('cancel')
         .testId('edit.cancel')
-        .onClick(() => desk.editing.set(null))
+        .onClick(() => desk.details.set(null))
     ).gap(8)
   )
     .gap(14)

@@ -28,17 +28,35 @@ addBlock(board, 'Site', 'preview', 'http://localhost:5173/');
 const spot = { page: '/', element: 'p#old', shows: '<p>Old' };
 board.notes.push({ id: 'old', on: 'block.journal', spot, text: 'From before' });
 let saved: Board = parseBoard(boardJson(board));
-await host.save('tide-clock', saved);
-const save = host.save.bind(host);
-host.save = (name, next) => ((saved = next), save(name, next));
+await host.change('tide-clock', () => saved);
+const change = host.change.bind(host);
+host.change = async (name, make) => {
+  await freed;
+  await change(name, (now) => {
+    const next = make(now);
+    saved = next ?? saved;
+    return next;
+  });
+};
 await host.saveAgentSettings({ ...(await host.agentSettings()), use: 'bb', picks: { bb: 'shop' } });
+/** Another window saves, for as long as the test says. */
+let free = () => {};
+let freed = Promise.resolve();
 const desk = app(host, { mac: true, drawToolbar: true });
 
 const page = new BroadcastChannel('shell-page');
 page.unref();
 page.onmessage = async (event) => {
   const { data } = event as unknown as {
-    data: { go?: string; point?: string; add?: string; source?: string; elsewhere?: string };
+    data: {
+      go?: string;
+      point?: string;
+      add?: string;
+      source?: string;
+      elsewhere?: string;
+      without?: string;
+      hold?: boolean;
+    };
   };
   let kept: unknown;
   const at = { page: '/', element: data.point ?? 'p', shows: '' };
@@ -49,11 +67,26 @@ page.onmessage = async (event) => {
   if (data.elsewhere) {
     const other = structuredClone(saved);
     other.blocks.find((c) => c.id === 'journal')!.source = data.elsewhere;
-    let left = 1;
-    Object.assign(host, { changed: async (name: string) => (name === 'tide-clock' && left-- > 0 ? other : null) });
+    await change('tide-clock', () => (saved = other));
     kept = true;
+  }
+  if (data.hold) freed = new Promise((resolve) => (free = resolve));
+  if (data.hold === false) free();
+  if (data.without) {
+    const all = saved;
+    await change('tide-clock', () => ({ ...all, blocks: all.blocks.filter(({ id }) => id !== data.without) }));
+    kept = await pages.get('site')!.add!('On nothing', at);
+    await change('tide-clock', () => all);
   }
   if (data.source)
     kept = await desk.edit((b) => void (b.blocks.find((c) => c.id === 'journal')!.source = data.source!));
-  page.postMessage({ kept, told, task, notes: saved.notes, can: [...pages].map(([id, c]) => [id, ...Object.keys(c)]) });
+  const [{ title, source }] = saved.blocks;
+  page.postMessage({
+    kept,
+    told,
+    task,
+    notes: saved.notes,
+    card: `${title} ${source}`,
+    can: [...pages].map(([id, c]) => [id, ...Object.keys(c)]),
+  });
 };

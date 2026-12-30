@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { constants, existsSync } from 'node:fs';
+import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { DEFAULTS, parseSettings, type AgentId, type AgentSettings, type AgentState } from './agents.ts';
@@ -38,6 +39,13 @@ import { canSwitch, readPrefs, request, switchDesktop, writePrefs } from './wind
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 
+/** How long to wait for a window that is saving, in milliseconds. It takes a few. */
+const WAIT = 3000;
+/** The last one of this process that saves. */
+let inTurn: Promise<unknown> = Promise.resolve();
+/** What SQLite calls it when another has the lock. */
+const SQLITE_BUSY = 5;
+
 async function readText(path: string): Promise<string | null> {
   try {
     return await readFile(path, 'utf8');
@@ -55,7 +63,6 @@ export class DesktopHost implements Host {
   private readonly shells = new Map<string, Session>();
   private readonly blocks = new Map<string, Session>();
   /** Each board file as last read or written, to notice edits made elsewhere. */
-  private readonly seen = new Map<string, string | null>();
   /** The machine each listed appliance is on. */
   private readonly machines = new Map<string, string>();
   /** The pages previews show, and the way into each machine they come from. */
@@ -165,56 +172,95 @@ export class DesktopHost implements Host {
     }
   }
 
-  private async load(name: string, ownMachine: boolean): Promise<{ board: Board; problem?: string }> {
+  private async load(name: string, ownMachine: boolean): Promise<Pick<Appliance, 'board' | 'problem' | 'unkept'>> {
     const blank = (): Board => ({ ...newBoard(name), ...(ownMachine ? { isolation: 'vm' } : {}) });
     try {
       const text = await readText(this.file(name));
-      this.seen.set(name, text);
-      return { board: text === null ? blank() : parseBoard(text) };
+      return text === null ? { board: blank(), unkept: true } : { board: parseBoard(text) };
     } catch (error) {
       return { board: blank(), problem: `${this.file(name)}: ${(error as Error).message}` };
     }
   }
 
-  async changed(name: string): Promise<Board | null> {
+  async board(name: string): Promise<Board | null> {
     const text = await readText(this.file(name));
-    if (text === null || text === (this.seen.get(name) ?? null)) return null;
-    const board = parseBoard(text);
-    this.seen.set(name, text);
-    return board;
+    return text === null ? null : parseBoard(text);
   }
 
-  async save(name: string, board: Board): Promise<void> {
+  async change(name: string, make: (now: Board | null) => Board | null): Promise<void> {
     const path = this.file(name);
-    if ((await readText(path)) !== (this.seen.get(name) ?? null)) {
-      throw new Error('the board was changed outside Appliance. Restart to see it.');
-    }
-    const machine = machineOf(name, board);
-    const known = this.machines.get(name);
-    if (known !== undefined && known !== machine) throw new Error('a project cannot move to another machine.');
-    if (known === undefined && machine === name && existsSync(join(this.home, 'vm', name))) {
-      throw new Error(`this computer already has a machine called “${name}”.`);
-    }
-    const text = boardJson(board);
-    parseBoard(text);
-    await mkdir(join(this.home, 'shell'), { recursive: true });
-    // Beside the file, then renamed: a crash leaves the old one whole.
-    const temporary = `${path}.${process.pid}.tmp`;
-    try {
-      await writeFile(temporary, text);
-      await rename(temporary, path);
-    } catch (error) {
-      await rm(temporary, { force: true });
-      throw error;
-    }
-    this.seen.set(name, text);
-    this.machines.set(name, machine);
+    await this.locked(async () => {
+      const now = await this.board(name);
+      const board = make(now && structuredClone(now));
+      if (!board) return;
+      const machine = machineOf(name, board);
+      const hasOwn = existsSync(join(this.home, 'vm', name));
+      // Another window took it away, and with it what is known of it.
+      if (!now && !hasOwn) this.machines.delete(name);
+      const known = this.machines.get(name);
+      if (known !== undefined && known !== machine) throw new Error('a project cannot move to another machine.');
+      if (!now && known === undefined && machine === name && hasOwn) {
+        throw new Error(`this computer already has a machine called “${name}”.`);
+      }
+      const text = boardJson(board);
+      parseBoard(text);
+      // Beside the file, then renamed: a crash leaves the old one whole.
+      const temporary = `${path}.${process.pid}.tmp`;
+      try {
+        await writeFile(temporary, text);
+        await rename(temporary, path);
+      } catch (error) {
+        await rm(temporary, { force: true });
+        throw error;
+      }
+      this.machines.set(name, machine);
+    });
   }
 
-  async forget(name: string): Promise<void> {
-    await rm(this.file(name), { force: true });
-    this.seen.delete(name);
-    this.machines.delete(name);
+  async forget(name: string, may?: (now: Board) => boolean): Promise<boolean> {
+    const path = this.file(name);
+    return this.locked(async () => {
+      const now = may && (await this.board(name));
+      if (now && !may(now)) return false;
+      await rm(path, { force: true });
+      this.machines.delete(name);
+      return true;
+    });
+  }
+
+  /**
+   * What is read there is what is written over, so other windows wait. The system holds the lock, for this process:
+   * it is free once that ends, however it ends, and never before. Nobody has to guess, and the file stays.
+   *
+   * Those of one process take turns, so that only one of them asks for it: each time that it is not free holds up
+   * all else for a moment.
+   */
+  private locked<T>(work: () => Promise<T>): Promise<T> {
+    const result = inTurn.then(() => this.withLock(work));
+    inTurn = result.catch(() => undefined);
+    return result;
+  }
+  private async withLock<T>(work: () => Promise<T>): Promise<T> {
+    const folder = join(this.home, 'shell');
+    await mkdir(folder, { recursive: true });
+    // This one says why, in a code that we know.
+    await access(folder, constants.W_OK);
+    // Nothing is ever in it.
+    const lock = new DatabaseSync(join(folder, 'boards.lock'), { timeout: 0 });
+    try {
+      for (const end = Date.now() + WAIT; ; await new Promise((done) => setTimeout(done, 20))) {
+        try {
+          lock.exec('BEGIN EXCLUSIVE');
+          break;
+        } catch (error) {
+          if ((error as { errcode?: number }).errcode !== SQLITE_BUSY) throw error;
+          if (Date.now() > end) throw new Error('another window of Appliance is still saving.');
+        }
+      }
+      return await work();
+    } finally {
+      lock.close();
+    }
   }
 
   private machine(name: string): string {

@@ -70,7 +70,7 @@ before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-pages-')));
   process.env.HOME = process.env.USERPROFILE = home;
   host = new DesktopHost({ cli, home, marks: () => marks });
-  await host.save('shop', newBoard('Corner Shop'));
+  await host.change('shop', () => newBoard('Corner Shop'));
   await new Promise<void>((resolve) =>
     host.start('shop', { write: () => undefined, status: (s) => s.is === 'done' && resolve() })
   );

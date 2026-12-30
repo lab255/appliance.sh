@@ -300,13 +300,13 @@ test('what opened the comments has the keyboard again when the person closes the
 test('a comment that takes a while to keep closes only its own panel', async () => {
   const live = await board();
   desk.closeComments();
-  live.board.set({ ...live.board.peek(), notes: [{ id: 'n1', on: 'block.tests', text: 'Hello' }] });
-  const { save } = host;
+  await desk.edit((b) => void (b.notes = [{ id: 'n1', on: 'block.tests', text: 'Hello' }]), live);
+  const { change } = host;
   let keep = () => {};
   const add = async (text: string) => {
-    host.save = async (...its) => {
+    host.change = async (...its) => {
       await new Promise<void>((done) => (keep = done));
-      return save.apply(host, its);
+      return change.apply(host, its);
     };
     desk.comment(['block.tests']);
     desk.words.set(text);
@@ -367,7 +367,7 @@ test('a comment that takes a while to keep closes only its own panel', async () 
     desk.words.set('');
     // It could not be kept, and was closed: the page has the words.
     let fail = () => {};
-    host.save = () => new Promise((_, no) => (fail = () => no(new Error('no space left'))));
+    host.change = () => new Promise((_, no) => (fail = () => no(new Error('no space left'))));
     desk.comment(['block.tests']);
     desk.words.set('Lost');
     const lost = desk.addComment(live, desk.thread.peek()!);
@@ -392,7 +392,7 @@ test('a comment that takes a while to keep closes only its own panel', async () 
     await settle();
     assert.deepEqual([desk.thread.peek()?.part, desk.words.peek(), given], ['block.lint', 'Four', []]);
   } finally {
-    host.save = save;
+    host.change = change;
     desk.words.set('');
     desk.closeComments();
   }
@@ -405,12 +405,12 @@ test('a comment that takes a while to keep closes only its own panel', async () 
 test('what was written while a comment was kept can be added too', async () => {
   const live = await board();
   desk.closeComments();
-  live.board.set({ ...live.board.peek(), notes: [] });
-  const { save } = host;
+  await desk.edit((b) => void (b.notes = []), live);
+  const { change } = host;
   let keep = () => {};
-  host.save = async (...its) => {
+  host.change = async (...its) => {
     await new Promise<void>((done) => (keep = done));
-    return save.apply(host, its);
+    return change.apply(host, its);
   };
   const add = () => runtime.dispatch([{ Node: { id: called('comments.add'), seq: 0, kind: 'Clicked' } }]);
   try {
@@ -435,7 +435,7 @@ test('what was written while a comment was kept can be added too', async () => {
     await settle();
     assert.equal(desk.thread.peek(), null);
   } finally {
-    host.save = save;
+    host.change = change;
     keep();
     desk.closeComments();
   }

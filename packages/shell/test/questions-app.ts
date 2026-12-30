@@ -10,9 +10,9 @@ const did = new BroadcastChannel('shell-did');
 did.unref();
 
 const host = new DemoHost();
-await host.save(SELF, newBoard('Appliance Desktop'));
+await host.change(SELF, () => newBoard('Appliance Desktop'));
 for (const name of ['made-running', 'made-stopped']) {
-  await host.save(name, { ...newBoard(name), isolation: 'vm' });
+  await host.change(name, () => ({ ...newBoard(name), isolation: 'vm' }));
 }
 /** Make `on[name]` say so, instead of doing it. */
 const say = <T extends object>(on: T, ...names: (keyof T & string)[]) => {

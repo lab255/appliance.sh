@@ -236,14 +236,59 @@ export function addBlock(board: Board, title: string, kind: BlockKind, source: s
   return id;
 }
 
-export function removeItem(board: Board, id: string): void {
+/** The button or card of this id. */
+export const itemOf = (board: Board, id: string): Action | Block | undefined =>
+  [...board.toolbar, ...board.blocks].find((item) => item.id === id);
+/** Whether it still is as it was `shown`: once one is gone, another may get its id. */
+export const isItem = (board: Board, shown: Action | Block): boolean =>
+  JSON.stringify(itemOf(board, shown.id)) === JSON.stringify(shown);
+
+/** Returns what puts it back, with its comments, on what the board is by then. That returns whether it did. */
+export function removeItem(board: Board, id: string): (later: Board) => boolean {
+  const was = structuredClone(board);
   board.toolbar = board.toolbar.filter((item) => item.id !== id);
   board.blocks = board.blocks.filter((item) => item.id !== id);
   board.notes = board.notes.filter((note) => !partsOf(id).includes(note.on) && note.on !== `run.${id}`);
+  const gone = notesGone(was, board);
+  return (later) => {
+    // Its name may be another's by now.
+    if (itemOf(later, id)) return false;
+    for (const list of ['toolbar', 'blocks'] as const) {
+      const at = was[list].findIndex((item) => item.id === id);
+      if (at >= 0) later[list].splice(at, 0, was[list][at] as Action & Block);
+    }
+    keepNotes(later, gone);
+    return true;
+  };
+}
+
+/** The comments of `was` that `is` has not. */
+export const notesGone = (was: Board, is: Board): Note[] =>
+  was.notes.filter((n) => !is.notes.some((m) => sameNote(m, n)));
+/** Add these to what is there. Something else may have got the id of one since. */
+export function keepNotes(board: Board, notes: Note[]): void {
+  for (const note of notes) {
+    if (board.notes.some((n) => sameNote(n, note))) continue;
+    const isFree = !itemOf(board, note.id) && !board.notes.some(({ id }) => id === note.id);
+    board.notes.push({ ...note, ...(isFree ? {} : { id: freeId(board, 'note') }) });
+  }
 }
 
 /** What a comment can be on, of the card `id`. */
 export const partsOf = (id: string): string[] => [`block.${id}`, `app.${id}`, `page.${id}`];
+/** The button or card that a comment is on, if it is on one. */
+export const itemOn = (board: Board, on: string): Action | Block | undefined =>
+  on.includes('.') ? itemOf(board, on.slice(on.indexOf('.') + 1)) : undefined;
+/** Whether it runs or shows the same, whatever it is called. */
+export const doesSame = (one: Action | Block | undefined, other: Action | Block): boolean => {
+  const what = (item: Action | Block) =>
+    ('run' in item ? ['run', item.run] : [item.kind, item.source.trim()]).join(' ');
+  return !!one && what(one) === what(other);
+};
+/** Whether there is what a comment is on. If not, it would be on whatever gets that id next. */
+export const hasPart = ({ toolbar, blocks }: Board, on: string): boolean =>
+  !on.includes('.') ||
+  [...toolbar.map(({ id }) => `run.${id}`), ...blocks.flatMap(({ id }) => partsOf(id))].includes(on);
 /** Which card a comment is on, or on the page of. */
 export const cardOf = (board: Board, on: string): Block | undefined =>
   board.blocks.find(({ id }) => partsOf(id).includes(on));

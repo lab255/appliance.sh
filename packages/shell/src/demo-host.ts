@@ -128,8 +128,8 @@ export class DemoHost implements Host {
   }
   alone(): void {}
   reopen = () => false;
-  async changed(): Promise<null> {
-    return null;
+  async board(name: string): Promise<Board | null> {
+    return structuredClone(this.boards.get(name)) ?? null;
   }
   async page(_name: string, _block: string, address: string, comments?: PageComments): Promise<string> {
     return address.startsWith('http://localhost') && this.sample && comments ? this.sample(comments) : address;
@@ -145,11 +145,15 @@ export class DemoHost implements Host {
       board,
     }));
   }
-  async save(name: string, board: Board): Promise<void> {
-    this.boards.set(name, board);
+  async change(name: string, make: (now: Board | null) => Board | null): Promise<void> {
+    const next = make(await this.board(name));
+    if (next) this.boards.set(name, next);
   }
-  async forget(name: string): Promise<void> {
+  async forget(name: string, may: (now: Board) => boolean = () => true): Promise<boolean> {
+    const now = await this.board(name);
+    if (now && !may(now)) return false;
     this.boards.delete(name);
+    return true;
   }
 
   async converts(): Promise<null> {

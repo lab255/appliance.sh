@@ -252,7 +252,10 @@ test('the Workspace is there once it is asked for, and each keeps its place', as
   await until('what the Workspace is', () => !!button('Turn On the Workspace'));
   await click('Turn On the Workspace');
   await until('the Workspace', () => has('Create Project') && !!side('Workspace'));
-  assert.deepEqual(await prefs(), { workspace: true, together: true, changes: false, welcomed: true });
+  await until('how to comment, said once', () =>
+    has('Right-click any part of Appliance, outside an app’s own page, to say what should change.')
+  );
+  assert.deepEqual(await prefs(), { workspace: true, together: true, changes: false, welcomed: true, hinted: true });
   await switchTo('Catalogue');
   await until('the Catalogue, not the offer that was taken', () => has('A diary that stays here.'));
   choose('installed');
@@ -269,7 +272,7 @@ test('it can be put away again, and building is out of sight', async () => {
   // There is no launcher here to open another window, so it is for the next time.
   await click('Choose');
   await until('it is kept', () => has('Each has its own window the next time Appliance opens.') || has('Chosen'));
-  assert.deepEqual(await prefs(), { workspace: true, together: false, changes: false, welcomed: true });
+  assert.deepEqual(await prefs(), { workspace: true, together: false, changes: false, welcomed: true, hinted: true });
   await click('Turn Off');
   await until('no way to it', () => !widgets().some((w) => w.items?.includes('Workspace')) && !!button('Turn On'));
   assert.equal((await prefs()).workspace, false);

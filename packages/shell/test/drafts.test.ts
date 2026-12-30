@@ -30,11 +30,11 @@ after(() => desks.forEach((desk) => desk.close()));
 /** A window with a project, where keeping something takes until it is told how that ends. */
 async function window() {
   const host = new DemoHost();
-  const save = host.save.bind(host);
+  const change = host.change.bind(host);
   const waiting: ((works: boolean) => Promise<void>)[] = [];
-  host.save = (...its: [string, Board]) =>
+  host.change = (...its) =>
     new Promise((done, fail) =>
-      waiting.push(async (works) => (works ? done(await save(...its)) : fail(new Error('no space left'))))
+      waiting.push(async (works) => (works ? change(...its).then(done, fail) : fail(new Error('no space left'))))
     );
   const desk = new Desk(host);
   desks.push(desk);
@@ -43,7 +43,7 @@ async function window() {
   desk.go(home);
   const live = desk.current()!;
   live.board.set({ ...live.board.peek(), notes: [] });
-  await save('corner-shop', live.board.peek());
+  await change('corner-shop', () => live.board.peek());
   const asks = { unused: 0, closed: -Infinity };
   const source = live.board
     .peek()
@@ -261,14 +261,13 @@ test('another page ends the draft, and not what is being kept', async () => {
   assert.equal(lost().length, 3);
 });
 
-test('what fails after its project was made says so where the comment was written', async () => {
+test('a comment on Appliance that fails says so where it was written', async () => {
   const { desk, type, add, end, leave, lost, home } = await window();
   desk.comment(['shell.stop', 'shell']);
   type('On Appliance');
   void add();
   await settle();
   leave();
-  await end(true);
   await end(false);
   assert.deepEqual([lost(), lost('agents')], [[LOST('On Appliance')], []]);
   assert.ok(desk.failures.at(home) && !desk.failures.at('agents'));
@@ -279,12 +278,9 @@ test('two windows: what one adds stays, and words for a card that is gone come b
   const { host } = desk;
   const other = structuredClone(live.board.peek());
   other.notes = [{ id: 'note', on: 'board', text: 'From the other' }];
-  let theirs: Board | null = other;
-  host.changed = async () => {
-    const now = theirs;
-    theirs = null;
-    return now;
-  };
+  // As another window: past what holds back this one.
+  const theirs = (board: Board) => DemoHost.prototype.change.call(host as DemoHost, 'corner-shop', () => board);
+  await theirs(other);
   own();
   type('From this one');
   void add();
@@ -293,8 +289,11 @@ test('two windows: what one adds stays, and words for a card that is gone come b
   assert.deepEqual([kept(), draft()], [['From the other', 'From this one'], '']);
   page();
   type('On its page');
-  theirs = { ...structuredClone(live.board.peek()), blocks: [] };
-  assert.equal(await add(), false);
+  await theirs({ ...structuredClone(live.board.peek()), blocks: [] });
+  const added = add();
+  await settle();
+  await end(true);
+  assert.equal(await added, false);
   assert.equal(draft(), 'On its page', 'its box is still open');
   assert.match(message()!, /The card shows something else now/);
 });

@@ -28,7 +28,7 @@ test('a comment that the agent never saw stays, also under the id of one that it
   const own = newBoard('Appliance Desktop');
   addNote(own, 'desktop', 'Seen', SPOT);
   addNote(own, 'desktop', 'Seen, too', SPOT);
-  await host.save(SELF, own);
+  await host.change(SELF, () => own);
   const desk = new Desk(host);
   await desk.begin();
   desk.go(`appliance:${SELF}`);
@@ -36,7 +36,7 @@ test('a comment that the agent never saw stays, also under the id of one that it
   await desk.send(live);
   const shown = live.sending.peek()!;
   // While that is read, the first one is resolved and another written.
-  await desk.resolve(live, shown.notes[0].id);
+  await desk.resolve(live, shown.notes[0]);
   await desk.edit((board) => void addNote(board, 'desktop', 'New', SPOT), live);
   assert.equal(live.board.peek().notes.at(-1)!.id, shown.notes[0].id, 'it has the free id');
   await desk.send(live, shown);
@@ -52,7 +52,7 @@ test('a command that changed while it was read is shown before it runs', async (
   const host = new DemoHost();
   const own = newBoard('Appliance Desktop');
   addNote(own, 'desktop', 'Larger', SPOT);
-  await host.save(SELF, own);
+  await host.change(SELF, () => own);
   const desk = new Desk(host);
   await desk.begin();
   const plugin = (run: string) => {

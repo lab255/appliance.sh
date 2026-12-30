@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -94,7 +96,7 @@ before(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'appliance-shell-')));
   process.env.HOME = process.env.USERPROFILE = home;
   host = new DesktopHost({ cli, home });
-  await host.save('shop', isolated('Corner Shop'));
+  await host.change('shop', () => isolated('Corner Shop'));
   const out = sink();
   host.start('shop', out);
   assert.deepEqual(await out.ended, { is: 'done', code: 0 });
@@ -197,25 +199,116 @@ test(
   })
 );
 
-test('a board is kept, and never written over an edit made elsewhere', async () => {
+test('a change goes on what is kept, also by an edit made elsewhere', async () => {
   const board = isolated('Corner Shop');
   addAction(board, 'Test', 'npm test');
-  await host.save('shop', board);
+  await host.change('shop', () => board);
   assert.deepEqual(await host.list(), [{ name: 'shop', power: 'running', board }]);
   const path = join(home, '.appliance/shell/shop.json');
   const edited = (await readFile(path, 'utf8')).replace('Corner', 'Village');
   await writeFile(path, edited);
-  await assert.rejects(host.save('shop', board), /changed outside/);
+  await host.change('shop', () => null);
   assert.equal(await readFile(path, 'utf8'), edited);
+  await host.change('shop', (now) => ({ ...now!, notes: [{ id: 'a', on: 'board', text: 'Hello' }] }));
+  assert.deepEqual([(await host.board('shop'))?.name, (await host.board('shop'))?.notes.length], ['Village Shop', 1]);
   await writeFile(path, '{"version":9}');
   assert.match((await host.list())[0].problem ?? '', /version 9/);
+  await assert.rejects(
+    host.change('shop', () => board),
+    /version 9/
+  );
+  await assert.rejects(
+    host.forget('shop', () => true),
+    /version 9/
+  );
   await rm(path);
-  await assert.rejects(host.save('../shop', board), /not a project’s name/);
+  await assert.rejects(
+    host.change('../shop', () => board),
+    /not a project’s name/
+  );
+  assert.equal(await host.board('shop'), null);
+});
+
+test('what is known of a machine goes by the file, also where nothing was listed', async () => {
+  const other = new DesktopHost({ cli, home });
+  await writeFile(join(home, '.appliance/shell/shop.json'), JSON.stringify(isolated('Corner Shop')));
+  await other.change('shop', (now) => now);
+  await host.change('tide', () => newBoard('Tide'));
+  await other.forget('tide');
+  // One that is made after that is another one.
+  await host.change('tide', () => isolated('Tide'));
+  await host.forget('tide');
+  await rm(join(home, '.appliance/shell/shop.json'));
+  await assert.rejects(
+    new DesktopHost({ cli, home }).change('shop', () => isolated('Shop')),
+    /already has a machine/
+  );
+  other.close();
+});
+
+test('windows that write at once wait for each other', async () => {
+  await host.change('busy', () => newBoard('Busy'));
+  // Each is a program of its own, and starts when all are there.
+  const [hosts, model] = ['desktop-host', 'model'].map((name) => new URL(`../src/${name}.ts`, import.meta.url).href);
+  const writes = `
+    const { DesktopHost } = await import(${JSON.stringify(hosts)});
+    const { addNote } = await import(${JSON.stringify(model)});
+    const host = new DesktopHost({ home: ${JSON.stringify(home)} });
+    console.log('is there');
+    process.stdin.once('data', async () => {
+      const all = Array.from({ length: 20 }, (_, n) =>
+        host.change('busy', (now) => (addNote(now, 'board', process.pid + ' ' + n), now)));
+      await Promise.all(all);
+      process.exit();
+    });`;
+  const others = [0, 1, 2].map(() =>
+    spawn(process.execPath, ['--input-type=module', '-e', writes], { stdio: ['pipe', 'pipe', 'inherit'] })
+  );
+  after(() => others.forEach((other) => other.kill('SIGKILL')));
+  const ends = others.map((other) => once(other, 'exit'));
+  await Promise.all(others.map((other) => once(other.stdout, 'data')));
+  for (const other of others) other.stdin.write('go');
+  assert.deepEqual(
+    (await Promise.all(ends)).map(([code]) => code),
+    [0, 0, 0]
+  );
+  assert.equal(new Set((await host.board('busy'))!.notes.map(({ text }) => text)).size, 60);
+  assert.equal(await host.forget('busy', ({ notes }) => notes.length < 60), false);
+  assert.equal(await host.forget('busy', ({ notes }) => notes.length === 60), true);
+});
+
+test('nothing is written while another program has the lock, and all is once that is gone', async () => {
+  const folder = join(home, '.appliance/shell');
+  const has = `const lock = new (require('node:sqlite').DatabaseSync)('boards.lock');
+    lock.exec('BEGIN EXCLUSIVE'); console.log('has it');
+    process.stdin.resume().on('end', () => lock.close());`;
+  const other = spawn(process.execPath, ['-e', has], { cwd: folder, stdio: ['pipe', 'pipe', 'inherit'] });
+  // It also ends when this program does, as nothing holds its input then.
+  after(() => other.kill('SIGKILL'));
+  await once(other.stdout, 'data');
+  // However long it has it: it may only be slow.
+  const makes = () => host.change('held', () => newBoard('Held'));
+  await assert.rejects(makes(), /another window of Appliance is still saving/);
+  assert.equal(await host.board('held'), null);
+  const waits = makes();
+  // It ends without a word.
+  other.kill('SIGKILL');
+  await waits;
+  assert.equal((await host.board('held'))!.name, 'Held');
+  // Without a lock nothing is written either.
+  const lock = join(folder, 'boards.lock');
+  await rm(lock);
+  await mkdir(lock);
+  await assert.rejects(host.change('held', () => newBoard('Other')));
+  await assert.rejects(host.forget('held'));
+  assert.equal((await host.board('held'))!.name, 'Held');
+  await rm(lock, { recursive: true });
+  await host.forget('held');
 });
 
 test('appliances share a machine unless their policy says otherwise', async () => {
-  await host.save('notes', newBoard('Notes'));
-  await host.save('clock', newBoard('Clock'));
+  await host.change('notes', () => newBoard('Notes'));
+  await host.change('clock', () => newBoard('Clock'));
   const up = sink();
   host.start('notes', up);
   assert.deepEqual(await up.ended, { is: 'done', code: 0 });
@@ -230,7 +323,10 @@ test('appliances share a machine unless their policy says otherwise', async () =
   };
   assert.equal(await where('notes'), inShell(join(home, '.appliance/vm/appliance/workspace/appliances/notes')));
   assert.equal(await where('clock'), inShell(join(home, '.appliance/vm/appliance/workspace/appliances/clock')));
-  await assert.rejects(host.save('clock', isolated('Clock')), /cannot move/);
+  await assert.rejects(
+    host.change('clock', () => isolated('Clock')),
+    /cannot move/
+  );
 
   const [server, down] = [sink(), sink()];
   host.run('clock', 'server', 'echo listening; sleep 30', server);
@@ -253,7 +349,7 @@ test('files go into an appliance and come back as they were', async () => {
 });
 
 test('an appliance that did not start says why, and is still listed', async () => {
-  await host.save('broken', isolated('Broken'));
+  await host.change('broken', () => isolated('Broken'));
   const out = sink();
   host.start('broken', out);
   assert.deepEqual(await out.ended, { is: 'done', code: 1 });
@@ -271,7 +367,7 @@ test('one that is off says so, and so does a missing command', async () => {
   assert.equal((await late.ended).is, 'failed');
   assert.match(late.text, /no shell channel/);
   const bare = new DesktopHost({ cli: [join(home, 'nowhere')], home });
-  await bare.save('other', isolated('Other'));
+  await bare.change('other', () => isolated('Other'));
   bare.shell('other', 'echo no', none);
   assert.match(JSON.stringify(await none.ended), /not found on this computer/);
   await assert.rejects(bare.list(), /not found on this computer/);
