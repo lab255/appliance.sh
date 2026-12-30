@@ -871,12 +871,13 @@ async function fill(line: Line) {
   }
 }
 
-test('a page that reads gets all of it, however much is sent at once', async (t) => {
+test('a page that reads gets all of it, however much is sent at once, and is cut off once it stops', async (t) => {
   let its!: Line;
   const heard: number[] = [];
+  let gone = 0;
   const { way } = await serve(t, {
-    welcome: (_hello, _nonce, line) => ((its = line), { call: (id) => heard.push(id), gone() {} }),
-    requestWithin: 300,
+    welcome: (_hello, _nonce, line) => ((its = line), { call: (id) => heard.push(id), gone: () => gone++ }),
+    requestWithin: 1000,
   });
   const page = await wired(t, way);
   page.send(hello);
@@ -888,19 +889,22 @@ test('a page that reads gets all of it, however much is sent at once', async (t)
     page.said.map((one) => 'value' in one && (one.value as string).length),
     sizes
   );
-  await new Promise((done) => setTimeout(done, 500));
+  await new Promise((done) => setTimeout(done, 1500));
   page.send(call);
   await until(() => heard.length);
-  assert.equal(page.socket.readyState, WebSocket.OPEN);
+  assert.equal(gone, 0);
+
+  page.wire.pause();
+  await fill(its);
+  await until(() => gone);
 });
 
-test('a page that does not read is not heard, and is cut off if that goes on', async (t) => {
+test('a page that does not read is not heard until it does', async (t) => {
   let its!: Line;
   const heard: number[] = [];
-  let gone = 0;
+  // It has all the time that a real one has: a busy computer can make a short one pass before it reads again.
   const { way } = await serve(t, {
-    welcome: (_hello, _nonce, line) => ((its = line), { call: (id) => heard.push(id), gone: () => gone++ }),
-    requestWithin: 600,
+    welcome: (_hello, _nonce, line) => ((its = line), { call: (id) => heard.push(id), gone() {} }),
   });
   const page = await wired(t, way);
   page.send(hello);
@@ -912,8 +916,19 @@ test('a page that does not read is not heard, and is cut off if that goes on', a
   assert.deepEqual(heard, [], 'or it could ask for more and more');
   page.wire.resume();
   await until(() => heard.length);
-  assert.equal(gone, 0);
+  assert.equal(page.socket.readyState, WebSocket.OPEN);
+});
 
+test('a page that goes on not reading is cut off', async (t) => {
+  let its!: Line;
+  let gone = 0;
+  const { way } = await serve(t, {
+    welcome: (_hello, _nonce, line) => ((its = line), { call() {}, gone: () => gone++ }),
+    requestWithin: 600,
+  });
+  const page = await wired(t, way);
+  page.send(hello);
+  await until(() => its);
   page.wire.pause();
   await fill(its);
   await until(() => gone);
@@ -924,7 +939,7 @@ test('only a page that takes nothing is cut off, whatever else is sent to it', a
   let gone = 0;
   const { way } = await serve(t, {
     welcome: (_hello, _nonce, line) => (lines.push(line), { call() {}, gone: () => gone++ }),
-    requestWithin: 600,
+    requestWithin: 2000,
   });
   const slow = await wired(t, way);
   slow.send(hello);
@@ -935,7 +950,7 @@ test('only a page that takes nothing is cut off, whatever else is sent to it', a
   // It takes one of them in each half of the time that it has, and there is always one more.
   for (let n = 1; n <= 4; n++) {
     lines[0].send(big(n, 2 * MAX_UNREAD));
-    await new Promise((done) => setTimeout(done, 300));
+    await new Promise((done) => setTimeout(done, 1000));
     slow.wire.resume();
     await until(() => slow.said.length >= n);
   }
