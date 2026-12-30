@@ -34,6 +34,9 @@ node --test scripts/check-server-image.test.mjs
 step "the Windows test only deletes what it made"
 node --test packages/vm/scripts/windows-open-app.test.mjs
 
+step "when the Windows upgrade test starts a VM once more"
+node --test packages/vm/scripts/windows-upgrade-docker.test.mjs
+
 # --- TypeScript / Nx green bar -------------------------------------------------
 
 step "1/5 build (nx run-many --target=build --all)"
