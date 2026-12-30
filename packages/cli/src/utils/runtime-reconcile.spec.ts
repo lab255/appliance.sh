@@ -41,4 +41,40 @@ describe('runtime ps reconciliation', () => {
     expect(rows[0]?.status?.services).toEqual([{ name: 'worker', state: 'exited' }]);
     expect(backend.appStatus).toHaveBeenCalledWith('appliance-runtime', 'finished');
   });
+
+  const now = '2026-08-29T01:00:00.000Z';
+  const engine = (up: boolean | null, state?: string): RuntimeStatusBackend => ({
+    poolRunning: () => up,
+    appStatus: () => (state === undefined ? null : { state }),
+  });
+
+  it.each([
+    ['nothing of the VM', engine(null, 'stopped')],
+    ['nothing of the app', engine(true)],
+    ['a state that is not known here', engine(true, 'paused')],
+  ])('keeps what was known if the engine says %s', (_, backend) => {
+    for (const state of ['starting', 'running', 'degraded', 'exited'] as const) {
+      const before = record('journal', state);
+      expect(runtimePsRows([before], backend, now)).toMatchObject([{ record: before, confirmed: false }]);
+    }
+  });
+
+  it.each([
+    ['the VM does not run', engine(false)],
+    ['the app was stopped', engine(true, 'stopped')],
+  ])('notes that it stopped if the engine says that %s', (_, backend) => {
+    expect(runtimePsRows([record('journal', 'running')], backend, now)).toMatchObject([
+      { record: { state: 'stopped', updatedAt: now }, confirmed: true },
+    ]);
+  });
+
+  it('confirms no state that the engine contradicts', () => {
+    expect(runtimePsRows([record('journal', 'stopped')], engine(true, 'running'), now)).toMatchObject([
+      { record: { state: 'stopped' }, confirmed: false },
+    ]);
+    expect(runtimePsRows([record('journal', 'stopped')], engine(false), now)).toMatchObject([{ confirmed: true }]);
+    expect(runtimePsRows([record('journal', 'running')], engine(true, 'running'), now)).toMatchObject([
+      { record: { state: 'running', updatedAt: now }, confirmed: true },
+    ]);
+  });
 });

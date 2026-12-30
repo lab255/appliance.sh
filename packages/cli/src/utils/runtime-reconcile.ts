@@ -9,18 +9,17 @@ export interface RuntimeSupervisorStatus extends Record<string, unknown> {
 }
 
 export interface RuntimeStatusBackend {
-  poolRunning(poolVm: string): boolean;
+  /** Null if the engine did not say. */
+  poolRunning(poolVm: string): boolean | null;
+  /** Null if the engine did not say. For an app that is not there, its state is `missing`. */
   appStatus(poolVm: string, appId: string): RuntimeSupervisorStatus | null;
-}
-
-export interface RuntimeReconciliation {
-  record: RuntimeRecord;
-  status: RuntimeSupervisorStatus | null;
 }
 
 export interface RuntimePsRow {
   record: RuntimeRecord;
   status: RuntimeSupervisorStatus | null;
+  /** The engine says so now. If not, the state is the last one that was known. */
+  confirmed: boolean;
 }
 
 export function isWarmRuntimeState(state: RuntimeState): boolean {
@@ -31,20 +30,25 @@ export function isWarmRuntimeState(state: RuntimeState): boolean {
  * Reconcile a registry claim against both resident-process and supervisor
  * truth. Runtime pools deliberately do not auto-start apps after a restart;
  * an absent pool or supervisor row therefore becomes a durable stopped row.
+ * An engine that does not answer says nothing, so the claim stays as it is.
  */
 export function reconcileRuntimeRecord(
   record: RuntimeRecord,
   backend: RuntimeStatusBackend,
   now = new Date().toISOString()
-): RuntimeReconciliation {
-  if (!isWarmRuntimeState(record.state)) return { record, status: null };
-  if (!backend.poolRunning(record.poolVm)) {
-    return { record: stoppedRecord(record, now), status: null };
-  }
-  const status = backend.appStatus(record.poolVm, record.appId);
+): RuntimePsRow {
+  const isUp = backend.poolRunning(record.poolVm);
+  const status = isUp ? backend.appStatus(record.poolVm, record.appId) : null;
   const state = runtimeState(status?.state);
+  const hasAnswered = isUp === false || state !== undefined;
+  if (!hasAnswered) return { record, status, confirmed: false };
+  if (!isWarmRuntimeState(record.state)) {
+    // Only `runtime open` starts one, and notes it.
+    const isBack = state !== undefined && state !== 'missing' && isWarmRuntimeState(state);
+    return { record, status, confirmed: !isBack };
+  }
   if (!state || state === 'stopped' || state === 'missing') {
-    return { record: stoppedRecord(record, now), status };
+    return { record: stoppedRecord(record, now), status, confirmed: true };
   }
   return {
     record: {
@@ -54,6 +58,7 @@ export function reconcileRuntimeRecord(
       updatedAt: now,
     },
     status,
+    confirmed: true,
   };
 }
 
@@ -66,11 +71,8 @@ export function runtimePsRows(
 ): RuntimePsRow[] {
   const rows: RuntimePsRow[] = [];
   for (const record of records) {
-    const warm = isWarmRuntimeState(record.state);
     const reconciled = reconcileRuntimeRecord(record, backend, now);
-    const status =
-      reconciled.status ??
-      (!warm && backend.poolRunning(record.poolVm) ? backend.appStatus(record.poolVm, record.appId) : null);
+    const { status, confirmed } = reconciled;
     if (status?.state === 'missing') continue;
 
     const state = runtimeState(status?.state);
@@ -79,18 +81,21 @@ export function runtimePsRows(
       state === 'exited' || state === 'failed'
         ? { ...reconciled.record, state, ...(exitCode === undefined ? {} : { exitCode }) }
         : reconciled.record;
-    rows.push({ record: detailed, status });
+    rows.push({ record: detailed, status, confirmed });
   }
   return rows;
 }
 
+/** `ps` keeps other commands waiting while it asks, so an engine that hangs is one that did not answer. */
+const PATIENCE = 15_000;
+
 export const engineRuntimeStatusBackend: RuntimeStatusBackend = {
   poolRunning(poolVm) {
-    const status = runEngineJson(['status', poolVm]);
-    return status?.running === true;
+    const status = runEngineJson(['status', poolVm], PATIENCE);
+    return typeof status?.running === 'boolean' ? status.running : null;
   },
   appStatus(poolVm, appId) {
-    return runEngineJson(['runtime', 'status', poolVm, appId]);
+    return runEngineJson(['runtime', 'status', poolVm, appId], PATIENCE);
   },
 };
 
@@ -119,12 +124,13 @@ function numberOrUndefined(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function runEngineJson(args: string[]): RuntimeSupervisorStatus | null {
+function runEngineJson(args: string[], timeout?: number): RuntimeSupervisorStatus | null {
   const binary = resolveVmBinary();
   if (!binary) return null;
   const result = spawnSync(binary, args, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
+    timeout,
   });
   if (result.status !== 0) return null;
   try {

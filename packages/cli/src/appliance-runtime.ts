@@ -1185,8 +1185,9 @@ function runtimePs(args: string[]): void {
   if (json) {
     console.log(
       JSON.stringify(
-        kept.map((record) => ({
+        rows.map(({ record, confirmed }) => ({
           ...record,
+          confirmed,
           culprit: statuses.get(record.appId)?.culprit,
           services: statuses.get(record.appId)?.services ?? [],
         })),

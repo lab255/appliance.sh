@@ -17,7 +17,7 @@ import { canonicaliseJson, type CatalogueTrustPolicy } from '@appliance.sh/sdk';
 const pin = vi.hoisted(() => ({
   policy: { keys: {} as Record<string, string>, generationFloor: 2 },
   home: '',
-  engine: null as unknown as (args: string[], options?: object) => { status: number; stdout: string },
+  engine: null as unknown as (args: string[], options?: object) => { status: number | null; stdout: string },
   question: null as unknown as () => Promise<string>,
   isDiskFull: false,
 }));
@@ -37,6 +37,8 @@ vi.mock('./utils/runtime-registry.js', async (importOriginal) => {
     ...original,
     runtimeRoot: () => `${pin.home}/state/runtime`,
     readRuntimeRegistry: () => original.readRuntimeRegistry(file()),
+    writeRuntimeRegistry: (apps: Parameters<typeof original.writeRuntimeRegistry>[0], to = file()) =>
+      original.writeRuntimeRegistry(apps, to),
     upsertRuntimeRecord: (record: Parameters<typeof original.upsertRuntimeRecord>[0]) =>
       original.upsertRuntimeRecord(record, file()),
     removeRuntimeRecord: (appId: string) => original.removeRuntimeRecord(appId, file()),
@@ -1118,5 +1120,49 @@ describe('running a file with the name of an installed app', () => {
     expect(told).toEqual([]);
     expect(said).toContain('required control is not granted: published port http');
     expect(said).toContain('Install it first, which asks for what it needs: appliance runtime install <file>');
+  });
+});
+
+describe('`ps` notes what the engine says', () => {
+  const ps = async () => {
+    const { url: written } = await open({ with: () => runRuntimeCommand('ps', ['--json']) });
+    return JSON.parse(written!);
+  };
+  beforeEach(async () => {
+    await install('1.0.0');
+    await open();
+  });
+
+  it.each([
+    ['does not answer', () => (silent = true)],
+    ['does not know yet what runs in the VM', () => (booting = 'never')],
+    [
+      'hangs',
+      () => {
+        // What there is of one that was ended after that time.
+        pin.engine = (_, options) => {
+          expect(options).toMatchObject({ timeout: 15_000 });
+          return { status: null, stdout: '' };
+        };
+      },
+    ],
+  ])('and nothing else, if that %s', async (_, happens) => {
+    const before = readRuntimeRegistry();
+    happens();
+    expect(await ps()).toMatchObject([{ state: 'running', confirmed: false }]);
+    expect(await ps()).toMatchObject([{ state: 'running', confirmed: false }]);
+    expect(readRuntimeRegistry()).toEqual(before);
+  });
+
+  it('that it ended, or that its VM does not run', async () => {
+    expect(await ps()).toMatchObject([{ state: 'running', confirmed: true }]);
+    running.clear();
+    ended = { state: 'exited', exitCode: 7 };
+    expect(await ps()).toMatchObject([{ state: 'exited', exitCode: 7, confirmed: true }]);
+    expect(readRuntimeRegistry()).toMatchObject([{ state: 'exited', exitCode: 7 }]);
+    await open();
+    poolRuns = false;
+    expect(await ps()).toMatchObject([{ state: 'stopped', confirmed: true }]);
+    expect(readRuntimeRegistry()).toMatchObject([{ state: 'stopped' }]);
   });
 });
