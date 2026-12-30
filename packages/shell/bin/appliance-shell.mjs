@@ -14,13 +14,14 @@ import { mayChange, windowsFor } from '../src/applets.ts';
 import { BrowserAsks } from '../src/browser-asks.ts';
 import { BrowserUse } from '../src/browser-use.ts';
 import { readBuild } from '../src/build.ts';
+import { lookEachDay } from '../src/newer.ts';
 import { copyIn, edited } from '../src/self-files.ts';
 import { ASK, LEAVE, readPrefs, writePrefs } from '../src/windows.ts';
 import { takeLock } from './lock.mjs';
 import { whenGone } from './parent.mjs';
 
 const APPLETS = ['catalogue', 'workspace'];
-const { changeable, both } = readBuild();
+const { changeable, both, release } = readBuild();
 const OPTIONS = ['--demo', ...(changeable !== 'never' ? ['--original', '--no-plugins'] : [])];
 const args = process.argv.slice(2);
 const wanted = args.filter((arg) => APPLETS.includes(arg));
@@ -178,6 +179,8 @@ if (launcher) {
   // It ended before this one began.
   if (process.ppid !== launcher) leave();
   whenGone(launcher, leave);
+  // Only the app that people get from the website.
+  if (both && release && !args.includes('--demo')) lookEachDay(release.version);
 }
 if (!leaving) {
   const { browser } = readPrefs();
