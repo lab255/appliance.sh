@@ -902,8 +902,9 @@ function toolbar(desk: Desk, live: Live, width: () => number, mac: boolean) {
             if (nth < 10) {
               button.keyEquivalent(String(nth), mac ? { meta: true, alt: true } : { control: true, alt: true });
             }
+            // The ring of the button needs room. Elsewhere than on a Mac, some of the mark is clear.
             return Row(button, pin(desk, live, `run.${action.id}`))
-              .gap(4)
+              .gap(mac ? 6 : 4)
               .align('center');
           })
         ).gap(8)
