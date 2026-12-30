@@ -19,7 +19,7 @@ import {
 import { appPage, asks, byline, day, sameAs, vouched, wayTo } from './app-ui.ts';
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { buttons, caption, card, chip, fill, heading, own, scroll, tile, title } from './parts.ts';
+import { buttons, caption, card, chip, fill, heading, own, pressedByReturn, scroll, tile, title } from './parts.ts';
 import type { Listing, Owned } from './shelf.ts';
 import { opened } from './remote-ui.ts';
 import { atComputer, banner, details, empty, failed, loading, offline, trouble } from './states.ts';
@@ -227,41 +227,39 @@ const BUTTON = 100;
 function listing(desk: Desk, item: Listing) {
   const go = () => desk.go(ABOUT + item.id);
   const over = signal(false);
-  const reached = signal(false);
   const { is, label, may } = wayTo(desk, item);
   return Row(
-    card(
-      `browse.${item.id}`,
-      Row(
-        tile(item.name),
-        Column(
-          Column(heading(item.name).truncation('end'), vouched(item))
-            .gap(2)
+    pressedByReturn(
+      card(
+        `browse.${item.id}`,
+        Row(
+          tile(item.name),
+          Column(
+            Column(heading(item.name).truncation('end'), vouched(item))
+              .gap(2)
+              .align('stretch')
+              .margin({ right: BUTTON - 12 }),
+            Text(item.about).color(colors.secondaryLabel).wrap().lineLimit(2).truncation('end')
+          )
+            .gap(6)
             .align('stretch')
-            .margin({ right: BUTTON - 12 }),
-          Text(item.about).color(colors.secondaryLabel).wrap().lineLimit(2).truncation('end')
+            .grow()
+            .width(0)
+            .minWidth(0)
         )
-          .gap(6)
-          .align('stretch')
-          .grow()
-          .width(0)
-          .minWidth(0)
+          .gap(12)
+          .align('start')
       )
-        .gap(12)
-        .align('start')
-    )
-      .background(() => (over.get() ? colors.fillHover : colors.groupBackground))
-      .grow()
-      .width(0)
-      .minWidth(0)
-      .margin({ right: -BUTTON })
-      .accessibilityRole('button')
-      .accessibilityLabel(words.page.card(item.name, byline(item), item.about))
-      .onHover((on) => over.set(on))
-      .onClick(go)
-      // A Mac presses only with Space, and leaves Return to a default button.
-      .onFocus((on) => reached.set(on))
-      .role(() => (reached.get() ? 'default' : 'normal')),
+        .background(() => (over.get() ? colors.fillHover : colors.groupBackground))
+        .grow()
+        .width(0)
+        .minWidth(0)
+        .margin({ right: -BUTTON })
+        .accessibilityRole('button')
+        .accessibilityLabel(words.page.card(item.name, byline(item), item.about))
+        .onHover((on) => over.set(on))
+        .onClick(go)
+    ),
     Column(
       Button(label)
         .accessibilityLabel(() => words.choice(label(), item.name))
@@ -405,7 +403,6 @@ function byPath({ shelf }: Desk, question: () => Child | null) {
 function row(desk: Desk, item: Owned, beside: boolean) {
   const { shelf } = desk;
   const over = signal(false);
-  const reached = signal(false);
   const small = (title: string, id: string, run: () => void) => ({
     title,
     draw: () =>
@@ -451,10 +448,8 @@ function row(desk: Desk, item: Owned, beside: boolean) {
     .accessibilityRole('button')
     .accessibilityLabel(words.installed.row(item.name, facts))
     .onHover((on) => over.set(on))
-    .onClick(() => desk.go(ABOUT + item.id))
-    // A Mac presses only with Space, and leaves Return to a default button.
-    .onFocus((on) => reached.set(on))
-    .role(() => (reached.get() ? 'default' : 'normal'));
+    .onClick(() => desk.go(ABOUT + item.id));
+  pressedByReturn(what);
   const all = (...parts: Child[]) =>
     Column(...parts)
       .gap(8)

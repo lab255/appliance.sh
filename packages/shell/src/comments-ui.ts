@@ -20,7 +20,7 @@ import { AGENTS_PAGE, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
 import type { Board, Note } from './model.ts';
-import { caption, heading, iconButton } from './parts.ts';
+import { caption, heading, iconButton, pressedByReturn } from './parts.ts';
 import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -47,13 +47,19 @@ export const pin = (desk: Desk, live: Live, part: string) => {
   return Show(
     () => count.get() > 0,
     () =>
-      number(() => count.get())
-        .accessibilityLabel(() =>
-          words.comments.on(words.comments.count(count.get()), partName(live.board.get(), part))
-        )
-        .accessibilityRole('button')
-        .testId(`${part}.pin`)
-        .onClick(() => void desk.comment([part]))
+      pressedByReturn(
+        number(() => count.get())
+          // The least that is easy to hit.
+          .minHeight(20)
+          .justify('center')
+          .cornerRadius(10)
+          .accessibilityLabel(() =>
+            words.comments.on(words.comments.count(count.get()), partName(live.board.get(), part))
+          )
+          .accessibilityRole('button')
+          .testId(`${part}.pin`)
+          .onClick(() => void desk.comment([part]))
+      )
   ).shrink(0);
 };
 
@@ -82,7 +88,7 @@ const panelHead = (text: string, close: () => void, ...actions: Child[]) =>
   Row(
     heading(text).truncation('end').grow().minWidth(0).margin([4, 0]),
     ...actions,
-    iconButton('close', words.close, close).role('cancel').testId('comments.close')
+    iconButton('close', words.close, close, { cancels: true }).testId('comments.close')
   )
     .gap(2)
     .align('center');
@@ -357,8 +363,11 @@ function composer(desk: Desk, asks: string, mac: boolean, add: () => Promise<boo
 
 function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
   const shown = computed(() => JSON.stringify(live.board.get().notes.filter(only ?? (() => true))));
+  // The buttons stay when the rows are drawn anew, and with them the focus: by their place, not by their comment.
+  const reached = signal(-1);
   return Dyn(() => {
     const all = JSON.parse(shown.get()) as Board['notes'];
+    if (reached.peek() >= all.length) reached.set(-1);
     if (all.length === 0) return Column();
     const rows = Column(
       ...all.flatMap((note, n) => [
@@ -375,6 +384,10 @@ function commentRows(desk: Desk, live: Live, only?: (note: Note) => boolean) {
             .margin([4, 0]),
           iconButton('check', words.comments.resolves(note.text), () => void desk.resolve(live, note.id), {
             hint: () => words.comments.resolve,
+            reached: {
+              get: () => reached.get() === n,
+              set: (on) => (on || reached.peek() === n) && reached.set(on ? n : -1),
+            },
           }).testId(`comments.resolve.${note.id}`)
         )
           .gap(8)
@@ -396,6 +409,7 @@ function list(desk: Desk, live: Live, width: number) {
     const proposal = live.proposal.get();
     if (proposal) return panel(width, panelHead(words.comments.proposed, close), ...review(desk, live, proposal));
     const count = computed(() => live.board.get().notes.length);
+    const none = computed(() => count.get() === 0);
     const kinds = desk.kinds.get();
     const using = () => kinds.findIndex((a) => a.id === desk.settings.get().use);
     // The one that was chosen may have gone with its plugin.
@@ -409,7 +423,7 @@ function list(desk: Desk, live: Live, width: number) {
         iconButton('settings', words.comments.agents, () => desk.go(AGENTS_PAGE)).testId('comments.agents')
       ),
       Dyn(() =>
-        count.get() === 0
+        none.get()
           ? caption(live.name === SELF ? words.comments.noneAppliance : words.comments.none)
               .wrap()
               .margin([4, 0])

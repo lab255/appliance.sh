@@ -1,0 +1,146 @@
+// What we draw as a button is pressed by Return as well as by Space. A Mac gives
+// Return to the default button of the page, wherever the focus is: with a comment
+// on a card in focus, that could be the one that installs something. Windows and
+// Linux give it to what has the focus, so there each keeps the role it has.
+
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+import { DemoHost } from '../src/demo-host.ts';
+import { systemOf } from '../src/tokens.ts';
+
+const MAC = systemOf(navigator.platform) === 'mac';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- what Aluminium is sent, of which this looks at a part
+type Op = Record<string, any>;
+let runtime: { loaded(): number; start(): void; dispatch(events: object[]): void };
+/** What each widget that is there was last told. */
+const drawn = new Map<number, Op>();
+/** What each is in. What is taken away goes with all that is in it. */
+const parents = new Map<number, number>();
+const remove = (id: number) => {
+  drawn.delete(id);
+  parents.delete(id);
+  for (const [child, parent] of [...parents]) if (parent === id) remove(child);
+};
+(globalThis as Record<symbol, unknown>)[Symbol.for('aluminium.host')] = {
+  send: (some: string) => {
+    for (const op of JSON.parse(some) as Op[]) {
+      const put = op.InsertChild ?? op.InsertSlotChild;
+      if (put) parents.set(put.child, put.parent);
+      if (op.RemoveNode) remove(op.RemoveNode.id);
+      if (op.SetProp) drawn.set(op.SetProp.id, { ...drawn.get(op.SetProp.id), ...op.SetProp.prop });
+    }
+  },
+  report: (what: string, error: unknown) => assert.fail(`${what}: ${error}`),
+  attach: (its: typeof runtime) => (runtime = its),
+  teardown() {},
+};
+const aluminium = new URL('../.aluminium/packages/aluminium-ts/index.js', import.meta.url).href;
+registerHooks({
+  resolve: (name, context, next) =>
+    name === 'aluminium' ? { url: aluminium, shortCircuit: true } : next(name, context),
+});
+const { app } = await import('../src/ui.ts');
+const desk = app(new DemoHost(), { mac: true });
+runtime!.loaded();
+runtime!.start();
+const settle = () => new Promise((done) => setTimeout(done, 50));
+const focus = (id: number, focused: boolean) =>
+  runtime.dispatch([{ Node: { id, seq: 0, kind: { FocusChanged: focused } } }]);
+/** What is drawn as a button, by its test id. */
+const buttons = () =>
+  [...drawn].flatMap(([id, is]) =>
+    is.AccessibilityRole === 'Button' ? [[is.AccessibilityIdentifier, id] as const] : []
+  );
+const role = (id: number) => drawn.get(id)?.ButtonRole ?? 'Normal';
+
+async function check(...expected: string[]): Promise<void> {
+  await settle();
+  const all = buttons();
+  for (const name of expected)
+    assert.ok(
+      all.some(([its]) => its === name),
+      `no ${name} in ${all.map(([its]) => its)}`
+    );
+  for (const [name, id] of all) {
+    const before = role(id);
+    assert.notEqual(before, 'Default', `Return presses ${name} without the focus`);
+    focus(id, true);
+    assert.equal(role(id), MAC ? 'Default' : before, `with the focus on ${name}`);
+    focus(id, false);
+    assert.equal(role(id), before, `${name} after the focus`);
+  }
+}
+
+test('the cards of the Catalogue, and what is installed', async () => {
+  for (let n = 0; n < 100 && !desk.loaded.peek(); n++) await settle();
+  desk.go('browse');
+  await settle();
+  await check('browse.notes-suite');
+  desk.go('installed');
+  await settle();
+  await check('installed.journal');
+});
+
+async function board() {
+  for (let n = 0; n < 100 && !desk.loaded.peek(); n++) await settle();
+  desk.go('appliance:corner-shop');
+  await settle();
+  return desk.current()!;
+}
+
+test('the comments on a card, the buttons over the board, and those of the panels', async () => {
+  const live = await board();
+  live.board.set({ ...live.board.peek(), notes: [{ id: 'n1', on: 'block.tests', text: 'Hello' }] });
+  await check('block.tests.pin', 'comments.pick', 'comments.list', 'comments.customize');
+  desk.comment(['block.tests']);
+  await check('comments.close', 'comments.edit');
+  desk.words.set('More');
+  await check('comments.add');
+  desk.closeComments();
+  desk.listing.set(true);
+  await check('comments.close', 'comments.resolve.n1', 'comments.agents');
+});
+
+test('it stays so when the comments are drawn anew, and goes with what had the focus', async () => {
+  const live = await board();
+  const note = (id: string) => ({ id, on: 'board', text: id });
+  const notes = (...ids: string[]) => live.board.set({ ...live.board.peek(), notes: ids.map(note) });
+  const focused = MAC ? 'Default' : 'Normal';
+  const resolve = (id: string) => buttons().find(([name]) => name === `comments.resolve.${id}`)![1];
+  notes('n1', 'n2');
+  desk.closeComments();
+  desk.listing.set(true);
+  await settle();
+  const first = resolve('n1');
+  focus(first, true);
+  notes('n1', 'n2', 'n3');
+  await settle();
+  assert.deepEqual([resolve('n1'), role(first)], [first, focused]);
+  // Resolved: the next one is in its place, and has the focus.
+  notes('n2', 'n3');
+  await settle();
+  assert.deepEqual([resolve('n2'), role(first), role(resolve('n3'))], [first, focused, 'Normal']);
+  focus(first, false);
+  // Gone with the focus on it, without a word: what comes in its place does not have it.
+  focus(resolve('n3'), true);
+  notes('n2');
+  await settle();
+  notes('n2', 'n4');
+  await settle();
+  assert.deepEqual([role(resolve('n2')), role(resolve('n4'))], ['Normal', 'Normal']);
+});
+
+test('Escape closes the comments, also with the focus on Close', async () => {
+  await board();
+  desk.closeComments();
+  desk.listing.set(true);
+  await settle();
+  const [, close] = buttons().find(([name]) => name === 'comments.close')!;
+  assert.equal(role(close), 'Cancel');
+  focus(close, true);
+  // It has one role at a time. On a Mac this is what is left for Escape, and GTK would not look at it.
+  assert.equal(role(close), MAC ? 'Default' : 'Cancel');
+  assert.equal(drawn.get(close)!.KeyEquivalent?.key, MAC ? 'Escape' : undefined);
+});

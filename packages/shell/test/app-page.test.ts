@@ -135,8 +135,7 @@ test('a question about another file at the same path says that it is a new one',
   await until('what it asks for', () => has('own asks to'));
   const isNew = () => has('The file changed after you were asked, so this is a new question.');
   assert.ok(!isNew());
-  tell('file=two');
-  await ui.settle();
+  await told('file=two');
   await click('Allow and Install');
   await until('what the other asks for', isNew);
   assert.ok(has('own asks to') && button('Allow and Install'));
