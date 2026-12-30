@@ -153,16 +153,18 @@ export function lookEachDay(own: string): void {
   setInterval(() => void look(own), HOUR).unref();
 }
 
-let known: { at: number; newest: string | null } | undefined;
+/** What runs, also after the app was moved or another version took its place. */
+const RUNNING = readBuild(process.env.APPLIANCE_SHELL_ROOT);
+let known: { at: number; home: string; newest: string | null } | undefined;
 
 /**
  * The version that can be downloaded, if it is newer than this one, or else null.
  * Only in the app that has both desktops: a checkout and Preview are not on that page.
  */
-export function newerVersion(home = homedir(), build = readBuild()): string | null {
+export function newerVersion(home = homedir(), build = RUNNING): string | null {
   if (!build.both || !build.release) return null;
-  if (!known || Math.abs(Date.now() - known.at) >= MINUTE)
-    known = { at: Date.now(), newest: read(home)?.newest ?? null };
+  if (known?.home !== home || Math.abs(Date.now() - known.at) >= MINUTE)
+    known = { at: Date.now(), home, newest: read(home)?.newest ?? null };
   return known.newest && isNewer(known.newest, build.release.version) ? known.newest : null;
 }
 

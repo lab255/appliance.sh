@@ -2,14 +2,16 @@
 // about itself than its own. Whatever is answered, it only ever shows a number.
 
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { Agent, createServer, request as plain, type Server, type ServerResponse } from 'node:http';
 import type { request as ask } from 'node:https';
 import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
+import { promisify } from 'node:util';
 import type { Build } from '../src/build.ts';
 import { isNewer, look, newerVersion, versionIn } from '../src/newer.ts';
 
@@ -206,4 +208,42 @@ test('it is shown only in the app with both desktops, and only if it is newer', 
   assert.equal(newerVersion(home, app('1.78.0')), null);
   t.mock.timers.tick(60_000);
   assert.equal(newerVersion(home, app('1.78.0')), '1.79.0');
+  assert.equal(newerVersion(join(home, 'another'), app('1.78.0')), null);
+});
+
+test('it goes on when the app is moved or replaced while it is open', here, async () => {
+  const build = (version: string) => JSON.stringify({ both: true, changeable: false, name: 'Appliance', version });
+  const app = join(home, 'Fixture.app');
+  const shell = join(app, 'Contents/Resources/shell');
+  const put = async (version: string) => {
+    await mkdir(join(shell, 'src'), { recursive: true });
+    await writeFile(join(shell, 'build.json'), build(version));
+    for (const name of ['newer.ts', 'build.ts'])
+      await copyFile(join(import.meta.dirname, '../src', name), join(shell, 'src', name));
+  };
+  await put('1.76.0');
+  await writeFile(join(home, 'package.json'), '{"type":"module"}');
+  await go();
+  const script = `
+    import { mock } from 'node:test';
+    import { renameSync, writeFileSync } from 'node:fs';
+    mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_800_000_000_000 });
+    const [app, file, build] = process.argv.slice(1);
+    const { newerVersion, onNewerVersion } = await import(app + '/Contents/Resources/shell/src/newer.ts');
+    const said = [newerVersion()];
+    onNewerVersion(() => said.push(newerVersion()));
+    const found = (newest) => writeFileSync(file, '{"version":1,"lookedAt":1,"newest":"' + newest + '"}\\n');
+    renameSync(app, app + '.moved');
+    found('1.78.0');
+    mock.timers.tick(60_000);
+    writeFileSync(build, ${JSON.stringify(build('9.0.0'))});
+    found('1.79.0');
+    mock.timers.tick(60_000);
+    console.log(said.join(' '));`;
+  const moved = join(home, 'Fixture.app.moved/Contents/Resources/shell/build.json');
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
+  delete env.APPLIANCE_SHELL_ROOT;
+  const args = ['--input-type=module', '-e', script, app, file(), moved];
+  const { stdout } = await promisify(execFile)(process.execPath, args, { env });
+  assert.equal(stdout, '1.77.0 1.78.0 1.79.0\n');
 });
