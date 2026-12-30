@@ -10,9 +10,12 @@
 
 import { Button, Column, Composite, onCleanup, Row, Show, signal, Surface, Text, type Child } from 'aluminium';
 import type { Trouble } from './host.ts';
-import { buttons, caption, heading, iconButton, mark, mono, title } from './parts.ts';
+import { buttons, caption, heading, ICON_BUTTON, iconButton, mark, mono, title } from './parts.ts';
 import { colors, systemOf } from './tokens.ts';
 import { words } from './words.ts';
+
+/** How high a line of text is, which an icon button beside it does not make higher. */
+const LINE = 18;
 
 /** What a person can do about it. */
 export interface Way {
@@ -85,7 +88,13 @@ export function banner(
         .width(0)
         .minWidth(0),
       // As high as a line of text.
-      ...(close ? [iconButton('close', words.close, close).margin(-4).testId(`${id}.close`)] : [])
+      ...(close
+        ? [
+            iconButton('close', words.close, close)
+              .margin((LINE - ICON_BUTTON) / 2)
+              .testId(`${id}.close`),
+          ]
+        : [])
     )
       .gap(8)
       .align('start')

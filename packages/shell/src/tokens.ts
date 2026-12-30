@@ -321,6 +321,10 @@ export const colors: Palette =
   typeof document === 'undefined' ? PALETTES[system] : { ...PALETTES[system], ...WEB[system] };
 export const text = TEXT[system];
 
+/** The least each system asks of what can be pressed, in points, each way. */
+export const TARGETS: Record<System, number> = { mac: 20, windows: 32, linux: 34 };
+export const target = TARGETS[system];
+
 /**
  * Every role as `--alu-<role>` on `where`, for what a browser draws: the web
  * version, which gives its `WEB` colours too, and marks in an app's page.

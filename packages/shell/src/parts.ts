@@ -19,7 +19,7 @@ import {
   type Signal,
 } from 'aluminium';
 import type { Transcript } from './output.ts';
-import { colors, systemOf, text } from './tokens.ts';
+import { colors, systemOf, target, text } from './tokens.ts';
 import { words } from './words.ts';
 
 /** Where the sidebar folds away, and what it takes when it does not. */
@@ -242,6 +242,9 @@ export function pressedByReturn(
   return view.onFocus((on) => reached.set(on)).role(() => (reached.get() ? 'default' : otherwise));
 }
 
+/** How large an icon button is that says nothing of its size. */
+export const ICON_BUTTON = Math.max(26, target);
+
 /** A button that is an icon. Its name is for assistive technology, and shown when pointed at. */
 export function iconButton(
   name: string,
@@ -261,6 +264,8 @@ export function iconButton(
   } = {}
 ) {
   const { size = 26, on = () => false, enabled = () => true, hint, round, quiet, cancels, reached } = options;
+  // What is drawn stays as large. What can be pressed is never too small.
+  const room = Math.max(size, target);
   const over = signal(false);
   const marked = () => on() && !quiet && enabled();
   const button = Surface(
@@ -270,12 +275,12 @@ export function iconButton(
       color: () => (marked() ? colors.onMark : enabled() ? colors.label : colors.tertiaryLabel),
     })
   )
-    .width(size)
-    .height(size)
+    .width(room)
+    .height(room)
     .shrink(0)
     .align('center')
     .justify('center')
-    .cornerRadius(round || size > 30 ? size / 2 : 7)
+    .cornerRadius(round || size > 30 ? room / 2 : 7)
     .background(() => {
       if (marked()) return colors.mark;
       if (!enabled()) return colors.clear;
