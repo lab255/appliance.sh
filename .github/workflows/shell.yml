@@ -139,6 +139,16 @@ jobs:
           else
             node screens/run.mjs "$OUT"
           fi
+      - name: Right-click in an app's page
+        if: ${{ !cancelled() }}
+        env:
+          GSK_RENDERER: cairo
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s '-screen 0 1920x1080x24' node --test screens/right-click.test.ts
+          else
+            node --test screens/right-click.test.ts
+          fi
       - name: Upload the pictures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
