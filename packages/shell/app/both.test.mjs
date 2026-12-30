@@ -541,7 +541,7 @@ test('while the server for browsers is still closing, the earlier one does not s
   run('codesign', '--force', '--options', 'runtime', '--sign', '-', '--identifier', 'sh.appliance.app', changed);
   mkdirSync(join(homedir(), '.appliance'), { recursive: true });
   const prefs = join(homedir(), '.appliance/shell-window.json');
-  assert.ok(!existsSync(prefs));
+  const before = existsSync(prefs) && readFileSync(prefs);
   writeFileSync(prefs, '{"browser":"on"}');
   where = changed;
   try {
@@ -567,7 +567,8 @@ test('while the server for browsers is still closing, the earlier one does not s
     await quit(CLASSIC);
   } finally {
     where = app;
-    rmSync(prefs, { force: true });
+    if (before) writeFileSync(prefs, before);
+    else rmSync(prefs, { force: true });
   }
 });
 
