@@ -135,10 +135,12 @@ systems. Compare `/etc/apk/world` in the new root filesystem with `ROOT` in
 
 **When you change the packages that a VM installs**, a test names the list in
 `wsl_upgrade.rs` that has to change too. What is not in it is taken for a package
-that a person added. For the VM for apps, add the replaced versions to
-`RUNTIME_BEFORE`. This is so for a raised lowest version too. A test asks for
-it: it keeps every entry there ever was, so add the new one there and remove
-none.
+that a person added.
+
+**When you raise a lowest version**, or replace a package in the VM for apps, add
+the old entry to `RUNTIME_BEFORE` in `wsl_upgrade.rs`. Append the new entry to
+`EVER_NAMED` in its test, and keep all entries that are there. The test fails
+until both are done.
 
 **When the Alpine version changes, check its signatures.** The hashes of the boot
 files and of the Windows root filesystem are in `images.rs`, `guest.rs` and
