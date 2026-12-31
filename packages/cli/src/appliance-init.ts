@@ -11,16 +11,19 @@ import { attachProfileOption } from './utils/profile-flag.js';
 import { DEFAULT_PROFILE_NAME } from './utils/profile-store.js';
 import { runFixes, runPreflight } from './utils/preflight.js';
 import type { CheckResult, FixOutcome, PreflightReport } from './utils/preflight.js';
-import { DEFAULT_VM_NAME, profileForVm, resolveVmBinary, runUp } from './utils/microvm-up.js';
+import { DEFAULT_VM_NAME, LOCAL_PROFILE, profileForVm, resolveVmBinary, runUp } from './utils/microvm-up.js';
 import { printCliError } from './utils/errors.js';
+import { MANIFEST_FILENAMES } from './utils/common.js';
+import { readLink } from './utils/link.js';
+import { DEFAULT_STACK_ENVIRONMENT, STACK_FILENAME } from './utils/stack.js';
 import chalk from 'chalk';
 
 // `appliance init` — one command from nothing to a reachable runtime.
 //
 // Bare `appliance init` runs LOCAL microVM onboarding (the default):
 //   doctor preflight + safe auto-fixes  →  boot the default microVM and
-//   reach core sandbox readiness (the shared runUp)  →  guide the first
-//   deploy, which lazily provisions the cluster and local profile.
+//   reach core sandbox readiness (the shared runUp)  →  hand off into
+//   `appliance dev`, which lazily provisions the cluster and local profile.
 //
 // The historical remote/cloud (BYO api-server) credential setup is
 // preserved behind `appliance init --remote <url>` (and `appliance
@@ -34,13 +37,13 @@ const program = new Command();
 attachProfileOption(program);
 
 program
-  .description('one command from nothing to a reachable runtime: boot the local microVM and guide your first deploy')
+  .description('one command from nothing to a reachable runtime: boot the local microVM and run your app')
   .option(
     '--remote <url>',
     'set up credentials for a remote/cloud api-server instead of booting the local microVM runtime'
   )
   .option('--name <name>', 'microVM to boot (local onboarding)', DEFAULT_VM_NAME)
-  .option('--no-deploy', 'skip the first-deploy hand-off (local onboarding)')
+  .option('--no-deploy', 'only name the next command, do not offer to run your app (local onboarding)')
   .option('-y, --yes', 'skip interactive prompts (CI/non-TTY safe)', false)
   .option('--timeout <seconds>', 'seconds to wait for the platform to be ready', '900')
   .action(
@@ -134,7 +137,7 @@ async function runLocalInit(opts: LocalInitOptions): Promise<void> {
     process.exit(1);
   }
 
-  // 5. Hand off into the first deploy.
+  // 5. Hand off into the first run of the app.
   await handOff({ name: opts.name, deploy: opts.deploy, yes: opts.yes, isTTY });
 }
 
@@ -227,86 +230,85 @@ function hasVirtualizationEntitlement(bin: string): boolean {
   return out.includes('com.apple.security.virtualization');
 }
 
-// ---- first-deploy hand-off ---------------------------------------------
+// ---- hand-off ----------------------------------------------------------
 
-/** A directory is deployable when `appliance deploy` has something to
- *  build from: an appliance manifest or a Dockerfile. */
-function isDeployableDir(cwd: string): boolean {
-  return ['appliance.json', 'appliance.ts', 'appliance.js', 'Dockerfile'].some((f) => fs.existsSync(path.join(cwd, f)));
+/** Whether the folder holds an app: a manifest, a stack file, or a Dockerfile,
+ *  for which `appliance dev` offers to write the manifest. */
+function isAppDir(cwd: string): boolean {
+  return [...MANIFEST_FILENAMES, STACK_FILENAME, 'Dockerfile'].some((f) => fs.existsSync(path.join(cwd, f)));
 }
 
-/** A human label for the deploy target: the manifest `name` when a JSON
- *  manifest exposes one, else the directory basename. Best-effort and
- *  cosmetic — used only to make the deploy prompt concrete. */
-function detectTargetName(cwd: string): string {
-  try {
-    const manifestPath = path.join(cwd, 'appliance.json');
-    if (fs.existsSync(manifestPath)) {
-      const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { name?: unknown };
+/** A human label for the app: the `name` in its stack file or JSON manifest,
+ *  else the directory basename. Best-effort and cosmetic — used only to make
+ *  the prompt concrete. */
+function detectAppName(cwd: string): string {
+  for (const file of [STACK_FILENAME, 'appliance.json']) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(cwd, file), 'utf8')) as { name?: unknown };
       if (typeof parsed.name === 'string' && parsed.name.trim()) return parsed.name.trim();
+    } catch {
+      // Missing or invalid — try the next one.
     }
-  } catch {
-    // Unreadable/invalid manifest — fall back to the basename.
   }
   return path.basename(cwd);
 }
 
+/** The command that runs the app in this folder. That is `dev`, which has its
+ *  own environment and starts only the VM of the local profile. So a folder
+ *  that is already deployed to another environment stays with `deploy`, which
+ *  follows the link and makes no second copy, and so does another VM. */
+function nextCommand(profile: string): 'dev' | 'deploy' {
+  const environment = readLink()?.environmentName ?? DEFAULT_STACK_ENVIRONMENT;
+  return profile === LOCAL_PROFILE && environment === DEFAULT_STACK_ENVIRONMENT ? 'dev' : 'deploy';
+}
+
 async function handOff(ctx: { name: string; deploy: boolean; yes: boolean; isTTY: boolean }): Promise<void> {
-  // The deploy subprocess pins the VM's future profile explicitly; its
+  // The subprocess pins the VM's future profile explicitly; its
   // lazy cluster bring-up creates and activates that profile.
   const profile = profileForVm(ctx.name);
-  const deployCmd = 'appliance deploy';
-  const deployable = isDeployableDir(process.cwd());
+  const command = nextCommand(profile);
+  const shown = chalk.bold(`appliance ${command}${profile === LOCAL_PROFILE ? '' : ` --profile ${profile}`}`);
 
   console.log();
-  // Not a deployable directory: point at the exact next command.
-  if (!deployable) {
-    console.log(chalk.bold('Next — deploy your first app:'));
-    console.log(`  ${chalk.cyan('→')} from your app's directory, run ${chalk.bold(deployCmd)}`);
+  if (!isAppDir(process.cwd())) {
+    console.log(chalk.bold('Next — run your first app:'));
+    console.log(`  ${chalk.cyan('→')} from your app's folder, run ${shown}`);
     return;
   }
 
-  // Deployable, but the offer is off (--no-deploy) or we can't prompt
+  // An app, but the offer is off (--no-deploy) or we can't prompt
   // (CI / non-TTY / -y): print-only, mirroring deploy's own non-TTY
   // discipline.
   if (!ctx.deploy || ctx.yes || !ctx.isTTY) {
-    console.log(chalk.bold('Next — deploy this project:'));
-    console.log(`  ${chalk.cyan('→')} ${chalk.bold(deployCmd)}`);
+    console.log(chalk.bold(command === 'dev' ? 'Next — run this app:' : 'Next — deploy this project:'));
+    console.log(`  ${chalk.cyan('→')} ${shown}`);
     return;
   }
 
-  // Interactive + deployable: offer to run the first deploy now, naming
-  // the target so the prompt is concrete.
-  const go = await confirm({ message: `Deploy ${detectTargetName(process.cwd())} now?`, default: true });
+  // Interactive: offer to run it now, naming the app so the prompt is concrete.
+  const verb = command === 'dev' ? 'Run' : 'Deploy';
+  const go = await confirm({ message: `${verb} ${detectAppName(process.cwd())} now?`, default: true });
   if (!go) {
-    console.log(`  ${chalk.cyan('→')} when you're ready: ${chalk.bold(deployCmd)}`);
+    console.log(`  ${chalk.cyan('→')} when you're ready: ${shown}`);
     return;
   }
-  // Spawn `appliance deploy` so its banner + URL print verbatim.
-  process.exit(spawnDeploy(profile));
+  process.exit(spawnSelf([command, '--profile', profile]));
 }
 
-/** Re-invoke this CLI's `deploy` subcommand as a subprocess so its
- *  output (build log, banner, live URL) prints exactly as a direct
- *  `appliance deploy` would. Works in both the single-binary build
- *  (process.execPath IS the appliance binary) and Node/dev (spawn the
- *  sibling dispatcher entry). */
-function spawnDeploy(profile: string): number {
-  const args = ['deploy', '--profile', profile];
+/** Re-invoke this CLI as a subprocess so its output (build log, banner,
+ *  live URL) prints exactly as a direct call would. Works in both the
+ *  single-binary build (process.execPath IS the appliance binary) and
+ *  Node/dev (spawn the sibling dispatcher entry). */
+function spawnSelf(args: string[]): number {
   const moduleUrl = import.meta.url;
   const compiled = moduleUrl.includes('$bunfs') || moduleUrl.includes('~BUN');
-  try {
-    if (compiled) {
-      const r = spawnSync(process.execPath, args, { stdio: 'inherit' });
-      return r.status ?? 1;
-    }
-    const entry = path.join(path.dirname(fileURLToPath(moduleUrl)), 'appliance.js');
-    const r = spawnSync(process.execPath, [entry, ...args], { stdio: 'inherit' });
-    return r.status ?? 1;
-  } catch {
-    console.error(chalk.red('Could not launch deploy — run `appliance deploy` yourself.'));
-    return 1;
-  }
+  // Ctrl+C reaches both processes. It ends the `dev` session, whose last
+  // words must come before the prompt of the shell, so stay until then.
+  process.on('SIGINT', () => {});
+  const entry = compiled ? [] : [path.join(path.dirname(fileURLToPath(moduleUrl)), 'appliance.js')];
+  const r = spawnSync(process.execPath, [...entry, ...args], { stdio: 'inherit' });
+  if (r.error) console.error(chalk.red(`Could not start it — run \`appliance ${args[0]}\` yourself.`));
+  return r.status ?? 1;
 }
 
 // ---- remote / cloud credential setup (legacy `init`) -------------------

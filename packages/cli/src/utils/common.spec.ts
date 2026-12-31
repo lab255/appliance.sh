@@ -83,6 +83,9 @@ describe('manifest v2 command boundary', () => {
     const result = await extractApplianceFile(cmd);
 
     expect(result.success).toBe(false);
-    if (!result.success) expect(result.error.message).toBe('manifest v2 is not yet supported by appliance build');
+    if (!result.success)
+      expect(result.error.message).toBe(
+        'manifest v2 is not yet supported by appliance build. To make an app file from appliance.json, run `appliance package`.'
+      );
   });
 });

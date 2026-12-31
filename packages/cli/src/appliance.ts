@@ -124,7 +124,7 @@ const SUBCOMMANDS: Record<string, SubcommandDef> = {
     load: () => import('./appliance-env.js'),
   },
   init: {
-    description: 'first-time setup: boot the managed VM and guide your first deploy (after that, `appliance dev`)',
+    description: 'first-time setup: boot the managed VM and run your app (after that, `appliance dev`)',
     load: () => import('./appliance-init.js'),
   },
   keys: {

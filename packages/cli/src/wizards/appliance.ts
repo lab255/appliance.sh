@@ -1,11 +1,62 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import chalk from 'chalk';
 import * as prompts from '@inquirer/prompts';
-import { ApplianceFramework, ApplianceInput, AppliancePlatform, ApplianceType } from '@appliance.sh/sdk';
-import * as slug from 'random-word-slugs';
+import { ApplianceFramework, ApplianceInput, AppliancePlatform, ApplianceType, dnsName } from '@appliance.sh/sdk';
+import { dnsLabel, parseExposedPort } from '../utils/sandbox.js';
+
+/** What the folder itself says about its app: the first answers to offer. */
+export function guessManifest(dir: string): Partial<ApplianceInput> {
+  const app = { manifest: 'v1' as const, name: dnsLabel(path.basename(dir)) };
+  const dockerfile = path.join(dir, 'Dockerfile');
+  if (!fs.existsSync(dockerfile)) return { ...app, type: ApplianceType.framework, framework: ApplianceFramework.Auto };
+  return { ...app, type: ApplianceType.container, port: parseExposedPort(dockerfile) ?? 8080 };
+}
+
+/** Asks for what `appliance.json` holds, with `current` as the answers to offer. */
+export async function askForManifest(current: Partial<ApplianceInput>): Promise<ApplianceInput> {
+  const name = await promptForApplianceName(current);
+  const type = await promptForApplianceType(current);
+  if (type === ApplianceType.framework) {
+    const framework = await promptForApplianceFramework(current);
+    const platform = await promptForAppliancePlatform(current);
+    return { ...current, name, type, framework, platform } as ApplianceInput;
+  }
+  if (type === ApplianceType.container) {
+    const port = await promptForAppliancePort(current);
+    const platform = await promptForAppliancePlatform(current);
+    const manifest = { ...current, name, type, port, platform } as ApplianceInput & { framework?: string };
+    delete manifest.framework; // means nothing for a container
+    return manifest;
+  }
+  if (type === ApplianceType.other) return { ...current, name, type } as ApplianceInput;
+  // promptForApplianceType only offers framework/container/other
+  // today. Desktop appliances are configured by hand (or via a
+  // future wizard that knows about platforms + builder).
+  throw new Error(`Interactive configuration for type '${type}' is not implemented`);
+}
+
+/**
+ * Offers to write the missing `appliance.json` of the app in `dir`. Returns
+ * whether it did. Never replaces a file: one that appears in the meantime is
+ * an error.
+ */
+export async function offerManifest(dir: string): Promise<boolean> {
+  const file = path.join(dir, 'appliance.json');
+  console.log(`There is no appliance.json in ${dir}. It tells Appliance how to run your app.`);
+  if (!(await prompts.confirm({ message: `Write ${file} now?`, default: true }))) return false;
+  const text = JSON.stringify(await askForManifest(guessManifest(dir)), null, 2);
+  fs.writeFileSync(file, `${text}\n`, { flag: 'wx' });
+  console.log(`${chalk.green('✓')} wrote ${file}`);
+  console.log(chalk.dim(text));
+  return true;
+}
 
 export const promptForApplianceName = (config?: Partial<ApplianceInput>) => {
   const name = prompts.input({
     message: `What's the name of your appliance?`,
-    default: config?.name ?? slug.generateSlug(2, { format: 'kebab' }),
+    default: config?.name,
+    validate: (value) => dnsName.safeParse(value).success || 'Use lowercase letters, digits and hyphens.',
   });
 
   return name;

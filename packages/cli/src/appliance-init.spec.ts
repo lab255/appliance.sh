@@ -1,0 +1,120 @@
+import * as childProcess from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as prompts from '@inquirer/prompts';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+// The last words of `appliance init`. The checks and the VM are replaced.
+
+vi.mock('@inquirer/prompts');
+vi.mock('node:child_process', async (original) => ({ ...(await original<object>()), spawnSync: vi.fn() }));
+vi.mock('./utils/preflight.js', () => ({ runPreflight: async () => ({ ok: true, results: [] }), runFixes: () => [] }));
+vi.mock('./utils/microvm-up.js', async (original) => ({
+  ...(await original<object>()),
+  runUp: async () => {},
+  resolveVmBinary: () => null,
+}));
+
+const before = { cwd: process.cwd(), argv: process.argv };
+const terminal = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
+let dir: string;
+let output: string[];
+
+beforeEach(() => {
+  output = [];
+  vi.spyOn(console, 'log').mockImplementation((line = '') => void output.push(line));
+  vi.spyOn(process, 'exit').mockImplementation((() => {}) as never);
+  vi.mocked(prompts.confirm).mockReset().mockResolvedValue(true);
+  vi.mocked(childProcess.spawnSync)
+    .mockReset()
+    .mockReturnValue({ status: 0 } as never);
+  dir = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'init-'))), 'folder');
+  fs.mkdirSync(path.join(dir, '.appliance'), { recursive: true });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  process.removeAllListeners('SIGINT');
+  process.stdin.isTTY = terminal.stdin;
+  process.stdout.isTTY = terminal.stdout;
+  process.chdir(before.cwd);
+  process.argv = before.argv;
+  fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+});
+
+const write = (file: string, content: unknown) => fs.writeFileSync(path.join(dir, file), JSON.stringify(content));
+
+async function init(isTTY: boolean, ...args: string[]): Promise<void> {
+  process.stdin.isTTY = process.stdout.isTTY = isTTY;
+  process.chdir(dir);
+  process.argv = ['node', 'appliance-init', ...args];
+  vi.resetModules();
+  await import('./appliance-init.js');
+  const ended = () => vi.mocked(process.exit).mock.calls.length > 0 || output.some((line) => line.includes('→'));
+  await vi.waitFor(() => expect(ended()).toBe(true));
+}
+
+const asked = () => vi.mocked(prompts.confirm).mock.calls.map(([question]) => question.message);
+const started = () => vi.mocked(childProcess.spawnSync).mock.calls.map(([, args]) => args!.slice(1).join(' '));
+
+it('names `appliance dev` in a folder without an app', async () => {
+  await init(true);
+  expect(output.at(-1)).toContain("from your app's folder, run appliance dev");
+  expect(asked()).toEqual([]);
+});
+
+it.each([
+  ['appliance.json', { name: 'shop' }, 'shop'],
+  ['appliance.stack.json', { name: 'shop-stack' }, 'shop-stack'],
+  ['Dockerfile', '', 'folder'],
+])('offers to run the app of %s', async (file, content, name) => {
+  write(file, content);
+  await init(true);
+  expect(asked()).toEqual([`Run ${name} now?`]);
+  expect(started()).toEqual(['dev --profile local']);
+});
+
+it('names `appliance dev` after a no', async () => {
+  vi.mocked(prompts.confirm).mockResolvedValue(false);
+  write('appliance.json', {});
+  await init(true);
+  expect(output.at(-1)).toContain('appliance dev');
+  expect(started()).toEqual([]);
+});
+
+it.each([[false], [true, '--no-deploy'], [true, '--yes']])('only names it: terminal %s %s', async (isTTY, ...args) => {
+  write('appliance.json', {});
+  await init(isTTY, ...args);
+  expect(output.at(-1)).toContain('appliance dev');
+  expect(asked()).toEqual([]);
+  expect(started()).toEqual([]);
+});
+
+it('stays until the app has ended, also with Ctrl+C', async () => {
+  let listeners = 0;
+  vi.mocked(childProcess.spawnSync).mockImplementation((() => {
+    listeners = process.listenerCount('SIGINT');
+    return { status: 3 };
+  }) as never);
+  write('appliance.json', {});
+  await init(true);
+  expect(listeners).toBe(1);
+  expect(process.exit).toHaveBeenCalledWith(3);
+});
+
+// `dev` would deploy a second copy next to it.
+it('stays with the environment that the folder is already deployed to', async () => {
+  write('appliance.json', { name: 'shop' });
+  write('.appliance/link.json', { projectName: 'shop', environmentName: 'production' });
+  await init(true);
+  expect(asked()).toEqual(['Deploy shop now?']);
+  expect(started()).toEqual(['deploy --profile local']);
+});
+
+// `dev` starts only the default VM.
+it('stays with `deploy` for another VM, and names its profile', async () => {
+  write('appliance.json', {});
+  await init(false, '--name', 'second');
+  expect(output.at(-1)).toContain('appliance deploy --profile microvm-second');
+});

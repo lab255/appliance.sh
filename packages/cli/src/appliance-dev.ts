@@ -1,11 +1,12 @@
 import { Command } from 'commander';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import chalk from 'chalk';
 import { DeploymentStatus, dnsName } from '@appliance.sh/sdk';
 import { attachProfileOption } from './utils/profile-flag.js';
 import { getActiveProfileOverride, setActiveProfileOverride } from './utils/credentials.js';
-import { extractApplianceFile } from './utils/common.js';
+import { extractApplianceFile, NO_MANIFEST } from './utils/common.js';
 import {
   DEFAULT_STACK_ENVIRONMENT,
   loadStack,
@@ -27,6 +28,7 @@ import { LogMux } from './utils/log-mux.js';
 import { BRAND } from './utils/progress.js';
 import { isPrintedError } from './utils/deploy-core.js';
 import { printCliError } from './utils/errors.js';
+import { guessManifest, offerManifest } from './wizards/appliance.js';
 
 // `appliance dev` — the local dev loop, docker-compose-up feel with no
 // Docker anywhere: bring the ONE managed VM (and its guest api-server)
@@ -50,6 +52,34 @@ interface DevOptions {
   watch: boolean;
 }
 
+/** Nothing in the current folder says how to run an app. Offers to write the
+ *  file, or says what to do and ends. */
+async function writeMissingManifest(): Promise<void> {
+  const dir = process.cwd();
+  const home = os.homedir();
+  if (dir === path.parse(dir).root || (fs.existsSync(home) && dir === fs.realpathSync(home))) {
+    exitWith(`There is no app in ${dir}.\nNext: go to the folder of your app, and run \`appliance dev\` there.`);
+  }
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    exitWith(
+      `There is no appliance.json in ${dir}, so there is nothing to run. No file was written.\n` +
+        'Next: run `appliance configure` there in a terminal, or write appliance.json yourself, for example:\n' +
+        `  ${JSON.stringify(guessManifest(dir))}\n` +
+        'Several apps at once need a stack: `appliance stack init`.'
+    );
+  }
+  try {
+    if (await offerManifest(dir)) return;
+    console.log(
+      'No file was written. Next: `appliance configure` writes it, or `appliance stack init` for several apps.'
+    );
+    process.exitCode = 1;
+  } catch (error) {
+    printCliError(error);
+  }
+  process.exit();
+}
+
 /** The stack members to run: the stack file when present, else the
  *  current directory's manifest as a synthetic one-member stack. */
 async function resolveDevApps(
@@ -57,17 +87,17 @@ async function resolveDevApps(
   fileOpt: string | undefined
 ): Promise<{ name: string; apps: ResolvedStackApp[]; isStack: boolean }> {
   const stackPath = fileOpt ? path.resolve(fileOpt) : path.join(process.cwd(), STACK_FILENAME);
+  if (fileOpt && !fs.existsSync(stackPath)) exitWith(`Stack file not found: ${stackPath}`);
   if (fs.existsSync(stackPath)) {
     const loaded = loadStack(fileOpt);
     return { name: loaded.stack.name, apps: resolveStackApps(loaded, environmentArg), isStack: true };
   }
-  const manifest = await extractApplianceFile(manifestCommand());
-  if (!manifest.success) {
-    exitWith(
-      `Nothing to run here: no ${STACK_FILENAME} and no appliance manifest (${manifest.error.message}).\n` +
-        'Scaffold an app with `appliance configure`, or a stack with `appliance stack init`.'
-    );
+  let manifest = await extractApplianceFile(manifestCommand());
+  if (!manifest.success && manifest.error.name === NO_MANIFEST) {
+    await writeMissingManifest();
+    manifest = await extractApplianceFile(manifestCommand());
   }
+  if (!manifest.success) exitWith(manifest.error.message);
   return {
     name: manifest.data.name,
     apps: [

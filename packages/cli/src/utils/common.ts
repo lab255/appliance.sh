@@ -29,6 +29,10 @@ export const MANIFEST_FILENAMES = [
   'appliance.json',
 ];
 
+/** Name of the error when there is no manifest at all. One that is there but
+ *  can not be used has another name, and says what is wrong with it. */
+export const NO_MANIFEST = 'File Not Found';
+
 const CODE_EXTENSIONS = new Set(['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs']);
 
 // Per-process de-dup so a single CLI invocation loading multiple
@@ -50,7 +54,7 @@ export async function extractApplianceFile(
   if (!filePath) {
     return {
       success: false,
-      error: { name: 'File Not Found', message: 'No appliance file found.' } as Error,
+      error: { name: NO_MANIFEST, message: 'No appliance file found.' } as Error,
     };
   }
 
@@ -78,7 +82,10 @@ export async function extractApplianceFile(
     if (isManifestV2(raw)) {
       return {
         success: false,
-        error: new Error(`manifest v2 is not yet supported by ${commandDisplayName(cmd)}`),
+        error: new Error(
+          `manifest v2 is not yet supported by ${commandDisplayName(cmd)}. ` +
+            `To make an app file from ${path.basename(filePath)}, run \`appliance package\`.`
+        ),
       };
     }
     // Parse against the combined build+runtime schema so callers can
@@ -94,7 +101,7 @@ export async function extractApplianceFile(
         success: false,
         error: new Error(
           `Invalid manifest ${path.basename(filePath)}: ${issues}. ` +
-            'See the manifest reference in the README, or re-scaffold with `appliance configure`.'
+            'See the manifest reference in the README, or delete the file and run `appliance configure`.'
         ),
       };
     }
@@ -185,7 +192,8 @@ export function hasManifest(cmd: Command): boolean {
   return resolveManifestPath(cmd) !== null;
 }
 
-function resolveManifestPath(cmd: Command): string | null {
+/** The manifest that a command reads, or null when the folder has none. */
+export function resolveManifestPath(cmd: Command): string | null {
   const fileOpt = cmd.getOptionValue('file') as string | undefined;
   const dirOpt = cmd.getOptionValue('directory') as string | undefined;
 
@@ -356,7 +364,7 @@ async function loadManifest(filePath: string, ext: string, ctx: ManifestContext)
     } catch (err) {
       throw new Error(
         `${path.basename(filePath)} is not valid JSON (${err instanceof Error ? err.message : String(err)}). ` +
-          'Fix the syntax (a JSON-aware editor highlights the spot), or re-scaffold with `appliance configure`.'
+          'Fix the syntax (a JSON-aware editor highlights the spot), or delete the file and run `appliance configure`.'
       );
     }
   }
