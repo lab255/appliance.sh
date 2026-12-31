@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { verifyBundle } from './utils/bundle-read.js';
 import { tinyOciTar } from './utils/bundle-oci-fixture.js';
+import { inQuotes } from './utils/errors.js';
 
 const dirs: string[] = [];
 
@@ -39,7 +40,7 @@ describe('appliance package', () => {
     );
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('Packaged:');
-    expect(result.stdout.trim().split('\n').at(-1)).toContain(`appliance runtime install ${output}`);
+    expect(result.stdout.trim().split('\n').at(-1)).toContain(`appliance runtime install ${inQuotes(output)}`);
     expect(verifyBundle(output).manifest.name).toBe('tiny-fixture');
   });
 

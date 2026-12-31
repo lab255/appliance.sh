@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { setActiveProfileOverride } from './credentials.js';
-import { printCliError, remediationHint } from './errors.js';
+import { inQuotes, printCliError, remediationHint } from './errors.js';
 
 // remediationHint maps a failure message to a one-line, self-healing
 // fix. These guard the routing: each "worst failure" shape must land on
@@ -77,4 +77,13 @@ describe('remediationHint', () => {
     // A message carrying both 401 and a network word must land on login.
     expect(remediationHint('401 Unauthorized: fetch failed')).toMatch(/appliance login/);
   });
+});
+
+it.each([
+  ['/tmp/shop.appliance.zip', '/tmp/shop.appliance.zip'],
+  ['C:\\apps\\shop.appliance.zip', 'C:\\apps\\shop.appliance.zip'],
+  ['/tmp/My Shop.zip', '"/tmp/My Shop.zip"'],
+  ['C:\\RUNNER~1\\shop.zip', '"C:\\RUNNER~1\\shop.zip"'],
+])('puts %s into a command as %s', (value, shown) => {
+  expect(inQuotes(value)).toBe(shown);
 });
