@@ -91,9 +91,9 @@ appliance init [--name <vm>] [--no-deploy] [-y] [--remote <url>]
    in-VM registry + the guest api-server, mint an API key from the bootstrap
    token, save the `local` profile. Idempotent: `runUp` keeps existing creds
    when they still authenticate.
-3. **Hand-off** — print the next step, and if cwd is a deployable project,
-   offer to run the first deploy now (interactive `Y/n` in a TTY; print-only
-   in CI/non-TTY).
+3. **Hand-off** — name the next command, `appliance dev`, and if cwd holds an
+   app, offer to run it now (interactive `Y/n` in a TTY; print-only in
+   CI/non-TTY).
 
 `appliance vm up` stays as the lower-level / multi-VM / power-user command
 (`--name`, `--cpus`, `--memory`); `init` is the guided first run, and
@@ -122,8 +122,8 @@ MicroVM runtime 'appliance' is up.
   Ingress:     http://*.appliance.localhost:8081
   Profile:     local
 
-Next — deploy your first app:
-  → appliance deploy            (run it from your app's directory)
+Next — run your first app:
+  → from your app's folder, run appliance dev
 ```
 
 The phase lines are the `bringup.rs` labels the engine prints; the final
@@ -143,17 +143,19 @@ navigates straight to the bring-up run — no picker, no form.
 `MicroVmStatus.phase`, with the raw event log as a detail drawer and a
 `Failed` phase surfacing its `detail` next to the Retry button.
 
-## 3. The guided hand-off — link + first deploy
+## 3. The guided hand-off — the first app
 
 The runtime being up is the _middle_, not the end. Both surfaces lead the
 user into their first deploy:
 
 - **CLI (`appliance init` tail):** after the "up" banner, detect whether cwd
-  is deployable (an `appliance.{json,ts,js}` manifest or a Dockerfile). In a
-  TTY and deployable and not `--no-deploy`:
-  prompt `Deploy <name> now? [Y/n]` and, on yes, run the deploy so its
-  banner + URL print verbatim. Non-TTY / CI: print the exact next command
-  only.
+  holds an app (a manifest, a stack file or a Dockerfile). In a TTY and not
+  `--no-deploy`: prompt `Run <name> now? [Y/n]` and, on yes, run
+  `appliance dev`, which offers to write `appliance.json` when there is none.
+  Non-TTY / CI: print the exact next command only. Two cases stay with
+  `appliance deploy`: a folder that is linked to another project or environment
+  than `dev` would use, so that no second copy is made, and a VM other than the
+  default one, which `dev` does not start.
 - **Desktop:** the bring-up success screen's primary CTA is **"Deploy your
   first app"** → the deploy wizard; the empty-projects dashboard state has a
   matching button, so a user who lands on the dashboard first still gets a

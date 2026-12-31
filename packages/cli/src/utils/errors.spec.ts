@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { setActiveProfileOverride } from './credentials.js';
-import { printCliError, remediationHint } from './errors.js';
+import { inQuotes, printCliError, remediationHint } from './errors.js';
 
 // remediationHint maps a failure message to a one-line, self-healing
 // fix. These guard the routing: each "worst failure" shape must land on
@@ -25,7 +25,7 @@ describe('remediationHint', () => {
   it('names the profile in use, so that another cluster is not the one that is cleared', () => {
     const busy = 'Deploy failed: HTTP 409: {"error":"Environment busy"}';
     expect(remediationHint(busy, undefined, 'staging')).toContain('--force --profile staging`');
-    expect(remediationHint(busy, undefined, 'my cloud')).toContain('--force --profile "my cloud"`');
+    expect(remediationHint(busy, undefined, 'my cloud')).toContain(`--force --profile ${inQuotes('my cloud')}\``);
     const print = vi.spyOn(console, 'error').mockImplementation(() => {});
     setActiveProfileOverride('staging');
     printCliError(new Error(busy));
@@ -77,4 +77,16 @@ describe('remediationHint', () => {
     // A message carrying both 401 and a network word must land on login.
     expect(remediationHint('401 Unauthorized: fetch failed')).toMatch(/appliance login/);
   });
+});
+
+it.each([
+  ['linux', '/tmp/shop.appliance.zip', '/tmp/shop.appliance.zip'],
+  ['linux', '/tmp/My Shop.zip', "'/tmp/My Shop.zip'"],
+  ['linux', "/tmp/$(id) `id` it's", "'/tmp/$(id) `id` it'\\''s'"],
+  ['linux', 'egress:*.example.test', "'egress:*.example.test'"],
+  ['win32', 'C:\\apps\\shop.appliance.zip', 'C:\\apps\\shop.appliance.zip'],
+  ['win32', 'C:\\RUNNER~1\\My Shop.zip', '"C:\\RUNNER~1\\My Shop.zip"'],
+  ['win32', "C:\\$(id)\\it's.zip", "'C:\\$(id)\\it''s.zip'"],
+] as const)('on %s puts %s into a command as %s', (platform, value, shown) => {
+  expect(inQuotes(value, platform)).toBe(shown);
 });

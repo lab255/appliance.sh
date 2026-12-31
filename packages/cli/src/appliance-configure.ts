@@ -1,18 +1,20 @@
+import * as path from 'node:path';
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { extractApplianceFile, registerManifestOptions, saveApplianceFile } from './utils/common.js';
-import { printCliError } from './utils/errors.js';
 import {
-  promptForApplianceFramework,
-  promptForApplianceName,
-  promptForAppliancePlatform,
-  promptForAppliancePort,
-  promptForApplianceType,
-} from './wizards/appliance.js';
+  extractApplianceFile,
+  NO_MANIFEST,
+  registerManifestOptions,
+  resolveApplianceDir,
+  resolveManifestPath,
+  saveApplianceFile,
+} from './utils/common.js';
+import { printCliError } from './utils/errors.js';
+import { howToRun } from './utils/run-hint.js';
+import { askForManifest, guessManifest } from './wizards/appliance.js';
 import * as diff from 'json-diff';
 
 import * as prompt from '@inquirer/prompts';
-import { ApplianceInput, ApplianceType } from '@appliance.sh/sdk';
 
 const program = new Command();
 
@@ -20,20 +22,25 @@ registerManifestOptions(program).description('interactively configure the applia
 
 const cmd = program.parse(process.argv);
 
+// Chosen once: what is saved at the end is the file that was read, also when
+// others come and go during the questions.
+const dir = resolveApplianceDir(cmd);
+const found = resolveManifestPath(cmd);
+const file = found ?? path.join(dir, 'appliance.json');
+const isNamed =
+  Boolean(cmd.getOptionValue('directory')) || !['appliance.json', undefined].includes(cmd.getOptionValue('file'));
+if (found) cmd.setOptionValue('file', found);
+
 const applianceFileResult = await extractApplianceFile(cmd);
 
 // If a file or directory was specified, but the file was not found, exit with an error.
-if (
-  ((cmd.getOptionValue('file') && cmd.getOptionValue('file') !== 'appliance.json') ||
-    cmd.getOptionValue('directory')) &&
-  !applianceFileResult.success
-) {
+if (isNamed && !applianceFileResult.success) {
   console.error(chalk.red('The specified file was not found.'));
   process.exit(1);
 }
 
 if (!applianceFileResult.success) {
-  if (applianceFileResult.error.name === 'File Not Found') {
+  if (applianceFileResult.error.name === NO_MANIFEST) {
     console.log(chalk.dim('No existing manifest found — starting from scratch.'));
   } else {
     // Anything else (parse error, untrusted programmatic manifest) is
@@ -43,51 +50,8 @@ if (!applianceFileResult.success) {
   }
 }
 
-let updatedApplianceFile = {
-  manifest: 'v1',
-  ...applianceFileResult.data,
-} as ApplianceInput;
-
 try {
-  const name = await promptForApplianceName(updatedApplianceFile);
-
-  updatedApplianceFile = {
-    ...updatedApplianceFile,
-    name,
-  };
-
-  const type = await promptForApplianceType(updatedApplianceFile);
-
-  if (type === ApplianceType.framework) {
-    const framework = await promptForApplianceFramework(updatedApplianceFile);
-    const platform = await promptForAppliancePlatform(updatedApplianceFile);
-    updatedApplianceFile = {
-      ...updatedApplianceFile,
-      type,
-      framework,
-      platform,
-    };
-  } else if (type === ApplianceType.container) {
-    const port = await promptForAppliancePort(updatedApplianceFile);
-    const platform = await promptForAppliancePlatform(updatedApplianceFile);
-
-    updatedApplianceFile = {
-      ...updatedApplianceFile,
-      type,
-      port,
-      platform,
-    };
-  } else if (type === ApplianceType.other) {
-    updatedApplianceFile = {
-      ...updatedApplianceFile,
-      type,
-    };
-  } else {
-    // promptForApplianceType only offers framework/container/other
-    // today. Desktop appliances are configured by hand (or via a
-    // future wizard that knows about platforms + builder).
-    throw new Error(`Interactive configuration for type '${type}' is not implemented`);
-  }
+  const updatedApplianceFile = await askForManifest(applianceFileResult.data ?? guessManifest(dir));
 
   console.log(diff.colorize(diff.diff(applianceFileResult.data, updatedApplianceFile)));
 
@@ -97,7 +61,11 @@ try {
     process.exit(0);
   }
 
-  saveApplianceFile(cmd.getOptionValue('file') || 'appliance.json', updatedApplianceFile);
+  const saved = saveApplianceFile(file, updatedApplianceFile, { isNew: !found });
+  if (!saved.success) throw saved.error;
+  // Code is not written: the changes to make by hand are printed instead.
+  if (path.extname(file) === '.json') console.log(`${chalk.green('✓')} wrote ${file}`);
+  console.log(`Next: run your app with ${howToRun(file, cmd.getOptionValue('variant'))}`);
 } catch (error) {
   printCliError(error);
 }
