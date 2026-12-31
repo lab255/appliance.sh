@@ -427,21 +427,21 @@ test('reading the plugins again ends no other failure there', async () => {
 test('a change that was lost is told, also if the next one is saved', async () => {
   const live = desk.all.peek().find(({ name }) => name === 'corner-shop')!;
   desk.go(`appliance:${live.name}`);
-  const { save } = host;
+  const { change: write } = host;
   let first = true;
-  host.save = async (...all) => {
+  host.change = async (...all) => {
     if (first) {
       first = false;
       throw new Error('it was busy');
     }
-    return save.apply(host, all);
+    return write.apply(host, all);
   };
   const change = () => desk.edit(() => undefined, live);
   assert.deepEqual(await Promise.all([change(), change()]), [false, true]);
   assert.equal(now()?.title, 'Your change wasn’t saved');
   assert.equal(await change(), true);
   assert.equal(now(), undefined);
-  host.save = save;
+  host.change = write;
 });
 
 test('what is asked first is asked again', async () => {

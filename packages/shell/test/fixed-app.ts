@@ -18,6 +18,6 @@ class Host extends DemoHost {
 const host = new Host(() => '', undefined, 'never');
 const board = newBoard('Appliance Desktop');
 addBlock(board, 'Shop', 'preview', 'http://localhost:5173/');
-await host.save(SELF, board);
+await host.change(SELF, () => board);
 const desk = app(host, { mac: true, drawToolbar: true });
 go.onmessage = (event) => desk.go((event as unknown as { data: string }).data);

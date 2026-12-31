@@ -155,7 +155,7 @@ test('plugins are in the menus of who builds, and their commands in those of the
   assert.ok(menu().includes('plugins'));
   await desk.setWorkspace(false);
   await settle();
-  assert.deepEqual(menu(), ['open-file', 'settings']);
+  assert.deepEqual(menu(), ['comment', 'open-file', 'settings']);
   await desk.setWorkspace(true);
   await settle();
 });

@@ -216,7 +216,8 @@ signed in there already.
 ## Changing Appliance itself
 
 A comment on the window goes to a project called `appliance-desktop`, which
-is made with the first one. Sending puts a copy of `src/` there for an agent to
+is made with the first one. Writing one needs no Workspace: Settings has the list then, and a file for
+that project alone does not turn the Workspace on. Sending puts a copy of `src/` there for an agent to
 change. Before that the window shows the whole text that the agent gets, and where it goes: only
 what was typed in Appliance's own box, with the names of parts as `src/` has them. Previews in that
 project take no comments. The agent's edits are shown line by line. An installed app stops there and

@@ -53,6 +53,8 @@ export class Failures {
   private readonly missed = signal<ReadonlyMap<string, string>>(new Map());
   /** The page that is shown. */
   readonly here: () => string;
+  /** Pages that are no more, each with the one that the person was led to instead. */
+  private readonly gone = new Map<string, string>();
   private readonly packaged: boolean;
   private readonly rowOf: (place: string) => string;
   /** `packaged`: the command is part of the app. `rowOf`: the row of the sidebar that a page is under now. */
@@ -87,9 +89,10 @@ export class Failures {
    * `only`: this one is cleared and no other, for what is saved along the way.
    */
   attempt(at: string | Tried = this.here(), only?: string): Fail {
-    const { place, row } = typeof at === 'string' ? this.from(at) : at;
-    if (!only || this.all.peek().get(place)?.title === only) this.clear(place);
+    const from = typeof at === 'string' ? this.from(at) : at;
+    if (!only || this.all.peek().get(from.place)?.title === only) this.clear(from.place);
     return (title, error, ways) => {
+      const { place, row } = this.still(from);
       const what = { title, ...this.about(error, ways) };
       batch(() => {
         this.all.update((all) => new Map(all).set(place, what));
@@ -98,6 +101,28 @@ export class Failures {
       tell(withWhy(title, what.why));
     };
   }
+  /** This page is no more, and the person is led to `to`. What they wrote goes along, also if it can't be kept only later. */
+  leave(place: string, to: string): void {
+    batch(() => {
+      const lost = this.lost.peek().get(place);
+      this.lost.update((all) => without(all, place));
+      this.clear(place);
+      this.see(place);
+      this.gone.set(place, to);
+      for (const { title, why } of lost ?? []) this.lose(this.from(place), title, why);
+    });
+  }
+  /** There is a page of this name, maybe again. */
+  back(place: string): void {
+    this.gone.delete(place);
+  }
+  /** Where to say it by now. */
+  private still(at: Tried): Tried {
+    let { place } = at;
+    for (let to = this.gone.get(place); to; to = this.gone.get(to)) place = to;
+    return place === at.place ? at : { place, row: this.rowOf(place) };
+  }
+
   private miss({ place, row }: Tried): void {
     this.see(place);
     if (place !== this.here()) this.missed.update((all) => new Map(all).set(place, row));
@@ -112,7 +137,8 @@ export class Failures {
   }
 
   /** `why` has all that the person wrote. It stays beside the failure of the page, whatever is done there next. */
-  lose(at: Tried, title: string, why: string): void {
+  lose(from: Tried, title: string, why: string): void {
+    const at = this.still(from);
     const what = { title, why };
     batch(() => {
       this.lost.update((all) => new Map(all).set(at.place, [...(all.get(at.place) ?? []), what]));

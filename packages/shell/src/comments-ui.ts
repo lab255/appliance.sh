@@ -19,7 +19,7 @@ import { AGENTS_PAGE, LIST, type Box, type Desk, type Live, type Thread } from '
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
 import { isOn, writer, type Board, type Note } from './model.ts';
-import { caption, heading, iconButton, pressedByReturn, select, type Reached } from './parts.ts';
+import { caption, card, heading, iconButton, pressedByReturn, select, type Reached } from './parts.ts';
 import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -30,6 +30,8 @@ const EDGE = 12;
 const ROOM = { thread: 2, list: 4 };
 /** How far the ring of a button with the focus is outside it. What is round it leaves that, besides its own border. */
 const RING = 4;
+/** Left and right of a comment's text in a list. */
+const INSET = 4;
 
 export const notesOn = (live: Live, part: string): Note[] => live.board.get().notes.filter(isOn(part));
 
@@ -132,6 +134,24 @@ const panelHead = (focus: Focus, text: string, close: () => void, ...actions: Ch
     .gap(2)
     .align('center');
 
+/** The toolbar is there: not over what is to be read, all of it, before something is sent or used. */
+export const floats = (desk: Desk, live: Live): boolean =>
+  live.machine.power.get() === 'running' && !desk.customizing.get() && !live.sending.get() && !live.edits.get();
+
+/** The next press picks what to comment on, and how to have it not. */
+export const waits = (desk: Desk) =>
+  Row(
+    caption(words.comments.press),
+    Button(words.comments.escape)
+      .role('cancel')
+      .controlSize('small')
+      .accessibilityLabel(words.comments.stopPicking)
+      .testId('comments.stop')
+      .onClick(() => desk.pick(false))
+  )
+    .gap(10)
+    .align('center');
+
 /**
  * What floats over the end of the board: a small toolbar, and above it the
  * list, or the comments of a part that was picked without a pointer, unless the
@@ -146,10 +166,7 @@ export function floating(
   mac: boolean,
   keys: boolean
 ) {
-  // Nor over what is to be read, all of it, before something is sent or used.
-  const shown = computed(
-    () => live.machine.power.get() === 'running' && !desk.customizing.get() && !live.sending.get() && !live.edits.get()
-  );
+  const shown = computed(() => floats(desk, live));
   const wide = computed(() => Math.min(PANEL, width() - 24));
   const focus = new Focus();
   return Column(
@@ -212,18 +229,7 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
       pick,
       Dyn(() => {
         if (picking()) {
-          return Row(
-            caption(words.comments.press),
-            Button(words.comments.escape)
-              .role('cancel')
-              .controlSize('small')
-              .accessibilityLabel(words.comments.stopPicking)
-              .testId('comments.stop')
-              .onClick(() => desk.pick(false))
-          )
-            .gap(10)
-            .align('center')
-            .margin({ left: 6, right: 6 });
+          return waits(desk).margin({ left: 6, right: 6 });
         }
         return Row(
           Row(
@@ -339,13 +345,15 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
       : isOn(part!);
   const item = !own && part!.includes('.') ? part!.split('.')[1] : null;
   const some = !!to?.board.peek().notes.some(here);
+  // What is pressed may show an app, so the title says that this is not about that one.
+  const where = own ? spotName(spot!) : null;
   focus.drawn(JSON.stringify([part, spot, about, place]));
   if (!some) focus.rows(0);
   return panel(
     width,
     panelHead(
       focus,
-      own ? spotName(spot!) : partName(board!, part!),
+      own ? words.comments.onAppliance : partName(board!, part!),
       () => desk.leaveComments(),
       ...(item
         ? [
@@ -367,6 +375,7 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
           }),
         ]
       : []),
+    ...(where && where !== words.comments.parts.window ? [caption(where).margin([4, 0])] : []),
     // It goes to the agent too, and is all that the page has said.
     ...(place ? [caption(words.comments.place(place.page, place.element)).wrap().margin([0, 4])] : []),
     Column(
@@ -442,7 +451,13 @@ function composer({ draft, keeps }: Box, focus: Focus, asks: string, mac: boolea
     .testId('comments.composer');
 }
 
-function commentRows(desk: Desk, live: Live, focus: Focus, only?: (note: Note) => boolean) {
+function commentRows(
+  desk: Desk,
+  live: Live,
+  focus: Focus,
+  only?: (note: Note) => boolean,
+  room = only ? ROOM.thread : ROOM.list
+) {
   const shown = computed(() => JSON.stringify(live.board.get().notes.filter(only ?? (() => true))));
   return Dyn(() => {
     const all = JSON.parse(shown.get()) as Board['notes'];
@@ -476,8 +491,8 @@ function commentRows(desk: Desk, live: Live, focus: Focus, only?: (note: Note) =
               .grow()
               .width(0)
               .minWidth(0)
-              .margin([4, 0]),
-            iconButton('check', words.comments.resolves(note.text), () => void desk.resolve(live, note.id), {
+              .margin([INSET, 0]),
+            iconButton('check', words.comments.resolves(note.text), () => void desk.resolve(live, note), {
               hint: () => words.comments.resolve,
               reached: focus.on(n),
             }).testId(`comments.resolve.${note.id}`)
@@ -490,9 +505,52 @@ function commentRows(desk: Desk, live: Live, focus: Focus, only?: (note: Note) =
       .align('stretch');
     // It cuts what is outside it, so it is larger than the rows, which stay where they are.
     return Scroll(rows.padding(RING).alignSelf('stretch'))
-      .maxHeight((only ? ROOM.thread : ROOM.list) * 56 + 2 * RING)
+      .maxHeight(room * 56 + 2 * RING)
       .margin(-RING);
   }).minHeight(0);
+}
+
+/** The comments on Appliance itself, in Settings, as who builds nothing has no other place for them. */
+export function ownComments(desk: Desk): Child {
+  const focus = new Focus();
+  const own = ({ on }: Note) => on === 'desktop';
+  const some = computed(() => !!desk.self()?.board.get().notes.some(own));
+  const builds = computed(() => !!desk.prefs.get()?.workspace);
+  return Dyn(() => {
+    if (!some.get()) focus.rows(0);
+    return card(
+      'settings.comments.card',
+      Row(
+        heading(words.settings.comments).grow(),
+        ...(some.get() && desk.projects()
+          ? [
+              Button(words.open)
+                .controlSize('small')
+                .accessibilityLabel(words.settings.openComments)
+                .testId('settings.comments')
+                .onClick(() => desk.go(`appliance:${SELF}`)),
+            ]
+          : [])
+      )
+        .gap(8)
+        .align('center'),
+      // Their text is in line with that of the card.
+      ...(some.get()
+        ? [
+            Column(commentRows(desk, desk.self()!, focus, own, ROOM.list))
+              .align('stretch')
+              .margin({ left: -INSET }),
+          ]
+        : []),
+      caption(
+        !some.get()
+          ? words.comments.noneAppliance
+          : builds.get()
+            ? words.settings.commentsOn
+            : words.settings.commentsOff
+      ).wrap()
+    );
+  });
 }
 
 function list(desk: Desk, live: Live, width: number, focus: Focus) {

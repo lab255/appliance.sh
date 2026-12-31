@@ -47,7 +47,7 @@ before(async () => {
   delete process.env.APPLIANCE_VM;
   await mkdir(join(home, 'bin'));
   host = new DesktopHost({ cli, home });
-  await host.save('shop', newBoard('Corner Shop'));
+  await host.change('shop', () => newBoard('Corner Shop'));
 });
 after(async () => {
   host.close();

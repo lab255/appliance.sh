@@ -21,6 +21,8 @@ interface Said {
   told: Record<string, Note[]>;
   task: string;
   notes: Note[];
+  /** What the first card is by now. */
+  card: string;
   can: string[][];
 }
 /** The page in the card does this. */
@@ -202,6 +204,90 @@ test('a page that keeps asking for the box is not answered for ever', async () =
   await until('the page', () => widgets().filter((w) => w.kind === 'WebView').length === 2);
   assert.equal(await point(), true);
   await close();
+});
+
+test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));
+
+test('a page has no comment on its card once another window took that away', async () => {
+  const { notes } = await does({});
+  const after = await does({ without: 'site' });
+  assert.equal(after.kept, false);
+  assert.deepEqual(after.notes, notes);
+});
+
+const title = () => widgets().find((w) => w.kind === 'TextInput' && w.a11yLabel === 'Title')!;
+const typeTitle = (text: string) => ui.act({ cmd: 'type', id: title().id, text });
+const details = async (card: string) => {
+  await until('its cards', () => has(`Edit ${card}`));
+  await click(`Edit ${card}`);
+  await until('its details', () => has('Edit Card'));
+};
+const edit = async (text: string) => {
+  await click('Customize');
+  await details('Journal');
+  await typeTitle(text);
+};
+
+test('the details of a card stay as they are typed, and are saved only on the card that was shown', async () => {
+  await edit('Diary');
+  // A comment from a page changes the board.
+  assert.equal((await does({ add: 'On this site' })).kept, true);
+  await ui.settle();
+  assert.equal(title().text, 'Diary');
+  await does({ elsewhere: 'app:other' });
+  await click('Save');
+  await until('why', () => widgets().some((w) => w.text?.startsWith('It was changed in another window')));
+  assert.equal(title().text, 'Diary');
+  assert.equal((await does({})).card, 'Journal app:other');
+  await click('Cancel');
+  await until('its cards', () => has('Edit Journal'));
+  await click('Customize');
+  // Now it is about the one that is there.
+  await edit('Diary');
+  await click('Save');
+  await until('it is saved', () => has('Edit Diary'));
+  assert.equal((await does({})).card, 'Diary app:other');
+  await click('Customize');
+});
+
+test('a save that ends late closes only what it was about, and not once more was typed', async () => {
+  await click('Customize');
+  await details('Diary');
+  await typeTitle('First');
+  await does({ hold: true });
+  await click('Save');
+  await click('Cancel');
+  await details('Site');
+  await typeTitle('Second');
+  await does({ hold: false });
+  await until('the first is saved', () => has('First'));
+  assert.equal((await does({})).card, 'First app:other');
+  assert.equal(title().text, 'Second');
+  // Typed on in the same one.
+  await does({ hold: true });
+  await click('Save');
+  await click('Save');
+  await typeTitle('Second one');
+  await does({ hold: false });
+  await until('that is saved too', () => has('Second'));
+  // By then all that waited has had its turn.
+  await does({ add: 'After it' });
+  await ui.settle();
+  assert.equal(title().text, 'Second one');
+  assert.ok(!widgets().some((w) => w.text?.startsWith('It was changed in another window')));
+  await click('Save');
+  await until('and what was typed since', () => has('Edit Second one'));
+  // A card that is added late leaves the one that is open.
+  await does({ hold: true });
+  await click('Add');
+  await details('First');
+  await typeTitle('Third');
+  await does({ hold: false });
+  await does({ add: 'After it' });
+  await ui.settle();
+  assert.equal(title().text, 'Third');
+  await click('Cancel');
+  await click('Customize');
 });
 
 test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));

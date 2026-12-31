@@ -6,6 +6,9 @@
 
 export type Applet = 'catalogue' | 'workspace';
 
+/** The appliance that holds Appliance's own source, for changing it. */
+export const SELF = 'appliance-desktop';
+
 export interface Prefs {
   /** Build appliances too, not only use them. */
   workspace: boolean;
@@ -15,6 +18,8 @@ export interface Prefs {
   changes: boolean;
   /** The welcome was shown. */
   welcomed?: true;
+  /** It was said once how to comment on Appliance itself. */
+  hinted?: true;
   /** Use Appliance from a browser. Not there: it never was. From then on its port is held, also while it is `off`. */
   browser?: 'on' | 'off';
 }
@@ -39,6 +44,7 @@ export function parsePrefs(json: string | null, builds = false): Prefs {
     together: typeof from?.together === 'boolean' ? from.together : PREFS.together,
     changes: from?.changes === true,
     ...(from?.welcomed === true ? { welcomed: true } : {}),
+    ...(from?.hinted === true ? { hinted: true } : {}),
     ...(from?.browser === 'on' || from?.browser === 'off' ? { browser: from.browser } : {}),
   };
 }

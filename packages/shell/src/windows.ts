@@ -7,7 +7,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import { Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { parsePrefs, type Applet, type Prefs } from './applets.ts';
+import { parsePrefs, SELF, type Applet, type Prefs } from './applets.ts';
 import type { Keeps, Shows } from './browser-asks.ts';
 import { talkOver, type Talk } from './talk.ts';
 
@@ -24,8 +24,8 @@ const quietly = <T>(read: () => T, otherwise: T): T => {
 export function readPrefs(home = homedir()): Prefs {
   const boards = quietly(() => readdirSync(join(home, '.appliance', 'shell')), []);
   const json = quietly(() => readFileSync(file(home), 'utf8'), null);
-  // Whoever has built something before there was a choice still builds.
-  const builds = boards.some((name) => name.endsWith('.json'));
+  // Whoever has built something before there was a choice still builds. Commenting on Appliance itself is no building.
+  const builds = boards.some((name) => name.endsWith('.json') && name !== `${SELF}.json`);
   return quietly(() => parsePrefs(json, builds), parsePrefs(null, builds));
 }
 

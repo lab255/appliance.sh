@@ -102,7 +102,7 @@ const [{ readBuild }, { DesktopHost }, { mayChange }, { readPrefs }, { newBoard 
 const build = readBuild();
 const host = new DesktopHost({ ...build, home, cli: [process.execPath, standIn] });
 const name = 'appliance-desktop';
-await host.save(name, newBoard('Appliance Desktop'));
+await host.change(name, () => newBoard('Appliance Desktop'));
 await new Promise((done) => host.start(name, { write() {}, status: (s) => s.is === 'done' && done() }));
 await host.self.prepare(name);
 const folder = home + '/.appliance/vm/appliance/workspace/appliances/' + name;

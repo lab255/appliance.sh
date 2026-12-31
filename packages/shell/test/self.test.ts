@@ -32,7 +32,7 @@ before(async () => {
   process.env.HOME = process.env.USERPROFILE = home;
   folder = join(home, '.appliance/vm/appliance/workspace/appliances', SELF);
   host = new DesktopHost({ cli, home });
-  await host.save(SELF, newBoard('Appliance Desktop'));
+  await host.change(SELF, () => newBoard('Appliance Desktop'));
   await new Promise<void>((resolve) =>
     host.start(SELF, { write: () => undefined, status: (s) => s.is === 'done' && resolve() })
   );

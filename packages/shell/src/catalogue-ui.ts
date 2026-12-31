@@ -19,6 +19,7 @@ import {
 } from 'aluminium';
 import { appPage, asks, byline, day, sameAs, vouched, wayTo } from './app-ui.ts';
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
+import { ownComments } from './comments-ui.ts';
 import type { Desk } from './desk.ts';
 import {
   buttons,
@@ -734,6 +735,7 @@ export function settingsPage(desk: Desk): Child {
               .align('center'),
             caption(desk.host.plugins.code ? words.settings.plugins : words.plugins.aboutPlain).wrap()
           ),
+          ...(desk.host.self ? [ownComments(desk)] : []),
           ...(desk.host.asksChanges
             ? [
                 card(

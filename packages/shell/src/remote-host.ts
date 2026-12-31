@@ -109,8 +109,8 @@ export class RemoteHost implements Host {
   converts = notHere;
   start = notHere;
   shutDown = never;
-  save = notHere;
-  changed = notHere;
+  board = notHere;
+  change = notHere;
   forget = notHere;
   shell = never;
   interrupt = never;

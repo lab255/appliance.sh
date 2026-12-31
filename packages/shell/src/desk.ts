@@ -49,11 +49,18 @@ import {
   addAction,
   addBlock,
   addNote,
+  keepNotes,
+  notesGone,
+  boardJson,
   cardOf,
   installedApp,
   claimNote,
   isOn,
-  partsOf,
+  doesSame,
+  hasPart,
+  isItem,
+  itemOf,
+  itemOn,
   sameNote,
   setApart,
   toSend,
@@ -116,7 +123,10 @@ export interface Sending {
 /** An appliance and its board. It outlives its views, and so does its output. */
 export interface Live {
   name: string;
+  /** What is shown: how the file was when it was last looked at. It is never saved. See `edit`. */
   board: Signal<Board>;
+  /** There was a file of it. Without one now, it was taken away. */
+  kept: boolean;
   problem: Signal<string | null>;
   machine: Machine;
   shell: Transcript;
@@ -145,6 +155,25 @@ export interface Live {
 interface Asks {
   unused: number;
   closed: number;
+}
+
+/*
+ * What a person types is about one thing: a project, or a card in it. It ends with what they do, as Save, Cancel or
+ * going to another page, or with that thing. Nothing else ends it: the page is drawn anew whenever something changes,
+ * here or in another window, or as the window gets narrow.
+ *
+ * So it is kept here, and never in what is drawn, where signals end with the view. There are four: the details of a
+ * card or button (`Details`), a comment (`Box`), the line for a command (`Live.draft`), and a new project (`naming`).
+ */
+
+/** The details of a card or button while they are changed, from Edit until Save or Cancel. */
+export interface Details {
+  /** As it was when it was opened, or saved last. */
+  shown: Action | Block;
+  title: Signal<string>;
+  /** What it runs or shows. */
+  source: Signal<string>;
+  confirm: Signal<boolean>;
 }
 
 /**
@@ -177,6 +206,8 @@ export interface Thread {
   place?: Spot;
   /** What the card showed then. */
   source?: string;
+  /** The card or button, as it was then. */
+  item?: Action | Block;
   asks?: Asks;
   at?: { x: number; y: number };
   /** It stays the same one when what the comment is for changes. */
@@ -195,6 +226,8 @@ const idle = (): Signal<Status> => signal<Status>({ is: 'idle' });
 export class Desk {
   readonly all = signal<Live[]>([]);
   readonly place = signal<string>(NEW);
+  /** Counts the pages that were gone to. */
+  private visits = 0;
   /** Where the agents or plugins page was opened from. */
   private before = NEW;
   /** What the person uses Appliance for. Null until it was read. */
@@ -227,6 +260,11 @@ export class Desk {
   );
   private greeted = false;
   private stopGreeting = () => {};
+  /** How to comment on Appliance itself, said once, until that is closed or done. */
+  readonly hint = signal(false);
+  private readonly hints = signal(false);
+  private hinted = false;
+  private stopHinting = () => {};
   readonly loaded = signal(false);
   readonly problem = signal<Trouble | null>(null);
   private loads = 0;
@@ -256,8 +294,14 @@ export class Desk {
   readonly enlarged = signal<string | null>(null);
   private readonly machines = new Map<string, Machine>();
   readonly shellShown = signal(true);
-  /** The button or block whose details are open in the customize panel. */
-  readonly editing = signal<string | null>(null);
+  /** Those that are open in the customize panel. */
+  readonly details = signal<Details | null>(null);
+  /** The project that is being made. */
+  readonly naming = { name: signal(''), isolated: signal(false) };
+  /** The one in view. What reads it is not drawn anew when others come and go. */
+  private readonly inView = computed(
+    () => this.all.get().find((l) => `appliance:${l.name}` === this.place.get()) ?? null
+  );
   /** Saves go one at a time, each on top of the last. */
   private saving: Promise<unknown> = Promise.resolve();
   readonly host: Host;
@@ -265,6 +309,10 @@ export class Desk {
   /** A newer version that can be downloaded, and the one that the person closed the line about in this window. */
   readonly newer = signal<string | null>(null);
   readonly newerClosed = signal<string | null>(null);
+  /** The line above the page is about it. Settings says it by itself. */
+  readonly newerShown = computed(
+    () => this.newer.get() !== null && this.newer.get() !== this.newerClosed.get() && this.place.get() !== SETTINGS
+  );
   private stopNewer = () => {};
 
   constructor(host: Host) {
@@ -302,7 +350,22 @@ export class Desk {
       this.greeted = true;
       this.welcome.set(false);
     });
-    await Promise.all([this.startPlugins(), this.shelf.refresh(), prefs.workspace ? this.load() : undefined]);
+    this.stopHinting = effect(() => {
+      if (this.place.get().startsWith(PLAYER) && this.shelf.page.get()) this.hints.set(true);
+      // It waits for the line that is there, so that it is not kept as said before it was.
+      if (this.hints.get() && !this.newerShown.get()) void this.tellHow();
+    });
+    // Without the Workspace there are no projects, but there are comments on Appliance itself.
+    const comments = () => (this.host.self ? this.findSelf() : undefined);
+    await Promise.all([this.startPlugins(), this.shelf.refresh(), prefs.workspace ? this.load() : comments()]);
+  }
+  /** Say how to comment on Appliance itself, unless a window did before. */
+  private async tellHow(): Promise<void> {
+    if (!this.host.self || this.hinted) return;
+    this.hinted = true;
+    if ((await this.host.prefs().catch(() => PREFS)).hinted) return;
+    await this.host.savePrefs({ hinted: true }).catch(() => undefined);
+    this.hint.set(true);
   }
   /** Show the welcome, unless a window did before, and keep that it was shown. */
   private async greet(): Promise<void> {
@@ -323,14 +386,44 @@ export class Desk {
   async look(): Promise<void> {
     this.shelf.heed();
     if (!this.loaded.peek() || this.problem.peek()) return;
-    if (this.host.self && !this.all.peek().some((l) => l.name === SELF)) await this.findSelf().catch(() => undefined);
-    for (const live of this.all.peek()) {
-      if (!live.problem.peek()) await this.inTurn(() => this.catchUp(live)).catch(() => undefined);
-    }
+    if (this.host.self && !this.all.peek().some((l) => l.name === SELF)) await this.findSelf();
+    for (const live of this.all.peek()) await this.inTurn(() => this.catchUp(live)).catch(() => undefined);
   }
-  private async catchUp(live: Live): Promise<void> {
-    const board = await this.host.changed(live.name);
-    if (board) this.show(live, board);
+  /** Something is typed there that only this window has: a comment, or the details of a card or button. */
+  private isWritten(live: Live): boolean {
+    if (this.now() !== live) return false;
+    return !!this.thread.peek() || (this.customizing.peek() && this.details.peek() !== null);
+  }
+  /**
+   * Show what the file says now. Who writes there is told when that can't be kept, and has the words until then:
+   * nothing changes around them, unless they `tried`.
+   */
+  private async catchUp(live: Live, tried = false): Promise<void> {
+    if (live.problem.peek()) return;
+    const now = await this.host.board(live.name);
+    // They may have begun while it was read.
+    if (tried || !this.isWritten(live)) this.takeIn(live, now);
+  }
+  private takeIn(live: Live, now: Board | null): void {
+    if (!now) return live.kept ? this.leave(live) : undefined;
+    live.kept = true;
+    // What is the same is not drawn anew.
+    if (boardJson(now) !== boardJson(live.board.peek())) this.show(live, now);
+  }
+  /** It is no project any more. While something is typed there it stays, and goes the next time that is looked at. */
+  private leave(live: Live, byPerson = false): void {
+    if (this.isWritten(live)) return;
+    const isShown = this.now() === live;
+    // Of a box that was closed, to be opened again.
+    const wrote = isShown && !byPerson && this.draft.peek().trim();
+    batch(() => {
+      this.all.update((all) => all.filter((l) => l !== live));
+      const next = this.all.peek()[0];
+      const to = next ? `appliance:${next.name}` : NEW;
+      this.failures.leave(`appliance:${live.name}`, to);
+      if (wrote) this.failures.lose(this.failures.from(to), words.comments.notKept, words.comments.wrote(wrote));
+      if (isShown) this.go(to);
+    });
   }
   /** One after the other, as each builds on what the last one left. */
   private inTurn<T>(work: () => Promise<T>): Promise<T> {
@@ -367,6 +460,7 @@ export class Desk {
       this.go(NEW);
       // What it said about turning this on is no page to come back to.
       this.left.catalogue = BROWSE;
+      this.hints.set(true);
       return void (await this.load());
     }
     this.host.alone();
@@ -445,17 +539,49 @@ export class Desk {
       if (turn !== this.loads) return;
       // Its board stays, for the Appliance on this computer.
       const known = all.filter((a) => a.name !== SELF || this.host.self);
-      const found = known.map((a) => this.live(a));
-      batch(() => {
-        this.all.set(found);
-        this.loaded.set(true);
-        if (!found[0]) return;
-        this.left.workspace = `appliance:${found[0].name}`;
-        if (this.place.peek() === NEW) this.place.set(this.left.workspace);
+      // It is older than what was saved or removed meanwhile, so all go by their files. One that can't be read stays
+      // as it is.
+      await this.inTurn(async () => {
+        for (const live of this.all.peek()) await this.catchUp(live).catch(() => undefined);
+        const still = await Promise.all(
+          known.map(async (its) => {
+            // A machine without a board has no file to go by.
+            if (its.problem || its.unkept || this.all.peek().some(({ name }) => name === its.name)) return its;
+            const board = await this.host.board(its.name).catch(() => its.board);
+            return board && { ...its, board };
+          })
+        );
+        if (turn === this.loads) this.take(still.filter((its) => its !== null));
       });
     } catch (error) {
       if (turn === this.loads) this.stopLoading(troubleOf(error as Error));
     }
+  }
+  private take(listed: Appliance[]): void {
+    const there = new Map(this.all.peek().map((live) => [live.name, live]));
+    batch(() => {
+      const found = listed.map((its) => {
+        const live = there.get(its.name);
+        const isKept = live && !live.problem.peek() && !its.problem;
+        // One that was made without looking for its machine did not know this.
+        const { power } = this.machine(machineOf(its.name, isKept ? live.board.peek() : its.board), its.power);
+        if (power.peek() === 'missing') power.set(its.power);
+        if (isKept) return live;
+        const made = this.live(its);
+        if (live) made.draft.set(live.draft.peek());
+        return made;
+      });
+      // Those that were made since.
+      for (const live of there.values()) if (!listed.some(({ name }) => name === live.name)) found.push(live);
+      this.all.set(found);
+      this.loaded.set(true);
+      // A person's own project before the one with comments on Appliance.
+      const first = found.find(({ name }) => name !== SELF) ?? found[0];
+      if (!first) return;
+      this.left.workspace = `appliance:${first.name}`;
+      const isTyped = this.thread.peek() || this.naming.name.peek();
+      if (this.place.peek() === NEW && !isTyped) this.place.set(this.left.workspace);
+    });
   }
   /** Stop waiting for the projects. */
   stopLoading(why = CANCELLED): void {
@@ -468,8 +594,7 @@ export class Desk {
 
   /** The appliance in view. Tracked. */
   current(): Live | null {
-    const place = this.place.get();
-    return this.all.get().find((l) => `appliance:${l.name}` === place) ?? null;
+    return this.inView.get();
   }
   private now(): Live | null {
     return this.all.peek().find((l) => `appliance:${l.name}` === this.place.peek()) ?? null;
@@ -489,12 +614,14 @@ export class Desk {
     return machine;
   }
 
-  private live({ name, power, board, problem }: Appliance): Live {
+  private live({ name, power, board, problem, unkept }: Appliance): Live {
+    this.failures.back(`appliance:${name}`);
     const machine = this.machine(machineOf(name, board), power);
     const home = homeOf(name, machine.name);
     const live: Live = {
       name,
       board: signal(board),
+      kept: !unkept,
       problem: signal(problem ?? null),
       machine,
       shell: watchClears(new Transcript()),
@@ -521,9 +648,12 @@ export class Desk {
     const applet = appletOf(place) ?? this.applet.peek();
     const only = this.only.peek();
     if (only && applet !== only) return this.switchTo(applet);
+    this.visits++;
     this.closeComments();
     this.shelf.heed();
     if (place === INSTALLED) void this.shelf.list();
+    // It lists the comments on Appliance, and another window may have added one.
+    if (place === SETTINGS && this.host.self) void this.findSelf();
     if ([BROWSE, INSTALLED].includes(this.place.peek())) this.list = this.place.peek();
     this.shelf.look(place.startsWith(ABOUT) ? place.slice(ABOUT.length) : null);
     if (place.startsWith(PLAYER)) void this.shelf.open(place.slice(PLAYER.length));
@@ -541,7 +671,9 @@ export class Desk {
       if (place !== SETTINGS && place !== PLUGINS) this.left[applet] = place;
       this.enlarged.set(null);
       this.customizing.set(false);
-      this.editing.set(null);
+      this.details.set(null);
+      this.naming.name.set('');
+      this.naming.isolated.set(false);
     });
   }
 
@@ -582,15 +714,25 @@ export class Desk {
       return words.project.taken(name);
     }
     const board: Board = { ...newBoard(title.trim()), ...(isolated ? { isolation: 'vm' } : {}) };
+    const typed = () => JSON.stringify([this.visits, this.naming.name.peek(), this.naming.isolated.peek()]);
+    const before = typed();
+    let isTaken = false;
     try {
-      await this.host.save(name, board);
+      await this.inTurn(() =>
+        this.host.change(name, (now) => {
+          isTaken = !!now;
+          return isTaken ? null : board;
+        })
+      );
     } catch (error) {
       return words.project.notMade((error as Error).message);
     }
+    if (isTaken) return words.project.taken(name);
     const made = this.live({ name, power: 'missing', board });
     batch(() => {
       this.all.update((all) => [...all, made].sort((a, b) => a.name.localeCompare(b.name)));
-      this.go(`appliance:${name}`);
+      // Unless they are at something else by now, or at the next one.
+      if (typed() === before && !this.thread.peek()) this.go(`appliance:${name}`);
     });
     // On a machine that is already up there is nothing to wait for.
     if (made.machine.power.peek() !== 'running') void this.start(made);
@@ -682,46 +824,78 @@ export class Desk {
     go({ write: (text) => machine.setup.write(text), status: finish });
   }
 
+  /** Only as it is shown: what another window added since was not meant. */
   async forget(live: Live): Promise<void> {
     const fail = this.failures.attempt();
+    // As it is now, before anything else has its turn.
+    const [shown, problem] = [boardJson(live.board.peek()), live.problem.peek()];
+    if (this.now() === live) this.closeComments();
     try {
-      await this.host.forget(live.name);
+      await this.inTurn(async () => {
+        if (await this.host.forget(live.name, problem ? undefined : (now) => boardJson(now) === shown))
+          return this.leave(live, true);
+        await this.catchUp(live, true);
+        throw new Error(words.window.changed);
+      });
     } catch (error) {
-      return fail(words.project.notRemoved(live.board.peek().name), error, { again: () => void this.forget(live) });
+      fail(words.project.notRemoved(live.board.peek().name), error, { again: () => void this.forget(live) });
     }
-    batch(() => {
-      this.all.update((all) => all.filter((l) => l !== live));
-      const next = this.all.peek()[0];
-      this.go(next ? `appliance:${next.name}` : NEW);
-    });
   }
 
-  /** Change the board and save it. Nothing changes on screen unless it was saved. */
-  edit(change: (board: Board) => void, live = this.now(), from?: Tried): Promise<boolean> {
+  /**
+   * Every change to a board goes this way, or through `commentOnSelf`, by one rule: it is made to what the file
+   * says at that moment, which another window may have saved or taken away. What is shown is older. It says what
+   * the person meant, and is never saved, nor is any other board from before.
+   *
+   * What was shown is taken when the person acts, and not once `change` is called: by then the screen may show
+   * something newer. So `change` finds what it is about by what that was, as the card or the comment, and not by
+   * where it was. An id alone is not enough, as another may have got it. It returns false, and nothing is saved,
+   * if that is gone. If the project is gone it stays gone, and `tells` says so, unless that is as good as done.
+   * Nothing changes on screen unless it was saved, and nothing that is being typed goes: see `isWritten`.
+   * It may take seconds, while another window saves. What comes after it is only for the page, the box or the
+   * form that it began in, if the person is still there.
+   */
+  edit(
+    change: (board: Board) => unknown,
+    live = this.now(),
+    { from, tells = true }: { from?: Tried; tells?: boolean } = {}
+  ): Promise<boolean> {
     const fail = this.failures.attempt(from, words.window.notSaved);
     const work = async () => {
       if (!live) return false;
-      // What is on screen is not what the file says: never save over it.
+      // What is on screen is not what the file says.
       if (live.problem.peek()) {
         fail(words.window.notSaved, words.board.problemSave);
         return false;
       }
-      let next: Board;
       try {
-        // On top of what another window saved, not over it.
-        await this.catchUp(live);
-        next = structuredClone(live.board.peek());
-        change(next);
-        setApart(next);
-        await this.host.save(live.name, next);
+        // One that was never kept has nothing of anybody's in it.
+        const { now, saved } = await this.change(live.name, change, live.kept ? null : live.board.peek());
+        this.takeIn(live, now);
+        if (!now && live.kept && tells) fail(words.window.notSaved, words.window.removed);
+        return saved;
       } catch (error) {
         fail(words.window.notSaved, error);
+        // So that the next try is about what is there.
+        await this.catchUp(live, true).catch(() => undefined);
         return false;
       }
-      this.show(live, next);
-      return true;
     };
     return this.inTurn(work);
+  }
+  /** Returns what the file says after it, or null if there is none. `first`: what it begins with then. */
+  private async change(name: string, change: (board: Board) => unknown, first: Board | null) {
+    let now: Board | null = null;
+    let saved = false;
+    await this.host.change(name, (kept) => {
+      now = kept;
+      const next = structuredClone(kept ?? first);
+      if (!next || change(next) === false) return null;
+      setApart(next);
+      saved = true;
+      return (now = next);
+    });
+    return { now: now as Board | null, saved };
   }
 
   private show(live: Live, next: Board): void {
@@ -744,12 +918,16 @@ export class Desk {
 
   async remove(id: string, title: string): Promise<void> {
     const live = this.now();
-    const before = live?.board.peek();
-    if (!live || !before || !(await this.edit((b) => removeItem(b, id), live))) return;
-    toast(words.board.removed(title), {
-      title: words.undo,
-      run: () => void this.edit((b) => Object.assign(b, structuredClone(before)), live),
-    });
+    const shown = live && itemOf(live.board.peek(), id);
+    if (!shown) return;
+    let putBack: (board: Board) => unknown = () => false;
+    const drop = (b: Board) => {
+      if (!itemOf(b, id)) return false;
+      if (!isItem(b, shown)) throw new Error(words.window.changed);
+      putBack = removeItem(b, id);
+    };
+    if (!(await this.edit(drop, live))) return;
+    toast(words.board.removed(title), { title: words.undo, run: () => void this.edit(putBack, live) });
   }
 
   /**
@@ -847,8 +1025,11 @@ export class Desk {
           }
         : {
             add: async (text, spot) => {
-              const { notes } = live.board.peek();
-              return notes.length < MOST && this.edit((b) => void addNote(b, on, text, spot), live);
+              return this.edit(
+                (b) =>
+                  b.notes.length < MOST && doesSame(itemOn(b, on), block) ? void addNote(b, on, text, spot) : false,
+                live
+              );
             },
             watch: (heard) => this.watchNotes(live, on, heard),
           };
@@ -887,9 +1068,17 @@ export class Desk {
   customize(id: string | null): void {
     this.closeComments();
     batch(() => {
-      this.editing.set(id);
+      this.edits(id);
       this.customizing.set(true);
     });
+  }
+  /** Open the details of this card or button. */
+  edits(id: string | null): void {
+    const board = this.now()?.board.peek();
+    const shown = id && board ? itemOf(board, id) : undefined;
+    if (!shown) return this.details.set(null);
+    const [source, confirm] = 'run' in shown ? [shown.run, !!shown.confirm] : [shown.source, false];
+    this.details.set({ shown, title: signal(shown.title), source: signal(source), confirm: signal(confirm) });
   }
 
   toggleShell(): void {
@@ -916,10 +1105,12 @@ export class Desk {
   }
 
   /** Open a box, and close the one that is open. */
-  open(thread: Omit<Thread, 'box'>): void {
+  open(thread: Omit<Thread, 'box' | 'item'>): void {
     this.closeComments();
+    const board = this.now()?.board.peek();
     this.thread.set({
       ...thread,
+      item: thread.part && board ? itemOn(board, thread.part) : undefined,
       box: { draft: thread.asks ? signal('') : this.draft, keeps: signal<string | null>(null) },
     });
   }
@@ -953,8 +1144,8 @@ export class Desk {
     inspectPresses(
       on
         ? (path) => {
-            // The way out still works.
-            if (path.some((id) => /^(comments|window)\./.test(id))) return false;
+            // The way out still works. A comment in Settings is a part of the page.
+            if (path.some((id) => /^(window\.|comments\.(pill|stop)$)/.test(id))) return false;
             return this.comment(path);
           }
         : null
@@ -963,8 +1154,6 @@ export class Desk {
 
   /** Open the comments of what is at `path`. Returns whether it can have any. */
   comment(path: string[], at?: Thread['at']): boolean {
-    // Changing things is building.
-    if (!this.prefs.peek()?.workspace) return false;
     // The one that is open is being written in.
     if (this.thread.peek() && path.includes('comments.panel')) return false;
     const live = this.now();
@@ -973,6 +1162,7 @@ export class Desk {
     const place = this.place.peek().replace(/^appliance:.*/, this.customizing.peek() ? 'customize' : 'board');
     const spot = this.host.self ? spotAt(path, place) : null;
     if (!part && !spot) return false;
+    this.hint.set(false);
     this.open({ part, spot, about: part && (part !== 'shell' || !spot) ? 'part' : 'spot', at });
     return true;
   }
@@ -992,30 +1182,44 @@ export class Desk {
   self(): Live | null {
     return this.all.get().find((l) => l.name === SELF) ?? null;
   }
-  /** Take in the one another window made, if it did. */
-  private async findSelf(): Promise<Live | null> {
-    const board = await this.host.changed(SELF);
-    return board && this.addSelf(board);
+  /** Take in what another window made of it, if it did. */
+  private async findSelf(): Promise<void> {
+    await this.inTurn(() => this.takeSelf()).catch(() => undefined);
+  }
+  private async takeSelf(): Promise<void> {
+    const there = this.all.peek().find((l) => l.name === SELF);
+    if (there) return this.catchUp(there);
+    const board = await this.host.board(SELF);
+    if (board) this.addSelf(board);
   }
   private addSelf(board: Board): Live {
     const made = this.live({ name: SELF, power: 'missing', board });
     this.all.update((all) => [...all, made]);
     return made;
   }
-  private async makeSelf(): Promise<Live | null> {
-    const fail = this.failures.attempt();
-    const there = this.all.peek().find((l) => l.name === SELF) ?? (await this.findSelf().catch(() => null));
-    if (there) return there;
-    const board = newBoard(words.self.name);
-    addAction(board, words.self.check, 'npm install && npm run check');
-    addBlock(board, words.self.note, 'note', words.self.noteText);
-    try {
-      await this.host.save(SELF, board);
-    } catch (error) {
-      fail(words.window.notSaved, error);
-      return null;
-    }
-    return this.addSelf(board);
+  /** Its project is made for the first one, also if another window took it away since. The rule is at `edit`. */
+  private commentOnSelf(text: string, spot: Spot, from: Tried): Promise<Live | null> {
+    const fail = this.failures.attempt(from, words.window.notSaved);
+    const work = async () => {
+      const there = this.all.peek().find((l) => l.name === SELF);
+      if (there?.problem.peek()) {
+        fail(words.window.notSaved, words.board.problemSave);
+        return null;
+      }
+      const first = newBoard(words.self.name);
+      addAction(first, words.self.check, 'npm install && npm run check');
+      addBlock(first, words.self.note, 'note', words.self.noteText);
+      try {
+        const { now } = await this.change(SELF, (b) => void addNote(b, 'desktop', text, spot), first);
+        if (!there) return this.addSelf(now!);
+        this.takeIn(there, now);
+        return there;
+      } catch (error) {
+        fail(words.window.notSaved, error);
+        return null;
+      }
+    };
+    return this.inTurn(work);
   }
 
   /** Returns whether it was kept, which closes it. The rules are at `Box`. */
@@ -1040,32 +1244,49 @@ export class Desk {
       return false;
     }
     if (asks) asks.unused = 0;
-    if (thread.about === 'spot' && this.now() !== to) {
+    const own = thread.about === 'spot';
+    if (own && !this.projects()) {
+      const there = this.place.peek() === SETTINGS;
+      toast(words.self.keptHere, there ? undefined : { title: words.open, run: () => this.go(SETTINGS) });
+    } else if (own && this.now() !== to) {
       toast(words.self.kept, { title: words.open, run: () => this.go(`appliance:${SELF}`) });
     }
     return true;
   }
+  /** This window can show them. Tracked. */
+  projects(): boolean {
+    return !!this.prefs.get()?.workspace && this.only.get() !== 'catalogue';
+  }
   /** Returns the project that has it now, or null. */
   private async keepComment(live: Live | null, thread: Thread, text: string, from: Tried): Promise<Live | null> {
-    const { part, spot, about, place, source } = thread;
-    const own = about === 'spot';
-    const to = own ? await this.makeSelf() : live;
-    if (!to) return null;
+    const { part, spot, about, place, source, item } = thread;
+    if (about === 'spot') return this.commentOnSelf(text, spot!, from);
+    if (!live) return null;
     const add = (b: Board) => {
-      if (own) return void addNote(b, 'desktop', text, spot!);
       // Another window may have taken the card away, or had it show another app.
-      if (place && cardOf(b, part!)?.source.trim() !== source) throw new Error(words.comments.cardChanged);
+      const isGone = !hasPart(b, part!) || (item && !doesSame(itemOn(b, part!), item));
+      if (isGone || (place && cardOf(b, part!)?.source.trim() !== source)) throw new Error(words.comments.cardChanged);
       addNote(b, part!, text, place);
     };
-    return (await this.edit(add, to, from)) ? to : null;
+    return (await this.edit(add, live, { from })) ? live : null;
   }
-  async resolve(live: Live, id: string): Promise<void> {
-    await this.edit((b) => void (b.notes = b.notes.filter((n) => n.id !== id)), live);
+  /** The one that was `shown`: another window may have put another one there. */
+  async resolve(live: Live, shown: Note): Promise<void> {
+    await this.dropNotes(live, [shown]);
+  }
+
+  private dropNotes(live: Live, those: Note[]): Promise<boolean> {
+    const drop = (b: Board) => {
+      const stay = b.notes.filter((n) => !those.some((one) => sameNote(one, n)));
+      if (stay.length === b.notes.length) return false;
+      b.notes = stay;
+    };
+    return this.edit(drop, live, { tells: false });
   }
 
   /** A person says that a comment on an installed app's page is theirs. */
   async claim(live: Live, note: Note): Promise<void> {
-    await this.edit((b) => claimNote(b, note), live);
+    await this.edit((b) => claimNote(b, note), live, { tells: false });
   }
 
   /** Read what there is, and have its code run or not. `again`: one to start anew. */
@@ -1347,12 +1568,14 @@ export class Desk {
   async useEdits(live: Live): Promise<string | null> {
     const edits = live.edits.peek();
     if (!edits) return null;
+    // Those that they answer.
+    const { sent } = live;
     try {
       await this.host.self!.use!(edits);
     } catch (error) {
       return words.self.notUsed((error as Error).message);
     }
-    await this.edit((b) => void (b.notes = b.notes.filter((n) => !live.sent.some((one) => sameNote(one, n)))), live);
+    await this.dropNotes(live, sent);
     live.edits.set(null);
     this.reopen(words.self.nextTime);
     return null;
@@ -1379,6 +1602,7 @@ export class Desk {
   /** What it started ends with the window. */
   close(): void {
     this.stopGreeting();
+    this.stopHinting();
     this.stopNewer();
     this.extensions.close();
     this.host.close();
@@ -1391,23 +1615,32 @@ export class Desk {
   /** Use the board an agent wrote. Its policy and the newer comments stay ours. */
   async useProposal(live: Live): Promise<void> {
     const next = live.proposal.peek();
-    const before = live.board.peek();
     if (!next) return;
+    const rest = ({ name, toolbar, blocks }: Board) => ({ name, toolbar, blocks });
+    // What was read is what it changes on the board as it was shown.
+    const isStill = (b: Board, as: Board) => JSON.stringify(rest(b)) === JSON.stringify(rest(as));
+    const shown = live.board.peek();
+    const { sent } = live;
+    let [was, is] = [shown, shown];
     const used = await this.edit((b) => {
-      const { name, toolbar, blocks } = structuredClone(next);
-      const has = (on: string) =>
-        !on.includes('.') ||
-        [...toolbar.map((a) => `run.${a.id}`), ...blocks.flatMap((c) => partsOf(c.id))].includes(on);
-      const stays = (n: Note) => !live.sent.some((one) => sameNote(one, n)) && has(n.on);
-      Object.assign(b, { name, toolbar, blocks, notes: b.notes.filter(stays) });
+      if (!isStill(b, shown)) throw new Error(words.window.changed);
+      was = structuredClone(b);
+      const stays = (n: Note) => !sent.some((one) => sameNote(one, n)) && hasPart(next, n.on);
+      Object.assign(b, structuredClone(rest(next)), { notes: b.notes.filter(stays) });
+      is = structuredClone(b);
     }, live);
     if (!used) return;
     this.listing.set(false);
-    await this.dropProposal(live);
-    toast(words.comments.inUse, {
-      title: words.undo,
-      run: () => void this.edit((b) => Object.assign(b, structuredClone(before)), live),
-    });
+    if (live.proposal.peek() === next) await this.dropProposal(live);
+    const putBack = (b: Board) => {
+      if (!isStill(b, is)) throw new Error(words.window.changed);
+      const has = b.notes.filter((n) => hasPart(b, n.on));
+      Object.assign(b, structuredClone(rest(was)));
+      // One that was written since, on a card that would go, would be on nothing.
+      if (!has.every((n) => hasPart(b, n.on))) throw new Error(words.window.changed);
+      keepNotes(b, notesGone(was, is));
+    };
+    toast(words.comments.inUse, { title: words.undo, run: () => void this.edit(putBack, live) });
   }
 
   async dropProposal(live: Live): Promise<void> {

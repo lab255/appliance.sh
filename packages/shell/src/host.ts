@@ -61,8 +61,7 @@ export const SHARED = 'appliance';
 /** The machine installed apps run on. It is made without us, so its name is taken. */
 export const APPS = 'appliance-runtime';
 
-/** The appliance that holds Appliance's own source, for changing it. */
-export const SELF = 'appliance-desktop';
+export { SELF } from './applets.ts';
 
 /** Where an appliance's own files are on its machine. */
 export const homeOf = (name: string, machine: string) =>
@@ -82,6 +81,8 @@ export interface Appliance {
   board: Board;
   /** Why the board could not be read. `board` is then a blank stand-in. */
   problem?: string;
+  /** Nothing was kept of it yet: a machine to build in that was not made here. `board` is a blank one. */
+  unkept?: true;
 }
 
 /** The comments on one page: what its script may see and do. It has one of the first two. */
@@ -217,11 +218,15 @@ export interface Host {
   start(name: string, sink: Sink, agreed: Converts): Promise<boolean>;
   /** Shut its machine down, and with it every appliance on that machine. */
   shutDown(name: string, sink: Sink): void;
-  save(name: string, board: Board): Promise<void>;
-  /** The board as another window or an editor left it, or null if it is as last seen here. */
-  changed(name: string): Promise<Board | null>;
-  /** Take an appliance that was never finished off the list. */
-  forget(name: string): Promise<void>;
+  /** Its board as it is kept now, or null if there is none. */
+  board(name: string): Promise<Board | null>;
+  /**
+   * The only way to write a board. `make` is given what is kept at that moment, or null if there is none,
+   * and says what is to be kept instead, or null to leave it. No other window writes in between.
+   */
+  change(name: string, make: (now: Board | null) => Board | null): Promise<void>;
+  /** Take an appliance that was never finished off the list, if `may` says so of what is kept now. Returns whether it is off. */
+  forget(name: string, may?: (now: Board) => boolean): Promise<boolean>;
   /** Run in the appliance's own shell, which keeps its folder and variables. */
   shell(name: string, command: string, sink: Sink): void;
   /** Interrupt the shell's command. Asking again ends the shell. */

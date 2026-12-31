@@ -18,8 +18,10 @@ developer kit are.
 | Its machine       | `appliance-runtime`              | `appliance`, or one of a project's own |
 | Without the other | Works fully                      | Always has the Catalogue too           |
 
-A new computer opens the Catalogue alone. Boards, terminals, agents and comments
-are nowhere in it, not even switched off. **Build Your Own**, at the foot of its
+A new computer opens the Catalogue alone. Boards, terminals and agents
+are nowhere in it, not even switched off. What Appliance itself should do
+differently can be said there too: see [Appliance itself](#appliance-itself).
+**Build Your Own**, at the foot of its
 sidebar, says what the Workspace is and turns it on. Settings turns it off
 again, which hides it and deletes nothing. If you had boards before this choice
 existed, the Workspace is on.
@@ -179,7 +181,7 @@ run on a machine of their own, `appliance-runtime`, which boards never use.
 ### Comments
 
 Right-click anything, on the desktop or on the web, to say what should change.
-It works in three places:
+It works in three places. The first two are the Workspace's:
 
 | Where                  | For example                   | What an agent changes          | You see it                  |
 | ---------------------- | ----------------------------- | ------------------------------ | --------------------------- |
@@ -207,7 +209,7 @@ when you point at it:
   their number and, once they were sent, how the agent is doing.
 - **Customize Board** changes buttons and cards by hand.
 
-Text fields keep their own right-click menu.
+Text fields and the pages of apps keep their own right-click menu.
 
 ### Your app's own pages
 
@@ -225,6 +227,12 @@ project that holds its source.
 The first comment on the window makes a project called **Appliance Desktop**,
 under **This App** in the sidebar. It is a project like any other: it has a
 board, a terminal and comments to send. Its code is a copy of the app's source.
+
+Writing such a comment needs no Workspace. A right click on any part of the window
+opens it, and so does **Comment** in the menu. It is kept on this computer and
+changes nothing. Settings lists them, to read and to resolve. To have an agent
+work on them, turn on the Workspace. How to comment is said once, when the
+first app is opened or the Workspace is turned on.
 
 1. The agent changes the copy. The app you are using stays as it is.
 2. You read every changed line. This code will run with your access to your
@@ -338,7 +346,8 @@ shipping app, which should not be retired until each row here has a home.
 ### Rules
 
 - **Using never shows building.** Whoever has not turned the Workspace on sees none
-  of it: no page, menu item, shortcut or right-click comment.
+  of it: no page, menu item or shortcut. Comments on Appliance itself are not
+  building: they can be written, and nothing else.
 - **Commands run inside the project.** The window has no way to run one on
   your computer. It uses the `appliance` command there to list, start, stop
   and enter projects and to keep agents' keys. It starts bb or herdr only

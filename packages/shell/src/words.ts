@@ -137,6 +137,8 @@ export function wordsFor(system: System) {
       switch: 'Catalogue or Workspace',
       elsewhere: (applet: string) => `Open the ${applet} from where you opened this.`,
       notSaved: 'Your change wasn’t saved',
+      removed: 'This project was removed in another window.',
+      changed: 'It was changed in another window. Look at it again first.',
     },
 
     browse: {
@@ -352,6 +354,10 @@ export function wordsFor(system: System) {
       newer: (is: string) => `Appliance ${is} is available`,
       openDownload: t('Open the download page'),
       plugins: 'Add pages, commands and more to Appliance.',
+      comments: t('Comments on Appliance'),
+      openComments: 'Open the comments on Appliance',
+      commentsOn: 'An agent can work on these in the project “Appliance Desktop”.',
+      commentsOff: 'Kept on this computer. Turn on the Workspace to have an agent work on these.',
       /** Asked about in an installed app, and off until then. */
       changes: t('Change Appliance itself'),
       doTurnOn: t('Turn on…'),
@@ -501,6 +507,8 @@ export function wordsFor(system: System) {
       file: (name: string, is: 'new' | 'removed' | 'changed') => (is === 'changed' ? name : `${name} (${is})`),
       line: (n: number) => `Line ${n}`,
       kept: 'Kept in Appliance Desktop',
+      /** Without the Workspace. */
+      keptHere: 'Comment kept in Settings',
       nothing: 'Nothing in Appliance’s source was changed.',
       toRead: 'There are changes to Appliance to read.',
       cantRead: 'The changes can’t be read',
@@ -622,6 +630,7 @@ export function wordsFor(system: System) {
       about: 'What to change',
       asks: 'What should change?',
       asksAppliance: 'What should change in Appliance?',
+      onAppliance: t('Comment on Appliance'),
       toAdd: (keys: string) => `${keys} to comment`,
       add: t('Add comment'),
       resolve: 'Resolve',
@@ -652,6 +661,8 @@ export function wordsFor(system: System) {
       mayAppliance: 'It changes a copy of Appliance’s source. You review every change before it is used.',
       readsAppliance:
         'It changes a copy of Appliance’s source, for you to read. Appliance itself stays as it is, and runs none of it.',
+      /** Said once. */
+      how: 'Right-click any part of Appliance, outside an app’s own page, to say what should change.',
       nothing: 'Nothing would change.',
       read: 'Read the commands: buttons and cards run them.',
       use: t('Use this board'),
