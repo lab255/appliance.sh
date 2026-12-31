@@ -5,7 +5,7 @@
 11.0 __CFConstantStringClassReference __chkstk_darwin __clear_cache __cxa_atexit __getdirentries64 __kCFBooleanTrue
 11.0 __memcpy_chk __memmove_chk __memset_chk __objc_personality_v0 __pthread_fchdir __stack_chk_fail
 11.0 __stack_chk_guard __strcat_chk __strlcat_chk __strlcpy_chk __strncpy_chk __udivti3 __ulock_wait __ulock_wait2
-11.0 __ulock_wake _objc_empty_cache close$NOCANCEL environ fdatasync fopen$DARWIN_EXTSN getcontext makecontext
+11.0 __ulock_wake _objc_empty_cache close$NOCANCEL csops environ fdatasync fopen$DARWIN_EXTSN getcontext makecontext
 11.0 objc_alloc objc_allocWithZone objc_alloc_init objc_autorelease objc_autoreleasePoolPop objc_autoreleasePoolPush
 11.0 objc_autoreleaseReturnValue objc_copyWeak objc_destroyWeak objc_initWeak objc_loadWeakRetained
 11.0 objc_msgSendSuper2 objc_opt_self objc_release objc_retain objc_retainAutoreleasedReturnValue openat$NOCANCEL
