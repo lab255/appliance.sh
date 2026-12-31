@@ -58,38 +58,50 @@ it.each([
   expect(await offered('local', projects, environments)).toBe(name);
 });
 
-/** What is created for this answer to the offer of `dev`, when `production` is there from that read on. */
-async function created(answer: string, appearsAt: number): Promise<{ names: unknown[]; message: string }> {
+type Environments = { id: string; name: string; stackName?: string }[];
+
+/** What `deploy` does after this answer to the offer of `dev`, when the environments are others by then. */
+async function after(answer: string, first: Environments, then: Environments) {
   setActiveProfileOverride('local');
   let reads = 0;
-  const createEnvironment = vi.fn(async (_: { name: string }) => failure);
+  const calls: string[] = [];
   const client = {
     listProjects: async () => list('demo'),
-    listEnvironments: async () => (++reads < appearsAt ? list() : list('production')),
-    createEnvironment,
+    listEnvironments: async () => ({ success: true, data: reads++ === 0 ? first : then }),
+    createEnvironment: async ({ name }: { name: string }) => (calls.push(`create ${name}`), failure),
+    deleteEnvironment: async (_: string, id: string) => void calls.push(`delete ${id}`),
+    getClusterInfo: async () => (calls.push('go on'), Promise.reject(new Error('stop here'))),
   } as never;
-  vi.mocked(input).mockResolvedValue(answer);
+  vi.mocked(input).mockReset().mockResolvedValue(answer);
   const program = registerManifestOptions(new Command());
-  const run = runDeploy({ client, apiUrl: '', program, opts: { yes: false } });
-  const message = await run.then(
+  const message = await runDeploy({ client, apiUrl: '', program, opts: { yes: false } }).then(
     () => '',
     (error: Error) => error.message
   );
   expect(vi.mocked(input).mock.calls.map(([question]) => question.default)).toEqual(['dev']);
-  return { names: createEnvironment.mock.calls.map(([{ name }]) => name), message };
+  return { calls, message };
 }
 
-it('creates nothing next to a production that appeared after the offer', async () => {
-  const { names, message } = await created('dev', 2);
-  expect(names).toEqual([]);
+const production = { id: 'p', name: 'production', stackName: 'demo-production' };
+const dev = { id: 'd', name: 'dev', stackName: 'demo-dev' };
+const stale = { ...dev, stackName: 'old' };
+
+it.each<[string, Environments, Environments]>([
+  ['no other one', [], [production]],
+  ['a `dev`', [dev], [dev, production]],
+  ['a `dev` that came with it', [], [dev, production]],
+  ['an outdated `dev`', [stale], [stale, production]],
+])('changes nothing when production appeared after the offer, next to %s', async (_, first, then) => {
+  const { calls, message } = await after('dev', first, then);
+  expect(calls).toEqual([]);
   expect(message).toContain('Nothing was deployed');
   expect(message).toContain('Next: run `appliance deploy` again');
 });
 
-it('creates what was offered when nothing changed, and any name that was typed', async () => {
-  expect((await created('dev', 9)).names).toEqual(['dev']);
-  vi.mocked(input).mockClear();
-  expect((await created('staging', 2)).names).toEqual(['staging']);
+it('takes the offer when production did not appear, and any name that was typed', async () => {
+  expect((await after('dev', [], [])).calls).toEqual(['create dev']);
+  expect((await after('dev', [dev], [dev])).calls).toEqual(['go on']);
+  expect((await after('staging', [], [production])).calls).toEqual(['create staging']);
 });
 
 it('stays with production on another server', async () => {

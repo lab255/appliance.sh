@@ -136,14 +136,15 @@ export async function findOrCreateEnvironment(
   const listResult = await client.listEnvironments(projectId);
   if (!listResult.success) throw new Error(`Failed to list environments: ${listResult.error.message}`);
 
-  const existing = listResult.data.find((e) => e.name === name);
-  // The question may have waited for long. What counts is the list that decides about a new one.
-  if (isOffer && !existing && name !== DEFAULT_ENVIRONMENT && listResult.data.some(isDefaultEnvironment)) {
+  // The question may have waited for long. What counts is the list that is used from here on, and an
+  // environment of the offered name that is there already does not make the offer right.
+  if (isOffer && name !== DEFAULT_ENVIRONMENT && listResult.data.some(isDefaultEnvironment)) {
     throw new Error(
       `${projectName} has the environment ${DEFAULT_ENVIRONMENT} now, which was made during the question. Nothing was deployed.\n` +
         `Next: run \`appliance deploy\` again. It offers ${DEFAULT_ENVIRONMENT} now.`
     );
   }
+  const existing = listResult.data.find((e) => e.name === name);
   if (existing) {
     if (existing.stackName === expectedStackName) {
       console.log(chalk.dim(`Using existing environment: ${existing.id}`));
