@@ -124,17 +124,26 @@ export async function findOrCreateProject(
   return createResult.data;
 }
 
+/** `isOffer`: the name is the one that `environmentToOffer` gave, and not one that somebody chose. */
 export async function findOrCreateEnvironment(
   client: ReturnType<typeof createApplianceClient>,
   projectId: string,
   projectName: string,
-  name: string
+  name: string,
+  isOffer = false
 ): Promise<Environment> {
   const expectedStackName = `${projectName}-${name}`;
   const listResult = await client.listEnvironments(projectId);
   if (!listResult.success) throw new Error(`Failed to list environments: ${listResult.error.message}`);
 
   const existing = listResult.data.find((e) => e.name === name);
+  // The question may have waited for long. What counts is the list that decides about a new one.
+  if (isOffer && !existing && name !== DEFAULT_ENVIRONMENT && listResult.data.some(isDefaultEnvironment)) {
+    throw new Error(
+      `${projectName} has the environment ${DEFAULT_ENVIRONMENT} now, which was made during the question. Nothing was deployed.\n` +
+        `Next: run \`appliance deploy\` again. It offers ${DEFAULT_ENVIRONMENT} now.`
+    );
+  }
   if (existing) {
     if (existing.stackName === expectedStackName) {
       console.log(chalk.dim(`Using existing environment: ${existing.id}`));
@@ -205,6 +214,7 @@ function loadEnvFile(explicit: string | undefined, environmentName: string): Rec
 }
 
 const DEFAULT_ENVIRONMENT = 'production';
+const isDefaultEnvironment = ({ name }: { name: string }) => name === DEFAULT_ENVIRONMENT;
 
 /**
  * The environment name to offer when nothing else says where to deploy. On the
@@ -225,9 +235,7 @@ export async function environmentToOffer(
   if (!project) return DEFAULT_STACK_ENVIRONMENT;
   const environments = await client.listEnvironments(project.id);
   if (!environments.success) return DEFAULT_ENVIRONMENT;
-  return environments.data.some(({ name }) => name === DEFAULT_ENVIRONMENT)
-    ? DEFAULT_ENVIRONMENT
-    : DEFAULT_STACK_ENVIRONMENT;
+  return environments.data.some(isDefaultEnvironment) ? DEFAULT_ENVIRONMENT : DEFAULT_STACK_ENVIRONMENT;
 }
 
 // Resolve which project and environment the deploy should target.
@@ -243,7 +251,7 @@ async function resolveTarget(
   yes: boolean,
   offerEnvironment: (projectName: string) => Promise<string>,
   ownLinkOnly = false
-): Promise<{ projectName: string; environmentName: string; source: string }> {
+): Promise<{ projectName: string; environmentName: string; source: string; isOffer?: boolean }> {
   if (cliProject && cliEnv) {
     return { projectName: cliProject, environmentName: cliEnv, source: 'args' };
   }
@@ -264,6 +272,7 @@ async function resolveTarget(
   let projectName = cliProject ?? link?.projectName;
   let environmentName = cliEnv ?? link?.environmentName;
   let source = link ? 'link' : 'args';
+  let isOffer = false;
 
   // Fill project from manifest when neither args nor link supplied one.
   if (!projectName && manifest.success && manifest.data.name) {
@@ -290,22 +299,14 @@ async function resolveTarget(
         'No environment to deploy to. Pass `<environment>` as an argument or run `appliance setup` to link this folder.'
       );
     }
-    for (let offered = await offerEnvironment(projectName); ; ) {
-      environmentName = await input({ message: 'Environment name:', default: offered });
-      if (environmentName !== offered) break;
-      // The question may have waited for long: an offer that was taken must still be the right one.
-      const now = await offerEnvironment(projectName);
-      if (now === offered) break;
-      console.log(
-        chalk.yellow(`The environments of ${projectName} changed, or can not be read any more. Please choose again.`)
-      );
-      offered = now;
-    }
+    const offered = await offerEnvironment(projectName);
+    environmentName = await input({ message: 'Environment name:', default: offered });
+    isOffer = environmentName === offered;
     if (!environmentName) throw new Error('Environment name is required.');
     source = source === 'link' ? 'link' : 'prompt';
   }
 
-  return { projectName, environmentName, source };
+  return { projectName, environmentName, source, isOffer };
 }
 
 function readSourceBundle(buildPath: string): Buffer {
@@ -488,7 +489,7 @@ export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome>
   const existingBuild = opts.imageUri ? undefined : existingBuildPath(program, opts.build);
   if (existingBuild) assertSourceBundleForDeploy(existingBuild);
 
-  const { projectName, environmentName, source } = await resolveTarget(
+  const { projectName, environmentName, source, isOffer } = await resolveTarget(
     params.cliProject,
     params.cliEnvironment,
     program,
@@ -509,7 +510,7 @@ export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome>
   }
 
   const project = await findOrCreateProject(client, projectName);
-  const environment = await findOrCreateEnvironment(client, project.id, projectName, environmentName);
+  const environment = await findOrCreateEnvironment(client, project.id, projectName, environmentName, isOffer);
 
   // Every base consumes the same source-zip artifact; the only
   // base-type sensitivity left is packaging (Lambda zips carry

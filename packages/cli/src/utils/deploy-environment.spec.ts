@@ -58,36 +58,38 @@ it.each([
   expect(await offered('local', projects, environments)).toBe(name);
 });
 
-it('asks again when production appeared while the question waited', async () => {
+/** What is created for this answer to the offer of `dev`, when `production` is there from that read on. */
+async function created(answer: string, appearsAt: number): Promise<{ names: unknown[]; message: string }> {
   setActiveProfileOverride('local');
-  let environments = list();
-  const createEnvironment = vi.fn(async () => failure);
+  let reads = 0;
+  const createEnvironment = vi.fn(async (_: { name: string }) => failure);
   const client = {
     listProjects: async () => list('demo'),
-    listEnvironments: async () => environments,
+    listEnvironments: async () => (++reads < appearsAt ? list() : list('production')),
     createEnvironment,
   } as never;
-  vi.mocked(input).mockImplementation((async ({ default: offered }: { default: string }) => {
-    environments = list('production');
-    return offered;
-  }) as never);
+  vi.mocked(input).mockResolvedValue(answer);
   const program = registerManifestOptions(new Command());
-  await runDeploy({ client, apiUrl: '', program, opts: { yes: false } }).catch(() => {});
-  expect(vi.mocked(input).mock.calls.map(([question]) => question.default)).toEqual(['dev', 'production']);
-  expect(createEnvironment).not.toHaveBeenCalledWith(expect.objectContaining({ name: 'dev' }));
+  const run = runDeploy({ client, apiUrl: '', program, opts: { yes: false } });
+  const message = await run.then(
+    () => '',
+    (error: Error) => error.message
+  );
+  expect(vi.mocked(input).mock.calls.map(([question]) => question.default)).toEqual(['dev']);
+  return { names: createEnvironment.mock.calls.map(([{ name }]) => name), message };
+}
+
+it('creates nothing next to a production that appeared after the offer', async () => {
+  const { names, message } = await created('dev', 2);
+  expect(names).toEqual([]);
+  expect(message).toContain('Nothing was deployed');
+  expect(message).toContain('Next: run `appliance deploy` again');
 });
 
-it('takes a name that was typed, whatever changed meanwhile', async () => {
-  setActiveProfileOverride('local');
-  let environments = list();
-  const client = { listProjects: async () => list('demo'), listEnvironments: async () => environments } as never;
-  vi.mocked(input).mockImplementation((async () => {
-    environments = list('production');
-    return 'staging';
-  }) as never);
-  const program = registerManifestOptions(new Command());
-  await runDeploy({ client, apiUrl: '', program, opts: { yes: false } }).catch(() => {});
-  expect(input).toHaveBeenCalledTimes(1);
+it('creates what was offered when nothing changed, and any name that was typed', async () => {
+  expect((await created('dev', 9)).names).toEqual(['dev']);
+  vi.mocked(input).mockClear();
+  expect((await created('staging', 2)).names).toEqual(['staging']);
 });
 
 it('stays with production on another server', async () => {
