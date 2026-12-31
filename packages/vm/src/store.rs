@@ -264,12 +264,24 @@ fn control_plane_disk_bytes_for(
 /// Read a pidfile and check whether that process is still alive.
 pub fn read_live_pid(name: &str) -> Option<i32> {
     let paths = VmPaths::for_name(name);
-    let raw = fs::read_to_string(paths.pidfile()).ok()?;
-    let pid: i32 = raw.trim().parse().ok()?;
+    let pid = parse_pid(&fs::read_to_string(paths.pidfile()).ok()?)?;
     if pid_alive(pid) {
         Some(pid)
     } else {
         None
+    }
+}
+
+/// The number of one process that can host a VM. Anything else is damage.
+fn parse_pid(said: &str) -> Option<i32> {
+    said.trim().parse().ok().filter(|pid| *pid > 1)
+}
+
+/// Whether there is a pidfile that does not tell which process it is of.
+pub fn is_pidfile_damaged(name: &str) -> bool {
+    match fs::read(VmPaths::for_name(name).pidfile()) {
+        Ok(said) => std::str::from_utf8(&said).ok().and_then(parse_pid).is_none(),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
@@ -324,13 +336,25 @@ fn hosts(args: &[String], name: &str, this: Option<&std::path::Path>) -> Option<
     let program = std::path::Path::new(args.first()?);
     let engine = Some(program) == this || program.file_name().is_some_and(|file| file == "appliance-vm");
     match crate::Cli::try_parse_from(args) {
-        Ok(crate::Cli { command: crate::Cmd::Run { name: vm } }) if vm == name => engine.then_some(true),
+        Ok(crate::Cli { command: crate::Cmd::Run { name: vm } }) if is_same_vm(&vm, name) => engine.then_some(true),
         Ok(_) => Some(false),
         Err(_) => {
             let mut given = args.iter().skip(1).take(if engine { usize::MAX } else { 1 });
             if given.any(|arg| arg == "run") { None } else { Some(false) }
         }
     }
+}
+
+/// Where `Shop` and `shop` are one folder, as on most Macs, they are one VM.
+fn is_same_vm(one: &str, other: &str) -> bool {
+    #[cfg(unix)]
+    let folder = |name: &str| {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(VmPaths::for_name(name).dir).ok().map(|its| (its.dev(), its.ino()))
+    };
+    #[cfg(not(unix))]
+    let folder = |_: &str| None::<()>;
+    one == other || folder(one).is_some_and(|its| folder(other) == Some(its))
 }
 
 /// What a process was started with, one by one.
@@ -398,17 +422,36 @@ pub fn is_host(name: &str, pid: i32) -> Option<bool> {
     let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
     let created = std::time::Duration::from_nanos(created.saturating_mul(100));
     let written = written.duration_since(std::time::UNIX_EPOCH).ok()? + std::time::Duration::from_secs(SECONDS_TO_1970);
-    Some(created <= written)
+    Some(began_before(created, written))
 }
 
-/// The pidfile of a process that is gone, and whose number another one has.
+/// Whoever wrote a file was there before it. But the time of a file is less exact
+/// than that of a process, by up to two seconds on some file systems.
+#[cfg(any(windows, test))]
+fn began_before(began: std::time::Duration, written: std::time::Duration) -> bool {
+    began <= written + std::time::Duration::from_secs(2)
+}
+
+/// The pidfile of a process that is gone, and whose number another one has. Not
+/// while a process hosts the VM, as the file can be of that one by now.
 pub fn forget_pid(name: &str, pid: i32) -> Result<()> {
     let pidfile = VmPaths::for_name(name).pidfile();
+    let (lock, path) = host_lock(name)?;
+    let is_free = try_exclusive(&lock, &path)?;
     let said = fs::read_to_string(&pidfile).with_context(|| format!("read {}", pidfile.display()))?;
-    if said.trim() != pid.to_string() {
+    if !is_free || said.trim() != pid.to_string() {
         anyhow::bail!("another command has started the VM '{name}' just now, so nothing was done. Try again in a moment.");
     }
     fs::remove_file(&pidfile).with_context(|| format!("remove {}, which is of a process that has ended", pidfile.display()))
+}
+
+/// Said of a live process that may be the host, but calls itself something else.
+pub fn not_known(name: &str, pid: i32, so: &str) -> String {
+    format!(
+        "It is not known whether process {pid} runs the VM '{name}', so {so}.\n\
+         Next: if it does, end that process. If it is another program, delete {}. Then run this command again.",
+        VmPaths::for_name(name).pidfile().display()
+    )
 }
 
 pub fn write_pidfile(name: &str) -> Result<()> {
@@ -602,6 +645,60 @@ pub fn hand_over(held: Option<Held>, name: &str, child: &mut std::process::Child
     }
 }
 
+/// Processes for tests in the place of a host and of any other program.
+#[cfg(test)]
+pub mod stand_in {
+    use super::{fs, VmPaths};
+    use std::process::{Child, Command, Stdio};
+
+    /// Looks like an engine from before the locks, with its pidfile.
+    #[cfg(unix)]
+    pub fn host(name: &str, arg0: &str) -> Child {
+        use std::os::unix::process::CommandExt;
+        let folder = VmPaths::for_name(name).dir;
+        fs::create_dir_all(&folder).unwrap();
+        // `bash run <name>` runs this and waits for a line.
+        fs::write(folder.join("run"), "read line\n").unwrap();
+        let mut command = Command::new("/bin/bash");
+        command.arg0(arg0).args(["run", name]).current_dir(&folder).stdin(Stdio::piped());
+        let child = command.spawn().unwrap();
+        let pid = child.id() as i32;
+        // Linux says that it has started before it has its own words.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while super::arguments(pid).is_none_or(|args| args[0] != arg0) {
+            assert!(std::time::Instant::now() < deadline, "it did not start");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        fs::write(VmPaths::for_name(name).pidfile(), pid.to_string()).unwrap();
+        child
+    }
+
+    /// Windows tells only that it was there before the pidfile.
+    #[cfg(windows)]
+    pub fn host(name: &str, _: &str) -> Child {
+        fs::create_dir_all(VmPaths::for_name(name).dir).unwrap();
+        let child = other();
+        fs::write(VmPaths::for_name(name).pidfile(), child.id().to_string()).unwrap();
+        child
+    }
+
+    /// Another program, which runs for a while.
+    pub fn other() -> Child {
+        let mut command = if cfg!(windows) { Command::new("ping") } else { Command::new("sleep") };
+        command.args(if cfg!(windows) { &["-n", "60", "127.0.0.1"][..] } else { &["60"] });
+        command.stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    /// The pidfile of a host that crashed yesterday, and had this number.
+    pub fn leave_pidfile(name: &str, pid: u32) {
+        let paths = VmPaths::for_name(name);
+        fs::create_dir_all(&paths.dir).unwrap();
+        fs::write(paths.pidfile(), pid.to_string()).unwrap();
+        let yesterday = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        fs::File::options().write(true).open(paths.pidfile()).unwrap().set_modified(yesterday).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -782,10 +879,41 @@ mod tests {
         assert_eq!(is_host(name, own), Some(false));
         assert!(forget_pid(name, own + 1).unwrap_err().to_string().contains("just now"));
         assert_eq!(read_live_pid(name), Some(own));
+        // Another one is about to write its own.
+        let next = host_lock(name).unwrap().0;
+        next.lock().unwrap();
+        assert!(forget_pid(name, own).unwrap_err().to_string().contains("just now"));
+        assert_eq!(read_live_pid(name), Some(own));
+        drop(next);
         forget_pid(name, own).unwrap();
         assert_eq!(read_live_pid(name), None);
         assert!(forget_pid(name, own).is_err());
         fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    /// Asks for no process: only what the file says counts here.
+    #[test]
+    fn a_pidfile_tells_of_one_process_or_is_damaged() {
+        assert_eq!(parse_pid("4321\n"), Some(4321));
+        for damaged in ["", "12x", "1", "0", "-1", "-4321", "99999999999"] {
+            assert_eq!(parse_pid(damaged), None, "{damaged:?}");
+        }
+        let name = "damaged";
+        let paths = VmPaths::for_name(name);
+        assert!(!is_pidfile_damaged(name));
+        fs::create_dir_all(&paths.dir).unwrap();
+        for (said, is_damaged) in [(&b"4321"[..], false), (b"", true), (b"12x", true), (b"\xff\xfe", true)] {
+            fs::write(paths.pidfile(), said).unwrap();
+            assert_eq!(is_pidfile_damaged(name), is_damaged);
+        }
+        fs::remove_dir_all(&paths.dir).unwrap();
+    }
+
+    #[test]
+    fn whoever_wrote_a_file_was_there_before_it() {
+        let at = std::time::Duration::from_millis;
+        let answers = [9_000, 10_000, 10_015, 12_000, 12_001].map(|began| began_before(at(began), at(10_000)));
+        assert_eq!(answers, [true, true, true, true, false]);
     }
 
     /// `cargo test` must never write to the real `~/.appliance`.
