@@ -61,7 +61,8 @@ async function run(line: string): Promise<{ code: number | null; said: string }>
 
 describe('the quickstart of the README', () => {
   it('leads from an empty folder to an app that `dev` runs', { timeout: 60_000 }, async () => {
-    expect(lines).toContain('appliance dev');
+    const steps = lines.map((line) => (line.startsWith('cd ') ? 'cd' : line));
+    expect(steps).toEqual(['appliance init', 'cd', 'appliance configure', 'appliance dev']);
     for (const line of lines) {
       const [first, second] = line.split(' ');
       if (first === 'cd') {

@@ -49,15 +49,20 @@ appliance dev         # builds and runs the app, shows its logs, builds again on
 ```
 
 The first start downloads a few components, so it can take some minutes.
-`appliance configure` is needed once for each app. Your app is then at
-`http://<app>-dev.appliance.localhost:8081`, where `<app>` is the name that you
-gave it.
+`appliance configure` is needed once for each app that has no manifest yet. For a
+Python app, choose `python` as the framework: `auto` takes an app for Python only
+if it has a `requirements.txt`, `Pipfile` or `pyproject.toml`, and no
+`package.json`. Your app is then at `http://<app>-dev.appliance.localhost:8081`,
+where `<app>` is the name that you gave it.
 
 A Node app is started with the `start` script of its `package.json`, or with
-`node index.js` if it has none, and a Python app with `python app.py`. Both have to
-listen on the port in `PORT`, which is 8080 unless `port` in `appliance.json` says
-otherwise. An app with its own `Dockerfile` is started as that says, and has to
-listen on the `port` in `appliance.json`.
+`node index.js` if it has none, and a Python app with `python app.py`. To start it
+in another way, put the command in `appliance.json`, as in
+`"scripts": { "start": "python server.py" }`. Python packages are installed from
+`requirements.txt`. Both kinds of app have to listen on the port in `PORT`, which
+is 8080 unless `port` in `appliance.json` says otherwise. An app with its own
+`Dockerfile` is started as that says, and has to listen on the `port` in
+`appliance.json`.
 
 ## The three journeys
 
@@ -72,7 +77,7 @@ What changes during a build is built right after it. If each build changes files
 - One that was made and undone while `appliance dev` was building because of an earlier change during a build. After a build that you started yourself, it builds once more to catch this.
 - One to a file over 16 MB that keeps its size and its time. Such files are not compared by content.
 
-Every app needs an `appliance.json`. `appliance configure` writes it, or you write it yourself:
+Every app needs a manifest, usually an `appliance.json`. `appliance configure` writes it, or you write it yourself. It can also be code, for example an `appliance.ts` or `appliance.js`. This is an `appliance.json`:
 
 ```json
 { "manifest": "v1", "type": "framework", "name": "my-app", "framework": "node" }
