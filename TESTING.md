@@ -85,6 +85,24 @@ stops reporting, and its log is gone. The "Windows VM result" check then says so
 and shows free memory, disk and CPU until the end of the last step that ended.
 Run the failed jobs again.
 
+### Mac VMs (CI)
+
+Pull requests that change the engine, or the commands that start VMs with it,
+also start real VMs on a hosted Mac ([workflow](.github/workflows/mac-vm.yml),
+[test](packages/vm/scripts/mac-lifecycle.mjs)): a VM by itself, a project, and an
+installed app. It is an Intel Mac, because hosted ones with Apple silicon cannot
+start VMs. The job skips drafts and does not have to pass before a merge. The test
+refuses to run anywhere else, because it uses the home folder and the Keychain.
+
+When it fails, the run has a `mac-vm` file to download: the logs of the engine and of
+the VM, and what macOS says about them.
+
+It runs one VM at a time. Two of them are
+[tried by hand before a release](docs/release.md#two-vms-side-by-side).
+
+Sometimes the hosted Mac freezes. Nothing in the test can end that. GitHub ends the
+job some minutes after its limit of 25 minutes, and its log is gone. Run it again.
+
 ### Live no-docker smoke (manual)
 
 The end-to-end proof that the pipeline is docker-free. With **no docker on

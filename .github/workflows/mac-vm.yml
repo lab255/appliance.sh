@@ -1,0 +1,103 @@
+name: Mac VM
+# Real VMs on a hosted Mac. Only the Intel ones can start any: Apple's
+# virtualization does not work inside itself on Apple silicon. This is not a
+# required check, and nothing waits for it. All our jobs share five Macs, so it
+# leaves out drafts.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'packages/vm/**'
+      - 'packages/credential-store/**'
+      - 'packages/cli/src/appliance-build.ts'
+      - 'packages/cli/src/appliance-runtime*.ts'
+      - 'packages/cli/src/appliance-workspace.ts'
+      - 'packages/cli/src/utils/build-package.ts'
+      - 'packages/cli/src/utils/bundle-*.ts'
+      - 'packages/cli/src/utils/engine-capabilities.ts'
+      - 'packages/cli/src/utils/entitlements.ts'
+      - 'packages/cli/src/utils/image-build.ts'
+      - 'packages/cli/src/utils/install-lock.ts'
+      - 'packages/cli/src/utils/installed-apps.ts'
+      - 'packages/cli/src/utils/microvm-up.ts'
+      - 'packages/cli/src/utils/oci-single.ts'
+      - 'packages/cli/src/utils/pool-restart.ts'
+      - 'packages/cli/src/utils/runtime-*.ts'
+      - 'packages/cli/src/utils/sandbox.ts'
+      - 'packages/cli/src/utils/vm-files.ts'
+      - 'packages/cli/src/utils/workspace.ts'
+      - 'examples/runtime/journal/**'
+      - '.github/actions/bun/**'
+      - '.github/workflows/mac-vm.yml'
+      # What no Mac runs.
+      - '!**/*.md'
+      - '!**/*.spec.ts'
+      - '!packages/vm/scripts/windows*'
+      - '!packages/vm/scripts/windows*/**'
+      - '!packages/vm/src/backend/kvm.rs'
+      - '!packages/vm/src/backend/wsl.rs'
+      - '!packages/vm/src/backend/wsl/**'
+      - '!packages/vm/src/wsl*.rs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-vm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lifecycle:
+    name: Mac VM lifecycle
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: packages/vm
+      - name: Build the engine and sign it for this machine
+        run: |
+          cargo build --locked --manifest-path packages/vm/Cargo.toml --bin appliance-vm
+          packages/vm/scripts/sign-dev.sh
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - uses: ./.github/actions/bun
+      - name: Build the CLI
+        run: |
+          pnpm install --frozen-lockfile --filter '@appliance.sh/cli...'
+          pnpm --filter '@appliance.sh/cli...' run build
+      # Each part ends itself 30 seconds before these limits, and prints the logs of
+      # its VM. A Mac that froze ends only with the job, some minutes after its limit.
+      - name: Start, use, restart and delete a VM
+        timeout-minutes: 5
+        run: node packages/vm/scripts/mac-lifecycle.mjs packages/vm/target/debug/appliance-vm packages/cli/dist/appliance vm
+      - name: Open a project, and again after a stop
+        timeout-minutes: 10
+        run: node packages/vm/scripts/mac-lifecycle.mjs packages/vm/target/debug/appliance-vm packages/cli/dist/appliance project
+      - name: Install and open an app, and again after a stop
+        timeout-minutes: 5
+        run: node packages/vm/scripts/mac-lifecycle.mjs packages/vm/target/debug/appliance-vm packages/cli/dist/appliance app
+      # Anyone can download this. Have the list in keepEvidence() reviewed again before
+      # this job gets a secret, an id-token, a sign-in to an account or a registry, a
+      # part that starts a cluster, or the trigger pull_request_target.
+      - name: Collect what is known of a VM that failed
+        id: collect
+        if: ${{ failure() }}
+        timeout-minutes: 4
+        run: node packages/vm/scripts/mac-lifecycle.mjs packages/vm/target/debug/appliance-vm packages/cli/dist/appliance evidence
+      - name: Keep it for two weeks
+        if: ${{ failure() && steps.collect.outputs.folder }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-vm-${{ github.run_attempt }}
+          path: ${{ steps.collect.outputs.folder }}
+          retention-days: 14
