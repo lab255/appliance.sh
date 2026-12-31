@@ -418,7 +418,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     const live = desk.current();
     const board = !!live && !live.problem.get();
     state('customize', board, desk.customizing.get());
-    state('comment', board || !!desk.host.self, desk.picking.get());
+    state('comment', (board || !!desk.host.self) && !desk.reviewing.get(), desk.picking.get());
     state('shell', board);
     state('stop', live?.status.get().is === 'running');
     state('clear', board);
@@ -607,9 +607,7 @@ function newAppliance(desk: Desk) {
   const create = async () => {
     if (busy.peek()) return;
     busy.set(true);
-    const made = name.peek();
-    const problem = await desk.create(made, isolated.peek());
-    if (problem === null && name.peek() === made) name.set('');
+    const problem = await desk.create(name.peek(), isolated.peek());
     // Once it is made this page is gone mostly, and its signals with it.
     if (!isOpen) return;
     batch(() => {

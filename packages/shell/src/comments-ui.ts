@@ -138,6 +138,10 @@ const panelHead = (focus: Focus, text: string, close: () => void, ...actions: Ch
 export const floats = (desk: Desk, live: Live): boolean =>
   live.machine.power.get() === 'running' && !desk.customizing.get() && !live.sending.get() && !live.edits.get();
 
+/** What is open of the comments, and is to be drawn. */
+const opened = (desk: Desk) =>
+  desk.reviewing.get() ? { thread: null, listing: false } : { thread: desk.thread.get(), listing: desk.listing.get() };
+
 /** The next press picks what to comment on, and how to have it not. */
 export const waits = (desk: Desk) =>
   Row(
@@ -173,12 +177,12 @@ export function floating(
     Column(
       // Apart from the buttons below, which stay as they are while this comes and goes.
       Dyn(() => {
-        const thread = desk.thread.get();
+        const { thread, listing } = opened(desk);
         // In a small window the popover has them.
         if (!small()) {
           if (thread && !thread.at)
             return Column(comments(desk, live, thread, wide.get(), mac, focus)).margin({ bottom: 7 });
-          if (desk.listing.get()) return Column(list(desk, live, wide.get(), focus)).margin({ bottom: 7 });
+          if (listing) return Column(list(desk, live, wide.get(), focus)).margin({ bottom: 7 });
         }
         focus.drawn('');
         return Column();
@@ -286,10 +290,10 @@ export function popover(
 ) {
   const focus = new Focus();
   return Dyn(() => {
-    const thread = desk.thread.get();
+    const { thread, listing } = opened(desk);
     const live = desk.current();
     const board = live && !live.problem.get();
-    if (thread ? !thread.at && board && !small() : !(live && desk.listing.get() && small())) {
+    if (thread ? !thread.at && board && !small() : !(live && listing && small())) {
       focus.drawn('');
       return Column();
     }
