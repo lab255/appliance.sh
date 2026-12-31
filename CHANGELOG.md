@@ -1,3 +1,30 @@
+## 1.79.0 (2026-12-31)
+
+### Features
+
+- **cli:** lead from init to a running app ([#353](https://github.com/lab255/appliance.sh/pull/353))
+- **cli:** let errors name the next step ([#354](https://github.com/lab255/appliance.sh/pull/354))
+- **cli:** offer the environment of dev on the local runtime ([#355](https://github.com/lab255/appliance.sh/pull/355))
+- **desktop:** say in Classic, too, that there is a newer version ([#364](https://github.com/lab255/appliance.sh/pull/364))
+- **shell:** make the first page of the Catalogue a home page ([#357](https://github.com/lab255/appliance.sh/pull/357))
+- **shell:** check that the Mac app starts on the oldest macOS it is for ([#363](https://github.com/lab255/appliance.sh/pull/363), [#359](https://github.com/lab255/appliance.sh/issues/359))
+
+### Bug Fixes
+
+- **shell:** see an Appliance that is open every time ([#359](https://github.com/lab255/appliance.sh/pull/359))
+- **shell:** keep the comment that is behind what is to be read ([#358](https://github.com/lab255/appliance.sh/pull/358))
+- **shell:** start the new desktop on macOS 15 and older ([#362](https://github.com/lab255/appliance.sh/pull/362))
+- **vm:** stop only the virtual machine's own process ([#361](https://github.com/lab255/appliance.sh/pull/361))
+- **vm:** refuse to start a VM that is already running ([#360](https://github.com/lab255/appliance.sh/pull/360))
+
+### Documentation
+
+- a quickstart that works as written ([#352](https://github.com/lab255/appliance.sh/pull/352))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.78.0 (2026-12-31)
 
 ### Features
