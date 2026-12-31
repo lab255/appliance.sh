@@ -44,6 +44,16 @@ impl Drop for UnderWay {
     }
 }
 
+/// Tauri refuses all commands of a page from elsewhere. The windows of apps show
+/// such pages, so a command that is only for the console refuses them too.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn main_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), String> {
+    match window.label() {
+        "main" => Ok(()),
+        _ => Err("only for the main window".into()),
+    }
+}
+
 #[cfg(all(target_os = "macos", any(feature = "inside", test)))]
 mod command {
     use super::*;
@@ -54,17 +64,6 @@ mod command {
         /// There is no other desktop app to switch to on an old macOS.
         offered: bool,
         work: Vec<Work>,
-    }
-
-    /// Tauri refuses all commands of a page from elsewhere. The windows of apps
-    /// show such pages, so they do not get this one either.
-    pub fn main_window<R: tauri::Runtime>(
-        window: &tauri::WebviewWindow<R>,
-    ) -> Result<(), String> {
-        match window.label() {
-            "main" => Ok(()),
-            _ => Err("only for the main window".into()),
-        }
     }
 
     #[tauri::command]
