@@ -17,7 +17,7 @@ import {
   ui,
   type Child,
 } from 'aluminium';
-import { appPage, asks, byline, day, sameAs, vouched, wayTo } from './app-ui.ts';
+import { appPage, asks, byline, day, vouched, wayTo } from './app-ui.ts';
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import { ownComments } from './comments-ui.ts';
 import type { Desk } from './desk.ts';
@@ -39,27 +39,15 @@ import {
   title,
   type Rows,
 } from './parts.ts';
-import { withWhy } from './failures.ts';
-import type { Listing, Owned } from './shelf.ts';
+import type { Listing, Owned, Unvouched } from './shelf.ts';
 import { opened } from './remote-ui.ts';
-import {
-  atComputer,
-  atComputerSays,
-  banner,
-  details,
-  empty,
-  failed,
-  loading,
-  offline,
-  trouble,
-  troubleSays,
-} from './states.ts';
+import { banner, details, empty, loading, offline, trouble, troubleSays } from './states.ts';
 import { colors, systemOf } from './tokens.ts';
 import { words } from './words.ts';
 
 /** The page at `place`, if it is one of the Catalogue's. `drawn`: in a browser, which has no toolbar for the search field and no dialog for files. */
 export function cataloguePage(desk: Desk, place: string, width: () => number, drawn: boolean): Child {
-  if (place.startsWith(PLAYER)) return player(desk, place.slice(PLAYER.length));
+  if (place.startsWith(PLAYER)) return player(desk, place.slice(PLAYER.length), width);
   if (place.startsWith(ABOUT)) return own('app', appPage(desk, place.slice(ABOUT.length), width));
   if (place === BUILD) return own('build', build(desk));
   return place === INSTALLED
@@ -429,7 +417,7 @@ function listing(desk: Desk, item: Listing) {
         .accessibilityLabel(() => words.choice(label(), item.name))
         .testId(`browse.${item.id}.get`)
         .enabled(may)
-        .onClick(() => (is() === 'open' ? desk.go(PLAYER + item.id) : go()))
+        .onClick(() => (is() === 'open' ? desk.openApp(item.id) : go()))
     )
       .width(BUTTON)
       .shrink(0)
@@ -579,7 +567,7 @@ function row(desk: Desk, item: Owned, beside: boolean) {
         .onClick(run),
   });
   const ways = [
-    ...(item.opens ? [small(words.open, 'open', () => desk.go(PLAYER + item.id))] : []),
+    ...(item.opens ? [small(words.open, 'open', () => desk.openApp(item.id))] : []),
     ...(item.running ? [small(words.stop, 'stop', () => void shelf.stop(item))] : []),
     ...(desk.host.remote ? [] : [small(words.installed.uninstall, 'uninstall', () => shelf.uninstall(item))]),
   ];
@@ -644,118 +632,66 @@ function row(desk: Desk, item: Owned, beside: boolean) {
 }
 
 /** An installed appliance, in use. */
-function player(desk: Desk, id: string) {
+function player(desk: Desk, id: string, width: () => number) {
   const { shelf } = desk;
   const name = () => shelf.owned.get()?.find((o) => o.id === id)?.name ?? id;
-  tells(() => {
-    const [why, lacks] = [shelf.pageTrouble.get(), shelf.lacks.get()];
-    const title = words.app.failed(shelf.owned.peek()?.find((o) => o.id === id)?.name ?? id);
-    if (why?.is === 'computer') return atComputerSays(why.why);
-    return why ? withWhy(title, why.why) : lacks ? `${title}. ${words.app.lacks(lacks)}` : '';
-  });
-  return Column(
+  // The page about it stays as it is while it says how the opening goes.
+  const shows = computed(() => (shelf.page.get() ? 'page' : shelf.unvouched.get() ? 'question' : 'about'));
+  return Dyn(() => {
+    if (shows.get() === 'about') return own('app', appPage(desk, id, width, true));
+    return Column(
+      Row(
+        heading(name).truncation('end').grow().minWidth(0),
+        Button(words.done)
+          .controlSize('small')
+          .testId('player.done')
+          .onClick(() => desk.go(BROWSE))
+      )
+        .gap(8)
+        .align('center')
+        .padding([12, 8]),
+      fill(
+        Dyn(() => {
+          const unvouched = shelf.unvouched.get();
+          if (unvouched) return question(desk, id, unvouched);
+          const url = shelf.page.get();
+          if (!url) return Column();
+          const { remote } = desk.host;
+          if (remote) return opened(name(), () => remote.around.openTab(url));
+          return ui.WebView({ url, onDownload: () => 'refuse', grow: true, alignSelf: 'stretch' });
+        }).grow()
+      )
+    )
+      .align('stretch')
+      .grow();
+  }).grow();
+}
+
+/** Nobody vouches for who made it now. */
+function question(desk: Desk, id: string, unvouched: Unvouched & { again: boolean }) {
+  const { shelf } = desk;
+  // All of this is what the question came with. What is installed may have changed by now.
+  const { name, publisher, subject, again } = unvouched;
+  return scroll(
+    title(words.asks.open(name)),
+    ...(again ? [Text(words.asks.changed).wrap()] : []),
+    Text(words.asks.openHelp(publisher)).wrap().testId('player.unvouched'),
     Row(
-      heading(name).truncation('end').grow().minWidth(0),
-      Button(words.done)
-        .controlSize('small')
-        .testId('player.done')
-        .onClick(() => desk.go(INSTALLED))
+      Button(words.cancel)
+        .role('cancel')
+        .testId('player.cancel')
+        .onClick(() => desk.go(INSTALLED)),
+      Button(words.asks.once)
+        .testId('player.once')
+        .onClick(() => void shelf.open(id, { subject, remember: false }))
+    ).gap(8),
+    // Beside the others it does not fit in a narrow window.
+    Row(
+      Button(words.asks.remember)
+        .testId('player.remember')
+        .onClick(() => void shelf.open(id, { subject, remember: true }))
     )
-      .gap(8)
-      .align('center')
-      .padding([12, 8]),
-    fill(
-      Dyn(() => {
-        const why = shelf.pageTrouble.get();
-        if (why?.is === 'computer')
-          return scroll(
-            atComputer('player.at-computer', why.why, [
-              { title: words.app.back, id: 'player.back', run: () => desk.go(INSTALLED) },
-            ])
-          );
-        if (why) {
-          return scroll(
-            failed({
-              id: 'player.trouble',
-              title: words.app.failed(name()),
-              message: words.app.failedHelp,
-              said: why.why,
-              actions: [
-                { title: words.tryAgain, id: 'player.again', run: () => void shelf.open(id) },
-                { title: words.app.back, id: 'player.back', run: () => desk.go(INSTALLED) },
-              ],
-            })
-          );
-        }
-        const lacks = shelf.lacks.get();
-        if (lacks) {
-          const again = sameAs(
-            shelf.listings.get()?.find((l) => l.id === id),
-            shelf.owned.get()?.find((o) => o.id === id)
-          );
-          return scroll(
-            failed({
-              id: 'player.lacks',
-              title: words.app.failed(name()),
-              message: words.app.lacks(lacks),
-              stands: false,
-              actions: [
-                // Its page, as that is where the questions are asked.
-                ...(again
-                  ? [
-                      {
-                        title: words.page.again,
-                        id: 'player.install',
-                        run: () => {
-                          desk.go(ABOUT + id);
-                          void shelf.get(again);
-                        },
-                      },
-                    ]
-                  : []),
-                { title: words.app.back, id: 'player.back', run: () => desk.go(INSTALLED) },
-              ],
-            })
-          );
-        }
-        const unvouched = shelf.unvouched.get();
-        if (unvouched) {
-          // All of this is what the question came with. What is installed may have changed by now.
-          const { name, publisher, subject, again } = unvouched;
-          return scroll(
-            title(words.asks.open(name)),
-            ...(again ? [Text(words.asks.changed).wrap()] : []),
-            Text(words.asks.openHelp(publisher)).wrap().testId('player.unvouched'),
-            Row(
-              Button(words.cancel)
-                .role('cancel')
-                .testId('player.cancel')
-                .onClick(() => desk.go(INSTALLED)),
-              Button(words.asks.once)
-                .testId('player.once')
-                .onClick(() => void shelf.open(id, { subject, remember: false }))
-            ).gap(8),
-            // Beside the others it does not fit in a narrow window.
-            Row(
-              Button(words.asks.remember)
-                .testId('player.remember')
-                .onClick(() => void shelf.open(id, { subject, remember: true }))
-            )
-          );
-        }
-        const url = shelf.page.get();
-        if (!url) {
-          const slow = words.app.slow;
-          return Column(loading(words.app.starting(name()), { slow, cancel: () => desk.go(INSTALLED) })).padding(20);
-        }
-        const { remote } = desk.host;
-        if (remote) return opened(name(), () => remote.around.openTab(url));
-        return ui.WebView({ url, onDownload: () => 'refuse', grow: true, alignSelf: 'stretch' });
-      }).grow()
-    )
-  )
-    .align('stretch')
-    .grow();
+  );
 }
 
 /** For those who only use appliances: what else there is. */

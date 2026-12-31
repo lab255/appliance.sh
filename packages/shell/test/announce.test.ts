@@ -152,6 +152,23 @@ test('projects that can’t be listed are said where they would be', async () =>
   await heard();
 });
 
+test('that an app is being opened is said, unless its page is there at once', async () => {
+  let answer = (_page: string) => {};
+  store.open = () => new Promise((done) => (answer = done));
+  desk.go(PLAYER + JOURNAL);
+  await pause(50);
+  answer('about:blank');
+  assert.deepEqual(await heard(400), [words.comments.how], 'said with the first app that opens');
+  desk.go(BROWSE);
+  desk.go(PLAYER + JOURNAL);
+  assert.deepEqual((await heard(400)).sort(), [words.app.slow, 'Starting Journal…']);
+  // Drawn anew, it is no other start.
+  await desk.shelf.list();
+  assert.deepEqual(await heard(400), []);
+  desk.shelf.stopOpening();
+  assert.deepEqual(await heard(400), []);
+});
+
 test('an app that did not open says why, and one that stops while it is open goes before what waits', async () => {
   store.open = breaks('its page did not answer\n  at line 4');
   desk.go(PLAYER + JOURNAL);
@@ -164,7 +181,7 @@ test('an app that did not open says why, and one that stops while it is open goe
     (await sample.installed.call(store)).map((each) => ({ ...each, trouble: { exit: 137 } }));
   store.open = async () => 'about:blank';
   await desk.shelf.open(JOURNAL);
-  assert.deepEqual(await heard(), [words.comments.how], 'said with the first app that opens');
+  assert.deepEqual(await heard(), []);
   store.installed = crashed;
   await desk.shelf.list();
   await desk.shelf.list();

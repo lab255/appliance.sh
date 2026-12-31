@@ -62,6 +62,9 @@ export const PLUGINS = 'plugins';
 export const PLAYER = 'open:';
 /** The page about an app. */
 export const ABOUT = 'app:';
+/** The app that this place is about, by its id. */
+export const appOf = (place: string): string | null =>
+  [PLAYER, ABOUT].flatMap((kind) => (place.startsWith(kind) ? [place.slice(kind.length)] : []))[0] ?? null;
 export const appletOf = (place: string): Applet | null => {
   if (place === SETTINGS || place === PLUGINS) return null;
   // A plugin's page says where it belongs.

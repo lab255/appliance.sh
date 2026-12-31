@@ -18,6 +18,17 @@ const side = (label: string) => {
 };
 const switchTo = (label: string) => ui.act({ cmd: 'clickId', id: side(label)!.id });
 
+/** As the sidebar's row for it does. */
+const rows = new BroadcastChannel('shell-go');
+after(() => rows.close());
+const choose = (place: string) => rows.postMessage(place);
+/** From the page of an app to what is installed, by way of Home. */
+const leave = async () => {
+  await click('Done');
+  await until('home', () => has('Your Apps'));
+  choose('installed');
+};
+
 test('a new computer opens the Catalogue, with nothing about building', async () => {
   await until('what there is to get', () => has('Journal'));
   assert.equal(ui.command({ cmd: 'dump' }).windows[0].title, 'Catalogue');
@@ -51,7 +62,7 @@ test('getting one asks first, and then it can be used', async () => {
   await click('Open');
   await until('its page', () => !!button('Done') && widgets().some((w) => w.kind === 'WebView'));
   assert.ok(!button('Comment'));
-  await click('Done');
+  await leave();
   await until('it is running', () => has('Running'));
   await click('Stop');
   await until('it stopped', () => has('Stopped'));
@@ -101,7 +112,7 @@ test('one whose publisher nobody vouches for now can still be opened, after aski
   await click('Open Once');
   await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
   assert.ok(!button('Open Once'));
-  await click('Done');
+  await leave();
   await until('it is running', () => has('Running'));
   await click('Stop Journal');
   await until('it stopped', () => has('Stopped'));
@@ -111,13 +122,13 @@ test('one whose publisher nobody vouches for now can still be opened, after aski
   await until('the question once more', () => !!button('Open and Remember for 30 Days'));
   await click('Open and Remember for 30 Days');
   await until('its page', () => widgets().some((w) => w.kind === 'WebView'));
-  await click('Done');
+  await leave();
   await until('it is running', () => has('Running'));
   await click('Stop Journal');
   await until('it stopped', () => has('Stopped'));
   await click('Open Journal');
   await until('its page, without a question', () => widgets().some((w) => w.kind === 'WebView'));
-  await click('Done');
+  await leave();
   await until('it is running', () => has('Running'));
   await click('Stop Journal');
   await until('it stopped', () => has('Stopped'));
@@ -131,7 +142,7 @@ test('what an earlier try answers is not shown in place of a later one', async (
   await writeFile(slow, '');
   await click('Open Journal');
   await until('the first try is on its way', () => existsSync(`${slow}-now`));
-  await click('Done');
+  await click('Back');
   await until('what is installed', () => has('Stopped'));
   await rm(join(home, 'lapsed'));
   await click('Open Journal');
@@ -141,7 +152,7 @@ test('what an earlier try answers is not shown in place of a later one', async (
   await new Promise((r) => setTimeout(r, 1000));
   await ui.settle();
   assert.ok(widgets().some((w) => w.kind === 'WebView') && !button('Open Once'));
-  await click('Done');
+  await leave();
   await until('it is running', () => has('Running'));
   await click('Stop Journal');
   await until('it stopped', () => has('Stopped'));
@@ -223,7 +234,7 @@ test('a late list does not bring back what an app was called before', async () =
   await until('its list is on its way', () => existsSync(`${slow}-now`));
   const before = listed();
   await rename('Diary');
-  await click('Done');
+  await leave();
   await until('its new name', () => has('Open Diary'));
   await click('Open Diary');
   await until('its page, under its new name', () => widgets().some((w) => w.kind === 'WebView') && called('Diary') > 0);
@@ -237,16 +248,11 @@ test('a late list does not bring back what an app was called before', async () =
   await ui.settle();
   assert.deepEqual([called('Diary'), called('Journal')], [shown, 0]);
   await rename('Journal');
-  await click('Done');
+  await leave();
   await until('it is running', () => has('Running') && has('Stop Journal'));
   await click('Stop Journal');
   await until('it stopped', () => has('Stopped'));
 });
-
-/** As the sidebar's row for it does. */
-const rows = new BroadcastChannel('shell-go');
-after(() => rows.close());
-const choose = (place: string) => rows.postMessage(place);
 
 test('the Workspace is there once it is asked for, and each keeps its place', async () => {
   choose('build');

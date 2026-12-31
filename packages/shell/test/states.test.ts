@@ -180,10 +180,12 @@ test('an app that stopped unexpectedly says so, with its code beside that', asyn
 });
 
 test('the ways out are side by side, on more rows where there is no room', async () => {
-  const last = ['Try Again', 'Back to Installed', 'Show Details'];
-  tell('now=fails');
-  tell('open:journal');
-  await until('that it did not open', () => has('Journal didn’t open') && last.every(has));
+  const last = ['Try Again', 'Remove from List', 'Show Details'];
+  tell('missing=field-notes');
+  tell('appliance:field-notes');
+  await until('its page', () => !!button('Set Up'));
+  await click('Set Up');
+  await until('that it did not start', () => has('Field Notes didn’t start') && last.every(has));
   assert.equal(new Set(last.map(row)).size, 1);
   await ui.act({ cmd: 'resize', window: 1, width: 380, height: 760 });
   await until('more rows', () => new Set(last.map(row)).size > 1);
@@ -192,11 +194,12 @@ test('the ways out are side by side, on more rows where there is no room', async
     assert.ok(x >= 0 && x + width <= 380, `“${label}” is from ${x} to ${x + width}`);
   }
   await click('Show Details');
-  await until('what it said', () => has('it did not say why'));
+  await until('what it said', () => has('registry.example.org did not answer'));
   await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
   await until('one row, and still open', () => new Set(['Try Again', 'Hide Details'].map(row)).size === 1);
-  assert.ok(has('it did not say why'));
+  assert.ok(has('registry.example.org did not answer'));
   tell('installed');
+  tell('stopped=field-notes');
 });
 
 test('empty: what belongs there, and where it comes from', async () => {

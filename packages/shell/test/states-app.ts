@@ -113,6 +113,10 @@ go.onmessage = (event) => {
     first = how === 'yes';
     desk.prefs.set({ ...desk.prefs.peek()!, workspace: !first });
     desk.welcome.set(first);
+  } else if (what === 'missing' || what === 'stopped') {
+    const { machine } = desk.all.peek().find(({ name }) => name === how)!;
+    machine.error.set(null);
+    machine.power.set(what);
   } else if (what === 'slow') answered();
   else if (what === 'file') {
     file = how;

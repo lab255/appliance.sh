@@ -50,6 +50,8 @@ test('no page of the Catalogue says a word of building', async () => {
   await click('Open');
   await page('the app', () => !!button('Done') && widgets().some((w) => w.kind === 'WebView'));
   await click('Done');
+  await page('home', () => has('Your Apps') && has('Running'));
+  go.postMessage('installed');
   await page('what is installed', () => has('Running') && !!button('Uninstall…'));
   await click('Stop');
   await page('what is installed, stopped', () => has('Stopped'));

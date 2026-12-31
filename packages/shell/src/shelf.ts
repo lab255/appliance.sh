@@ -214,6 +214,8 @@ export class Shelf {
     const path = this.file.get();
     return path !== '' && (this.busy.get() === path || this.asking.get()?.what.source === path);
   });
+  /** The app that is being opened, until its page is there, or why there is none. Each time it is another one of these. */
+  readonly starting = signal<{ id: string } | null>(null);
   /** The page of the appliance that is open. */
   readonly page = signal<string | null>(null);
   readonly pageTrouble = signal<Trouble | null>(null);
@@ -556,6 +558,7 @@ export class Shelf {
     const turn = ++this.opening;
     this.ended = false;
     batch(() => {
+      this.starting.set({ id });
       this.page.set(null);
       this.pageTrouble.set(null);
       this.unvouched.set(null);
@@ -563,15 +566,27 @@ export class Shelf {
     });
     try {
       const now = await this.store.open(id, accepted);
-      if (turn === this.opening) {
-        if (typeof now === 'string') this.page.set(now);
-        else if ('lacks' in now) this.lacks.set(now.lacks);
-        else this.unvouched.set({ ...now, again: Boolean(accepted) });
-      }
+      if (turn === this.opening)
+        batch(() => {
+          this.starting.set(null);
+          if (typeof now === 'string') this.page.set(now);
+          else if ('lacks' in now) this.lacks.set(now.lacks);
+          else this.unvouched.set({ ...now, again: Boolean(accepted) });
+        });
       await this.list();
     } catch (error) {
-      if (turn === this.opening) this.pageTrouble.set(troubleOf(error as Error));
+      // Nobody waits for it any more, but what became of it is said where the app is.
+      if (turn !== this.opening) return this.list();
+      batch(() => {
+        this.starting.set(null);
+        this.pageTrouble.set(troubleOf(error as Error));
+      });
     }
+  }
+  /** Wait no longer for the app that is being opened. Its start can't be called off, so the list says how that went. */
+  stopOpening(): void {
+    this.opening++;
+    this.starting.set(null);
   }
 
   stop({ id, name }: Pick<Owned, 'id' | 'name'>): Promise<boolean> {

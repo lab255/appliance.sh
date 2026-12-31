@@ -335,7 +335,6 @@ export function wordsFor(system: System) {
       failedHelp: 'What you have saved in it is still there.',
       lacks: (text: string) =>
         `It needs this, which isn’t allowed now: “${text}”. To allow it, install the app again. What it has saved is kept.`,
-      back: t('Back to installed'),
       itself: 'It stopped unexpectedly',
       stopped: (name: string) => `${name} stopped unexpectedly`,
       exit: (code: number) => `Exit code: ${code}`,

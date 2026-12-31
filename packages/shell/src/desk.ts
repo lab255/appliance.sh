@@ -14,6 +14,7 @@ import {
 import { AGENTS, DEFAULTS, type AgentId, type AgentKind, type AgentSettings, type AgentState } from './agents.ts';
 import {
   ABOUT,
+  appOf,
   appletOf,
   BROWSE,
   INSTALLED,
@@ -663,7 +664,7 @@ export class Desk {
     // It lists the comments on Appliance, and another window may have added one.
     if (place === SETTINGS && this.host.self) void this.findSelf();
     if ([BROWSE, INSTALLED].includes(this.place.peek())) this.list = this.place.peek();
-    this.shelf.look(place.startsWith(ABOUT) ? place.slice(ABOUT.length) : null);
+    this.shelf.look(appOf(place));
     if (place.startsWith(PLAYER)) void this.shelf.open(place.slice(PLAYER.length));
     if (place === AGENTS_PAGE || place === PLUGINS) {
       const from = this.place.peek();
@@ -701,6 +702,12 @@ export class Desk {
       this.go(row);
       if (missed) this.go(missed);
     });
+  }
+
+  /** Also where it is said that it did not open, or that nobody waits for it any more. */
+  openApp(id: string): void {
+    if (this.place.peek() === PLAYER + id) void this.shelf.open(id);
+    else this.go(PLAYER + id);
   }
 
   /** From an app's page to where it was opened. */

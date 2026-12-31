@@ -2,7 +2,7 @@
 
 import { Button, Column, Dyn, List, Row, signal, Surface, Text, type Child } from 'aluminium';
 import { byline, vouched, wayTo } from './app-ui.ts';
-import { ABOUT, BUILD, INSTALLED, PLAYER } from './applets.ts';
+import { ABOUT, BUILD, INSTALLED } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { caption, card, chip, heading, pressedByReturn, stateWord, tile, title } from './parts.ts';
 import type { Listing, Owned } from './shelf.ts';
@@ -181,7 +181,7 @@ function mine(desk: Desk, item: Owned, wide: () => boolean) {
             onCard(desk, id, Button(words.open))
               .accessibilityLabel(words.does(words.open, name))
               .testId(`home.yours.${id}.open`)
-              .onClick(() => desk.go(PLAYER + id))
+              .onClick(() => desk.openApp(id))
           )
             .width(OPEN)
             .shrink(0)

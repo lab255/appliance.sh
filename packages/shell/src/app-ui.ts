@@ -1,9 +1,10 @@
 /** The page about an app: what it is, who made it, what it may do, and getting it. */
 
-import { Button, Column, computed, Divider, Dyn, Row, Surface, Text, type Child } from 'aluminium';
-import { BROWSE, PLAYER } from './applets.ts';
+import { Button, Column, computed, Divider, Dyn, onCleanup, Row, Surface, Text, type Child } from 'aluminium';
+import { ABOUT, BROWSE } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { buttons, caption, card, checkbox, heading, mark, scroll, tells, tile, title } from './parts.ts';
+import { withWhy } from './failures.ts';
+import { buttons, caption, card, checkbox, chip, heading, mark, scroll, tell, tells, tile, title } from './parts.ts';
 import type { Asking, Listing, Owned, Permission, Tier } from './shelf.ts';
 import {
   atComputer,
@@ -74,10 +75,18 @@ const UNAVAILABLE = {
   unavailableHelp: words.browse.unavailableHelp,
 };
 
-export function appPage(desk: Desk, id: string, width: () => number): Child {
+/** What is read again and is as it was is not another one, so that nothing is drawn or said anew. */
+function alike<T>(read: () => T | undefined): { get(): T | undefined } {
+  const as = computed(() => JSON.stringify(read()));
+  const now = computed(() => (as.get() === undefined ? undefined : (JSON.parse(as.get()) as T)));
+  return { get: () => now.get() };
+}
+
+/** `opened`: it is there as the app was opened, and has no page of its own to show now. */
+export function appPage(desk: Desk, id: string, width: () => number, opened = false): Child {
   const { shelf } = desk;
-  const listed = computed(() => shelf.listings.get()?.find((l) => l.id === id));
-  const owned = computed(() => shelf.owned.get()?.find((o) => o.id === id));
+  const listed = alike(() => shelf.listings.get()?.find((l) => l.id === id));
+  const owned = alike(() => shelf.owned.get()?.find((o) => o.id === id));
   const asking = computed(() => {
     const now = shelf.asking.get();
     const item = listed.get();
@@ -94,6 +103,7 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
     if (!now.why) return words.page.changed;
     return now.why.is === 'computer' ? atComputerSays(now.why.why) : stoppedSays(desk).join('. ');
   });
+  const why = opened ? notOpened(desk, id) : () => Column();
   return scroll(
     Row(
       Button(words.page.back)
@@ -103,6 +113,12 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
     Dyn(() => {
       const [item, have] = [listed.get(), owned.get()];
       if (!item && !have) {
+        // It was there to be opened, so whatever is known of that says more.
+        if (opened && (shelf.starting.get() || shelf.pageTrouble.get()))
+          return Column(
+            Dyn(why),
+            Dyn(() => opening(desk, id, id, opened) ?? Column())
+          ).align('stretch');
         if (waits.get()) return loading(words.page.loading);
         return empty({
           id: 'app.gone',
@@ -113,9 +129,12 @@ export function appPage(desk: Desk, id: string, width: () => number): Child {
         });
       }
       const now = asking.get();
-      const top = Column(...stopped(desk, id), head(desk, item, have, !!now))
-        .gap(20)
-        .align('stretch');
+      const top = Column(
+        Dyn(why),
+        Column(...stopped(desk, id), head(desk, id, item, have, { asked: !!now, opened }))
+          .gap(20)
+          .align('stretch')
+      ).align('stretch');
       const more = [facts(item, have), ...(item ? [about(item)] : [])];
       const updates = !!have && !!item && have.version !== item.version;
       const beside = Column(
@@ -166,11 +185,101 @@ function stopped(desk: Desk, id: string): Child[] {
 const made = (item: Listing | undefined, have: Owned | undefined): Made =>
   have && (!item || have.version === item.version) ? have : item!;
 
+const nameOf = ({ shelf }: Desk, id: string) =>
+  (shelf.owned.get()?.find((o) => o.id === id) ?? shelf.listings.get()?.find((l) => l.id === id))?.name ?? id;
+
+/** Why the app that was opened just now has no page, if so. What can be done is where the button is. */
+function notOpened(desk: Desk, id: string) {
+  const { shelf } = desk;
+  tells(() => {
+    const [why, lacks] = [shelf.pageTrouble.get(), shelf.lacks.get()];
+    const title = words.app.failed(shelf.owned.peek()?.find((o) => o.id === id)?.name ?? id);
+    if (why?.is === 'computer') return atComputerSays(why.why);
+    return why ? withWhy(title, why.why) : lacks ? `${title}. ${words.app.lacks(lacks)}` : '';
+  });
+  return () => {
+    const [why, lacks] = [shelf.pageTrouble.get(), shelf.lacks.get()];
+    if (!why && !lacks) return Column();
+    const title = words.app.failed(nameOf(desk, id));
+    return Column(
+      why?.is === 'computer'
+        ? atComputer('player.at-computer', why.why)
+        : why
+          ? failed({ id: 'player.trouble', title, message: words.app.failedHelp, said: why.why, actions: [] })
+          : failed({ id: 'player.lacks', title, message: words.app.lacks(lacks!), actions: [] })
+    )
+      .margin({ bottom: 20 })
+      .align('stretch');
+  };
+}
+
+/** The starts whose way out had the keyboard. */
+const reached = new WeakSet<object>();
+
+/** What takes the place of the buttons while the app is being opened, and after it did not open. Tracked. */
+function opening(desk: Desk, id: string, name: string, opened: boolean): Child | null {
+  const { shelf } = desk;
+  const now = shelf.starting.get();
+  if (now?.id === id) {
+    // Not of one that is there at once.
+    const said = setTimeout(() => tell(words.app.starting(name)), 300);
+    onCleanup(() => clearTimeout(said));
+    const cancel = Button(words.cancel)
+      .role('cancel')
+      .testId('app.cancel')
+      .onClick(() => shelf.stopOpening());
+    // The button that led here is gone. Only once, or if this is drawn anew it is taken from what the person does by then.
+    if (!reached.has(now)) cancel.autofocus();
+    reached.add(now);
+    return Row(
+      // A view of its own, so that it gets the keyboard also where it takes the place of another button.
+      Dyn(() => cancel),
+      Column(loading(words.app.starting(name), { slow: words.app.slow }))
+        .grow()
+        .width(0)
+        .minWidth(0)
+    )
+      .gap(12)
+      .align('start');
+  }
+  if (!opened) return null;
+  const why = shelf.pageTrouble.get();
+  // Not the default: a key that is still down from opening it may not do that again.
+  if (why && why.is !== 'computer')
+    return Row(
+      Button(words.tryAgain)
+        .testId('player.again')
+        .onClick(() => desk.openApp(id))
+    );
+  const again =
+    shelf.lacks.get() &&
+    sameAs(
+      shelf.listings.get()?.find((l) => l.id === id),
+      shelf.owned.get()?.find((o) => o.id === id)
+    );
+  if (!again) return null;
+  return Row(
+    Button(words.page.again)
+      .testId('player.install')
+      .onClick(() => {
+        // Its page, as that is where the questions are asked.
+        desk.go(ABOUT + id);
+        void shelf.get(again);
+      })
+  );
+}
+
 /** `asked`: what it asks for is shown, with the buttons that go on from here. */
-function head(desk: Desk, item: Listing | undefined, have: Owned | undefined, asked: boolean) {
+function head(
+  desk: Desk,
+  id: string,
+  item: Listing | undefined,
+  have: Owned | undefined,
+  { asked, opened }: { asked: boolean; opened: boolean }
+) {
   const { shelf } = desk;
   const { name } = have ?? item!;
-  const open = { title: words.open, id: 'app.open', run: () => desk.go(PLAYER + have!.id) };
+  const open = { title: words.open, id: 'app.open', run: () => desk.openApp(id) };
   const all: { title: string; draw: () => Child }[] = [];
   if (item && !asked) {
     const { is, label, may } = wayTo(desk, item);
@@ -179,7 +288,7 @@ function head(desk: Desk, item: Listing | undefined, have: Owned | undefined, as
       draw: () =>
         Button(label)
           // A key that is still down from opening this page may not install anything.
-          .role(() => (is() === 'open' ? 'default' : 'normal'))
+          .role(() => (is() === 'open' && !opened ? 'default' : 'normal'))
           .testId('app.get')
           .enabled(may)
           .onClick(() => (is() === 'open' ? open.run() : void shelf.get(item))),
@@ -190,20 +299,45 @@ function head(desk: Desk, item: Listing | undefined, have: Owned | undefined, as
       title: open.title,
       draw: () =>
         Button(open.title)
-          .role(item ? 'normal' : 'default')
+          .role(item || opened ? 'normal' : 'default')
           .testId(open.id)
           .onClick(open.run),
     });
+  if (have?.running)
+    all.push({
+      title: words.stop,
+      draw: () =>
+        Button(words.stop)
+          .testId('app.stop')
+          .enabled(() => !shelf.busy.get())
+          .onClick(() => void shelf.stop(have)),
+    });
+  // Of one without a page, only that it failed says something.
+  const state =
+    have && (have.opens || have.trouble)
+      ? chip(
+          () =>
+            shelf.starting.get()?.id === id && !have.running
+              ? 'starting'
+              : have.trouble
+                ? 'failed'
+                : have.running
+                  ? 'running'
+                  : 'stopped',
+          name,
+          { id: 'app.state' }
+        )
+      : null;
   // Why it can't be installed or updated, where the button is.
   const off = () => shelf.stale.get() && item && item.version !== have?.version;
   const top = Row(
     tile(name, 72),
     Column(
-      Column(title(name).wrap(), vouched(made(item, have)))
+      Column(title(name).wrap(), vouched(made(item, have)), ...(state ? [Row(state)] : []))
         .gap(4)
         .align('stretch'),
       ...(have && !have.opens ? [caption(words.page.background).wrap()] : []),
-      buttons(all),
+      Dyn(() => opening(desk, id, name, opened) ?? buttons(all)),
       Dyn(() =>
         off()
           ? caption(shelf.refused.get() ? words.browse.unverified : words.browse.offline)

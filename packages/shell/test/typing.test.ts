@@ -16,9 +16,12 @@ interface Op {
   InsertSlotChild?: { parent: number; child: number };
   RemoveNode?: { id: number };
   SetCommandState?: { command: string; enabled: boolean };
+  Focus?: { id: number };
 }
 let runtime: { loaded(): number; capabilities(json: string): void; start(): void; dispatch(events: object[]): void };
 let wrong = 0;
+/** What was given the keyboard, by its test id. */
+const focused: unknown[] = [];
 /** What each widget that is there was last told, and what it is in. */
 const [drawn, parents, commands] = [new Map<number, Prop>(), new Map<number, number>(), new Map<string, boolean>()];
 const remove = (id: number) => {
@@ -34,6 +37,7 @@ const remove = (id: number) => {
       if (op.SetCommandState) commands.set(op.SetCommandState.command, op.SetCommandState.enabled);
       if (op.RemoveNode) remove(op.RemoveNode.id);
       if (op.SetProp) drawn.set(op.SetProp.id, { ...drawn.get(op.SetProp.id), ...op.SetProp.prop });
+      if (op.Focus) focused.push(drawn.get(op.Focus.id)?.AccessibilityIdentifier);
     }
   },
   report: (what: string, error: unknown) => {
@@ -232,6 +236,49 @@ for (const [what, { type, finish, kept, is }] of Object.entries(FIELDS))
       desk.closeComments();
       if (desk.self() && when !== 'another window makes a project') await host.forget(SELF);
     });
+
+/** What becomes of an app that is being opened, each from there. */
+const OPENINGS: Record<string, (answer: (how: string | object | Error) => void) => unknown> = {
+  'its page is there': (answer) => answer('about:blank'),
+  'it did not open': (answer) => answer(new Error('It did not say why')),
+  'it lacks what it needs': (answer) => answer({ lacks: 'Connect' }),
+  'there is a question about who made it': (answer) => answer({ name: 'Journal', publisher: 'A', subject: {} }),
+  'nobody waits for it any more': () => send('app.cancel', 'Clicked'),
+  'it did not open, and is tried again': async (answer) => {
+    answer(new Error('It did not say why'));
+    await send('player.again', 'Clicked');
+  },
+  'what is installed is read again': () => desk.shelf.list(),
+  'what there is to get is read again': () => desk.shelf.refresh(),
+  'the window gets narrow and wide again': () => EVENTS['the window gets narrow and wide again'](''),
+};
+for (const [when, happens] of Object.entries(OPENINGS))
+  test(`a comment on Appliance stays as it is typed while an app opens and ${when}`, async () => {
+    const { open } = host.store;
+    let answer: Parameters<typeof happens>[0] = () => {};
+    host.store.open = () =>
+      new Promise((done, not) => (answer = (how) => (how instanceof Error ? not(how) : done(how as string))));
+    desk.go('open:journal');
+    await until('that it starts', () => named('app.cancel') !== undefined);
+    const spot = { page: 'app', element: 'app.cancel', shows: 'Cancel' };
+    desk.open({ part: null, spot, about: 'spot' });
+    await type('comments.text', 'Typed');
+    focused.length = 0;
+    await happens(answer);
+    await new Promise((r) => setTimeout(r, 10));
+    // Only what the person pressed anew has the keyboard.
+    assert.deepEqual(focused, when.endsWith('tried again') ? ['app.cancel'] : [], 'nothing else took the keyboard');
+    await send('comments.add', 'Clicked');
+    await until('it is kept', async () => (await host.board(SELF))?.notes.length);
+    assert.deepEqual(
+      (await host.board(SELF))!.notes.map(({ text }) => text),
+      ['Typed']
+    );
+    host.store.open = open;
+    desk.go('browse');
+    await host.forget(SELF);
+    await desk.load();
+  });
 
 test('what is wrong with what was typed is still said when other projects come and go', async () => {
   const says = () => [...drawn.values()].some((is) => is.Text === words.customize.needsTitle);

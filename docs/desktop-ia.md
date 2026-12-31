@@ -84,7 +84,13 @@ phone app yet.
   `appliance` command is too old to check this, nothing is installed either, and
   the page says that a part of Appliance is missing.
 - **Installed** opens, stops and uninstalls, and adds an app from a file.
-- **An app in use** fills the window with its own page.
+- **An app in use** fills the window with its own page, under its name and **Done**,
+  which leads to Home. While there is no such page to show, there is the page about
+  the app, with how it goes where the button was: that it starts, with **Cancel**,
+  or **Try Again**, with why it did not open above. **Cancel** only stops waiting.
+  The start goes on, and the page says what became of it. **Stop** is there too.
+  One whose publisher nobody vouches for now is asked about first, on a page of
+  its own.
 
 If there is no list, Home says which of these it is. What is installed keeps
 working, and adding from a file does too.
