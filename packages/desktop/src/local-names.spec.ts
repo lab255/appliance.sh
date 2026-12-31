@@ -143,6 +143,17 @@ it('asks for nothing before the requests of an earlier page have stopped', async
   expect(calls('local_name_request')).toHaveLength(1);
 });
 
+it('sends nothing that was stopped at once', async () => {
+  const fetch = await install();
+  await settled();
+  const page = new AbortController();
+  const asked = fetch(URL_, { signal: page.signal });
+  page.abort();
+  await expect(asked).rejects.toMatchObject({ name: 'AbortError' });
+  await settled();
+  expect(calls('local_name_request')).toEqual([]);
+});
+
 it('can be stopped while it still reads what to send', async () => {
   const fetch = await install();
   const post = (signal: AbortSignal) =>

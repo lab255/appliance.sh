@@ -42,6 +42,8 @@ async function throughRust(request: Request, ready: Promise<void>): Promise<Resp
   aborted.catch(() => {});
   const body = new Uint8Array(await Promise.race([request.arrayBuffer(), aborted]));
   await Promise.race([ready, aborted]);
+  // Both can be won although the page has stopped meanwhile.
+  signal.throwIfAborted();
 
   return new Promise((answer, refuse) => {
     let parts: ReadableStreamDefaultController<Uint8Array> | undefined;
