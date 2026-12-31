@@ -148,8 +148,8 @@ export function resolveVmBinary(timeLeft?: () => number): string | null {
   for (const candidate of candidates) {
     const timeout = timeLeft?.();
     if (timeout !== undefined && timeout <= 0) return null;
-    const probe = spawnSync(candidate, ['--version'], { stdio: 'ignore', timeout });
-    if (probe.status === 0) return candidate;
+    const probe = spawnSync(candidate, ['--version'], { stdio: 'ignore', timeout, killSignal: 'SIGKILL' });
+    if (!probe.error && probe.status === 0) return candidate;
   }
   return null;
 }

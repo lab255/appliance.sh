@@ -1171,7 +1171,7 @@ function runtimePs(args: string[]): void {
   }
   const json = args.includes('--json');
   const rows = unlessLocked(applianceHome(), (isFree) => {
-    const all = runtimePsRows(readRuntimeRegistry(), engineRuntimeStatusBackend);
+    const all = runtimePsRows(readRuntimeRegistry(), engineRuntimeStatusBackend());
     // A pool restart deliberately does not auto-start apps. Preserve their
     // allocations and report stopped until `runtime open` restarts one.
     if (isFree) writeRuntimeRegistry(all.map((row) => row.record));
@@ -1185,8 +1185,9 @@ function runtimePs(args: string[]): void {
   if (json) {
     console.log(
       JSON.stringify(
-        kept.map((record) => ({
+        rows.map(({ record, confirmed }) => ({
           ...record,
+          confirmed,
           culprit: statuses.get(record.appId)?.culprit,
           services: statuses.get(record.appId)?.services ?? [],
         })),
