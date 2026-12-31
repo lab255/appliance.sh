@@ -26,5 +26,23 @@ for (const [url, init, how] of JSON.parse(process.argv[2])) {
     results.push({ error: String(error.code ?? error.cause?.code ?? error.message) });
   }
 }
-console.log(JSON.stringify({ results, asked, proxies: [process.env.no_proxy, process.env.NO_PROXY ?? null] }));
+
+// A body whose next part never comes, stopped before the call and while it is read.
+const stopped = [];
+for (const early of [true, false]) {
+  for (const where of ['request', 'init']) {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start: (parts) => parts.enqueue(new TextEncoder().encode('one')),
+      cancel: () => void (cancelled = true),
+    });
+    const signal = early ? AbortSignal.abort() : AbortSignal.timeout(50);
+    const [own, given] = where === 'request' ? [{ signal }, undefined] : [{}, { signal }];
+    const request = new Request('http://a.localhost:9/', { method: 'POST', body, duplex: 'half', ...own });
+    const late = new Promise((done) => setTimeout(done, 5000, 'never ended'));
+    const how = await Promise.race([fetch(request, given).catch((error) => error.name), late]);
+    stopped.push([how, cancelled]);
+  }
+}
+console.log(JSON.stringify({ results, stopped, asked, proxies: [process.env.no_proxy, process.env.NO_PROXY ?? null] }));
 process.exit(0);

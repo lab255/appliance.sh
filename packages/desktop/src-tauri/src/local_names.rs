@@ -276,19 +276,19 @@ mod tests {
     /// A server that answers as many requests as there are answers.
     fn serve(address: &str, answers: Vec<String>) -> (u16, mpsc::Receiver<(Vec<String>, String)>) {
         // Nobody else has this port, at either address.
-        let (listener, port) = std::iter::repeat_with(|| {
-            let four = TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = four.local_addr().unwrap().port();
-            if address == "127.0.0.1" {
-                return Some((four, port));
-            }
-            TcpListener::bind((address, port))
-                .ok()
-                .map(|own| (own, port))
-        })
-        .flatten()
-        .next()
-        .unwrap();
+        let (listener, port) = (0..20)
+            .find_map(|_| {
+                let four = TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = four.local_addr().unwrap().port();
+                if address == "127.0.0.1" {
+                    return Some((four, port));
+                }
+                match TcpListener::bind((address, port)) {
+                    Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => None,
+                    own => Some((own.unwrap(), port)),
+                }
+            })
+            .expect("a port that is free at both");
         let (heard, all) = mpsc::channel();
         std::thread::spawn(move || {
             for answer in answers {

@@ -39,12 +39,16 @@ async function serve(server: http.Server, host: string, port = 0): Promise<numbe
 
 /** A server at ::1 only, with a port that nobody has at 127.0.0.1 either. */
 async function serveSix(): Promise<number> {
-  for (;;) {
+  for (let tries = 1; ; tries++) {
     const other = http.createServer();
     const port = await serve(other, '127.0.0.1');
-    const found = await serve(http.createServer(answer), '::1', port).catch(() => undefined);
-    await new Promise((done) => other.close(done));
-    if (found) return found;
+    try {
+      return await serve(http.createServer(answer), '::1', port);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE' || tries === 20) throw error;
+    } finally {
+      await new Promise((done) => other.close(done));
+    }
   }
 }
 
@@ -84,7 +88,7 @@ describe.each(['node', 'bun'])('requests to local names in %s', (runtime) => {
     if (trusted) env.NODE_EXTRA_CA_CERTS = cert;
     const fixture = path.join(import.meta.dirname, 'localhost-fetch-fixture.mjs');
     const { stdout } = await promisify(execFile)(runtime, [fixture, JSON.stringify(asks)], { env, timeout: 20_000 });
-    return JSON.parse(stdout) as { results: Result[]; asked: string[]; proxies: (string | null)[] };
+    return JSON.parse(stdout) as { results: Result[]; stopped: unknown[]; asked: string[]; proxies: (string | null)[] };
   }
   const heard = (result: Result) => JSON.parse(result.text ?? 'null');
 
@@ -112,6 +116,15 @@ describe.each(['node', 'bun'])('requests to local names in %s', (runtime) => {
     const post: Ask = [`http://${NAME}:${six}/a`, { method: 'POST', body: 'hello' }];
     const { results } = await run([post, [...post, 'request'] as unknown as Ask]);
     for (const result of results) expect(heard(result)).toMatchObject({ host: `${NAME}:${six}`, body: 'hello' });
+  });
+
+  it('end when they are stopped, also while their body is read', async () => {
+    const { stopped } = await run([]);
+    const [early, late] = [
+      ['AbortError', true],
+      ['TimeoutError', true],
+    ];
+    expect(stopped).toEqual([early, early, late, late]);
   });
 
   it('are the only ones that change', async () => {

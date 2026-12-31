@@ -124,6 +124,25 @@ async function bunFetch(fetch: Fetch, first: URL, init: Init): Promise<Response>
   }
 }
 
+/** The whole body, or the reason why the request was stopped before it was there. */
+async function wholeBody(body: ReadableStream<Uint8Array>, signal?: AbortSignal | null): Promise<ArrayBuffer> {
+  const reader = body.getReader();
+  const stop = () => void reader.cancel(signal?.reason).catch(() => {});
+  if (signal?.aborted) stop();
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) return await new Blob(parts).arrayBuffer();
+      parts.push(new Uint8Array(value));
+    }
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
+}
+
 /** A fetch that reaches `.localhost` names at loopback, and leaves the rest to `system`. */
 export function localhostFetch(system: Fetch): Fetch {
   const agent = process.versions.bun ? undefined : new Agent({ connect: { lookup: localhostLookup } });
@@ -136,9 +155,10 @@ export function localhostFetch(system: Fetch): Fetch {
     const given: Init = Object.fromEntries(Object.entries(init ?? {}).filter(([, value]) => value !== undefined));
     let asked = given;
     if (request) {
-      const { method, headers, signal, redirect } = request;
+      const { method, headers, redirect } = request;
+      const signal = 'signal' in given ? given.signal : request.signal;
       // Read at once: a stream could be sent only once, and not again after a redirect.
-      const body = request.body && !('body' in given) ? await request.arrayBuffer() : undefined;
+      const body = request.body && !('body' in given) ? await wholeBody(request.body, signal) : undefined;
       asked = { method, headers, signal, redirect, body, ...given };
     }
     if (!agent) return bunFetch(system, url, asked);

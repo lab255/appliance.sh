@@ -136,19 +136,23 @@ it('asks for nothing before the requests of an earlier page have stopped', async
   await settled();
   expect(calls('local_name_request')).toEqual([]);
   page.abort();
-  stopped();
   await expect(given).rejects.toMatchObject({ name: 'AbortError' });
+  expect(calls('local_name_request')).toEqual([]);
+  stopped();
   await settled();
   expect(calls('local_name_request')).toHaveLength(1);
 });
 
 it('can be stopped while it still reads what to send', async () => {
   const fetch = await install();
+  const post = (signal: AbortSignal) =>
+    fetch(URL_, { method: 'POST', body: new ReadableStream(), duplex: 'half', signal } as RequestInit);
   const page = new AbortController();
-  const body = new ReadableStream();
-  const asked = fetch(URL_, { method: 'POST', body, duplex: 'half', signal: page.signal } as RequestInit);
+  const asked = post(page.signal);
+  await settled();
   page.abort();
   await expect(asked).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(post(page.signal)).rejects.toMatchObject({ name: 'AbortError' });
   await expect(fetch(URL_, { redirect: 'error' })).rejects.toThrow(TypeError);
   expect(calls('local_name_request')).toEqual([]);
 });

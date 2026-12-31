@@ -35,13 +35,13 @@ async function throughRust(request: Request, ready: Promise<void>): Promise<Resp
   if (request.redirect !== 'follow') throw new TypeError('redirects are always followed here');
   // A web view sends these by itself.
   const headers = [...request.headers, ['origin', window.location.origin], ['user-agent', navigator.userAgent]];
+  signal.throwIfAborted();
   const aborted = new Promise<never>((_, refuse) => {
     signal.addEventListener('abort', () => refuse(signal.reason), { once: true });
   });
   aborted.catch(() => {});
   const body = new Uint8Array(await Promise.race([request.arrayBuffer(), aborted]));
-  await ready;
-  signal.throwIfAborted();
+  await Promise.race([ready, aborted]);
 
   return new Promise((answer, refuse) => {
     let parts: ReadableStreamDefaultController<Uint8Array> | undefined;
