@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Start } from './extend.ts';
@@ -17,6 +17,7 @@ import {
   type Installed,
   type Plugin,
 } from './plugins.ts';
+import { put } from './put.ts';
 
 /** As a dot is in no id, these are no plugins. */
 const STATE = 'state.json';
@@ -80,7 +81,7 @@ export class DesktopPlugins {
   private async keep(change: Partial<State>): Promise<void> {
     await mkdir(this.folder, { recursive: true });
     const next = { ...(await this.state()), ...change };
-    await this.put(join(this.folder, STATE), `${JSON.stringify(next, null, 2)}\n`);
+    await put(join(this.folder, STATE), `${JSON.stringify(next, null, 2)}\n`);
   }
 
   /** One that can't be read is listed with the reason, and the others work. */
@@ -117,25 +118,14 @@ export class DesktopPlugins {
     return plugin;
   }
 
-  private async put(path: string, text: string): Promise<void> {
-    const temporary = `${path}.${process.pid}.tmp`;
-    try {
-      await writeFile(temporary, text);
-      await rename(temporary, path);
-    } catch (error) {
-      await rm(temporary, { force: true });
-      throw error;
-    }
-  }
-
   async save(plugin: Plugin): Promise<void> {
     const folder = this.where(this.allowed(plugin).id);
     await mkdir(folder, { recursive: true });
     // Without its manifest it is no plugin, so a crash in between leaves none that was not read.
     await rm(join(folder, 'plugin.json'), { force: true });
     if (plugin.code === undefined) await rm(join(folder, 'main.ts'), { force: true });
-    else await this.put(join(folder, 'main.ts'), plugin.code);
-    await this.put(join(folder, 'plugin.json'), pluginJson(plugin));
+    else await put(join(folder, 'main.ts'), plugin.code);
+    await put(join(folder, 'plugin.json'), pluginJson(plugin));
   }
 
   turn = (id: string, on: boolean): Promise<void> => this.set(id, on);
@@ -155,7 +145,7 @@ export class DesktopPlugins {
   savePicks = (picks: Picks): Promise<void> => this.keep({ picks });
 
   readKept = async (id: string): Promise<string | null> => (await maybe(join(this.where(id), 'kept'))) ?? null;
-  writeKept = (id: string, text: string): Promise<void> => this.put(join(this.where(id), 'kept'), text);
+  writeKept = (id: string, text: string): Promise<void> => put(join(this.where(id), 'kept'), text);
 
   // -------------------------------------------------------------------------
   // Running code. A mark is left while a plugin starts. One left by an
