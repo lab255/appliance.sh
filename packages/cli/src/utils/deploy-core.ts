@@ -12,6 +12,8 @@ import { findLinkLocation, readLink, writeLink } from './link.js';
 import { pollDeploymentUntilDone, extractDeploymentUrl } from './deploy-poll.js';
 import { startProgressLine, BRAND } from './progress.js';
 import { readBundleManifestForDeploy } from './bundle-read.js';
+import { DEFAULT_STACK_ENVIRONMENT } from './stack.js';
+import { LOCAL_PROFILE } from './microvm-up.js';
 import chalk from 'chalk';
 
 // The deploy engine, shared by `appliance deploy` (single app in cwd)
@@ -140,16 +142,26 @@ export async function findOrCreateProject(
   return createResult.data;
 }
 
+/** `isOffer`: the name is the one that `environmentToOffer` gave, and not one that somebody chose. */
 export async function findOrCreateEnvironment(
   client: ReturnType<typeof createApplianceClient>,
   projectId: string,
   projectName: string,
-  name: string
+  name: string,
+  isOffer = false
 ): Promise<Environment> {
   const expectedStackName = `${projectName}-${name}`;
   const listResult = await client.listEnvironments(projectId);
   if (!listResult.success) throw new Error(`Failed to list environments: ${listResult.error.message}`);
 
+  // The question may have waited for long. What counts is the list that is used from here on, and an
+  // environment of the offered name that is there already does not make the offer right.
+  if (isOffer && name !== DEFAULT_ENVIRONMENT && listResult.data.some(isDefaultEnvironment)) {
+    throw new Error(
+      `${projectName} has the environment ${DEFAULT_ENVIRONMENT} now, which was made during the question. Nothing was deployed.\n` +
+        `Next: run \`appliance deploy\` again. It offers ${DEFAULT_ENVIRONMENT} now.`
+    );
+  }
   const existing = listResult.data.find((e) => e.name === name);
   if (existing) {
     if (existing.stackName === expectedStackName) {
@@ -220,6 +232,31 @@ function loadEnvFile(explicit: string | undefined, environmentName: string): Rec
   return undefined;
 }
 
+const DEFAULT_ENVIRONMENT = 'production';
+const isDefaultEnvironment = ({ name }: { name: string }) => name === DEFAULT_ENVIRONMENT;
+
+/**
+ * The environment name to offer when nothing else says where to deploy. On the
+ * local runtime it is the one of `appliance dev`, so that Enter does not make a
+ * second copy of the app that `dev` runs. Where the project already has
+ * `production`, or that can not be found out, `production` stays the offer: a
+ * deployment that is there is updated, and never gets a copy next to it.
+ */
+export async function environmentToOffer(
+  client: Pick<ReturnType<typeof createApplianceClient>, 'listProjects' | 'listEnvironments'>,
+  projectName: string,
+  profile: string | null | undefined
+): Promise<string> {
+  if (profile !== LOCAL_PROFILE) return DEFAULT_ENVIRONMENT;
+  const projects = await client.listProjects();
+  if (!projects.success) return DEFAULT_ENVIRONMENT;
+  const project = projects.data.find(({ name }) => name === projectName);
+  if (!project) return DEFAULT_STACK_ENVIRONMENT;
+  const environments = await client.listEnvironments(project.id);
+  if (!environments.success) return DEFAULT_ENVIRONMENT;
+  return environments.data.some(isDefaultEnvironment) ? DEFAULT_ENVIRONMENT : DEFAULT_STACK_ENVIRONMENT;
+}
+
 // Resolve which project and environment the deploy should target.
 // Cascade, in priority order:
 //   1. Explicit positional args (back-compat with `appliance deploy <p> <e>`)
@@ -231,8 +268,9 @@ async function resolveTarget(
   cliEnv: string | undefined,
   program: Command,
   yes: boolean,
+  offerEnvironment: (projectName: string) => Promise<string>,
   ownLinkOnly = false
-): Promise<{ projectName: string; environmentName: string; source: string }> {
+): Promise<{ projectName: string; environmentName: string; source: string; isOffer?: boolean }> {
   if (cliProject && cliEnv) {
     return { projectName: cliProject, environmentName: cliEnv, source: 'args' };
   }
@@ -253,6 +291,7 @@ async function resolveTarget(
   let projectName = cliProject ?? link?.projectName;
   let environmentName = cliEnv ?? link?.environmentName;
   let source = link ? 'link' : 'args';
+  let isOffer = false;
 
   // Fill project from manifest when neither args nor link supplied one.
   if (!projectName && manifest.success && manifest.data.name) {
@@ -279,12 +318,14 @@ async function resolveTarget(
         'No environment to deploy to. Pass `<environment>` as an argument or run `appliance setup` to link this folder.'
       );
     }
-    environmentName = await input({ message: 'Environment name:', default: 'production' });
+    const offered = await offerEnvironment(projectName);
+    environmentName = await input({ message: 'Environment name:', default: offered });
+    isOffer = environmentName === offered;
     if (!environmentName) throw new Error('Environment name is required.');
     source = source === 'link' ? 'link' : 'prompt';
   }
 
-  return { projectName, environmentName, source };
+  return { projectName, environmentName, source, isOffer };
 }
 
 function readSourceBundle(buildPath: string): Buffer {
@@ -468,11 +509,12 @@ export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome>
   const existingBuild = opts.imageUri ? undefined : existingBuildPath(program, opts.build);
   if (existingBuild) assertSourceBundleForDeploy(existingBuild);
 
-  const { projectName, environmentName, source } = await resolveTarget(
+  const { projectName, environmentName, source, isOffer } = await resolveTarget(
     params.cliProject,
     params.cliEnvironment,
     program,
     opts.yes,
+    (name) => environmentToOffer(client, name, params.linkProfile ?? getActiveProfileOverride()),
     params.ownLinkOnly
   );
 
@@ -488,7 +530,7 @@ export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome>
   }
 
   const project = await findOrCreateProject(client, projectName);
-  const environment = await findOrCreateEnvironment(client, project.id, projectName, environmentName);
+  const environment = await findOrCreateEnvironment(client, project.id, projectName, environmentName, isOffer);
 
   // Every base consumes the same source-zip artifact; the only
   // base-type sensitivity left is packaging (Lambda zips carry
