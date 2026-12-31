@@ -46,6 +46,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { here, ready, REV, root as aluminium } from './aluminium.mjs';
+import { checkOldest } from './oldest.mjs';
 import { checkRights } from './rights.mjs';
 
 /** The Node that goes in: that of .nvmrc, and the checksum nodejs.org gives for it. */
@@ -447,6 +448,13 @@ const all = {
   ...(both ? inHelpers(EARLIER_RIGHTS) : RIGHTS),
 };
 hasExactly(inside(), all);
+// Where only the earlier desktop runs, these two have to start: the launcher opens it.
+const older = both ? [`MacOS/${LAUNCHER}`, 'Helpers/Appliance.app/Contents/MacOS/appliance-desktop'] : [];
+try {
+  checkOldest(inside(), (program) => (older.includes(program) ? macos : NODE.macos));
+} catch (error) {
+  fail(error.message);
+}
 
 // It builds its first window, with sample data and nothing on screen.
 const home = mkdtempSync(join(tmpdir(), 'appliance-package-'));

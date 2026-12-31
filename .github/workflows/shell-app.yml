@@ -83,7 +83,7 @@ jobs:
         run: node --test app/package.test.mjs
       - name: Check the launcher
         if: ${{ !cancelled() }}
-        run: node --test app/rights.test.mjs app/launcher.test.mjs
+        run: node --test app/rights.test.mjs app/oldest.test.mjs app/launcher.test.mjs
       - name: Check the one with both desktops, and go from one to the other
         if: ${{ !cancelled() }}
         timeout-minutes: 12
@@ -113,7 +113,7 @@ jobs:
           retention-days: 1
 
   # What is made on a new macOS can need something that an older one does not have.
-  # GitHub has no computer with the oldest one that the app is for.
+  # GitHub has no computer with the oldest one that the app is for: scripts/oldest.mjs looks that far back.
   older:
     name: Mac app on macOS 15
     needs: app

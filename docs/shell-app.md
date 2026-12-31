@@ -173,9 +173,18 @@ The app is only made if each program in it has exactly these rights, in both for
 
 ## The oldest macOS
 
-macOS starts a program only if it has everything that the program is linked to, whether or not that is used. So what is
-made on a new macOS is also opened on an older one. The new desktop in the versions from 1.76.0 to 1.78.0 does not start
-on macOS 15 and older.
+macOS starts a program only if it has everything that the program is linked to, whether or not that is used. So
+`scripts/oldest.mjs` looks up since when there is each function, constant and class that a program in the app is linked
+to. The app is only made if none came after the macOS that its program is built for, and if none of them is built for one
+after 13.5, or after 11 for the launcher and Appliance Classic.
+
+- The compiler says it for what Apple's headers have. For anything else, `scripts/undated.txt` says it. If a program
+  needs a name that is in neither, the app is not made until someone looked that up and added it. A date that is too old
+  lets a program through, so whoever reviews a change to that file looks it up as well, in the `.tbd` files of the SDK.
+- What the libraries of C++ and Swift have is not looked at. What a program asks for by name while it runs can't be seen.
+
+The versions from 1.76.0 to 1.78.0 were made without this check, and their new desktop does not start on macOS 15 and
+older.
 
 ## Release it
 
