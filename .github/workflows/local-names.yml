@@ -1,0 +1,75 @@
+# Whether the earlier desktop and the `appliance` command reach a server at a name under
+# `.localhost` on macOS 15, which does not know such names by itself. Newer ones do, so the
+# other checks don't notice. Both are built here, for this computer only: there are no
+# secrets, and nothing is published.
+name: Local names
+on:
+  pull_request:
+    paths:
+      - 'packages/app/**'
+      - 'packages/cli/**'
+      - 'packages/desktop/**'
+      - 'packages/helper/**'
+      - 'packages/sdk/**'
+      - '.github/workflows/local-names.yml'
+
+permissions:
+  contents: read # for checkout
+
+concurrency:
+  group: local-names-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-15:
+    name: Names under localhost on macOS 15
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - name: Install Bun
+        uses: ./.github/actions/bun
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            packages/credhelper
+            packages/desktop/src-tauri
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the command and the app
+        working-directory: packages/desktop
+        run: |
+          pnpm deps:build
+          pnpm sidecar:build
+          pnpm cli:bundle
+          # Nothing here starts a VM.
+          mkdir -p src-tauri/vm-bin
+          printf '#!/bin/sh\nexit 1\n' > src-tauri/vm-bin/appliance-vm
+          chmod +x src-tauri/vm-bin/appliance-vm
+          pnpm exec tauri build --debug --bundles app --config '{"build":{"beforeBuildCommand":"pnpm exec vite build"}}'
+      - name: Ask for a name that this macOS does not know
+        timeout-minutes: 6
+        env:
+          SCREENS: ${{ runner.temp }}/screens
+        run: node packages/desktop/scripts/check-local-names.mjs packages/desktop/src-tauri/target/debug/bundle/macos/Appliance.app packages/cli/dist/appliance
+      - name: Upload the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-names-screens
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: ignore
+          retention-days: 7
