@@ -133,7 +133,7 @@ test('a space at the end of a path is part of it', async () => {
   desk.shelf.asking.set(null);
 });
 
-test('with nothing installed, Browse is what Return does, and a file is the other way', async () => {
+test('with nothing installed, the Catalogue is what Return does, and a file is the other way', async () => {
   desk.shelf.owned.set([]);
   await settle();
   const role = (called: string) => {

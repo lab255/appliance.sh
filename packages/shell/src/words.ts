@@ -141,8 +141,24 @@ export function wordsFor(system: System) {
       changed: 'It was changed in another window. Look at it again first.',
     },
 
+    /** The Catalogue's first page: what is here, what there is to get, and how to make one. */
+    home: {
+      title: 'Home',
+      yours: t('Your apps'),
+      all: (n: number) => `All ${n}`,
+      background: 'Works in the background',
+      updates: 'Update available',
+      /** Both in one line. */
+      both: (state: string, more: string) => `${state} · ${more}`,
+      ours: 'From Appliance',
+      more: t('More apps'),
+      apps: 'Apps',
+      every: 'You have every app in the Catalogue.',
+      build: 'Make apps of your own on this computer.',
+      start: t('Get started'),
+      startWith: 'Get started with apps of your own',
+    },
     browse: {
-      row: 'Browse',
       welcome: 'Welcome to Appliance',
       welcomeHelp:
         'Apps you get here run in a space of their own, apart from your files. Each one says what it wants to reach before you install it.',

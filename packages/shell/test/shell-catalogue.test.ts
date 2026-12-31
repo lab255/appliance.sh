@@ -258,7 +258,7 @@ test('the Workspace is there once it is asked for, and each keeps its place', as
   );
   assert.deepEqual(await prefs(), { workspace: true, together: true, changes: false, welcomed: true, hinted: true });
   await switchTo('Catalogue');
-  await until('the Catalogue, not the offer that was taken', () => has('A diary that stays here.'));
+  await until('the Catalogue, not the offer that was taken', () => has('Your Apps'));
   choose('installed');
   await until('what is installed', () => has('Add from a File'));
   await switchTo('Workspace');

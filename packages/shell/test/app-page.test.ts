@@ -422,7 +422,7 @@ test('the row of its list says that it failed, and opens it, also where that row
     await click('Back');
     await until('the list', () => !!card('Feed Reader'));
     tell('slow');
-    await until('that it failed', () => !!row('Browse, 1 failed'));
+    await until('that it failed', () => !!row('Home, 1 failed'));
   };
   await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
   await told('now=full');
@@ -432,11 +432,11 @@ test('the row of its list says that it failed, and opens it, also where that row
   // It is heard with the row, and not once more beside it.
   const tree = ui.command({ cmd: 'a11y' }) as unknown as string;
   assert.equal(tree.split('1 failed').length, 2);
-  await choose('Browse, 1 failed');
+  await choose('Home, 1 failed');
   await until('its page', () => has('Feed Reader wasn’t installed') && has('Back'));
-  assert.ok(row('Browse') && !row('Browse, 1 failed'));
+  assert.ok(row('Home') && !row('Home, 1 failed'));
   // The row that is chosen does nothing without a mark.
-  await choose('Browse');
+  await choose('Home');
   await ui.settle();
   assert.ok(has('Back'));
 
@@ -464,22 +464,23 @@ test('the sidebar of a narrow window says it too, also of what failed after it w
   tell('installed');
   tell('browse');
   tell('app:feed-reader');
-  await until('its page', () => !!button('Get'));
+  // The page on the way there has buttons of that name too.
+  await until('its page', () => has('Back') && !!button('Get'));
   await click('Get');
   tell('installed');
   await until('what is installed', () => !button('Get'));
   await click('Show Sidebar');
-  await until('the sidebar', () => !!row('Browse'));
+  await until('the sidebar', () => !!row('Home'));
   await close();
   tell('slow');
   await ui.settle();
   await click('Show Sidebar');
-  await until('that it failed', () => !!row('Browse, 1 failed'));
+  await until('that it failed', () => !!row('Home, 1 failed'));
   await close();
   tell('app:feed-reader');
   await until('its page', () => has('Feed Reader wasn’t installed'));
   await click('Show Sidebar');
-  await until('that it was seen', () => !!row('Browse'));
+  await until('that it was seen', () => !!row('Home'));
   await close();
   await told('now=works');
 });

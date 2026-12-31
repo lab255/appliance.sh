@@ -10,13 +10,13 @@ has changed.
 Appliance is two applets that share one runtime, split as Java's runtime and
 developer kit are.
 
-|                   | Catalogue                        | Workspace                              |
-| ----------------- | -------------------------------- | -------------------------------------- |
-| For               | Getting and using apps           | Building them                          |
-| Who has it        | Everyone                         | Those who turn it on                   |
-| Pages             | Browse, Installed, an app in use | Boards, New Project, Agents, Plugins   |
-| Its machine       | `appliance-runtime`              | `appliance`, or one of a project's own |
-| Without the other | Works fully                      | Always has the Catalogue too           |
+|                   | Catalogue                      | Workspace                              |
+| ----------------- | ------------------------------ | -------------------------------------- |
+| For               | Getting and using apps         | Building them                          |
+| Who has it        | Everyone                       | Those who turn it on                   |
+| Pages             | Home, Installed, an app in use | Boards, New Project, Agents, Plugins   |
+| Its machine       | `appliance-runtime`            | `appliance`, or one of a project's own |
+| Without the other | Works fully                    | Always has the Catalogue too           |
 
 A new computer opens the Catalogue alone. Boards, terminals and agents
 are nowhere in it, not even switched off. What Appliance itself should do
@@ -50,10 +50,18 @@ phone app yet.
 
 ### The Catalogue
 
-- **Browse** shows the signed catalogue as cards: an app's name, who publishes
-  it, whether they are known, and what it is for. **Get** becomes **Open**. The
-  search field is in the window's toolbar, or on the page where there is none.
-  An app has its first letter for an icon until the catalogue has icons.
+- **Home** is the first page. **Your apps** has those that are installed, each with
+  how it is and **Open**: two rows of them, or three below each other in a narrow
+  window, and the rest on **Installed**. What failed comes first, so it is seen. Below are the apps of the signed catalogue
+  that are not installed, as cards: an app's name, who publishes it, whether they
+  are known, and what it is for. The first two by Appliance are larger, under
+  **From Appliance**, and the others are under **More apps**. An app is only once on
+  the page. At the end, who has not turned on the Workspace finds how to make apps.
+  A part with nothing in it is left out, with its heading.
+- **A search or a category** is of all apps, and what is found takes the place of
+  those parts. The search field is in the window's toolbar, or on the page where
+  there is none. An app has its first letter for an icon until the catalogue has
+  icons.
 - **An app's page** opens from its card: its version, licence and category, what
   it is for, and **Get** or **Update**. Once it is installed, it lists what the
   app may do. **Take Back** asks first, and says what that costs: without
@@ -78,7 +86,7 @@ phone app yet.
 - **Installed** opens, stops and uninstalls, and adds an app from a file.
 - **An app in use** fills the window with its own page.
 
-If there is no list, Browse says which of these it is. What is installed keeps
+If there is no list, Home says which of these it is. What is installed keeps
 working, and adding from a file does too.
 
 - **It can't be reached.** Nobody answered, or the server is in trouble.

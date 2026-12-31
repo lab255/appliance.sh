@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DemoHost } from '../src/demo-host.ts';
+import { furnish } from '../test/homes.ts';
 
 const { SCREENS: folder = '.', HOME: home = '.' } = process.env;
 const width = Number(process.env.WIDTH);
@@ -44,7 +45,8 @@ registerHooks({
       : next(name, context),
 });
 const { app } = await import('../src/ui.ts');
-const desk = app(new DemoHost(), { mac: process.platform === 'darwin' });
+const host = new DemoHost();
+const desk = app(host, { mac: process.platform === 'darwin' });
 
 async function tour(): Promise<void> {
   for (let n = 0; n < 200 && !desk.loaded.peek(); n++) await wait(50);
@@ -60,6 +62,23 @@ async function tour(): Promise<void> {
 
   desk.go('browse');
   await shot('01-catalogue');
+  // As who only uses apps has it, at first and later.
+  const prefs = desk.prefs.peek()!;
+  desk.prefs.set({ ...prefs, workspace: false });
+  for (const [name, apps, first] of [
+    ['01b-home-none', 'none', true],
+    ['01c-home-one', 'one listed', true],
+    ['01d-home-five', 'five listed', false],
+    ['01e-home-five-installed', 'five installed', false],
+  ] as const) {
+    const back = furnish(host, apps);
+    desk.welcome.set(first);
+    await desk.shelf.refresh();
+    await shot(name);
+    back();
+  }
+  desk.prefs.set(prefs);
+  await desk.shelf.refresh();
   desk.go('open:journal');
   await shot('02-app');
   desk.go('browse');

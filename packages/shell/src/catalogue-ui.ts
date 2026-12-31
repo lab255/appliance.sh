@@ -21,6 +21,7 @@ import { appPage, asks, byline, day, sameAs, vouched, wayTo } from './app-ui.ts'
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import { ownComments } from './comments-ui.ts';
 import type { Desk } from './desk.ts';
+import { APART, CARD, door, grid, leads, part, ours, yours } from './home-ui.ts';
 import {
   buttons,
   caption,
@@ -66,8 +67,6 @@ export function cataloguePage(desk: Desk, place: string, width: () => number, dr
     : own('browse', browse(desk, width, drawn));
 }
 
-/** What a card needs to be read, with the space beside it. */
-const CARD = 340;
 /** After the last key, how long until it is said what a search found. In milliseconds. */
 const TYPED = 500;
 
@@ -87,6 +86,19 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
     const now = !shelf.looking.get() && old.get();
     return now ? `${now.title}. ${now.message}` : '';
   });
+  /** What was found takes the place of the sections. */
+  const searches = computed(
+    () => !!shelf.listings.get()?.length && (shelf.query.get().trim() !== '' || shelf.category.get() !== '')
+  );
+  // One that is installed is in no other section. By their ids, so that what does not change is not drawn anew.
+  const left = computed(() => {
+    const have = new Set(shelf.owned.get()?.map(({ id }) => id));
+    const all = (shelf.listings.get() ?? []).filter(({ id }) => !have.has(id));
+    const large = all.filter(({ tier }) => tier === 'first-party').slice(0, LARGE);
+    return JSON.stringify([large, all.filter((item) => !large.includes(item))]);
+  });
+  const sections = (): Listing[][] => JSON.parse(left.get());
+  const here = computed(() => JSON.stringify(searches.get() ? [] : (shelf.owned.get() ?? [])));
   let typed = false;
   effect(() => {
     shelf.query.get();
@@ -126,10 +138,19 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
             .align('stretch')
       ),
       Dyn(() => {
+        const all = JSON.parse(here.get()) as Owned[];
+        return all.length ? yours(desk, all, per.get(), width) : Column();
+      }),
+      Dyn(() => {
         const why = shelf.trouble.get();
-        if (why) return trouble('browse.trouble', why, words.browse, () => void shelf.refresh(), desk.host.packaged);
+        if (why)
+          return apart(trouble('browse.trouble', why, words.browse, () => void shelf.refresh(), desk.host.packaged));
         const listings = shelf.listings.get();
-        if (!listings) return loading(words.browse.loading, { cancel: () => shelf.stopBrowsing() });
+        // Until it is known what is here, an app would be in the wrong section.
+        if (!listings || !(shelf.owned.get() || shelf.ownTrouble.get())) {
+          const cancel = () => (shelf.listings.peek() ? shelf.stopListing() : shelf.stopBrowsing());
+          return apart(loading(words.browse.loading, { cancel }));
+        }
         const note = old.get();
         // There is nothing to search in. An old list is told below, as there may be something by now.
         if (!listings.length && !note) {
@@ -153,55 +174,110 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
           });
         }
         const checked = shelf.checked.get();
-        const parts: Child[] = [];
-        if (note)
-          parts.push(
-            offline({
-              id: 'browse.offline',
-              ...note,
-              checked: checked ? day(checked) : undefined,
-              again: () => void shelf.browse(),
-              busy: () => shelf.looking.get(),
-            })
-          );
-        if (listings.length) parts.push(narrower(desk, width, note ? null : checked));
         return Column(
-          ...parts,
-          Dyn(() => {
-            const found = shelf.found.get();
-            if (!listings.length) return Column();
-            if (!found.length) {
-              return empty({
-                id: 'browse.none',
-                icon: 'search',
-                title: words.browse.none,
-                message: words.browse.noneHelp,
-                actions: [{ title: words.browse.showAll, id: 'browse.all', run: () => shelf.showAll() }],
-              });
-            }
-            const rows: Child[] = [];
-            for (let n = 0; n < found.length; n += per.get()) {
-              const cards: Child[] = found
-                .slice(n, n + per.get())
-                .map((item) => listing(desk, item).grow().width(0).minWidth(0));
-              // Those missing from the last row are as wide as the others.
-              while (cards.length < per.get()) cards.push(Column().grow().width(0));
-              rows.push(
-                Row(...cards)
-                  .gap(12)
-                  .align('stretch')
-              );
-            }
-            return Column(...rows)
-              .gap(12)
-              .align('stretch');
-          })
-        )
-          .gap(16)
-          .align('stretch');
-      })
+          ...(note
+            ? [
+                apart(
+                  offline({
+                    id: 'browse.offline',
+                    ...note,
+                    checked: checked ? day(checked) : undefined,
+                    again: () => void shelf.browse(),
+                    busy: () => shelf.looking.get(),
+                  })
+                ),
+              ]
+            : []),
+          ...(listings.length ? [toGet(desk, { width, per, searches, sections, checked: note ? null : checked })] : [])
+        ).align('stretch');
+      }),
+      Show(
+        () => !searches.get() && !desk.prefs.get()!.workspace && !desk.host.remote,
+        () => door(desk, () => per.get() > 1)
+      )
     ).align('stretch')
   );
+}
+
+const apart = (it: Child) => Column(it).margin({ bottom: APART }).align('stretch');
+
+/** How many of Appliance's own apps are large. */
+const LARGE = 2;
+
+/** What there is to get: Appliance's own, the others, or what was searched for. */
+function toGet(
+  desk: Desk,
+  {
+    width,
+    per,
+    searches,
+    sections,
+    checked,
+  }: {
+    width: () => number;
+    per: { get(): number };
+    searches: { get(): boolean };
+    /** Those of Appliance that are large, and all others. */
+    sections: () => Listing[][];
+    checked: Date | null;
+  }
+) {
+  const { shelf } = desk;
+  const cards = (all: Listing[]) =>
+    grid(
+      all.map((item) => listing(desk, item)),
+      per.get()
+    );
+  const row = computed(() => {
+    if (searches.get()) return 'found';
+    const [large, more] = sections();
+    if (more.length) return large.length ? 'more' : 'apps';
+    return large.length ? 'none' : 'every';
+  });
+  return Column(
+    Dyn(() => {
+      const [large] = searches.get() ? [[]] : sections();
+      // Where nothing follows that says when the list was read, it is said here.
+      const beside = checked && row.get() === 'none' ? [checkedAt(checked)] : [];
+      return large.length ? ours(desk, large, per.get(), beside) : Column();
+    }),
+    Show(
+      () => row.get() !== 'none',
+      () =>
+        part(
+          'home.more',
+          // It stays while the sections come and go, and with it the focus.
+          Show(
+            () => row.get() !== 'every',
+            () =>
+              narrower(desk, width, checked, {
+                says: () => (row.get() === 'more' ? words.home.more : row.get() === 'apps' ? words.home.apps : ''),
+                chooses: () => row.get() === 'found' || sections()[1].length > 1,
+              })
+          ),
+          Dyn(() => {
+            const is = row.get();
+            if (is === 'every') {
+              const every = Text(words.home.every).color(colors.secondaryLabel).wrap().testId('home.every');
+              if (!checked) return every;
+              return per.get() > 1
+                ? Row(every.grow().minWidth(0), checkedAt(checked)).gap(12).align('center')
+                : Column(every, checkedAt(checked)).gap(4).align('stretch');
+            }
+            if (is !== 'found') return cards(sections()[1]);
+            const found = shelf.found.get();
+            if (found.length) return cards(found);
+            return empty({
+              id: 'browse.none',
+              icon: 'search',
+              title: words.browse.none,
+              message: words.browse.noneHelp,
+              actions: [{ title: words.browse.showAll, id: 'browse.all', run: () => shelf.showAll() }],
+            });
+          })
+        )
+    )
+  ).align('stretch');
 }
 
 /** What a window with a toolbar has there: the name of the page, and the search field. */
@@ -227,19 +303,40 @@ const sideBySide = (all: string[]) => {
   return all.reduce((wide, name) => wide + [...name].length * letter + 29, 0);
 };
 
-/** The categories, side by side where they fit, and when the list was checked. */
-function narrower(desk: Desk, width: () => number, checked: Date | null) {
+/** When the list was read. */
+const checkedAt = (when: Date) =>
+  caption(
+    when.toDateString() === new Date().toDateString()
+      ? words.browse.checkedAt(when.toLocaleTimeString(undefined, { timeStyle: 'short' }))
+      : words.browse.checked(day(when))
+  )
+    .shrink(0)
+    .testId('browse.checked');
+
+/** What the name of the section takes beside them. */
+const NAME = 100;
+
+/** The name of the section, the categories, side by side where they fit, and when the list was checked. */
+function narrower(
+  desk: Desk,
+  width: () => number,
+  checked: Date | null,
+  { says, chooses }: { says: () => string; chooses: () => boolean }
+) {
   const { shelf } = desk;
   const all = [words.browse.all, ...shelf.categories.get()];
   const now = () => Math.max(0, all.indexOf(shelf.category.get()));
   const choose = (n: number) => shelf.category.set(n ? all[n] : '');
-  // What the page leaves free on both sides, and what the time beside them takes.
-  const fits = computed(() => sideBySide(all) <= width() - 40);
-  const beside = computed(() => sideBySide(all) <= width() - 220);
-  const today = checked?.toDateString() === new Date().toDateString();
-  return Dyn(() =>
+  // What the page leaves free on both sides, and what is beside them. The name counts also while it is not there:
+  // choosing one takes it away, and has to leave what was pressed as it is.
+  const fits = computed(() => sideBySide(all) <= width() - 40 - NAME);
+  const beside = computed(() => !chooses() || sideBySide(all) <= width() - 220 - NAME);
+  const some = computed(chooses);
+  const name = computed(says);
+  const controls = Dyn(() =>
     Row(
-      ...(all.length < 2
+      // One category is no choice.
+      ...(all.length < 3 || !some.get()
         ? []
         : fits.get()
           ? [
@@ -260,22 +357,30 @@ function narrower(desk: Desk, width: () => number, checked: Date | null) {
                 onSelect: choose,
               }),
             ]),
-      Column().grow(),
-      ...(checked && beside.get()
-        ? [
-            caption(
-              today
-                ? words.browse.checkedAt(checked.toLocaleTimeString(undefined, { timeStyle: 'short' }))
-                : words.browse.checked(day(checked))
-            )
-              .shrink(0)
-              .testId('browse.checked'),
-          ]
-        : [])
+      ...(fits.get() ? [Column().grow()] : []),
+      ...(checked && beside.get() ? [checkedAt(checked)] : [])
     )
       .gap(12)
       .align('center')
+      .justify('end')
   );
+  const line = Row(
+    Show(
+      () => name.get() !== '',
+      () => heading(() => name.get()).accessibilityRole('heading')
+    ).shrink(0),
+    controls.grow().minWidth(0)
+  )
+    .gap(12)
+    .align('center');
+  // In a narrow window the time is below.
+  return Column(
+    line,
+    Show(
+      () => !!checked && !beside.get(),
+      () => checkedAt(checked!).margin({ top: 4 })
+    )
+  ).align('stretch');
 }
 
 /** The room kept for a card's button, whatever it says. */
@@ -284,10 +389,9 @@ const BUTTON = 100;
 /** A card, all of which opens the app's page but for its button, which is beside it for the keyboard and drawn over it. */
 function listing(desk: Desk, item: Listing) {
   const go = () => desk.go(ABOUT + item.id);
-  const over = signal(false);
   const { is, label, may } = wayTo(desk, item);
   return Row(
-    pressedByReturn(
+    leads(
       card(
         `browse.${item.id}`,
         Row(
@@ -308,15 +412,12 @@ function listing(desk: Desk, item: Listing) {
           .gap(12)
           .align('start')
       )
-        .background(() => (over.get() ? colors.fillHover : colors.groupBackground))
         .grow()
         .width(0)
         .minWidth(0)
-        .margin({ right: -BUTTON })
-        .accessibilityRole('button')
-        .accessibilityLabel(words.page.card(item.name, byline(item), item.about))
-        .onHover((on) => over.set(on))
-        .onClick(go)
+        .margin({ right: -BUTTON }),
+      words.page.card(item.name, byline(item), item.about),
+      go
     ),
     Column(
       Button(label)
@@ -828,7 +929,7 @@ export function switcher(desk: Desk, thumb = false): Child {
 
 export const catalogueRows = (desk: Desk): Rows => ({
   items: [
-    { key: BROWSE, title: words.browse.row, icon: 'search', section: words.catalogue },
+    { key: BROWSE, title: words.home.title, icon: 'home', section: words.catalogue },
     { key: INSTALLED, title: words.installed.title, icon: 'grid', section: words.catalogue },
     ...(desk.shelf.owned.get() ?? [])
       .filter((o) => o.opens)

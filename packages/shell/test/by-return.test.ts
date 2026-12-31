@@ -89,7 +89,7 @@ test('the cards of the Catalogue, and what is installed', async () => {
   for (let n = 0; n < 100 && !desk.loaded.peek(); n++) await settle();
   desk.go('browse');
   await settle();
-  await check('browse.notes-suite');
+  await check('home.yours.journal', 'home.ours.notes-suite', 'browse.recipe-box');
   desk.go('installed');
   await settle();
   await check('installed.journal');
