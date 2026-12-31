@@ -1369,6 +1369,44 @@ index 070ac81..d4cc98d 100644
              return true;
          }
          current = widget.parent();
+diff --git a/crates/aluminium-macos/src/appkit/a11y.rs b/crates/aluminium-macos/src/appkit/a11y.rs
+index b0a3787..329f1b4 100644
+--- a/crates/aluminium-macos/src/appkit/a11y.rs
++++ b/crates/aluminium-macos/src/appkit/a11y.rs
+@@ -28,9 +28,9 @@ use objc2::runtime::AnyObject;
+ use objc2::{msg_send, Message};
+ use objc2_app_kit::{
+     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityCheckBoxRole,
+-    NSAccessibilityColorWellRole, NSAccessibilityGroupRole, NSAccessibilityHeadingRole,
+-    NSAccessibilityImageRole, NSAccessibilityIncrementorRole, NSAccessibilityLinkRole,
+-    NSAccessibilityListRole, NSAccessibilityPopUpButtonRole, NSAccessibilityProgressIndicatorRole,
++    NSAccessibilityColorWellRole, NSAccessibilityGroupRole, NSAccessibilityImageRole,
++    NSAccessibilityIncrementorRole, NSAccessibilityLinkRole, NSAccessibilityListRole,
++    NSAccessibilityPopUpButtonRole, NSAccessibilityProgressIndicatorRole,
+     NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSAccessibilityRole,
+     NSAccessibilityScrollAreaRole, NSAccessibilitySecureTextFieldSubrole,
+     NSAccessibilitySliderRole, NSAccessibilitySplitGroupRole, NSAccessibilitySplitterRole,
+@@ -56,6 +56,11 @@ pub(crate) const LOG_SUBROLE: &str = "AXApplicationLog";
+ /// (`services.rs`), and both would read it twice.
+ pub(crate) const STATUS_SUBROLE: &str = "AXApplicationStatus";
+ 
++/// The role of a heading: AppKit's `NSAccessibilityHeadingRole`, which WebKit
++/// has long used by this name. The constant itself came with macOS 26, and a
++/// program linked to it does not start on an older system.
++const HEADING_ROLE: &str = "AXHeading";
++
+ /// The NSAccessibility role and subrole for a protocol role.
+ pub(super) fn ns_role(
+     role: AccessibilityRole,
+@@ -70,7 +75,7 @@ pub(super) fn ns_role(
+         match role {
+             AccessibilityRole::Group => (NSAccessibilityGroupRole, None),
+             AccessibilityRole::Text => (NSAccessibilityStaticTextRole, None),
+-            AccessibilityRole::Heading => (NSAccessibilityHeadingRole, None),
++            AccessibilityRole::Heading => return Some((NSString::from_str(HEADING_ROLE), None)),
+             AccessibilityRole::Button => (NSAccessibilityButtonRole, None),
+             AccessibilityRole::Link => (NSAccessibilityLinkRole, None),
+             AccessibilityRole::Checkbox => (NSAccessibilityCheckBoxRole, None),
 diff --git a/crates/aluminium-macos/src/appkit/context_menu.rs b/crates/aluminium-macos/src/appkit/context_menu.rs
 index 1c4a0d2..a1a23a3 100644
 --- a/crates/aluminium-macos/src/appkit/context_menu.rs

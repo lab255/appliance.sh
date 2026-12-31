@@ -18,7 +18,8 @@ node --test app/package.test.mjs   # checks it, and opens no window
 ```
 
 `--dmg` also makes a disk image, which takes some minutes. `.github/workflows/shell-app.yml` makes the app for each
-pull request, opens it with sample data and keeps pictures of its window.
+pull request, opens it with sample data and keeps pictures of its window. It also opens the one with both desktops on
+macOS 15.
 
 What it is called is in `app/preview.json`. A later app is made in the same way from another such file, chosen with
 `--build`:
@@ -169,6 +170,12 @@ Developer ID for both it should not. That has not been tried: no build with a re
 
 The app is only made if each program in it has exactly these rights, in both forms in which a signature keeps them
 (`scripts/rights.mjs`). Node's own signature could not be kept: it has a right for debugging that Apple refuses.
+
+## The oldest macOS
+
+macOS starts a program only if it has everything that the program is linked to, whether or not that is used. So what is
+made on a new macOS is also opened on an older one. The new desktop in the versions from 1.76.0 to 1.78.0 does not start
+on macOS 15 and older.
 
 ## Release it
 

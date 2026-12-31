@@ -24,6 +24,8 @@ jobs:
     name: Mac app
     runs-on: macos-26
     timeout-minutes: 30
+    outputs:
+      made: ${{ steps.made.outcome }}
     defaults:
       run:
         working-directory: packages/shell
@@ -64,6 +66,7 @@ jobs:
         run: node scripts/setup.mjs
 
       - name: Make the app
+        id: made
         run: |
           set -o pipefail
           # The Mac app of a release is there about an hour after its version.
@@ -92,6 +95,63 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: shell-app-screens
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: warn
+          retention-days: 30
+      # As an archive: an artifact keeps neither links nor what may be run.
+      - name: Pack the one with both desktops
+        if: ${{ !cancelled() && steps.made.outcome == 'success' }}
+        run: tar -czf "$RUNNER_TEMP/app.tar.gz" -C .package Appliance.app
+      - name: Hand it on
+        if: ${{ !cancelled() && steps.made.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: shell-app
+          path: ${{ runner.temp }}/app.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  # What is made on a new macOS can need something that an older one does not have.
+  # GitHub has no computer with the oldest one that the app is for.
+  older:
+    name: Mac app on macOS 15
+    needs: app
+    if: ${{ !cancelled() && needs.app.outputs.made == 'success' }}
+    runs-on: macos-15
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/shell
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Get the app
+        uses: actions/download-artifact@v4
+        with:
+          name: shell-app
+          path: ${{ runner.temp }}
+      - name: Make the screen large enough
+        run: swift screens/enlarge.swift
+      - name: Open it as a person does, see its window, and close it
+        timeout-minutes: 5
+        env:
+          APP: ${{ runner.temp }}/Appliance.app
+          SCREENS: ${{ runner.temp }}/screens
+        run: |
+          tar -xzf "$RUNNER_TEMP/app.tar.gz" -C "$RUNNER_TEMP"
+          node --test app/opens.test.mjs
+      - name: Upload the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: shell-app-screens-macos-15
           path: ${{ runner.temp }}/screens
           if-no-files-found: warn
           retention-days: 30
