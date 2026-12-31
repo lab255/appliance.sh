@@ -83,8 +83,6 @@ final class Launcher: NSObject, NSApplicationDelegate {
   private var leaving = false
   private var signals: [DispatchSourceSignal] = []
 
-  private static let classic = "sh.appliance.desktop"
-
   /// Without a window for this long, or an end this early, it did not open.
   private let patience = 60.0
   private let early = 15.0
@@ -132,7 +130,8 @@ final class Launcher: NSObject, NSApplicationDelegate {
   private func takeTurn(until end: Date, _ then: @escaping () -> Void) {
     if let lock { close(lock) }
     lock = nil
-    var isFree = processes(of: Launcher.classic).isEmpty
+    let listed = processes(of: classicIdentifier).map(\.processIdentifier)
+    var isFree = isNoneOpen(listed: listed)
     if isFree, let folder {
       do {
         lock = try folder.lock()
@@ -147,11 +146,11 @@ final class Launcher: NSObject, NSApplicationDelegate {
     if isFree { return then() }
     if Date() < end { return soon(after: 0.2) { self.takeTurn(until: end, then) } }
     // One that was installed by itself knows nothing of the lock.
-    let apart = processes(of: Launcher.classic).filter { !isInHere($0) }
+    let apart = Set(((try? earlierDesktops()) ?? []) + listed).filter { !isInHere($0) }
     if !apart.isEmpty { tell("Another Appliance is open", "Quit it first, then open this one again.") }
-    let there = (apart.isEmpty ? ours() + processes(of: Launcher.classic) : apart).filter {
-      $0.activationPolicy == .regular
-    }
+    let all = apart.isEmpty
+      ? ours() + processes(of: classicIdentifier) : apart.compactMap { NSRunningApplication(processIdentifier: $0) }
+    let there = all.filter { $0.activationPolicy == .regular }
     if !there.isEmpty || !apart.isEmpty {
       there.forEach(bringForward)
       exit(0)
@@ -374,13 +373,16 @@ final class Launcher: NSObject, NSApplicationDelegate {
 
   /// What runs from this package, without this program.
   private func ours() -> [NSRunningApplication] {
-    processes(of: bundle.bundleIdentifier!).filter { $0.processIdentifier != getpid() && isInHere($0) }
+    processes(of: bundle.bundleIdentifier!).filter {
+      $0.processIdentifier != getpid() && isInHere($0.processIdentifier)
+    }
   }
 
-  private func isInHere(_ process: NSRunningApplication) -> Bool {
-    program(of: process.processIdentifier)?.hasPrefix(contents + "/") == true
+  private func isInHere(_ process: pid_t) -> Bool {
+    program(of: process)?.hasPrefix(contents + "/") == true
   }
 
+  /// As macOS lists them. It can be empty by mistake: see earlierDesktops.
   private func processes(of identifier: String) -> [NSRunningApplication] {
     NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
   }

@@ -165,3 +165,57 @@ func contents(of file: Int32, _ name: String) throws -> [UInt8] {
     all += part[..<more]
   }
 }
+
+/// The processes of the earlier desktop that this person has open, wherever it is
+/// installed. By what the system itself knows of all processes, and it throws when
+/// that can't be read. The list of apps that AppKit asks for can't say that it
+/// failed, and is empty for some milliseconds now and then, while others start.
+func earlierDesktops() throws -> [pid_t] {
+  let all = try processesOfPerson()
+  // It has this one in it, or it is not that list.
+  guard all.contains(where: { $0.p_pid == getpid() }) else { throw Failure("processes", ESRCH) }
+  return all.filter(isEarlierDesktop).map(\.p_pid)
+}
+
+/// Whether no earlier desktop is open, by both lists. `listed` is what AppKit's has.
+/// If it is not known, that is a no: then the launcher goes on looking.
+func isNoneOpen(listed: [pid_t]) -> Bool {
+  guard let found = try? earlierDesktops() else { return false }
+  return found.isEmpty && listed.isEmpty
+}
+
+private func processesOfPerson() throws -> [extern_proc] {
+  var what = [CTL_KERN, KERN_PROC, KERN_PROC_UID, Int32(bitPattern: getuid())]
+  let one = MemoryLayout<kinfo_proc>.stride
+  // More can start between asking how many there are and getting them.
+  for _ in 0..<10 {
+    var size = 0
+    guard sysctl(&what, 4, nil, &size, nil, 0) == 0 else { throw Failure("processes") }
+    var all = [kinfo_proc](repeating: kinfo_proc(), count: size / one + 64)
+    size = all.count * one
+    if sysctl(&what, 4, &all, &size, nil, 0) == 0 { return all.prefix(size / one).map(\.kp_proc) }
+    guard errno == ENOMEM else { throw Failure("processes") }
+  }
+  throw Failure("processes", ENOMEM)
+}
+
+/// Apple describes it nowhere. The system knows the name that a program was signed
+/// with as long as it runs, also when an update has just taken its files away.
+@_silgen_name("csops")
+private func csops(_ process: pid_t, _ what: UInt32, _ into: UnsafeMutableRawPointer, _ size: Int) -> Int32
+
+private func isEarlierDesktop(_ process: extern_proc) -> Bool {
+  guard process.p_pid != getpid(), Int32(process.p_stat) != SZOMB else { return false }
+  // Eight bytes about it are before the name.
+  var signed = [UInt8](repeating: 0, count: 1024)
+  if csops(process.p_pid, 11, &signed, signed.count) == 0 {
+    return String(decoding: signed[8...].prefix { $0 != 0 }, as: UTF8.self) == classicIdentifier
+  }
+  // Not known: then it is one if its program is called the same, and it has not
+  // ended by now. The system keeps the first 16 letters.
+  let name = withUnsafeBytes(of: process.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+  return name == "appliance-deskto" && kill(process.p_pid, 0) == 0
+}
+
+/// Every one that was released for a Mac is signed with it.
+let classicIdentifier = "sh.appliance.desktop"

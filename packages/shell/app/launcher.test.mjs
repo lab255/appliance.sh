@@ -375,6 +375,66 @@ test('only one has the lock, until it and all it gave it to have ended', onMac, 
   assert.ok(!existsSync(join(home, 'other')));
 });
 
+test('an earlier desktop is found that macOS has in no list of apps', onMac, async (t) => {
+  const found = () => says('earlier').split(' ').map(Number);
+  // It waits, and never tells macOS that it is an app.
+  const open = async (called, identifier) => {
+    const program = join(home, called);
+    cpSync(check, program);
+    execFileSync('codesign', ['--force', '--sign', '-', '--identifier', identifier, program], { stdio: 'ignore' });
+    const waits = spawn(program, ['lock', home], { stdio: ['pipe', 'pipe', 'inherit'] });
+    t.after(() => waits.kill());
+    await once(waits.stdout, 'data');
+    return { waits, program };
+  };
+  const end = async ({ waits }) => {
+    waits.stdin.end();
+    await once(waits, 'exit');
+  };
+  // It has the name of the launcher, and is not it.
+  const launcher = await open('appliance-desktop', 'sh.appliance.app');
+  assert.ok(!found().includes(launcher.waits.pid));
+  await end(launcher);
+
+  const earlier = await open('any name', 'sh.appliance.desktop');
+  assert.ok(found().includes(earlier.waits.pid));
+  rmSync(earlier.program);
+  assert.ok(found().includes(earlier.waits.pid), 'also when an update took its files away');
+  await end(earlier);
+  assert.ok(!found().includes(earlier.waits.pid), 'and not when it has ended');
+});
+
+test('where it can’t be read what is open, that is not taken for nothing', onMac, () => {
+  const profile = '(version 1)(allow default)(deny sysctl-read (sysctl-name-prefix "kern.proc"))';
+  const look = (...args) => spawnSync('sandbox-exec', ['-p', profile, check, ...args], { encoding: 'utf8' });
+  const { status, stdout, stderr } = look('earlier');
+  assert.equal(status, 1, stderr);
+  assert.equal(stdout, '');
+  assert.match(stderr, /^processes: /);
+  // The launcher starts nothing then, and looks again.
+  assert.equal(look('none-open').stdout, 'goes on looking\n');
+});
+
+test('none is open only if both lists say so', onMac, async (t) => {
+  // A person can have one open on the computer that runs this.
+  if (says('earlier')) return t.skip('an earlier desktop is open here');
+  assert.equal(says('none-open'), 'none');
+  assert.equal(says('none-open', String(process.pid)), 'goes on looking', 'one that only AppKit has');
+  const program = join(home, 'waits');
+  cpSync(check, program);
+  const sign = ['--force', '--sign', '-', '--identifier', 'sh.appliance.desktop', program];
+  execFileSync('codesign', sign, { stdio: 'ignore' });
+  const waits = spawn(program, ['lock', home], { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => waits.kill());
+  await once(waits.stdout, 'data');
+  assert.equal(says('none-open'), 'goes on looking', 'one that only the system has');
+  // Once it ends, that is seen while it looks.
+  const ends = spawn(check, ['none-open'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  setTimeout(() => waits.stdin.end(), 300);
+  const [said] = await once(ends.stdout, 'data');
+  assert.equal(String(said), 'none\n');
+});
+
 test('what it starts gets a short list of variables, and only the lock', onMac, () => {
   const { stdout } = run(['start', home, 'itself', '/usr/bin/env'], {
     NODE_OPTIONS: '--import=/tmp/evil.mjs',
