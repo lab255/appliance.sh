@@ -58,7 +58,9 @@ mod command {
 
     /// Tauri refuses all commands of a page from elsewhere. The windows of apps
     /// show such pages, so they do not get this one either.
-    fn main_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), String> {
+    pub fn main_window<R: tauri::Runtime>(
+        window: &tauri::WebviewWindow<R>,
+    ) -> Result<(), String> {
         match window.label() {
             "main" => Ok(()),
             _ => Err("only for the main window".into()),

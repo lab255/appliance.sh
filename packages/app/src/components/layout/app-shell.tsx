@@ -10,6 +10,7 @@ import { useKeyRole } from '@/hooks/use-key-role';
 import { useAuthExpired } from '@/lib/auth-signal';
 import { ClusterCompatBanner } from '@/components/cluster-compat-banner';
 import { HostConfigBanner } from '@/components/host-config-banner';
+import { NewerVersionBanner } from '@/components/newer-version';
 import { TerminalLayer } from '@/pages/local-runtime/terminal-drawer';
 import { ClusterSwitcher } from './cluster-switcher';
 import { WorkspaceSwitcher } from './workspace-switcher';
@@ -228,6 +229,7 @@ export function AppShell() {
         tabIndex={-1}
         className="col-start-2 min-h-0 overflow-auto p-6 focus:outline-none"
       >
+        <NewerVersionBanner />
         <HostConfigBanner unavailable={unavailable} refreshError={refreshError} notice={config?.notice} />
         {isModeLoading ? null : mode === null ? (
           <ModeChoicePage

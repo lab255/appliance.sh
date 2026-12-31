@@ -1,0 +1,218 @@
+{
+  "about": "What the two desktops take from the answer of www.appliance.sh/desktop/version.json, and from their own ~/.appliance/shell-version.json. Null: it says nothing. More than 1024 bytes also say nothing.",
+  "answers": [
+    {
+      "text": "{\"version\":\"1.77.0\"}",
+      "version": "1.77.0"
+    },
+    {
+      "text": " {\n  \"version\": \"10.0.123456\"\n}\n",
+      "version": "10.0.123456"
+    },
+    {
+      "text": "{\"version\" :\t\"0.1.0\" }\r\n",
+      "version": "0.1.0"
+    },
+    {
+      "text": "",
+      "version": null
+    },
+    {
+      "text": "null",
+      "version": null
+    },
+    {
+      "text": "\"1.77.0\"",
+      "version": null
+    },
+    {
+      "text": "{}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":1.77}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.77\"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.77.0.1\"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"v1.77.0\"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.077.0\"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.77.0-rc.1\"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.77.1234567\"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.77.0 \"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.77.0\\n\"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.77.\"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.+7.0\"}",
+      "version": null
+    },
+    {
+      "text": "{\"\\u0076ersion\":\"1.77.0\"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"https://example.com/1.77.0\"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.77.0\",\"url\":\"https://example.com\"}",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.77.0\",\"version\":\"1.78.0\"}",
+      "version": null
+    },
+    {
+      "text": "[\"1.77.0\"]",
+      "version": null
+    },
+    {
+      "text": "[{\"version\":\"1.77.0\"}]",
+      "version": null
+    },
+    {
+      "text": "{\"version\":\"1.77.0\"}{\"version\":\"1.78.0\"}",
+      "version": null
+    },
+    {
+      "text": "<html>1.77.0</html>",
+      "version": null
+    }
+  ],
+  "newer": [
+    {
+      "one": "1.77.0",
+      "than": "1.76.9",
+      "is": true
+    },
+    {
+      "one": "1.10.0",
+      "than": "1.9.9",
+      "is": true
+    },
+    {
+      "one": "2.0.0",
+      "than": "1.99.99",
+      "is": true
+    },
+    {
+      "one": "1.76.0",
+      "than": "1.76.0",
+      "is": false
+    },
+    {
+      "one": "1.75.9",
+      "than": "1.76.0",
+      "is": false
+    },
+    {
+      "one": "1.77",
+      "than": "1.76.0",
+      "is": false
+    },
+    {
+      "one": "1.77.0",
+      "than": "next",
+      "is": false
+    }
+  ],
+  "written": [
+    {
+      "text": "{\"version\":1,\"lookedAt\":1800000000000,\"newest\":\"1.99.0\"}\n",
+      "says": {
+        "lookedAt": 1800000000000,
+        "newest": "1.99.0"
+      }
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":1800000000000,\"newest\":null}\n",
+      "says": {
+        "lookedAt": 1800000000000,
+        "newest": null
+      }
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":1800000000000,\"newest\":\"1.99.0\"",
+      "says": null
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":1800000000000,\"newest\":\"1.99.0\"}",
+      "says": null
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":1800000000000,\"newest\":\"1.99.0-x\"}\n",
+      "says": null
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":1800000000000,\"newest\":\"1.99.0\"}\n ",
+      "says": null
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":1800000000000, \"newest\":\"1.99.0\"}\n",
+      "says": null
+    },
+    {
+      "text": "{\"version\":2,\"lookedAt\":1800000000000,\"newest\":\"1.99.0\"}\n",
+      "says": null
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":-1,\"newest\":\"1.99.0\"}\n",
+      "says": null
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":1e3,\"newest\":\"1.99.0\"}\n",
+      "says": null
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":,\"newest\":\"1.99.0\"}\n",
+      "says": null
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":1234567890123456,\"newest\":\"1.99.0\"}\n",
+      "says": null
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":1800000000000,\"newest\":\"\"}\n",
+      "says": null
+    },
+    {
+      "text": "{\"version\":1,\"lookedAt\":1800000000000,\"newest\":1.99}\n",
+      "says": null
+    },
+    {
+      "text": "{}\n",
+      "says": null
+    },
+    {
+      "text": "",
+      "says": null
+    }
+  ]
+}

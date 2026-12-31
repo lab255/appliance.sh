@@ -16,7 +16,7 @@ default = ["updater"]
 # updated as a whole: see "Inside a package" in the README.
 updater = ["dep:tauri-plugin-updater", "dep:tauri-plugin-process"]
 # The Mac app inside such a package: it starts only from there. See src/start.rs.
-inside = []
+inside = ["dep:reqwest"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -69,6 +69,9 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "libc",
 ] }
 objc2-foundation = "0.3"
+# For src/newer.rs, which only the app inside a package has. Sign-in already uses it.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }

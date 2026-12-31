@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 const LOCK: &CStr = c"desktop.lock";
 
 /// The user's home folder, from the user database.
-fn home() -> io::Result<PathBuf> {
+pub fn home() -> io::Result<PathBuf> {
     let mut buffer = vec![0; 16 * 1024];
     let mut user: libc::passwd = unsafe { std::mem::zeroed() };
     let mut found = std::ptr::null_mut();
@@ -53,7 +53,7 @@ fn program(pid: libc::pid_t) -> io::Result<PathBuf> {
 }
 
 /// Opens without following a link in the last place, and never waits for a pipe.
-fn open(folder: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+pub fn open(folder: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
     match unsafe { libc::openat(folder, name.as_ptr(), flags, 0o600) } {
         -1 => Err(io::Error::last_os_error()),
@@ -66,7 +66,7 @@ fn refused(why: &str) -> io::Error {
 }
 
 /// `~/.appliance`, or where a link of that name leads. Nobody else may change what is in it.
-fn folder(home: &Path) -> io::Result<File> {
+pub fn folder(home: &Path) -> io::Result<File> {
     let path = home.join(".appliance").canonicalize()?;
     let path = CString::new(path.into_os_string().into_vec())?;
     let folder = open(libc::AT_FDCWD, &path, libc::O_RDONLY | libc::O_DIRECTORY)?;
@@ -80,7 +80,7 @@ fn folder(home: &Path) -> io::Result<File> {
     Ok(folder)
 }
 
-fn own_file(folder: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+pub fn own_file(folder: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     let file = open(folder.as_raw_fd(), name, flags)?;
     let about = file.metadata()?;
     if !about.is_file() || about.uid() != unsafe { libc::getuid() } {

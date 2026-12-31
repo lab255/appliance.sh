@@ -12,6 +12,7 @@ import { useHost } from '@/providers/host-provider';
 import { dismissOnboarding, resetOnboarding } from '@/lib/local-runtime';
 import { AccountSection } from '@/pages/settings-account';
 import { DesktopSwitchSection } from '@/pages/settings-desktop';
+import { NewerVersionLine } from '@/components/newer-version';
 import { TeamSection } from '@/pages/settings-team';
 import type { AvailableUpdate, UpdateProgress } from '@/lib/host';
 import { cn } from '@/lib/utils';
@@ -49,6 +50,7 @@ export function SettingsPage() {
       {host.updatedWithPackage ? (
         <SectionCard title="Updates">
           <p className="text-sm">Updates for Appliance Classic come with Appliance.</p>
+          <NewerVersionLine />
         </SectionCard>
       ) : null}
 

@@ -194,6 +194,11 @@ const mockSwitch: NonNullable<ConsoleHost['desktopSwitch']> = {
   ask: () => sleep(300),
 };
 
+const mockNewerVersion: NonNullable<ConsoleHost['newerVersion']> = {
+  get: async () => '9.9.9',
+  openDownloadPage: () => sleep(300),
+};
+
 const mockUpdater: NonNullable<ConsoleHost['updater']> = {
   async check() {
     await sleep(700);
@@ -1069,7 +1074,7 @@ export function createMockHost(): ConsoleHost {
     // happy path is reachable; flip `MOCK_UPDATE_AVAILABLE` to false to
     // QA the "you're up to date" branch.
     ...(scenario() === 'inside-package'
-      ? { updatedWithPackage: true, desktopSwitch: mockSwitch }
+      ? { updatedWithPackage: true, desktopSwitch: mockSwitch, newerVersion: mockNewerVersion }
       : { updater: mockUpdater }),
 
     // Agent credential login (Phase 5, L3). In-memory stand-in for the host

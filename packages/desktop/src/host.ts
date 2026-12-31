@@ -36,6 +36,7 @@ import type {
   RuntimeOpenResult,
   LatestGhcrTagInput,
   LocalApplianceManifest,
+  NewerVersionHost,
   LocalDeployToCloudInput,
   LocalPackageUploadInput,
   LocalHelperInstallResult,
@@ -68,6 +69,12 @@ interface NativeCatalogueCache {
 const desktopSwitch: DesktopSwitchHost = {
   state: () => invoke('desktop_switch_state'),
   ask: () => invoke('desktop_switch_ask'),
+};
+
+/** As above: see src-tauri/src/newer.rs. */
+const newerVersion: NewerVersionHost = {
+  get: () => invoke('newer_version'),
+  openDownloadPage: () => invoke('open_download_page'),
 };
 
 // Tauri host: each cluster's URL/name lives in a JSON config file
@@ -551,7 +558,7 @@ export const tauriHost: Omit<ConsoleHost, 'platform'> = {
   },
 
   // Left out, with its plugins, of the build for a package that is updated as a whole.
-  ...(import.meta.env.MODE === 'inside' ? { updatedWithPackage: true, desktopSwitch } : { updater }),
+  ...(import.meta.env.MODE === 'inside' ? { updatedWithPackage: true, desktopSwitch, newerVersion } : { updater }),
 
   // Host-side agent credential login (Phase 5, L3 / multi-agent G3). Stores
   // each agent's credential under ITS OWN provider store — the same per-provider

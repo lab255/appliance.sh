@@ -442,6 +442,13 @@ export interface DesktopSwitchHost {
   ask(): Promise<void>;
 }
 
+export interface NewerVersionHost {
+  /** The version that can be downloaded, if it is newer than this one. A look that failed says nothing. */
+  get(): Promise<string | null>;
+  /** In the browser. Nothing is downloaded or installed by the app. */
+  openDownloadPage(): Promise<void>;
+}
+
 export interface ConsoleHost extends InspectionHost {
   /** Workbench bindings (desktop only). */
   workbench?: WorkbenchHost;
@@ -509,6 +516,8 @@ export interface ConsoleHost extends InspectionHost {
   updater?: UpdaterHost;
   /** This app is part of a package that is updated as a whole. It has no `updater` then. */
   updatedWithPackage?: boolean;
+  /** Whether there is a newer version of that package. */
+  newerVersion?: NewerVersionHost;
   /** The way to the other desktop app of that package. */
   desktopSwitch?: DesktopSwitchHost;
   /** Optional host identity. This never authorizes local apps or grants. */
