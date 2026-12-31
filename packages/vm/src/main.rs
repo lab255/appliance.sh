@@ -1164,7 +1164,7 @@ fn execute(cli: Cli) -> Result<()> {
             let runtime_enabled = runtime && spec.runtime;
             let changed = resized || dev_enabled || mount_changed || docker_enabled || cluster_enabled || agent_only_enabled || runtime_enabled;
             if changed {
-                store::save_spec(&spec)?;
+                save_changed(&name, &spec, cluster_enabled, |pid| stop_and_wait(&name, pid))?;
             }
             // Only now, as all that can be refused has been: its shell may still work.
             stop_failed_start(&name)?;
@@ -1185,9 +1185,6 @@ fn execute(cli: Cli) -> Result<()> {
                         "note: VM '{name}' is already running — docker provisioning applies on its next boot"
                     );
                 }
-                if cluster_enabled {
-                    println!("promoting VM '{name}' to the lazy cluster layer — performing a full re-up");
-                }
                 if agent_only_enabled {
                     println!(
                         "note: VM '{name}' is already running — agent-only mode applies on its next boot"
@@ -1197,11 +1194,6 @@ fn execute(cli: Cli) -> Result<()> {
                     println!(
                         "note: VM '{name}' is already running — the shared folder applies on its next boot"
                     );
-                }
-            }
-            if cluster_enabled {
-                if let Some(pid) = store::read_live_pid(&name) {
-                    stop_and_wait(&name, pid)?;
                 }
             }
             let paths = VmPaths::for_name(&name);
@@ -1470,16 +1462,7 @@ fn execute(cli: Cli) -> Result<()> {
             result
         }
 
-        Cmd::Stop { name } => {
-            match store::read_live_pid(&name) {
-                Some(pid) => {
-                    println!("stopping VM '{name}' (pid {pid})");
-                    stop_and_wait(&name, pid)?;
-                }
-                None => println!("VM '{name}' is not running"),
-            }
-            Ok(())
-        }
+        Cmd::Stop { name } => stop_host(&name, |pid| stop_and_wait(&name, pid)),
 
         Cmd::Status { name } => {
             let spec = store::load_spec(&name)?;
@@ -2965,6 +2948,59 @@ fn ensure_spec_for_up(name: &str, runtime: bool) -> Result<VmSpec> {
     Ok(spec)
 }
 
+/// A VM gets the cluster when it starts, so one that runs is stopped. That comes
+/// first: if it is refused, the next `up` must not wait for a cluster that never
+/// comes.
+fn save_changed(name: &str, spec: &VmSpec, cluster_enabled: bool, stop: impl FnOnce(i32) -> Result<()>) -> Result<()> {
+    // A copied folder can have settings with the name of another VM.
+    if cluster_enabled && process_of(name)?.is_some() {
+        println!("promoting VM '{name}' to the lazy cluster layer — performing a full re-up");
+        stop_host(name, stop)?;
+    }
+    store::save_spec(spec)
+}
+
+/// Ends the process that hosts the VM, and no other one.
+fn stop_host(name: &str, stop: impl FnOnce(i32) -> Result<()>) -> Result<()> {
+    match process_of(name)? {
+        None => println!("VM '{name}' is not running"),
+        Some((pid, true)) => {
+            println!("stopping VM '{name}' (pid {pid})");
+            stop(pid)?;
+        }
+        Some((pid, false)) => {
+            store::forget_pid(name, pid)?;
+            println!("VM '{name}' is not running. Process {pid} is another program, so nothing was stopped.");
+        }
+    }
+    Ok(())
+}
+
+/// The live process that the pidfile names, and whether it hosts the VM. For
+/// whoever is about to stop it, so it is an error if that is not known.
+fn process_of(name: &str) -> Result<Option<(i32, bool)>> {
+    let Some(pid) = store::read_live_pid(name) else {
+        if store::is_pidfile_damaged(name) {
+            let pidfile = VmPaths::for_name(name).pidfile();
+            bail!(
+                "{0} does not say which process runs the VM '{name}', so nothing was stopped.\n\
+                 Next: if the VM still runs, end its process. Then delete {0}, and run this command again.",
+                pidfile.display()
+            );
+        }
+        return Ok(None);
+    };
+    match other_than_this(pid, store::is_host(name, pid)) {
+        Some(is_host) => Ok(Some((pid, is_host))),
+        None => bail!("{}", store::not_known(name, pid, "nothing was stopped")),
+    }
+}
+
+/// The process that stops a VM is never the one that hosts it.
+fn other_than_this(pid: i32, is_host: Option<bool>) -> Option<bool> {
+    if u32::try_from(pid) == Ok(std::process::id()) { Some(false) } else { is_host }
+}
+
 /// Wait for it too: a caller that goes straight on to `up` would otherwise be
 /// told that the dying VM is ready.
 fn stop_and_wait(name: &str, pid: i32) -> Result<()> {
@@ -2982,35 +3018,29 @@ fn stop_and_wait(name: &str, pid: i32) -> Result<()> {
 /// A VM that failed to start stays on, for a look inside, but never gets ready.
 /// So starting it again begins with stopping it. Its disks are kept.
 fn stop_failed_start(name: &str) -> Result<()> {
-    let Some(pid) = store::read_live_pid(name) else {
-        return Ok(());
-    };
-    let Some(why) = why_start_failed(bringup::read(&VmPaths::for_name(name).dir)) else {
-        return Ok(());
-    };
-    end_failed_start(name, pid, &why, store::is_host(name, pid), |pid| stop_and_wait(name, pid))
+    let last = || bringup::read(&VmPaths::for_name(name).dir);
+    end_failed_start(name, last, |pid| stop_and_wait(name, pid))
 }
 
 fn end_failed_start(
     name: &str,
-    pid: i32,
-    why: &str,
-    is_host: Option<bool>,
+    last: impl FnOnce() -> Option<bringup::Bringup>,
     stop: impl FnOnce(i32) -> Result<()>,
 ) -> Result<()> {
-    match is_host {
-        Some(true) => {
+    // What failed is of this one. Another one can come from here on.
+    let failed = store::read_live_pid(name);
+    let Some(why) = why_start_failed(last()) else {
+        return Ok(());
+    };
+    match process_of(name).map_err(|error| anyhow::anyhow!("The last start of VM '{name}' failed: {why}\n{error}"))? {
+        None => Ok(()),
+        Some((pid, _)) if Some(pid) != failed => Ok(()),
+        Some((pid, true)) => {
             println!("The last start of VM '{name}' failed: {why}\nStopping it, to start it again. What it has saved is kept.");
             stop(pid)
         }
         // It crashed, and something else has its number by now.
-        Some(false) => store::forget_pid(name, pid),
-        None => bail!(
-            "The last start of VM '{name}' failed: {why}\n\
-             It is not known whether process {pid} still belongs to it, so nothing was stopped.\n\
-             Next: if it does, end it with `appliance vm stop{}`. Otherwise restart this computer. Then run this command again.",
-            doctor::name_flag(name)
-        ),
+        Some((pid, false)) => store::forget_pid(name, pid),
     }
 }
 
@@ -3717,32 +3747,201 @@ mod tests {
     #[test]
     fn only_the_host_of_a_failed_vm_is_stopped() {
         let name = "failed-start";
-        let pid = std::process::id() as i32;
-        let end = |is_host| {
-            store::write_pidfile(name).unwrap();
+        let paths = VmPaths::for_name(name);
+        let end = || {
             let stopped = std::cell::Cell::new(None);
-            let result = end_failed_start(name, pid, "why", is_host, |pid| {
+            let result = end_failed_start(name, || bringup::read(&paths.dir), |pid| {
                 stopped.set(Some(pid));
                 Ok(())
             });
-            (result, stopped.get(), store::read_live_pid(name))
+            (result.map_err(|error| error.to_string()), stopped.get())
         };
-        let (result, stopped, _) = end(Some(true));
-        assert!(result.is_ok() && stopped == Some(pid));
-        // Another process has its number: it is left alone, and the VM does not run.
-        let (result, stopped, live) = end(Some(false));
-        assert!(result.is_ok() && stopped.is_none() && live.is_none());
-        let (result, stopped, live) = end(None);
-        assert!(result.unwrap_err().to_string().contains("nothing was stopped"));
-        assert!(stopped.is_none() && live == Some(pid));
+        let mut host = store::stand_in::host(name, "/opt/bin/appliance-vm");
+        // One that did not fail goes on.
+        bringup::set(&paths.dir, bringup::Phase::Booting, None);
+        assert_eq!(end(), (Ok(()), None));
+        bringup::set(&paths.dir, bringup::Phase::Failed, Some("why".into()));
+        assert_eq!(end(), (Ok(()), Some(host.id() as i32)));
+        host.kill().unwrap();
+        host.wait().unwrap();
+        assert_eq!(end(), (Ok(()), None));
 
-        // All of it, with this process, which hosts nothing.
+        // The next one comes just after this was read, which is not of it.
+        for is_first_there in [false, true] {
+            let first = is_first_there.then(|| store::stand_in::host(name, "/opt/bin/appliance-vm"));
+            let next = std::cell::RefCell::new(None);
+            let last = || {
+                let last = bringup::read(&paths.dir);
+                if let Some(mut first) = first {
+                    first.kill().unwrap();
+                    first.wait().unwrap();
+                }
+                next.replace(Some(store::stand_in::host(name, "/opt/bin/appliance-vm")));
+                last
+            };
+            end_failed_start(name, last, |_| bail!("it was stopped")).unwrap();
+            let mut next = next.take().unwrap();
+            assert_eq!(store::read_live_pid(name), Some(next.id() as i32));
+            next.kill().unwrap();
+            next.wait().unwrap();
+        }
+
+        // Another process has its number: it is left alone, and the VM does not run.
+        store::stand_in::leave_pidfile(name, std::process::id());
+        assert_eq!(end(), (Ok(()), None));
+        assert_eq!(store::read_live_pid(name), None);
+
+        for damaged in ["", "12x", "0"] {
+            std::fs::write(paths.pidfile(), damaged).unwrap();
+            let (result, stopped) = end();
+            let error = result.unwrap_err();
+            assert!(error.contains("failed: why") && error.contains("nothing was stopped"), "{error}");
+            assert!(stopped.is_none() && paths.pidfile().exists());
+        }
         #[cfg(unix)]
         {
-            bringup::set(&VmPaths::for_name(name).dir, bringup::Phase::Failed, Some("why".into()));
-            stop_failed_start(name).unwrap();
-            assert_eq!(store::read_live_pid(name), None);
+            let mut unknown = store::stand_in::host(name, "/opt/bin/their-engine");
+            let (result, stopped) = end();
+            assert!(result.unwrap_err().contains("not known whether") && stopped.is_none());
+            unknown.kill().unwrap();
+            unknown.wait().unwrap();
         }
+        std::fs::remove_dir_all(&paths.dir).unwrap();
+    }
+
+    #[test]
+    fn a_vm_that_cannot_be_stopped_keeps_its_settings() {
+        let name = "promoted";
+        let pidfile = VmPaths::for_name(name).pidfile();
+        let mut spec = ensure_spec(name).unwrap();
+        spec.cluster = false;
+        store::save_spec(&spec).unwrap();
+        spec.cluster = true;
+        let is_cluster = || store::load_spec(name).unwrap().unwrap().cluster;
+        let save = |cluster_enabled| {
+            let stopped = std::cell::Cell::new(None);
+            let result = save_changed(name, &spec, cluster_enabled, |pid| {
+                assert!(!is_cluster());
+                stopped.set(Some(pid));
+                Ok(())
+            });
+            (result.map_err(|error| error.to_string()), stopped.get())
+        };
+        let refused = |why: &str| {
+            let (result, stopped) = save(true);
+            let error = result.unwrap_err();
+            assert!(error.contains(why) && stopped.is_none() && !is_cluster(), "{error}");
+        };
+
+        std::fs::write(&pidfile, "12x").unwrap();
+        refused("nothing was stopped");
+        #[cfg(unix)]
+        {
+            let mut unknown = store::stand_in::host(name, "/opt/bin/their-engine");
+            refused("not known whether");
+            unknown.kill().unwrap();
+            unknown.wait().unwrap();
+        }
+        // Another program has the number, while a process is starting the VM.
+        let starts = store::host(name).unwrap();
+        store::stand_in::leave_pidfile(name, std::process::id());
+        refused("just now");
+        drop(starts);
+        assert!(save_changed(name, &spec, true, |_| bail!("no")).is_ok() && is_cluster());
+
+        let mut before = spec.clone();
+        before.cluster = false;
+        store::save_spec(&before).unwrap();
+        let mut host = store::stand_in::host(name, "/opt/bin/appliance-vm");
+        // Whatever else changes needs no stop.
+        assert_eq!(save(false), (Ok(()), None));
+        assert!(is_cluster());
+        store::save_spec(&before).unwrap();
+        assert_eq!(save(true), (Ok(()), Some(host.id() as i32)));
+        assert!(is_cluster());
+        // The settings of this one in the folder of another, which does not run.
+        save_changed("promoted-copy", &spec, true, |_| bail!("another one was stopped")).unwrap();
+        host.kill().unwrap();
+        host.wait().unwrap();
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_host_of_a_vm_is_stopped() {
+        let name = "stopped";
+        let paths = VmPaths::for_name(name);
+        let stop = || {
+            let stopped = std::cell::Cell::new(None);
+            let result = stop_host(name, |pid| {
+                stopped.set(Some(pid));
+                Ok(())
+            });
+            (result.map_err(|error| error.to_string()), stopped.get())
+        };
+        // There is none.
+        assert_eq!(stop(), (Ok(()), None));
+
+        let mut host = store::stand_in::host(name, "/opt/bin/appliance-vm");
+        let pid = Some(host.id() as i32);
+        assert_eq!((stop(), store::read_live_pid(name)), ((Ok(()), pid), pid));
+        host.kill().unwrap();
+        host.wait().unwrap();
+        assert_eq!(stop(), (Ok(()), None));
+
+        // Its number is of another program by now.
+        let mut other = store::stand_in::other();
+        store::stand_in::leave_pidfile(name, other.id());
+        assert_eq!(stop(), (Ok(()), None));
+        assert!(!paths.pidfile().exists() && other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
+
+        // One that may be it stays, and so does what tells of it.
+        #[cfg(unix)]
+        {
+            let mut unknown = store::stand_in::host(name, "/opt/bin/their-engine");
+            let (result, stopped) = stop();
+            assert!(result.unwrap_err().contains("not known whether") && stopped.is_none());
+            assert_eq!(store::read_live_pid(name), Some(unknown.id() as i32));
+            unknown.kill().unwrap();
+            unknown.wait().unwrap();
+        }
+
+        // Nothing tells which one it is.
+        for damaged in ["", "12x", "1", "0", "-1", "-4321"] {
+            std::fs::write(paths.pidfile(), damaged).unwrap();
+            let (result, stopped) = stop();
+            assert!(result.unwrap_err().contains("nothing was stopped") && stopped.is_none(), "{damaged:?}");
+            assert!(paths.pidfile().exists());
+        }
+
+        // Never the one that asks, not even if it looks like the host.
+        let own = std::process::id();
+        std::fs::write(paths.pidfile(), own.to_string()).unwrap();
+        assert_eq!(stop(), (Ok(()), None));
+        assert_eq!(other_than_this(own as i32, Some(true)), Some(false));
+        assert_eq!(other_than_this(own as i32 + 1, Some(true)), Some(true));
+        std::fs::remove_dir_all(&paths.dir).unwrap();
+    }
+
+    /// Where the file system says that they are one.
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_is_stopped_under_each_way_to_write_its_name() {
+        let (name, other) = ("one-shop", "One-Shop");
+        let mut host = store::stand_in::host(name, "/opt/bin/appliance-vm");
+        let pid = Some(host.id() as i32);
+        if store::read_live_pid(other) == pid {
+            let stopped = std::cell::Cell::new(None);
+            stop_host(other, |pid| {
+                stopped.set(Some(pid));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(stopped.get(), pid);
+        }
+        host.kill().unwrap();
+        host.wait().unwrap();
         std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
     }
 
