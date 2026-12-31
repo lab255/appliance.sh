@@ -1347,6 +1347,65 @@ index 70cc760..594e7dc 100644
 +        assert!(f.x >= 20.0 && f.x + f.width <= 360.0, "{text}: {f:?}");
 +    }
 +}
+diff --git a/crates/aluminium-gtk/src/linux/props.rs b/crates/aluminium-gtk/src/linux/props.rs
+index 070ac81..d4cc98d 100644
+--- a/crates/aluminium-gtk/src/linux/props.rs
++++ b/crates/aluminium-gtk/src/linux/props.rs
+@@ -955,14 +955,15 @@ fn sync_pass_through(entry: &WidgetEntry) {
+ const CONTEXT_MENU_KEY: &str = "alu-context-menu";
+ 
+ /// Whether a widget inside `root` (not `root` itself) under `(x, y)` has a
+-/// context menu of its own: the innermost menu wins.
++/// context menu of its own: the innermost menu wins. A web view's page has
++/// one, or says by itself what the click does.
+ fn inner_context_menu(root: &gtk4::Widget, x: f64, y: f64) -> bool {
+     let mut current = root.pick(x, y, gtk4::PickFlags::DEFAULT);
+     while let Some(widget) = current {
+         if &widget == root {
+             return false;
+         }
+-        if has_context_menu(&widget) {
++        if has_context_menu(&widget) || widget.type_().name() == "WebKitWebView" {
+             return true;
+         }
+         current = widget.parent();
+diff --git a/crates/aluminium-macos/src/appkit/context_menu.rs b/crates/aluminium-macos/src/appkit/context_menu.rs
+index 1c4a0d2..a1a23a3 100644
+--- a/crates/aluminium-macos/src/appkit/context_menu.rs
++++ b/crates/aluminium-macos/src/appkit/context_menu.rs
+@@ -7,10 +7,10 @@
+ //! `Prop::ContextMenu(true)`, as AppKit passes an unhandled
+ //! `rightMouseDown:` up the responder chain to a view with a menu. A text
+ //! input, secure input, text area or number input on the way keeps its own
+-//! editing menu (the event goes to AppKit). Shift-F10 asks for the focused
+-//! widget, and a surface's VoiceOver "show menu" action for the surface,
+-//! both at the widget's centre. The core answers with `ShowContextMenu`, or
+-//! with nothing.
++//! editing menu, and a web view its page's (the event goes to AppKit).
++//! Shift-F10 asks for the focused widget, and a surface's VoiceOver "show
++//! menu" action for the surface, both at the widget's centre. The core
++//! answers with `ShowContextMenu`, or with nothing.
+ //!
+ //! **Showing.** `ShowContextMenu` builds the `NSMenu` at once, so a
+ //! `SetMenuItemState` later in the batch applies to it, and leaves it
+@@ -101,11 +101,15 @@ pub(super) struct HeldMenu {
+ 
+ /// Whether a widget of `kind` keeps the platform's own editing menu (the
+ /// protocol's exception: text inputs, secure inputs and text areas; a
+-/// number input's own `ContextMenu` applies).
++/// number input's own `ContextMenu` applies), or leaves the click to its
++/// page (a web view).
+ fn keeps_editing_menu(kind: WidgetKind) -> bool {
+     matches!(
+         kind,
+-        WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea
++        WidgetKind::TextInput
++            | WidgetKind::SecureInput
++            | WidgetKind::TextArea
++            | WidgetKind::WebView
+     )
+ }
+ 
 diff --git a/crates/aluminium-macos/src/appkit/toolbar.rs b/crates/aluminium-macos/src/appkit/toolbar.rs
 index 0cfdd28..977f90b 100644
 --- a/crates/aluminium-macos/src/appkit/toolbar.rs
