@@ -131,6 +131,26 @@ it.each([['appliance.json'], ['appliance.stack.json']])('runs what `dev` deploye
   expect(started()).toEqual(['dev --profile local']);
 });
 
+it.each([
+  ['is linked', { name: 'shop' }, null, 'dev'],
+  ['is linked to another project', { name: 'shop' }, 'old', 'deploy'],
+  ['gets another app', { name: 'other' }, null, 'dev'],
+])('starts nothing when the folder %s during the question', async (what, manifest, linkedTo, command) => {
+  write('appliance.json', { name: 'shop' });
+  const link = (projectName: string) => write('.appliance/link.json', { projectName, environmentName: 'dev' });
+  if (linkedTo) link(linkedTo);
+  vi.mocked(prompts.confirm).mockImplementation((async () => {
+    if (what.startsWith('is linked')) link('original');
+    write('appliance.json', manifest);
+    return true;
+  }) as never);
+  await init(true);
+  expect(asked()[0]).toMatch(command === 'dev' ? /^Run/ : /^Deploy/);
+  expect(started()).toEqual([]);
+  expect(output.join('\n')).toContain('Nothing was started.');
+  expect(process.exit).toHaveBeenCalledWith(1);
+});
+
 // `dev` starts only the default VM.
 it('stays with `deploy` for another VM, and names its profile', async () => {
   write('appliance.json', {});

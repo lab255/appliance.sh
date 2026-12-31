@@ -206,6 +206,11 @@ export function resolveManifestPath(cmd: Command): string | null {
   }
 
   const dir = dirOpt ? path.resolve(process.cwd(), dirOpt) : process.cwd();
+  // Named by the user, it is that file, and none that comes before it.
+  if (fileOpt && cmd.getOptionValueSource('file') === 'cli') {
+    const named = path.join(dir, fileOpt);
+    return fs.existsSync(named) ? named : null;
+  }
   const matches = MANIFEST_FILENAMES.map((name) => path.join(dir, name)).filter((p) => fs.existsSync(p));
   if (matches.length === 0) return null;
 

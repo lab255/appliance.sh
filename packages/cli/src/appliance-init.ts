@@ -271,6 +271,12 @@ function nextCommand(profile: string, cwd: string): 'dev' | 'deploy' {
   return link.projectName === project && link.environmentName === DEFAULT_STACK_ENVIRONMENT ? 'dev' : 'deploy';
 }
 
+/** What a yes to the offer is about: the app, and the link that `deploy` follows (`dev` follows none). */
+function offerOf(profile: string, cwd: string): string {
+  const link = nextCommand(profile, cwd) === 'deploy' ? readLink() : null;
+  return JSON.stringify([detectAppName(cwd), link?.projectName, link?.environmentName]);
+}
+
 async function handOff(ctx: { name: string; deploy: boolean; yes: boolean; isTTY: boolean }): Promise<void> {
   // The subprocess pins the VM's future profile explicitly; its
   // lazy cluster bring-up creates and activates that profile.
@@ -296,9 +302,17 @@ async function handOff(ctx: { name: string; deploy: boolean; yes: boolean; isTTY
 
   // Interactive: offer to run it now, naming the app so the prompt is concrete.
   const verb = command === 'dev' ? 'Run' : 'Deploy';
+  const offer = offerOf(profile, process.cwd());
   const go = await confirm({ message: `${verb} ${detectAppName(process.cwd())} now?`, default: true });
   if (!go) {
     console.log(`  ${chalk.cyan('→')} when you're ready: ${shown}`);
+    return;
+  }
+  // The question may have waited for long, and the folder can have been deployed from elsewhere.
+  if (offer !== offerOf(profile, process.cwd())) {
+    console.log(chalk.yellow('This folder, or its link, changed during the question. Nothing was started.'));
+    console.log(`  ${chalk.cyan('→')} run \`appliance init\` again, and it offers what fits now`);
+    process.exit(1);
     return;
   }
   process.exit(spawnSelf([command, '--profile', profile]));

@@ -70,6 +70,28 @@ it('names the file it wrote when `dev` would run another one', async () => {
   expect(await configure('shop', '--file', './appliance.json')).toContain(`appliance deploy --file ${inQuotes(file)}`);
 });
 
+it.each([
+  ['shop', []],
+  ['.', ['--directory', 'shop']],
+])('takes the appliance.json that was named, and not the code next to it: in %s %j', async (folder, args) => {
+  vi.stubEnv('APPLIANCE_TRUST_MANIFEST', '1');
+  const file = path.join(root, 'shop/appliance.json');
+  const code = path.join(root, 'shop/appliance.js');
+  fs.writeFileSync(file, shop);
+  fs.writeFileSync(code, `export default ${shop.replace('shop', 'other')}`);
+  await configure(folder, ...args, '--file', 'appliance.json');
+  expect(output.join('\n')).toContain(`wrote ${file}`);
+  expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ name: 'shop', platform: 'linux/amd64' });
+});
+
+it('writes the appliance.json that was named and is not there yet, and leaves the code alone', async () => {
+  const code = path.join(root, 'shop/appliance.js');
+  fs.writeFileSync(code, 'mine');
+  expect(await configure('shop', '--file', 'appliance.json')).toContain('appliance deploy --file ');
+  expect(JSON.parse(fs.readFileSync(path.join(root, 'shop/appliance.json'), 'utf8')).name).toBe('shop');
+  expect(fs.readFileSync(code, 'utf8')).toBe('mine');
+});
+
 /** Does something in the folder while "Save changes?" waits, and says yes. */
 const whileItWaits = (change: () => void) =>
   vi.mocked(prompts.confirm).mockImplementation((async () => {
