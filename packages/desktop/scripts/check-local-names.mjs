@@ -4,8 +4,7 @@
 //
 //   node scripts/check-local-names.mjs <Appliance.app> <appliance>
 //
-// It writes to ~/.appliance and /etc/hosts, so it only runs on a computer that GitHub
-// made for this run.
+// It writes to ~/.appliance, so it only runs on a computer that GitHub made for this run.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
@@ -60,20 +59,21 @@ async function arrives(by, pathname, seconds) {
   throw new Error(`the ${by} did not ask for ${pathname} in ${seconds} s`);
 }
 
-async function commandAsks(when) {
-  heard.length = 0;
+async function commandAsks() {
   const begun = Date.now();
   // Not as the server's own process: it has to answer in the meantime.
   await promisify(execFile)(command, ['app', 'list'], { timeout: 30_000 }).catch((error) => {
     // What it makes of the answer is not what is checked here.
-    if (error.killed) throw new Error(`the command did not end in 30 s, ${when}`);
+    if (error.killed) throw new Error('the command did not end in 30 s');
   });
   assert.equal((await arrives('command', '/api/v1/projects', 1)).host, host);
-  console.log(`The command asks the server, ${when}: ${Date.now() - begun} ms`);
+  console.log(`The command asks the server: ${Date.now() - begun} ms`);
 }
 
 try {
-  await commandAsks('as the system is');
+  // Before the app is opened: the app saves the login in the keychain, and macOS then asks
+  // the person at the Mac before the command may read it. Nobody is there to answer.
+  await commandAsks();
 
   heard.length = 0;
   execFileSync('open', [app]);
@@ -89,12 +89,6 @@ try {
     mkdirSync(SCREENS, { recursive: true });
     execFileSync('screencapture', ['-x', join(SCREENS, 'app.png')]);
   }
-
-  // As some have done to help themselves.
-  const add = `printf '127.0.0.1 %s\\n' ${NAME} >> /etc/hosts; dscacheutil -flushcache; killall -HUP mDNSResponder`;
-  execFileSync('sudo', ['sh', '-c', add]);
-  await new Promise((done) => setTimeout(done, 2000));
-  await commandAsks('with the name in /etc/hosts');
 } finally {
   console.log(heard.map((one) => JSON.stringify(one)).join('\n'));
   server.close();
