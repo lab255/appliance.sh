@@ -445,6 +445,8 @@ export interface DesktopSwitchHost {
 export interface NewerVersionHost {
   /** The version that can be downloaded, if it is newer than this one. A look that failed says nothing. */
   get(): Promise<string | null>;
+  /** Look now, and hear what `get` says then. It fails without an answer, as nobody knows then. */
+  look(): Promise<string | null>;
   /** In the browser. Nothing is downloaded or installed by the app. */
   openDownloadPage(): Promise<void>;
 }

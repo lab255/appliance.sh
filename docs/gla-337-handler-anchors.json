@@ -1283,5 +1283,10 @@
     "file": "packages/app/src/components/newer-version.tsx",
     "component": "DownloadButton",
     "handler": "onClick={open}"
+  },
+  {
+    "file": "packages/app/src/components/newer-version.tsx",
+    "component": "Check",
+    "handler": "onClick={check}"
   }
 ]

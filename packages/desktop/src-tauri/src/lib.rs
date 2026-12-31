@@ -8267,6 +8267,8 @@ pub fn run() {
             #[cfg(all(target_os = "macos", feature = "inside"))]
             newer::newer_version,
             #[cfg(all(target_os = "macos", feature = "inside"))]
+            newer::look_for_newer,
+            #[cfg(all(target_os = "macos", feature = "inside"))]
             newer::open_download_page,
             #[cfg(unix)]
             local_names::local_name_request,
