@@ -10,7 +10,11 @@ import { button, click, finish, fits, has, home, replace, start, ui, until, widg
 before(() => start(undefined, null));
 after(finish);
 
-const prefs = async () => JSON.parse(await readFile(join(home, '.appliance/shell-window.json'), 'utf8'));
+const kept = () => join(home, '.appliance/shell-window.json');
+const prefs = async () => JSON.parse(await readFile(kept(), 'utf8'));
+/** What was chosen is shown at once, and is in the file a moment later. */
+const saved = (key: string, value: boolean) =>
+  until(`${key} in the file`, () => existsSync(kept()) && JSON.parse(readFileSync(kept(), 'utf8'))[key] === value);
 /** A side of the switch between the two: a label, right after what is pressed. */
 const side = (label: string) => {
   const all = widgets();
@@ -27,7 +31,7 @@ test('a new computer opens the Catalogue, with nothing about building', async ()
 
 test('it says once what this is, until that is closed', async () => {
   await until('the welcome', () => has('Welcome to Appliance'));
-  assert.equal((await prefs()).welcomed, true);
+  await saved('welcomed', true);
   await click('Close');
   await until('no welcome', () => !has('Welcome to Appliance'));
   assert.ok(has('Journal'));
@@ -273,6 +277,7 @@ test('it can be put away again, and building is out of sight', async () => {
   // There is no launcher here to open another window, so it is for the next time.
   await click('Choose');
   await until('it is kept', () => has('Each has its own window the next time Appliance opens.') || has('Chosen'));
+  await saved('together', false);
   assert.deepEqual(await prefs(), { workspace: true, together: false, changes: false, welcomed: true, hinted: true });
   await click('Turn Off');
   await until('no way to it', () => !widgets().some((w) => w.items?.includes('Workspace')) && !!button('Turn On'));

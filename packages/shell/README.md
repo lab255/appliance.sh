@@ -62,6 +62,7 @@ skipped, and `pnpm build` and `pnpm verify` say so at the end.
 | `src/app-ui.ts`             | The page about an app, and what it may do                        |
 | `src/desktop-store.ts`      | Installed apps, over `appliance runtime`; `demo-store.ts`        |
 | `src/windows.ts`            | What a window asks of `bin/appliance-shell.mjs`                  |
+| `src/put.ts`                | Saving files that other windows save too                         |
 | `src/browser-use.ts`        | Starts the server for browsers, and knows that it answers        |
 | `src/browser-asks.ts`       | Which window asks the person when a browser wants something      |
 | `src/talk.ts`               | How these programs ask each other things                         |
@@ -118,8 +119,13 @@ What was chosen in Settings is in `~/.appliance/shell-window.json`:
 { "workspace": true, "together": false }
 ```
 
-Without that file the Workspace is on if there are boards already. Each window
-is a process, as Aluminium opens windows only at startup.
+Without that file the Workspace is on if there are boards already. One that can't be
+read is never saved over: Appliance opens as without it, and says so when something is
+changed in Settings. What reads a file and then writes over it does so with `locked`
+of `src/put.ts`, so that two windows that save at once both keep their change. Here
+the lock is `shell-window.lock`, beside the file.
+
+Each window is a process, as Aluminium opens windows only at startup.
 `bin/appliance-shell.mjs` starts them and stays: a window asks it to open or
 close another by leaving a file for it and sending `SIGUSR2`.
 

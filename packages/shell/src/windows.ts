@@ -3,12 +3,14 @@
  * opened them. Like self-files.ts, it always uses the original of this file.
  */
 
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parsePrefs, SELF, type Applet, type Prefs } from './applets.ts';
 import type { Keeps, Shows } from './browser-asks.ts';
+import { locked, onceFree, put } from './put.ts';
 import { talkOver, type Talk } from './talk.ts';
 
 const file = (home: string) => join(home, '.appliance', 'shell-window.json');
@@ -21,21 +23,41 @@ const quietly = <T>(read: () => T, otherwise: T): T => {
   }
 };
 
+/** What was chosen, or what is usual where that can't be read. */
 export function readPrefs(home = homedir()): Prefs {
-  const boards = quietly(() => readdirSync(join(home, '.appliance', 'shell')), []);
   const json = quietly(() => readFileSync(file(home), 'utf8'), null);
+  return quietly(() => prefsFrom(json, home), prefsFrom(null, home));
+}
+function prefsFrom(json: string | null, home: string): Prefs {
+  const boards = quietly(() => readdirSync(join(home, '.appliance', 'shell')), []);
   // Whoever has built something before there was a choice still builds. Commenting on Appliance itself is no building.
   const builds = boards.some((name) => name.endsWith('.json') && name !== `${SELF}.json`);
-  return quietly(() => parsePrefs(json, builds), parsePrefs(null, builds));
+  return parsePrefs(json, builds);
 }
 
-/** Change these, and leave the rest as it is there now. */
-export function writePrefs(change: Partial<Prefs>, home = homedir()): void {
-  mkdirSync(join(home, '.appliance'), { recursive: true });
-  const made = `${file(home)}.${process.pid}`;
-  writeFileSync(made, `${JSON.stringify({ ...readPrefs(home), ...change }, null, 2)}\n`);
-  // In one go, as another may read it at any time.
-  renameSync(made, file(home));
+/**
+ * Change these, and leave the rest as it is there now. Other windows wait for that. A file that can't be read is not
+ * saved over, as nobody knows then what was chosen: that is an error.
+ */
+export const writePrefs = (change: Partial<Prefs>, home = homedir()): Promise<void> =>
+  locked(join(home, '.appliance', 'shell-window.lock'), async () => {
+    const now = prefsFrom(await chosen(file(home)), home);
+    await put(file(home), `${JSON.stringify({ ...now, ...change }, null, 2)}\n`);
+  });
+
+/** What is in this file, or null if there is none: nothing was chosen yet. */
+async function chosen(path: string): Promise<string | null> {
+  try {
+    const json = await onceFree(() => readFile(path, 'utf8'));
+    const holds: unknown = JSON.parse(json);
+    if (typeof holds !== 'object' || !holds || Array.isArray(holds)) throw new SyntaxError(json.slice(0, 40));
+    return json;
+  } catch (error) {
+    const { code, message } = error as NodeJS.ErrnoException;
+    if (code === 'ENOENT') return null;
+    // What the system says has the path already.
+    throw Object.assign(new Error(code ? message : `${path}: ${message}`), { code: 'settings-damaged' });
+  }
 }
 
 /** The number of that pipe in a window, after the three that every program has. */

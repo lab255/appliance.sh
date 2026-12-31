@@ -31,6 +31,8 @@ const ELSEWHERE = [
   // What it tells the website.
   'newer.ts',
   'page-comments.ts',
+  // Why a file is not saved, as the system would say it.
+  'put.ts',
   'sample-plugin.ts',
   'self-files.ts',
   'session.ts',

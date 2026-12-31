@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -201,7 +201,8 @@ const PACKAGED: Record<string, string> = {
 async function launch(
   args: string[],
   copy?: { base?: string; code: number },
-  after = (_home: string) => {}
+  after = (_home: string) => {},
+  before = async (_home: string) => {}
 ): Promise<string[]> {
   const root = await mkdtemp(join(home, 'root-'));
   for (const file of ['appliance-shell.mjs', 'lock.mjs', 'parent.mjs'])
@@ -215,7 +216,8 @@ async function launch(
     join(root, 'bin/window.mjs'),
     `import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 const [, , entry] = process.argv;
-console.log([entry.includes('shell-desktop') ? 'copy' : 'original', process.env.APPLIANCE_SHELL_NOTE].join(':'));
+const plain = process.env.APPLIANCE_SHELL_PLAIN ? ['plain'] : [];
+console.log([entry.includes('shell-desktop') ? 'copy' : 'original', process.env.APPLIANCE_SHELL_NOTE, ...plain].join(':'));
 const once = process.env.HOME + '/reopened';
 if (process.env.REOPEN && !existsSync(once)) {
   writeFileSync(once, '');
@@ -234,6 +236,7 @@ if (process.env.REOPEN && !existsSync(once)) {
     await writeFile(join(own, '.appliance/shell-desktop/src/desktop.ts'), `// ${copy.code}\n`);
     await writeFile(join(own, '.appliance/shell-desktop/base'), copy.base ?? digest(readSource(join(root, 'src'))));
   }
+  await before(own);
   const child = spawn(
     process.execPath,
     [join(root, 'bin/appliance-shell.mjs'), ...args.filter((a) => a !== 'reopen' && !(a in PACKAGED))],
@@ -278,6 +281,22 @@ test('the way back turns it off before any window opens, and plugins with code d
     assert.ok(!existsSync(join(home, '.appliance/shell-desktop')));
   });
   assert.deepEqual(back, ['original:']);
+});
+
+test('the way back opens also where it can’t be turned off, and then without plugins', async () => {
+  const cannot = async (home: string) => {
+    // No lock can be made there.
+    await mkdir(join(home, '.appliance/shell-window.lock'));
+  };
+  const gone = (home: string) => assert.ok(!existsSync(join(home, '.appliance/shell-desktop')));
+  const [said, ...more] = await launch(['on', '--original'], { code: 0 }, gone, cannot);
+  assert.match(said, /^original:Your change wasn’t saved: .* Plugins are off for this time.*:plain$/);
+  assert.deepEqual(more, []);
+  // With a file that can't be read it is off, so there is nothing to save.
+  const damaged = (home: string) => writeFile(join(home, '.appliance/shell-window.json'), '{"changes": tr');
+  const kept = (home: string) =>
+    assert.equal(readFileSync(join(home, '.appliance/shell-window.json'), 'utf8'), '{"changes": tr');
+  assert.deepEqual(await launch(['on', '--original'], { code: 0 }, kept, damaged), ['original:']);
 });
 
 /** What is seen on Windows: the window that asks ends, badly, as an edit that does not start. */

@@ -47,10 +47,19 @@ const SOON = 15_000;
 /** How a program ends that made a mistake, and was not made to end. */
 const CRASHES = ['SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGSEGV', 'SIGTRAP'];
 
+/** What the first windows say. */
+let first;
 if (args.includes('--original')) {
   // Here, as neither an edited copy nor a plugin has a say in it: with the switch
   // in Settings on, either could keep a person from turning it off.
-  if (readPrefs().changes) writePrefs({ changes: false });
+  try {
+    if (readPrefs().changes) await writePrefs({ changes: false });
+  } catch {
+    // This is the way back, so it opens all the same, and without what the switch lets in.
+    args.push('--no-plugins');
+    first =
+      'Your change wasn’t saved: changes to Appliance are still on. Plugins are off for this time, so you can turn changes off in Settings.';
+  }
   rmSync(copyIn(), { recursive: true, force: true });
 }
 
@@ -185,5 +194,5 @@ if (launcher) {
 if (!leaving) {
   const { browser } = readPrefs();
   if (browser) browsers?.turn(browser === 'on');
-  for (const applet of wanted.length ? wanted : windowsFor(readPrefs())) open(applet);
+  for (const applet of wanted.length ? wanted : windowsFor(readPrefs())) open(applet, first);
 }

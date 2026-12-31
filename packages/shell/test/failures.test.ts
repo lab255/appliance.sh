@@ -40,7 +40,7 @@ await settle();
 const toasts = async () =>
   (await settle(), ops.splice(0)).flatMap((op) => (op.ShowToast ? [op.ShowToast.toast.message as string] : []));
 const now = () => desk.failures.at(desk.place.peek());
-const breaks = (why: string) => () => Promise.reject(new Error(why));
+const breaks = (why: string, code?: string) => () => Promise.reject(Object.assign(new Error(why), code && { code }));
 
 test('it is of one page, and stays until it is closed or something is done there again', () => {
   let here = 'a';
@@ -125,6 +125,11 @@ test('a setting that was not saved says so on that page, and what is saved later
   assert.equal(now(), undefined);
   desk.go(SETTINGS);
   assert.ok(now(), 'it is still there');
+  host.savePrefs = breaks('/settings: null', 'settings-damaged');
+  await desk.setWorkspace(true);
+  assert.equal(now()?.title, 'Your change wasn’t saved');
+  assert.match(now()!.why, /^Appliance’s settings file can’t be read\. .* then restart Appliance\.$/);
+  assert.equal(now()?.said, '/settings: null');
   host.savePrefs = savePrefs;
   await desk.setWorkspace(true);
   assert.equal(now(), undefined);

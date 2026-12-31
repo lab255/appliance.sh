@@ -1,9 +1,8 @@
 import { execFile } from 'node:child_process';
-import { constants, existsSync } from 'node:fs';
-import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { DEFAULTS, parseSettings, type AgentId, type AgentSettings, type AgentState } from './agents.ts';
@@ -32,20 +31,13 @@ import { Plain } from './output.ts';
 import { CODE_OFF, HAS_CODE } from './plugins.ts';
 import { edited } from './self-files.ts';
 import { spawnProblem } from './problem.ts';
-import { put } from './put.ts';
+import { locked, put } from './put.ts';
 import { quoted, Session, spawnCli } from './session.ts';
 import type { Marks } from './tokens.ts';
 import { Tunnel } from './tunnel.ts';
 import { canSwitch, readPrefs, request, switchDesktop, writePrefs } from './windows.ts';
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
-
-/** How long to wait for a window that is saving, in milliseconds. It takes a few. */
-const WAIT = 3000;
-/** The last one of this process that saves. */
-let inTurn: Promise<unknown> = Promise.resolve();
-/** What SQLite calls it when another has the lock. */
-const SQLITE_BUSY = 5;
 
 async function readText(path: string): Promise<string | null> {
   try {
@@ -114,7 +106,7 @@ export class DesktopHost implements Host {
     return readPrefs(this.user);
   }
   async savePrefs(change: Partial<Prefs>): Promise<void> {
-    writePrefs(change, this.user);
+    await writePrefs(change, this.user);
   }
   show(applet: Applet, self: Applet): boolean {
     return request({ do: 'open', applet, self });
@@ -221,39 +213,9 @@ export class DesktopHost implements Host {
     });
   }
 
-  /**
-   * What is read there is what is written over, so other windows wait. The system holds the lock, for this process:
-   * it is free once that ends, however it ends, and never before. Nobody has to guess, and the file stays.
-   *
-   * Those of one process take turns, so that only one of them asks for it: each time that it is not free holds up
-   * all else for a moment.
-   */
+  /** What is read there is what is written over, so other windows wait. */
   private locked<T>(work: () => Promise<T>): Promise<T> {
-    const result = inTurn.then(() => this.withLock(work));
-    inTurn = result.catch(() => undefined);
-    return result;
-  }
-  private async withLock<T>(work: () => Promise<T>): Promise<T> {
-    const folder = join(this.home, 'shell');
-    await mkdir(folder, { recursive: true });
-    // This one says why, in a code that we know.
-    await access(folder, constants.W_OK);
-    // Nothing is ever in it.
-    const lock = new DatabaseSync(join(folder, 'boards.lock'), { timeout: 0 });
-    try {
-      for (const end = Date.now() + WAIT; ; await new Promise((done) => setTimeout(done, 20))) {
-        try {
-          lock.exec('BEGIN EXCLUSIVE');
-          break;
-        } catch (error) {
-          if ((error as { errcode?: number }).errcode !== SQLITE_BUSY) throw error;
-          if (Date.now() > end) throw new Error('another window of Appliance is still saving.');
-        }
-      }
-      return await work();
-    } finally {
-      lock.close();
-    }
+    return locked(join(this.home, 'shell', 'boards.lock'), work);
   }
 
   private machine(name: string): string {

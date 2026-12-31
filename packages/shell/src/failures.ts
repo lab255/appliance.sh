@@ -32,7 +32,7 @@ export type Fail = (title: string, error: unknown, ways?: Ways) => void;
 
 /** Those we know, by the code that the system or our own command gave. `forGood`: trying again says the same. */
 const CAUSES: Record<string, { why: string; forGood?: true }> = (() => {
-  const { full, notAllowed, noFile, notAnApp, tooLarge, blocked } = words.causes;
+  const { full, notAllowed, noFile, notAnApp, tooLarge, blocked, settings } = words.causes;
   return {
     ...Object.fromEntries(['ENOSPC', 'EDQUOT', 'disk-full'].map((code) => [code, { why: full }])),
     ...Object.fromEntries(['EACCES', 'EPERM', 'EROFS', 'not-allowed'].map((code) => [code, { why: notAllowed }])),
@@ -40,6 +40,7 @@ const CAUSES: Record<string, { why: string; forGood?: true }> = (() => {
     'not-an-app': { why: notAnApp, forGood: true },
     'too-large': { why: tooLarge, forGood: true },
     blocked: { why: blocked, forGood: true },
+    'settings-damaged': { why: settings, forGood: true },
     changed: { why: words.page.changed, forGood: true },
   };
 })();
