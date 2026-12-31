@@ -746,14 +746,8 @@ pub mod stand_in {
         let mut command = Command::new("/bin/bash");
         command.arg0(arg0).args(["run", name]).current_dir(&folder).stdin(Stdio::piped());
         let child = command.spawn().unwrap();
-        let pid = child.id() as i32;
-        // Linux says that it has started before it has its own words.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while super::arguments(pid).is_none_or(|args| args[0] != arg0) {
-            assert!(std::time::Instant::now() < deadline, "it did not start");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        fs::write(VmPaths::for_name(name).pidfile(), pid.to_string()).unwrap();
+        wait_for_words(&child, arg0);
+        fs::write(VmPaths::for_name(name).pidfile(), child.id().to_string()).unwrap();
         child
     }
 
@@ -770,7 +764,20 @@ pub mod stand_in {
     pub fn other() -> Child {
         let mut command = if cfg!(windows) { Command::new("ping") } else { Command::new("sleep") };
         command.args(if cfg!(windows) { &["-n", "60", "127.0.0.1"][..] } else { &["60"] });
-        command.stdout(Stdio::null()).spawn().unwrap()
+        let child = command.stdout(Stdio::null()).spawn().unwrap();
+        #[cfg(unix)]
+        wait_for_words(&child, "sleep");
+        child
+    }
+
+    /// Linux says that a program has started before it has its own words.
+    #[cfg(unix)]
+    fn wait_for_words(child: &Child, arg0: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while super::arguments(child.id() as i32).is_none_or(|args| args[0] != arg0) {
+            assert!(std::time::Instant::now() < deadline, "it did not start");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     /// The pidfile of a host that crashed yesterday, and had this number.
