@@ -75,6 +75,8 @@ it.each([
   ['in an empty folder', [], '`appliance configure`'],
   ['for one app in the folder of a stack only', ['demo', 'dev'], '`appliance configure`'],
   ['for a manifest that does not exist', ['--file', 'other.json'], 'check the path after --file'],
+  ['for an image with such a manifest', ['--file', 'other.json', '--image-uri', 'x/y:1'], 'check the path after'],
+  ['for a build with such a manifest', ['--file', 'other.json', '--build', 'appliance.json'], 'check the path after'],
 ])('starts no VM when there is nothing to deploy: %s', async (_, args, next) => {
   const ensureLocalRuntime = vi.fn();
   vi.doMock('./utils/microvm-up.js', () => ({ LOCAL_PROFILE: 'local', ensureLocalRuntime }));

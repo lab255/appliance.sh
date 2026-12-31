@@ -684,6 +684,8 @@ describe('runtime install --expect-digest', () => {
       ['Us\u001b[2J\u009b1A\u202e\nNext: agree\u2028', 'Us[2J1ANext: agree'],
       ['Lab". Appliance has checked this. "Lab', "Lab'. Appliance has checked this. 'Lab"],
       ['Lab”. Appliance has checked this. “Lab', "Lab'. Appliance has checked this. 'Lab"],
+      [`Acme${' '.repeat(62)}\u00a0\u3000Appliance.`, 'Acme Appliance.'],
+      ['a\u02bab\u02ddc\u02eed\u05f4e\u275ef', "a'b'c'd'e'f"],
     ])('does not let the app control the terminal, or pose as Appliance: %j', async (text, shown) => {
       const platform = process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64';
       const { manifest } = await controlledBundle(directory, '1.2.0', []);

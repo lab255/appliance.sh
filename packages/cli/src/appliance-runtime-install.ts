@@ -822,11 +822,12 @@ export async function promptForUnknownPublisher(
   }
 }
 
-/** Text that the app chose, as one quoted value. It can not end its quotes, start a line or control the terminal. */
+/** Text that the app chose, as one quoted value. It can not end its quotes, start a line, also not with many spaces, or control the terminal. */
 function fromApp(text: string): string {
   const plain = text
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '')
-    .replace(/[\p{Quotation_Mark}\u2032-\u2037\u3003]/gu, "'");
+    .replace(/\p{Zs}+/gu, ' ')
+    .replace(/[\p{Quotation_Mark}\u02ba\u02dd\u02ee\u05f4\u2032-\u2037\u275b-\u275e\u3003]/gu, "'");
   return `"${plain.length > 100 ? `${plain.slice(0, 100)}…` : plain}"`;
 }
 

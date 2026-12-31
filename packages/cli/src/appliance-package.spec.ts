@@ -67,13 +67,14 @@ describe('appliance package', () => {
 });
 
 it.each([
-  ['build', 'an empty folder', '`appliance configure`'],
-  ['up', 'an empty folder', '`appliance configure` here, and then `appliance dev`'],
-  ['up', 'a folder with a manifest', 'Next: run `appliance dev`'],
-])('`appliance %s` in %s names %s', (command, folder, next) => {
+  ['build', 'an empty folder', undefined, '`appliance configure`'],
+  ['up', 'an empty folder', undefined, '`appliance configure` here, and then `appliance dev`'],
+  ['up', 'a folder with a manifest v1', { manifest: 'v1' }, 'Next: run `appliance dev`'],
+  ['up', 'a folder with a manifest v2', { manifest: 'v2' }, 'with `appliance package`'],
+])('`appliance %s` in %s names what works there', (command, _, manifest, next) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-empty-'));
   dirs.push(dir);
-  if (folder !== 'an empty folder') fs.writeFileSync(path.join(dir, 'appliance.json'), '{}');
+  if (manifest) fs.writeFileSync(path.join(dir, 'appliance.json'), JSON.stringify(manifest));
   const result = spawnSync('bun', [path.resolve('src/appliance.ts'), command], {
     cwd: dir,
     encoding: 'utf8',
@@ -82,6 +83,7 @@ it.each([
   expect(result.status).toBe(1);
   expect(result.stderr).toContain(`Next: `);
   expect(result.stderr).toContain(next);
+  expect(result.stderr.includes('`appliance dev`')).toBe(next.includes('`appliance dev`'));
 });
 
 describe('Workbench packaging protocol (real CLI)', () => {
