@@ -8,9 +8,9 @@
  * title that is cut off in a narrow window.
  */
 
-import { Button, Column, onCleanup, Row, Show, signal, Surface, Text, ui, type Child } from 'aluminium';
+import { Button, onCleanup, Row, Show, signal, Surface, Text, ui, type Child } from 'aluminium';
 import type { Trouble } from './host.ts';
-import { buttons, caption, heading, ICON_BUTTON, iconButton, mark, mono, tell, title } from './parts.ts';
+import { buttons, caption, Column, heading, ICON_BUTTON, iconButton, mark, mono, tell, title } from './parts.ts';
 import { colors, systemOf } from './tokens.ts';
 import { words } from './words.ts';
 

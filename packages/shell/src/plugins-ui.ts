@@ -3,7 +3,6 @@
 import {
   batch,
   Button,
-  Column,
   Dyn,
   Row,
   signal,
@@ -17,7 +16,7 @@ import {
 import { SETTINGS } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { plainly } from './diff.ts';
-import { caption, checkbox, formError, heading, message, mono, scroll, select, title } from './parts.ts';
+import { caption, checkbox, Column, formError, heading, lined, message, mono, scroll, select, title } from './parts.ts';
 import {
   contents,
   CODE_OFF,
@@ -37,7 +36,7 @@ import { colors } from './tokens.ts';
 import { words } from './words.ts';
 
 const card = (...children: Child[]) =>
-  Surface(...children)
+  lined(Surface(...children))
     .background(colors.groupBackground)
     .borderColor(colors.groupBorder)
     .borderWidth(1)

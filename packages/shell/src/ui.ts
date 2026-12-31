@@ -3,7 +3,6 @@
 import {
   batch,
   Button,
-  Column,
   computed,
   Divider,
   List,
@@ -49,29 +48,32 @@ import {
   type BlockKind,
 } from './model.ts';
 import {
+  bar,
   caption,
   checkbox,
   chip,
-  dealRows,
-  NARROW,
-  SIDEBAR,
+  Column,
   commandSays,
   commandState,
+  dealRows,
   fill,
   formError,
   heading,
   hearShellEvents,
   icon,
   iconButton,
+  lined,
   log,
   message,
   mono,
+  NARROW,
   own,
   scroll,
   select,
   setCommands,
   setCommandState,
   setToolbar,
+  SIDEBAR,
   stateWord,
   tells,
   title,
@@ -140,7 +142,7 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
       : Row(...parts)
           .align('center')
           .justify('end');
-    return strip.padding([12, 6]).gap(8);
+    return bar(strip.gap(8));
   };
   // Closed, it is there again in the next window, or for the next version. Settings says it, too.
   const newer = computed(() => (desk.newer.get() === desk.newerClosed.get() ? null : desk.newer.get()));
@@ -148,22 +150,23 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
   const update = Show(
     () => desk.newerShown.get(),
     () =>
-      Row(
-        caption(() => words.settings.newer(newer.get() ?? ''))
-          .wrap()
-          .grow()
-          .minWidth(0),
-        Button(words.settings.openDownload)
-          .controlSize('small')
-          .testId('newer.open')
-          .onClick(() => desk.host.newer!.openPage()),
-        iconButton('close', words.close, () => desk.newerClosed.set(desk.newer.peek()), { quiet: true }).testId(
-          'newer.close'
+      bar(
+        Row(
+          caption(() => words.settings.newer(newer.get() ?? ''))
+            .wrap()
+            .grow()
+            .minWidth(0),
+          Button(words.settings.openDownload)
+            .controlSize('small')
+            .testId('newer.open')
+            .onClick(() => desk.host.newer!.openPage()),
+          iconButton('close', words.close, () => desk.newerClosed.set(desk.newer.peek()), { quiet: true }).testId(
+            'newer.close'
+          )
         )
+          .gap(8)
+          .align('center')
       )
-        .gap(8)
-        .align('center')
-        .padding([12, 6])
   ).shrink(0);
   // One line at a time above the page.
   const tellsHow = computed(() => desk.hint.get() && !desk.newerShown.get());
@@ -171,13 +174,14 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
   const how = Show(
     () => tellsHow.get(),
     () =>
-      Row(
-        caption(words.comments.how).wrap().grow().minWidth(0),
-        iconButton('close', words.close, () => desk.hint.set(false), { quiet: true }).testId('comments.how.close')
+      bar(
+        Row(
+          caption(words.comments.how).wrap().grow().minWidth(0),
+          iconButton('close', words.close, () => desk.hint.set(false), { quiet: true }).testId('comments.how.close')
+        )
+          .gap(8)
+          .align('center')
       )
-        .gap(8)
-        .align('center')
-        .padding([12, 6])
   ).shrink(0);
   // Elsewhere the toolbar over the board says it.
   const picks = computed(() => {
@@ -187,7 +191,7 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
   tells(() => (picks.get() ? words.comments.press : ''));
   const picking = Show(
     () => picks.get(),
-    () => waits(desk).padding([12, 6])
+    () => bar(waits(desk))
   ).shrink(0);
   // Where the sidebar folds away the switch is at the thumb's end instead.
   const below = Show(
@@ -200,10 +204,11 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
     return all.length
       ? Column(
           Divider(),
-          Row(...all)
-            .gap(16)
-            .align('center')
-            .padding([12, 6])
+          bar(
+            Row(...all)
+              .gap(16)
+              .align('center')
+          )
         ).align('stretch')
       : Column();
   });
@@ -915,11 +920,13 @@ function card(desk: Desk, live: Live, block: Block) {
         .onClick(() => (active() ? desk.stopBlock(live, id) : desk.startBlock(live, block)))
     );
   }
-  return Surface(
-    Row(...head)
-      .gap(8)
-      .align('center'),
-    body(desk, live, block)
+  return lined(
+    Surface(
+      Row(...head)
+        .gap(8)
+        .align('center'),
+      body(desk, live, block)
+    )
   )
     .background(colors.groupBackground)
     .borderColor(() =>
@@ -994,7 +1001,9 @@ function toolbar(desk: Desk, live: Live, width: () => number, mac: boolean) {
   return Dyn(() => {
     const all = JSON.parse(actions.get()) as Action[];
     if (all.length === 0) {
-      return Surface(caption(words.board.toolbarEmpty)).padding([12, 10]).testId('toolbar');
+      return lined(Surface(caption(words.board.toolbarEmpty)))
+        .padding([12, 10])
+        .testId('toolbar');
     }
     let nth = 0;
     const lines = rows
@@ -1022,7 +1031,7 @@ function toolbar(desk: Desk, live: Live, width: () => number, mac: boolean) {
       );
     // A mark can be pressed above and below its line, and a line is 25 high at the least.
     const room = Math.max(8, target - 25);
-    return Surface(...lines)
+    return lined(Surface(...lines))
       .padding([12, room])
       .gap(room)
       .testId('toolbar');
@@ -1084,7 +1093,7 @@ function shell(desk: Desk, live: Live) {
     });
   return Surface(
     Divider(),
-    head.gap(8).align('center').padding([12, 6]),
+    bar(head.gap(8).align('center')),
     log(live.shell, 5000).grow(),
     Row(input.grow()).padding([12, 8])
   )
@@ -1199,12 +1208,14 @@ function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
     ).gap(8),
     message(error, 'review.error'),
     ...edits.map((edit) =>
-      Surface(
-        heading(words.self.file(edit.file, what(edit))),
-        ...hunks(edit).flatMap(({ line, runs }) => [
-          caption(words.self.line(line)),
-          Column(...runs.map(code)).align('stretch'),
-        ])
+      lined(
+        Surface(
+          heading(words.self.file(edit.file, what(edit))),
+          ...hunks(edit).flatMap(({ line, runs }) => [
+            caption(words.self.line(line)),
+            Column(...runs.map(code)).align('stretch'),
+          ])
+        )
       )
         .background(colors.groupBackground)
         .borderColor(colors.groupBorder)
@@ -1363,7 +1374,7 @@ function agentCard(desk: Desk, { id, name, about, inside, pick, run }: AgentKind
       rows.push(caption(words.agents.account).wrap());
     }
   }
-  return Surface(...rows)
+  return lined(Surface(...rows))
     .background(colors.groupBackground)
     .borderColor(() => (chosen() ? colors.mark : colors.groupBorder))
     .borderWidth(1)

@@ -1,8 +1,8 @@
 /** What a page in a browser shows of its connection: how it gets in, and why it is not in. */
 
-import { Button, Column, computed, Dyn, Row, Surface, ui, type Child } from 'aluminium';
+import { Button, computed, Dyn, Row, Surface, ui, type Child } from 'aluminium';
 import type { Connection, Over, Stand } from './connection.ts';
-import { caption, card, fill, heading, own, scroll, title } from './parts.ts';
+import { caption, card, Column, fill, heading, own, scroll, title } from './parts.ts';
 import { banner, empty, loading, type Way } from './states.ts';
 import { words } from './words.ts';
 

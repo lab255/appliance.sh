@@ -1,10 +1,10 @@
 /** What the Catalogue's first page has besides the grid of apps to get. */
 
-import { Button, Column, Dyn, List, Row, signal, Surface, Text, type Child } from 'aluminium';
+import { Button, Dyn, List, Row, signal, Surface, Text, type Child } from 'aluminium';
 import { byline, vouched, wayTo } from './app-ui.ts';
 import { ABOUT, BUILD, INSTALLED } from './applets.ts';
 import type { Desk } from './desk.ts';
-import { caption, card, chip, heading, pressedByReturn, stateWord, tile, title } from './parts.ts';
+import { caption, card, chip, Column, heading, lined, pressedByReturn, stateWord, tile, title } from './parts.ts';
 import type { Listing, Owned } from './shelf.ts';
 import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
@@ -20,7 +20,7 @@ const RING = 4;
 
 /** A part of the page. What it is drawn in cuts off all that is beyond its edges, so those are beyond the rings. */
 export const part = (id: string, ...children: Child[]) =>
-  Surface(...children)
+  lined(Surface(...children))
     .gap(10)
     .align('stretch')
     .padding(RING)
@@ -242,15 +242,17 @@ function large(desk: Desk, item: Listing) {
       words.page.card(item.name, byline(item), item.about),
       go
     ),
-    Row(
-      onCard(desk, item.id, Button(label))
-        .accessibilityLabel(() => words.choice(label(), item.name))
-        .testId(`home.ours.${item.id}.get`)
-        .enabled(may)
-        .onClick(go)
+    Column(
+      Row(
+        onCard(desk, item.id, Button(label))
+          .accessibilityLabel(() => words.choice(label(), item.name))
+          .testId(`home.ours.${item.id}.get`)
+          .enabled(may)
+          .onClick(go)
+      )
+        .height(target)
+        .align('center')
     )
-      .height(target)
-      .align('center')
       .alignSelf('start')
       .margin({ top: -(target + 16), left: 16 + TILE + 16, bottom: 16 })
   )

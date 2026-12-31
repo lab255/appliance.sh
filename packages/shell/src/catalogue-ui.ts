@@ -2,7 +2,6 @@
 
 import {
   Button,
-  Column,
   computed,
   Divider,
   Dyn,
@@ -23,10 +22,12 @@ import { ownComments } from './comments-ui.ts';
 import type { Desk } from './desk.ts';
 import { APART, CARD, door, grid, leads, onCard, part, ours, yours } from './home-ui.ts';
 import {
+  bar,
   buttons,
   caption,
   card,
   chip,
+  Column,
   fill,
   heading,
   own,
@@ -640,16 +641,18 @@ function player(desk: Desk, id: string, width: () => number) {
   return Dyn(() => {
     if (shows.get() === 'about') return own('app', appPage(desk, id, width, true));
     return Column(
-      Row(
-        heading(name).truncation('end').grow().minWidth(0),
-        Button(words.done)
-          .controlSize('small')
-          .testId('player.done')
-          .onClick(() => desk.go(BROWSE))
-      )
-        .gap(8)
-        .align('center')
-        .padding([12, 8]),
+      bar(
+        Row(
+          heading(name).truncation('end').grow().minWidth(0),
+          Button(words.done)
+            .controlSize('small')
+            .testId('player.done')
+            .onClick(() => desk.go(BROWSE))
+        )
+          .gap(8)
+          .align('center'),
+        8
+      ),
       fill(
         Dyn(() => {
           const unvouched = shelf.unvouched.get();

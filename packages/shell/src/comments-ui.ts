@@ -1,25 +1,11 @@
 /** Commenting: the floating toolbar, the comment box, the list of comments, and what an agent proposes. */
 
-import {
-  Button,
-  Column,
-  computed,
-  Dyn,
-  Row,
-  Scroll,
-  Show,
-  signal,
-  Surface,
-  Text,
-  TextArea,
-  ui,
-  type Child,
-} from 'aluminium';
+import { Button, computed, Dyn, Row, Scroll, Show, signal, Surface, Text, TextArea, ui, type Child } from 'aluminium';
 import { AGENTS_PAGE, LIST, type Box, type Desk, type Live, type Thread } from './desk.ts';
 import { changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
 import { isOn, writer, type Board, type Note } from './model.ts';
-import { caption, card, heading, iconButton, pressedByReturn, select, type Reached } from './parts.ts';
+import { caption, card, Column, heading, iconButton, lined, pressedByReturn, select, type Reached } from './parts.ts';
 import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
 
@@ -78,7 +64,7 @@ export const pin = (desk: Desk, live: Live, part: string) => {
 
 /** Something over the page, set off from it. */
 const raised = (...children: Child[]) =>
-  Surface(...children)
+  lined(Surface(...children))
     .background(colors.elevatedBackground)
     .borderColor(colors.border)
     .borderWidth(1)

@@ -2,7 +2,7 @@
 
 import {
   announce,
-  Column,
+  Column as Stack,
   computed,
   createHandle,
   Dyn,
@@ -27,6 +27,23 @@ import type { Status } from './host.ts';
 import type { Transcript } from './output.ts';
 import { colors, systemOf, target, text } from './tokens.ts';
 import { words } from './words.ts';
+
+/**
+ * What is below each other in it starts where it is seen to start, as in Aluminium's own `VStack`. There is room beside
+ * a text, and on a Mac more beside a button, so else a button starts further in than the text above it. How much that
+ * is depends on the system, and on what the program was made with: Aluminium asks for it.
+ */
+export function lined<V extends ReturnType<typeof Stack | typeof Surface>>(view: V): V {
+  // TypeScript has no method for it, but what Aluminium is told of a view does.
+  const { style } = view as unknown as { style: object };
+  Object.assign(style, { semantics: { alignment_rects: true, grid: null, cell: null, grid_floor: null } });
+  return view;
+}
+/** Ours, in place of Aluminium's. */
+export const Column = (...children: Child[]) => lined(Stack(...children));
+
+/** A line from side to side. `high`: the room above and below it. */
+export const bar = (line: Child, high = 6) => Column(line).padding([12, high]);
 
 /** Where the sidebar folds away, and what it takes when it does not. */
 export const NARROW = 700;
@@ -145,7 +162,7 @@ export function mark(of: Sign, size = 14, color: Color = SIGNS[of]) {
 
 /** Something with an edge of its own, on a page or in a grid. */
 export const card = (id: string, ...children: Child[]) =>
-  Surface(...children)
+  lined(Surface(...children))
     .background(colors.groupBackground)
     .borderColor(colors.groupBorder)
     .borderWidth(1)

@@ -1,10 +1,24 @@
 /** The page about an app: what it is, who made it, what it may do, and getting it. */
 
-import { Button, Column, computed, Divider, Dyn, onCleanup, Row, Surface, Text, type Child } from 'aluminium';
+import { Button, computed, Divider, Dyn, onCleanup, Row, Surface, Text, type Child } from 'aluminium';
 import { ABOUT, BROWSE } from './applets.ts';
 import type { Desk } from './desk.ts';
 import { withWhy } from './failures.ts';
-import { buttons, caption, card, checkbox, chip, heading, mark, scroll, tell, tells, tile, title } from './parts.ts';
+import {
+  buttons,
+  caption,
+  card,
+  checkbox,
+  chip,
+  Column,
+  heading,
+  mark,
+  scroll,
+  tell,
+  tells,
+  tile,
+  title,
+} from './parts.ts';
 import type { Asking, Listing, Owned, Permission, Tier } from './shelf.ts';
 import {
   atComputer,
