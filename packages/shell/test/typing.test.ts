@@ -15,11 +15,12 @@ interface Op {
   InsertChild?: { parent: number; child: number };
   InsertSlotChild?: { parent: number; child: number };
   RemoveNode?: { id: number };
+  SetCommandState?: { command: string; enabled: boolean };
 }
 let runtime: { loaded(): number; capabilities(json: string): void; start(): void; dispatch(events: object[]): void };
 let wrong = 0;
 /** What each widget that is there was last told, and what it is in. */
-const [drawn, parents] = [new Map<number, Prop>(), new Map<number, number>()];
+const [drawn, parents, commands] = [new Map<number, Prop>(), new Map<number, number>(), new Map<string, boolean>()];
 const remove = (id: number) => {
   drawn.delete(id);
   parents.delete(id);
@@ -30,6 +31,7 @@ const remove = (id: number) => {
     for (const op of JSON.parse(some) as Op[]) {
       const put = op.InsertChild ?? op.InsertSlotChild;
       if (put) parents.set(put.child, put.parent);
+      if (op.SetCommandState) commands.set(op.SetCommandState.command, op.SetCommandState.enabled);
       if (op.RemoveNode) remove(op.RemoveNode.id);
       if (op.SetProp) drawn.set(op.SetProp.id, { ...drawn.get(op.SetProp.id), ...op.SetProp.prop });
     }
@@ -327,6 +329,35 @@ for (const [what, [comes, out]] of Object.entries(REVIEWS))
         await host.forget(SELF);
         resize(1120);
       });
+
+test('Customize waits for what is to be read, and leaves the comment that is behind it', async () => {
+  await own();
+  desk.edits(null);
+  const its = { part: 'block.tests', spot: null, about: 'part' as const, at: { x: 300, y: 300 } };
+  for (const [comes, out] of Object.values(REVIEWS)) {
+    desk.open(its);
+    await type('comments.text', 'Typed');
+    const { box } = desk.thread.peek()!;
+    await comes();
+    await until('the review', () => named(out) !== undefined);
+    assert.deepEqual([commands.get('customize'), commands.get('comment')], [false, false]);
+    desk.toggleCustomize();
+    assert.equal(desk.customizing.peek(), false);
+    // As Rename does, of a command that was kept.
+    desk.customize('tests');
+    desk.toggleCustomize();
+    assert.equal(desk.customizing.peek(), true);
+    await send(out, 'Clicked');
+    await until('the comment again', () => named('comments.text') !== undefined);
+    assert.equal(desk.thread.peek()?.box, box);
+    assert.equal(desk.details.peek()?.title.peek(), 'Tests');
+    assert.deepEqual([commands.get('customize'), commands.get('comment')], [true, true]);
+    desk.edits(null);
+    desk.toggleCustomize();
+  }
+  desk.closeComments();
+  await host.forget(SELF);
+});
 
 test('nothing is opened over what is to be read', async () => {
   resize(500);

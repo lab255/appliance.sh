@@ -56,6 +56,7 @@ page.onmessage = async (event) => {
       elsewhere?: string;
       without?: string;
       hold?: boolean;
+      review?: boolean;
     };
   };
   let kept: unknown;
@@ -70,6 +71,8 @@ page.onmessage = async (event) => {
     await change('tide-clock', () => (saved = other));
     kept = true;
   }
+  // An agent's changes are to be read.
+  if (data.review !== undefined) desk.current()!.edits.set(data.review ? [] : null);
   if (data.hold) freed = new Promise((resolve) => (free = resolve));
   if (data.hold === false) free();
   if (data.without) {

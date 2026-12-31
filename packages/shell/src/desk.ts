@@ -1078,7 +1078,8 @@ export class Desk {
 
   /** With the details of this card or button. Without one, with those that were open when it was closed. */
   customize(id: string | null): void {
-    this.closeComments();
+    // Rename, of a command that was kept, can be pressed during a review. A comment is back after that.
+    if (!this.reviewing.peek()) this.closeComments();
     batch(() => {
       // It may be open already, with something typed.
       if (id && this.details.peek()?.shown.id !== id) this.edits(id);
@@ -1099,6 +1100,8 @@ export class Desk {
   }
 
   toggleCustomize(): void {
+    // Nothing would be seen of it.
+    if (this.reviewing.peek()) return;
     if (this.customizing.peek()) this.customizing.set(false);
     else this.customize(null);
   }
@@ -1191,7 +1194,7 @@ export class Desk {
   private commentOnPage(live: Live, id: string, its: { place: Spot; source: string; asks: Asks }): boolean {
     const { asks } = its;
     if (!this.prefs.peek()?.workspace || this.now() !== live) return false;
-    if (this.thread.peek() || this.listing.peek() || this.customizing.peek()) return false;
+    if (this.thread.peek() || this.listing.peek() || this.customizing.peek() || this.reviewing.peek()) return false;
     // It may ask without a person.
     if (asks.unused >= 3 || performance.now() - asks.closed < 2000) return false;
     this.open({ part: `app.${id}`, spot: null, about: 'part', ...its });
