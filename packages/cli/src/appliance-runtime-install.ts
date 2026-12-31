@@ -56,6 +56,7 @@ import {
   type EntitlementGrantPromptDetails,
 } from './appliance-runtime-entitlements.js';
 import { describeRuntimeApp } from './appliance-runtime-open.js';
+import { inQuotes } from './utils/errors.js';
 
 const DEFAULT_CATALOGUE_ORIGIN = 'https://www.appliance.sh';
 const MAX_BUNDLE_BYTES = 2 * 1024 ** 3;
@@ -784,10 +785,10 @@ export function markUnknownPublisherWarned(
   return true;
 }
 
-function replacesText({ name, version, workspace }: ReplacedApp): string {
+function replacesText({ name, version, workspace }: ReplacedApp, quote = (text: string) => `'${text}'`): string {
   return workspace
-    ? `'${name}' ${version} is installed in workspace '${workspace}'. This app gets the same data.`
-    : `This app replaces '${name}' ${version} and gets its data.`;
+    ? `${quote(name)} ${version} is installed in workspace ${quote(workspace)}. This app gets the same data.`
+    : `This app replaces ${quote(name)} ${version} and gets its data.`;
 }
 
 const sharesText = ({ name, version }: ReplacedApp) =>
@@ -821,13 +822,18 @@ export async function promptForUnknownPublisher(
   }
 }
 
-/** Text from the app itself, which must not control the terminal or pose as ours. */
-const fromApp = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '');
+/** Text that the app chose, as one quoted value. It can not end its quotes, start a line or control the terminal. */
+function fromApp(text: string): string {
+  const plain = text
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '')
+    .replace(/[\p{Quotation_Mark}\u2032-\u2037\u3003]/gu, "'");
+  return `"${plain.length > 100 ? `${plain.slice(0, 100)}…` : plain}"`;
+}
 
 const SIGNATURES = {
-  valid: 'Its signature is valid, but nobody has confirmed whose it is.',
-  unsigned: 'It is not signed, so nobody can check that.',
-  invalid: 'Its signature does not fit the file, which may have been changed.',
+  valid: 'The signature is valid, but nobody has confirmed whose it is.',
+  unsigned: 'The app is not signed.',
+  invalid: 'The signature does not fit the file, which may have been changed.',
 };
 
 /** Why nothing was installed when a question got no yes, and how to answer it. */
@@ -836,24 +842,38 @@ function openQuestion(cause: UnknownPublisherError | EntitlementGrantRequiredErr
   if (process.stdin.isTTY && process.stdout.isTTY) return 'Nothing was installed.';
   const lines: string[] = [];
   const { digest, version } = cause.details;
-  let yes: string;
+  // The yes is about this file, and about nothing that takes its place.
+  const answer: [option: string, value?: string][] = [['--expect-digest', digest]];
+  const optional: string[] = [];
   if (cause instanceof UnknownPublisherError) {
-    const { name, publisher, signature, replaces } = cause.details;
-    lines.push(`Nothing was installed: the publisher of ${fromApp(`${name} ${version}`)} is not known.`);
-    lines.push(`The app says that it is from "${fromApp(publisher)}". ${SIGNATURES[signature]}`);
-    if (replaces) lines.push(fromApp(replacesText(replaces)));
-    yes = '--accept-unknown-publisher';
+    const { name, publisher, signature, replaces, controlsSummary } = cause.details;
+    lines.push(`Nothing was installed: the publisher of ${fromApp(name)} ${version} is not known.`);
+    lines.push(`The app names ${fromApp(publisher)} as its publisher. ${SIGNATURES[signature]}`);
+    lines.push('Who the publisher is, and where the code comes from, could not be verified.');
+    if (replaces) lines.push(replacesText(replaces, fromApp));
+    const mounts = controlsSummary.mounts.map((mount) => ({ ...mount, guest: fromApp(mount.guest) }));
+    printControlsSummary({ ...controlsSummary, mounts }, (line) => lines.push(line));
+    answer.push(['--expect-replaced', digestOf(replaces)], ['--accept-unknown-publisher']);
   } else {
-    const { appId, grants } = cause.details;
-    lines.push(`Nothing was installed: ${fromApp(`${appId} ${version}`)} asks for permissions nobody has allowed yet.`);
-    lines.push(...grants.map((grant) => `  ${fromApp(grantLine(grant))}`));
-    yes = '--grant-all';
+    const { appId, grants, requiredGrantIds } = cause.details;
+    lines.push(`Nothing was installed: ${fromApp(appId)} ${version} asks for permissions nobody has allowed yet.`);
+    for (const grant of grants) {
+      const isMount = grant.control === 'mount';
+      const shown = isMount ? { ...grant, value: { ...grant.value, guest: fromApp(grant.value.guest) } } : grant;
+      lines.push(`  ${grantLine(shown)}`);
+      if (!requiredGrantIds.includes(grant.id)) optional.push(`--grant-id ${inQuotes(grant.id)}`);
+    }
+    answer.push(['--grant-selection'], ...requiredGrantIds.map((id): [string, string] => ['--grant-id', id]));
   }
-  lines.push('Next: run the same command in a terminal. It shows what the app may do, and asks.');
-  // Holds the yes to this very file.
-  const options = [...(args.includes('--expect-digest') ? [] : ['--expect-digest', digest]), yes];
-  lines.push('Where there is no terminal, and only if you trust this app, add this to the command:');
-  lines.push(`  ${options.join(' ')}`);
+  lines.push('Next: run the same command in a terminal. It asks before it installs anything.');
+  lines.push('Where there is no terminal, and only if you trust this app, add this to the command,');
+  lines.push('in place of what it has under the same name:');
+  const missing = answer.filter(([option, value]) =>
+    value === undefined ? !args.includes(option) : optionValue(args, option) !== value
+  );
+  lines.push(`  ${missing.map(([option, value]) => (value ? `${option} ${inQuotes(value)}` : option)).join(' ')}`);
+  if (optional.length > 0)
+    lines.push('That leaves out what is optional. To allow it too, also add:', `  ${optional.join(' ')}`);
   return lines.join('\n');
 }
 
@@ -864,7 +884,7 @@ export async function runRuntimeInstallCommand(
 ): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log(
-      'Usage: appliance runtime install [--expect-digest <sha256:…>] <path|https-url> [--accept-unknown-publisher] [--grant-all] [--json]'
+      'Usage: appliance runtime install [--expect-digest <sha256:…>] <path|https-url> [--accept-unknown-publisher] [--grant-all | --grant-selection [--grant-id <id>]…] [--json]'
     );
     console.log('With --expect-digest, nothing but the bundle with that digest is installed.');
     console.log('With --json, a failure that has one of these codes is {"error":{"code":"…"}} on standard output,');

@@ -51,8 +51,11 @@ export function remediationHint(message: string, apiUrl?: string, profile?: stri
 }
 
 /** A value as it goes into a command that is shown, in quotes when it needs them. */
-export function inQuotes(value: string): string {
-  return /^[\w./:\\-]+$/.test(value) ? value : `"${value}"`;
+export function inQuotes(value: string, platform: NodeJS.Platform = process.platform): string {
+  if (/^[\w./:-]+$/.test(value) || (platform === 'win32' && /^[\w./:\\-]+$/.test(value))) return value;
+  if (platform !== 'win32') return `'${value.replace(/'/g, `'\\''`)}'`;
+  // The Command Prompt knows double quotes only, in which PowerShell still reads these two.
+  return /[$`"]/.test(value) ? `'${value.replace(/'/g, "''")}'` : `"${value}"`;
 }
 
 /** Print an error in the CLI's standard shape (red message + dim

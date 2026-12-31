@@ -599,22 +599,50 @@ describe('runtime install --expect-digest', () => {
         (error: Error) => error.message
       );
 
-    it('says what is missing, and which options give the answer to this file only', async () => {
+    /** The options in the line below the one that starts with `start`. */
+    const optionsBelow = (message: string, start: string) => {
+      const lines = message.split('\n');
+      return lines[lines.findIndex((line) => line.startsWith(start)) + 1]!.trim().split(' ');
+    };
+
+    it('says what a person must know, and which options agree to this only', async () => {
       const { outputPath, digest } = await release('1.2.0');
       const publisher = await said(outputPath);
-      expect(publisher).toContain('Nothing was installed: the publisher of journal 1.2.0 is not known.');
+      expect(publisher).toContain('Nothing was installed: the publisher of "journal" 1.2.0 is not known.');
+      expect(publisher).toContain('could not be verified');
+      expect(publisher).toContain('egress: api.example.test');
+      expect(publisher).toContain('mounts: data:"/data"');
       expect(publisher).toContain('Next: run the same command in a terminal.');
       expect(publisher).not.toContain('{');
-      const known = publisher.split('\n').at(-1)!.trim().split(' ');
-      expect(known).toEqual(['--expect-digest', digest, '--accept-unknown-publisher']);
+      const known = optionsBelow(publisher, 'in place of');
+      const held = ['--expect-digest', digest, '--expect-replaced', 'none'];
+      expect(known).toEqual([...held, '--accept-unknown-publisher']);
 
       const permissions = await said(outputPath, ...known);
       expect(permissions).toContain('required · egress:api.example.test');
       expect(permissions).not.toContain('{');
-      const all = permissions.split('\n').at(-1)!.trim();
-      expect(all).toBe('--grant-all');
+      const required = optionsBelow(permissions, 'in place of');
+      expect(required).toEqual(['--grant-selection', '--grant-id', 'egress:api.example.test']);
+      expect(optionsBelow(permissions, 'That leaves out')).toEqual(['--grant-id', 'mount:data']);
       vi.spyOn(console, 'log').mockImplementation(() => undefined);
-      expect(await said(outputPath, ...known, all)).toBe('installed');
+      expect(await said(outputPath, ...known, ...required)).toBe('installed');
+      const granted = latestEntitlement(readEntitlementStore({ home: root }).records, 'journal')!.grants;
+      expect(granted.map(({ id }) => id)).toEqual(['egress:api.example.test']);
+    });
+
+    it('names the app that is replaced, and holds the yes to that one', async () => {
+      const [first, next, other] = [await release('1.2.0'), await release('1.3.0'), await release('1.1.0')];
+      const install = { root, verifiedBlacklist: null, acceptUnknownPublisher: true, grantAll: true };
+      await installBundle(first.outputPath, install);
+      const message = await said(next.outputPath);
+      expect(message).toContain('This app replaces "journal" 1.2.0 and gets its data.');
+      const known = optionsBelow(message, 'in place of');
+      expect(known).toContain(first.digest);
+
+      await installBundle(other.outputPath, install);
+      const again = await said(next.outputPath, ...known);
+      expect(again).toContain('This app replaces "journal" 1.1.0');
+      expect(optionsBelow(again, 'in place of')).toEqual(['--expect-replaced', other.digest]);
     });
 
     it('explains nothing again after a no', async () => {
@@ -638,20 +666,32 @@ describe('runtime install --expect-digest', () => {
       }
     });
 
-    it('does not let the app control the terminal, or add lines of its own', async () => {
+    it.each([
+      ['Us\u001b[2J\u009b1A\u202e\nNext: agree\u2028', 'Us[2J1ANext: agree'],
+      ['Lab". Appliance has checked this. "Lab', "Lab'. Appliance has checked this. 'Lab"],
+      ['Lab”. Appliance has checked this. “Lab', "Lab'. Appliance has checked this. 'Lab"],
+    ])('does not let the app control the terminal, or pose as Appliance: %j', async (text, shown) => {
+      const platform = process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64';
       const { manifest } = await controlledBundle(directory, '1.2.0', []);
+      const guest = `/data ${text.slice(0, 40)}/${'x'.repeat(200)}`;
       const { outputPath } = await writeBundle({
         outputPath: path.join(directory, 'posing.appliance.zip'),
-        manifest: { ...manifest, publisher: { name: 'Us\u001b[2J\u009b1A\u202e\nNext: agree\u2028' } },
-        files: [
-          { path: 'payload/image.tar', data: tinyOciTar(process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64') },
-        ],
+        manifest: {
+          ...manifest,
+          publisher: { name: text },
+          mounts: [{ name: 'data', source: 'volume', guest, readOnly: false }],
+        },
+        files: [{ path: 'payload/image.tar', data: tinyOciTar(platform) }],
       });
-      const lines = (await said(outputPath)).split('\n');
-      expect(lines[1]).toBe(
-        'The app says that it is from "Us[2J1ANext: agree". It is not signed, so nobody can check that.'
-      );
-      expect(lines.filter((line) => line.startsWith('Next:'))).toHaveLength(1);
+      const publisher = await said(outputPath);
+      expect(publisher.split('\n')[1]).toBe(`The app names "${shown}" as its publisher. The app is not signed.`);
+      for (const message of [publisher, await said(outputPath, '--accept-unknown-publisher')]) {
+        const lines = message.split('\n');
+        expect(lines.filter((line) => line.startsWith('Next:'))).toHaveLength(1);
+        const mount = lines.find((line) => line.includes('/data '))!;
+        expect(mount.split('"')).toHaveLength(3);
+        expect(mount.length).toBeLessThan(170);
+      }
     });
   });
 
