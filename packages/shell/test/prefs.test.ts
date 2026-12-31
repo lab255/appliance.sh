@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { PREFS } from '../src/applets.ts';
-import { readPrefs, writePrefs } from '../src/windows.ts';
+import { readPrefs, turnOffChanges, writePrefs } from '../src/windows.ts';
 
 async function made(t: TestContext) {
   const home = await mkdtemp(join(tmpdir(), 'prefs-'));
@@ -76,14 +76,17 @@ test('a file that can’t be read is never saved over, and none means that nothi
     assert.deepEqual(readPrefs(home), PREFS, 'the windows open all the same');
   }
   // Bytes that are no text would be saved as other ones.
-  const bytes = Buffer.concat([Buffer.from('{"changes": true, "more": "'), Buffer.of(0xff), Buffer.from('"}')]);
-  await writeFile(file, bytes);
-  await assert.rejects(writePrefs({ hinted: true }, home), {
-    code: 'settings-damaged',
-    message: /shell-window\.json: /,
-  });
-  assert.deepEqual(await readFile(file), bytes);
-  assert.deepEqual(readPrefs(home), PREFS);
+  const noText = Buffer.concat([Buffer.from('{"changes": true, "more": "'), Buffer.of(0xff), Buffer.from('"}')]);
+  // With a mark of the byte order it never could be read, so changes were off.
+  const marked = Buffer.concat([Buffer.of(0xef, 0xbb, 0xbf), Buffer.from('{"changes": true}')]);
+  for (const bytes of [noText, marked]) {
+    await writeFile(file, bytes);
+    const damaged = { code: 'settings-damaged', message: /shell-window\.json: / };
+    await assert.rejects(writePrefs({ hinted: true }, home), damaged);
+    await assert.rejects(turnOffChanges(home), damaged);
+    assert.deepEqual(await readFile(file), bytes);
+    assert.deepEqual(readPrefs(home), PREFS);
+  }
   await rm(file);
   await mkdir(file);
   await assert.rejects(writePrefs({ together: false }, home), { code: 'settings-damaged' });
