@@ -304,8 +304,9 @@ draft: marking it as ready runs it.
 
 - What fails, finishes or is found is announced to screen readers. Tests show that the
   system or the browser takes it. Nobody has listened to it in one yet.
-- A project built in the Workspace can't be installed from there yet. Package
-  it with `appliance package`, then use **Add from a File** in the Catalogue.
+- A project built in the Workspace can't be made into an app yet, there or with the
+  command: its files are only in its machine, and `appliance package` takes a folder
+  on this computer.
 - Turning the Workspace off, or going back to one window, closes the other window
   and ends what runs in it.
 - There is no native phone app. On a phone, use the web pages.
