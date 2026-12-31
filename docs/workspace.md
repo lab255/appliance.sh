@@ -33,6 +33,7 @@ A project in the VM `formsg` opens at `http://formsg.appliance.localhost`, with 
 
 It goes to the port in the recipe's `open`. To choose another, run `appliance-vm ports formsg --web 3000`; a VM with a single server needs no choosing. Every other port is at the same name with its number.
 
+- Safari on macOS 15 does not find these names. Use another browser there.
 - The names exist on this computer only. Other devices on the network cannot look them up or connect.
 - `.local` forwards to `.localhost` because browsers turn off encryption and service workers on plain `http` pages anywhere else, and many dev servers refuse names they do not know.
 - This uses port 80. If another program has it, `open` prints the address with its port number instead.
