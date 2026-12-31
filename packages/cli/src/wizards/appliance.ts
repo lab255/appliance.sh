@@ -46,6 +46,10 @@ export async function offerManifest(dir: string): Promise<boolean> {
   console.log(`There is no appliance.json in ${dir}. It tells Appliance how to run your app.`);
   if (!(await prompts.confirm({ message: `Write ${file} now?`, default: true }))) return false;
   const text = JSON.stringify(await askForManifest(guessManifest(dir)), null, 2);
+  // On Windows `wx` follows a link to a file that is not there, and creates that one.
+  if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`${file} is a link to a file that does not exist. Nothing was written.`);
+  }
   fs.writeFileSync(file, `${text}\n`, { flag: 'wx' });
   console.log(`${chalk.green('✓')} wrote ${file}`);
   console.log(chalk.dim(text));

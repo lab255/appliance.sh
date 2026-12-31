@@ -64,7 +64,7 @@ it('never replaces a file that appears during the questions', async () => {
 it('does not write through a link', async () => {
   const elsewhere = path.join(path.dirname(dir), 'elsewhere.json');
   fs.symlinkSync(elsewhere, file);
-  await expect(offerManifest(dir)).rejects.toThrow('EEXIST');
+  await expect(offerManifest(dir)).rejects.toThrow('is a link');
   expect(fs.existsSync(elsewhere)).toBe(false);
 });
 
