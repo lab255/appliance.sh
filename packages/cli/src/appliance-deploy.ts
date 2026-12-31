@@ -37,22 +37,27 @@ if (command === 'install') {
   program.option('--cluster <name>', 'cluster to install to (defaults to local; see `appliance cluster list`)');
 }
 
-/** Bare `appliance deploy` in a stack folder deploys the whole stack.
- *  Any explicit target/build flag opts back into single-app mode. */
-async function maybeDeployStack(opts: {
+interface StackOptions {
   cliProject?: string;
   build?: string;
   imageUri?: string;
   envFile?: string;
   file?: string;
-}): Promise<boolean> {
-  const { loadStack, resolveStackApps } = await import('./utils/stack.js');
+}
+
+/** Bare `appliance deploy` in a stack folder deploys the whole stack.
+ *  Any explicit target/build flag opts back into single-app mode. */
+function deploysStack(opts: StackOptions): boolean {
   // `file` carries the manifest default ('appliance.json') — only an
   // explicit one, a full path by now, opts out of stack detection.
   if (opts.cliProject || opts.imageUri || opts.envFile || (opts.file && opts.file !== 'appliance.json')) return false;
   if (opts.build) return false;
-  if (!fs.existsSync(path.join(process.cwd(), STACK_FILENAME))) return false;
+  return fs.existsSync(path.join(process.cwd(), STACK_FILENAME));
+}
 
+async function maybeDeployStack(opts: StackOptions): Promise<boolean> {
+  if (!deploysStack(opts)) return false;
+  const { loadStack, resolveStackApps } = await import('./utils/stack.js');
   const { deployStackApps, printSummary, requireClient } = await import('./utils/stack-deploy.js');
   const loaded = loadStack(undefined);
   const apps = resolveStackApps(loaded, undefined);
@@ -119,7 +124,7 @@ registerManifestOptions(program)
 
     // Before the VM is started for it.
     try {
-      if (!fs.existsSync(STACK_FILENAME)) assertSomethingToDeploy(program, opts);
+      if (!deploysStack({ ...opts, cliProject })) assertSomethingToDeploy(program, opts);
     } catch (error) {
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exit(1);

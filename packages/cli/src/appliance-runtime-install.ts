@@ -845,6 +845,9 @@ function openQuestion(cause: UnknownPublisherError | EntitlementGrantRequiredErr
   // The yes is about this file, and about nothing that takes its place.
   const answer: [option: string, value?: string][] = [['--expect-digest', digest]];
   const optional: string[] = [];
+  // It takes one value, so an earlier one can not stay beside the new one.
+  const isStale = ([option, value]: [string, string?]) =>
+    option === '--expect-replaced' && args.includes(option) && optionValue(args, option) !== value;
   if (cause instanceof UnknownPublisherError) {
     const { name, publisher, signature, replaces, controlsSummary } = cause.details;
     lines.push(`Nothing was installed: the publisher of ${fromApp(name)} ${version} is not known.`);
@@ -854,6 +857,11 @@ function openQuestion(cause: UnknownPublisherError | EntitlementGrantRequiredErr
     const mounts = controlsSummary.mounts.map((mount) => ({ ...mount, guest: fromApp(mount.guest) }));
     printControlsSummary({ ...controlsSummary, mounts }, (line) => lines.push(line));
     answer.push(['--expect-replaced', digestOf(replaces)], ['--accept-unknown-publisher']);
+    if (answer.some(isStale)) {
+      lines.push(
+        `This is not what --expect-replaced in the command says. ${replaces ? 'The app above is installed now.' : 'No app would be replaced now.'}`
+      );
+    }
   } else {
     const { appId, grants, requiredGrantIds } = cause.details;
     lines.push(`Nothing was installed: ${fromApp(appId)} ${version} asks for permissions nobody has allowed yet.`);
@@ -866,12 +874,15 @@ function openQuestion(cause: UnknownPublisherError | EntitlementGrantRequiredErr
     answer.push(['--grant-selection'], ...requiredGrantIds.map((id): [string, string] => ['--grant-id', id]));
   }
   lines.push('Next: run the same command in a terminal. It asks before it installs anything.');
-  lines.push('Where there is no terminal, and only if you trust this app, add this to the command,');
-  lines.push('in place of what it has under the same name:');
   const missing = answer.filter(([option, value]) =>
     value === undefined ? !args.includes(option) : optionValue(args, option) !== value
   );
-  lines.push(`  ${missing.map(([option, value]) => (value ? `${option} ${inQuotes(value)}` : option)).join(' ')}`);
+  const written = (options: typeof answer) =>
+    `  ${options.map(([option, value]) => (value ? `${option} ${inQuotes(value)}` : option)).join(' ')}`;
+  const [changed, added] = [missing.filter(isStale), missing.filter((entry) => !isStale(entry))];
+  lines.push('Where there is no terminal, and only if you trust this app:');
+  if (changed.length > 0) lines.push('Look at it again, and change this option in the command to:', written(changed));
+  if (added.length > 0) lines.push('Add this to the command:', written(added));
   if (optional.length > 0)
     lines.push('That leaves out what is optional. To allow it too, also add:', `  ${optional.join(' ')}`);
   return lines.join('\n');

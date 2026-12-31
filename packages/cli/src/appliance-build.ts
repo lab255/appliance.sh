@@ -14,6 +14,7 @@ import {
 import { buildApplianceZip, hostContexts, packageRunnableAppliance } from './utils/build-package.js';
 import { imageBuilder } from './utils/image-build.js';
 import { inQuotes } from './utils/errors.js';
+import { howToRun } from './utils/run-hint.js';
 import { withTempFolder } from './utils/temp-folder.js';
 import chalk from 'chalk';
 
@@ -78,7 +79,7 @@ if (packageMode) {
           throw new Error(
             'This is a manifest v1 source project. `appliance package` needs a manifest v2, which you write yourself: ' +
               'https://github.com/lab255/appliance.sh/blob/main/docs/runtime.md#package-an-app\n' +
-              'Next: to run this project as it is, use `appliance dev`.'
+              `Next: to run this project as it is, use ${howToRun(manifestPath)}.`
           );
         }
         const parsed = applianceV2Input.safeParse(raw);

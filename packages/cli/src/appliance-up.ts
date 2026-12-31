@@ -1,8 +1,11 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ensureHelperBinOnPath } from '@appliance.sh/helper';
+import { MANIFEST_FILENAMES } from './utils/common.js';
 import { printCliError } from './utils/errors.js';
+import { STACK_FILENAME } from './utils/stack.js';
 import { writeSandboxLink } from './utils/link.js';
 import type { SandboxLink } from './utils/link.js';
 import {
@@ -65,10 +68,13 @@ async function runUp(opts: { vm: string; port?: number; hostPort?: number }): Pr
   const type = detectProjectType(cwd);
 
   if (type === 'none') {
+    const hasManifest = [STACK_FILENAME, ...MANIFEST_FILENAMES].some((name) => fs.existsSync(path.join(cwd, name)));
     throw new Error(
       'no Dockerfile or compose file found in this directory.\n' +
         "`appliance up` runs a project's own container definition — add a Dockerfile / compose file, or cd into the project root.\n" +
-        'Next: to run an app that has none, use `appliance dev`, which builds it for you.'
+        (hasManifest
+          ? 'Next: run `appliance dev`, which builds and runs the app of this folder without one.'
+          : 'Next: for an app that has none, run `appliance configure` here, and then `appliance dev`.')
     );
   }
   if (type === 'compose') {

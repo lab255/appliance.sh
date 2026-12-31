@@ -44,14 +44,16 @@ describe('appliance package', () => {
     expect(verifyBundle(output).manifest.name).toBe('tiny-fixture');
   });
 
-  it('explains that manifest v1 remains a source build', () => {
+  it.each([
+    ['appliance.json', '--directory', (dir: string) => `\`appliance dev\` in ${dir}`],
+    ['web.json', '--file', (dir: string) => `\`appliance deploy --file ${inQuotes(path.join(dir, 'web.json'))}\``],
+  ])('explains that manifest v1 remains a source build: %s', (name, option, next) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-package-v1-'));
     dirs.push(dir);
-    fs.writeFileSync(
-      path.join(dir, 'appliance.json'),
-      JSON.stringify({ manifest: 'v1', type: 'container', name: 'source' })
-    );
-    const result = spawnSync('bun', ['src/appliance.ts', 'builder', 'package', '--directory', dir], {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, JSON.stringify({ manifest: 'v1', type: 'container', name: 'source' }));
+    const chosen = option === '--file' ? file : dir;
+    const result = spawnSync('bun', ['src/appliance.ts', 'builder', 'package', option, chosen], {
       cwd: process.cwd(),
       encoding: 'utf8',
       env: { ...process.env, NO_COLOR: '1' },
@@ -60,16 +62,18 @@ describe('appliance package', () => {
     expect(result.stderr).toContain('manifest v1 source project');
     expect(result.stderr).toContain('docs/runtime.md');
     expect(result.stderr).not.toContain('appliance build');
-    expect(result.stderr.trim().split('\n').at(-1)).toContain('`appliance dev`');
+    expect(result.stderr.trim().split('\n').at(-1)).toContain(`use ${next(dir)}.`);
   });
 });
 
 it.each([
-  ['build', 'appliance configure'],
-  ['up', 'appliance dev'],
-])('`appliance %s` in an empty folder names %s', (command, next) => {
+  ['build', 'an empty folder', '`appliance configure`'],
+  ['up', 'an empty folder', '`appliance configure` here, and then `appliance dev`'],
+  ['up', 'a folder with a manifest', 'Next: run `appliance dev`'],
+])('`appliance %s` in %s names %s', (command, folder, next) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-empty-'));
   dirs.push(dir);
+  if (folder !== 'an empty folder') fs.writeFileSync(path.join(dir, 'appliance.json'), '{}');
   const result = spawnSync('bun', [path.resolve('src/appliance.ts'), command], {
     cwd: dir,
     encoding: 'utf8',
@@ -77,7 +81,7 @@ it.each([
   });
   expect(result.status).toBe(1);
   expect(result.stderr).toContain(`Next: `);
-  expect(result.stderr).toContain(`\`${next}\``);
+  expect(result.stderr).toContain(next);
 });
 
 describe('Workbench packaging protocol (real CLI)', () => {

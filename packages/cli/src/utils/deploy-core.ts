@@ -62,6 +62,13 @@ export function existingBuildPath(program: Command, build: string | undefined): 
 /** Without a manifest, a build or an image there is nothing to deploy. Said
  *  before anything is started, or created on the server, for it. */
 export function assertSomethingToDeploy(program: Command, opts: { build?: string; imageUri?: string }): void {
+  const file = program.getOptionValue('file') as string | undefined;
+  if (!opts.imageUri && !opts.build && file && file !== 'appliance.json' && !fs.existsSync(file)) {
+    throw new Error(
+      `There is no manifest at ${path.resolve(file)}, so there is nothing to deploy.\n` +
+        'Next: check the path after --file, or run `appliance configure` to write a manifest.'
+    );
+  }
   if (opts.imageUri || hasManifest(program) || existingBuildPath(program, opts.build)) return;
   throw new Error(
     `${missingManifest(process.cwd(), 'deploy')}\n` +

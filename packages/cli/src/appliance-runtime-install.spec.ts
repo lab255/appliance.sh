@@ -614,14 +614,14 @@ describe('runtime install --expect-digest', () => {
       expect(publisher).toContain('mounts: data:"/data"');
       expect(publisher).toContain('Next: run the same command in a terminal.');
       expect(publisher).not.toContain('{');
-      const known = optionsBelow(publisher, 'in place of');
+      const known = optionsBelow(publisher, 'Add this');
       const held = ['--expect-digest', digest, '--expect-replaced', 'none'];
       expect(known).toEqual([...held, '--accept-unknown-publisher']);
 
       const permissions = await said(outputPath, ...known);
       expect(permissions).toContain('required · egress:api.example.test');
       expect(permissions).not.toContain('{');
-      const required = optionsBelow(permissions, 'in place of');
+      const required = optionsBelow(permissions, 'Add this');
       expect(required).toEqual(['--grant-selection', '--grant-id', 'egress:api.example.test']);
       expect(optionsBelow(permissions, 'That leaves out')).toEqual(['--grant-id', 'mount:data']);
       vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -636,13 +636,27 @@ describe('runtime install --expect-digest', () => {
       await installBundle(first.outputPath, install);
       const message = await said(next.outputPath);
       expect(message).toContain('This app replaces "journal" 1.2.0 and gets its data.');
-      const known = optionsBelow(message, 'in place of');
+      const known = optionsBelow(message, 'Add this');
       expect(known).toContain(first.digest);
 
       await installBundle(other.outputPath, install);
       const again = await said(next.outputPath, ...known);
       expect(again).toContain('This app replaces "journal" 1.1.0');
-      expect(optionsBelow(again, 'in place of')).toEqual(['--expect-replaced', other.digest]);
+      expect(again).toContain('The app above is installed now.');
+      expect(again).not.toContain('Add this');
+      const changed = optionsBelow(again, 'Look at it again, and change');
+      expect(changed).toEqual(['--expect-replaced', other.digest]);
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const answer = known.map((part) => (part === first.digest ? other.digest : part));
+      expect(await said(next.outputPath, ...answer, '--grant-all')).toBe('installed');
+    });
+
+    it('says so when the app that was to be replaced is gone', async () => {
+      const { outputPath, digest } = await release('1.2.0');
+      const message = await said(outputPath, '--expect-replaced', `sha256:${'1'.repeat(64)}`);
+      expect(message).toContain('No app would be replaced now.');
+      expect(optionsBelow(message, 'Look at it again, and change')).toEqual(['--expect-replaced', 'none']);
+      expect(optionsBelow(message, 'Add this')).toEqual(['--expect-digest', digest, '--accept-unknown-publisher']);
     });
 
     it('explains nothing again after a no', async () => {
