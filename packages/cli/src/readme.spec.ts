@@ -13,7 +13,8 @@ import { applianceFullInput, stackInput } from '@appliance.sh/sdk';
  */
 
 const root = path.join(import.meta.dirname, '../../..');
-const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+// Git on Windows can check it out with other line ends.
+const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8').replaceAll('\r\n', '\n');
 /** The code blocks of a language in a part of the text. */
 const blocks = (text: string, language: string) =>
   [...text.matchAll(new RegExp(`^\`\`\`${language}\\n(.*?)^\`\`\``, 'gms'))].map(([, code]) => code!);
