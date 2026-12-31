@@ -123,6 +123,11 @@ is a process, as Aluminium opens windows only at startup.
 `bin/appliance-shell.mjs` starts them and stays: a window asks it to open or
 close another by leaving a file for it and sending `SIGUSR2`.
 
+With the Workspace on, `~/.appliance/shell-last.json` keeps the half and the place in each that were left, and
+Appliance opens there. The file is only a hint: `parseLast` takes the few places that do nothing by being opened, an
+app or project has to be in the list, and an open app is kept as the page about it. It is a file of its own, so that
+no save of a place can undo a choice.
+
 With `"browser": "on"` or `"off"` there, it also starts `bin/serve.mjs`, which
 has port 43105 of this computer for as long as Appliance is open. `on`, it hands
 out the page for a browser. `off`, it holds the port, so that no other program can

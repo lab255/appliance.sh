@@ -26,6 +26,11 @@ sidebar, says what the Workspace is and turns it on. Settings turns it off
 again, which hides it and deletes nothing. If you had boards before this choice
 existed, the Workspace is on.
 
+Without the Workspace, Appliance opens at the Catalogue's first page each time.
+With it, it opens in the half and at the place that were left, or at that first
+page if that is gone or can't be read. It starts nothing by itself: an app that was open is there
+as the page about it.
+
 ### Together or apart
 
 With both on, Settings offers two layouts:

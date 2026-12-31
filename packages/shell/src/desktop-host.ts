@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { DEFAULTS, parseSettings, type AgentId, type AgentSettings, type AgentState } from './agents.ts';
-import { mayChange, type Applet, type Prefs } from './applets.ts';
+import { mayChange, type Applet, type Last, type Prefs } from './applets.ts';
 import type { Build } from './build.ts';
 import { DesktopAgents } from './desktop-agents.ts';
 import { direct, Page, published, type Upstream } from './desktop-pages.ts';
@@ -35,7 +35,7 @@ import { spawnProblem } from './problem.ts';
 import { quoted, Session, spawnCli } from './session.ts';
 import type { Marks } from './tokens.ts';
 import { Tunnel } from './tunnel.ts';
-import { canSwitch, readPrefs, request, switchDesktop, writePrefs } from './windows.ts';
+import { canSwitch, readLast, readPrefs, request, switchDesktop, writeLast, writePrefs } from './windows.ts';
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -115,6 +115,10 @@ export class DesktopHost implements Host {
   async savePrefs(change: Partial<Prefs>): Promise<void> {
     writePrefs(change, this.user);
   }
+  readonly last = {
+    read: async () => readLast(this.user),
+    save: async (change: Last) => writeLast(change, this.user),
+  };
   show(applet: Applet, self: Applet): boolean {
     return request({ do: 'open', applet, self });
   }

@@ -1,5 +1,5 @@
 import type { AgentId, AgentSettings, AgentState } from './agents.ts';
-import type { Applet, Prefs } from './applets.ts';
+import type { Applet, Last, Prefs } from './applets.ts';
 import type { Connection } from './connection.ts';
 import type { Edit } from './diff.ts';
 import type { Start } from './extend.ts';
@@ -187,6 +187,8 @@ export interface Host {
   prefs(): Promise<Prefs>;
   /** Only what a person changed: another window, or another Appliance, may have changed the rest since. */
   savePrefs(change: Partial<Prefs>): Promise<void>;
+  /** Where the person was when Appliance was last open. Without it that is not kept. `save` leaves what is not given. */
+  readonly last?: { read(): Promise<Last>; save(change: Last): Promise<void> };
   /** Open an applet's own window beside this one, which is for `self` from now on. */
   show(applet: Applet, self: Applet): boolean;
   /** Close the other windows, as this one has both applets now. */

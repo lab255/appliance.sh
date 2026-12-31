@@ -8,20 +8,26 @@ import {
   inspectPresses,
   onCleanup,
   signal,
+  untrack,
   type Handle,
   type Signal,
 } from 'aluminium';
 import { AGENTS, DEFAULTS, type AgentId, type AgentKind, type AgentSettings, type AgentState } from './agents.ts';
 import {
   ABOUT,
+  AGENTS_PAGE,
   appletOf,
   BROWSE,
   INSTALLED,
+  lastOf,
+  NEW,
   PLAYER,
   PLUGINS,
   PREFS,
+  PROJECT,
   SETTINGS,
   type Applet,
+  type Last,
   type Prefs,
 } from './applets.ts';
 import type { Edit } from './diff.ts';
@@ -215,8 +221,7 @@ export interface Thread {
 }
 
 /** The page that makes an appliance, and the one that connects agents. */
-export const NEW = 'new';
-export const AGENTS_PAGE = 'agents';
+export { AGENTS_PAGE, NEW };
 /** The list of all comments, which is of no part. See `opener`. */
 export const LIST = 'list';
 /** As many comments as a page may fill a board with. */
@@ -241,6 +246,9 @@ export class Desk {
   private list = BROWSE;
   /** Where each applet was left. */
   private readonly left: Record<Applet, string> = { catalogue: BROWSE, workspace: NEW };
+  /** Where they were left when Appliance was last open, until it is known whether that is still there, or the person goes somewhere there. */
+  private readonly awaited: Partial<Record<Applet, string>> = {};
+  private stopKeeping = () => {};
   readonly shelf: Shelf;
   readonly failures: Failures;
   /** It says what this is, until that is closed. */
@@ -336,13 +344,25 @@ export class Desk {
     const only = this.host.only ?? (prefs.workspace && !prefs.together ? 'catalogue' : null);
     // Asked for by name, it is there, whatever was chosen.
     if (only === 'workspace') prefs.workspace = true;
-    const applet = only ?? (prefs.workspace ? 'workspace' : 'catalogue');
+    // Who only uses apps begins at the same page each time.
+    const last: Last = (prefs.workspace && (await this.host.last?.read().catch(() => null))) || {};
+    for (const half of ['catalogue', 'workspace'] as const) {
+      const place = last[half];
+      if (!place) continue;
+      // A name is only one until it is in the list. To leave the page for a new project is for that list, too.
+      if (place === NEW || place.includes(':')) this.awaited[half] = place;
+      else this.left[half] = place;
+    }
+    const applet = only ?? (prefs.workspace ? (last.half ?? 'workspace') : 'catalogue');
     batch(() => {
       this.prefs.set(prefs);
       this.only.set(only);
       this.applet.set(applet);
       this.place.set(this.left[applet]);
     });
+    if (this.place.peek() === AGENTS_PAGE) void this.findAgents();
+    const stops = [this.keepLast(), this.comeBack()];
+    this.stopKeeping = () => stops.forEach((stop) => stop());
     this.stopGreeting = effect(() => {
       if (this.greets.get()) return void this.greet();
       // The first app or project ends it, also if that is gone later.
@@ -358,6 +378,52 @@ export class Desk {
     // Without the Workspace there are no projects, but there are comments on Appliance itself.
     const comments = () => (this.host.self ? this.findSelf() : undefined);
     await Promise.all([this.startPlugins(), this.shelf.refresh(), prefs.workspace ? this.load() : comments()]);
+  }
+  /** Go on at the page of the app that was left, once it is known that there is such an app. Returns how to stop. */
+  private comeBack(): () => void {
+    return effect(() => {
+      const { owned, ownTrouble, listings, trouble } = this.shelf;
+      const all = [...(owned.get() ?? []), ...(listings.get() ?? [])];
+      const isRead = (owned.get() || ownTrouble.get()) && (listings.get() || trouble.get());
+      const back = this.awaited.catalogue;
+      const is = all.some(({ id }) => ABOUT + id === back);
+      if (!back || (!is && !isRead)) return;
+      delete this.awaited.catalogue;
+      if (!is) return;
+      const isTyped = this.thread.peek() || this.draft.peek() || this.shelf.query.peek();
+      if (this.place.peek() !== BROWSE) this.left.catalogue = back;
+      else if (!isTyped) untrack(() => this.go(back));
+    });
+  }
+  /** Keep where the person is, a moment after they went there and when the window closes. Returns how to stop. */
+  private keepLast(): () => void {
+    const { last } = this.host;
+    if (!last) return () => {};
+    let save: (() => void) | null = null;
+    const stop = effect(() => {
+      const applet = this.applet.get();
+      const place = this.place.get();
+      const isKnown = this.loaded.get() && !this.problem.get();
+      if (!this.prefs.get()?.workspace) return void (save = null);
+      const at = this.awaited[applet] ?? lastOf(appletOf(place) === applet ? place : this.left[applet]);
+      // Until the projects are there, the page for a new one is where they are waited for. Without any it is no choice.
+      const isWaiting = at === NEW && (!isKnown || !this.all.get().length);
+      const change: Last = {
+        ...(this.only.get() ? {} : { half: applet }),
+        ...(at && !isWaiting ? { [applet]: at } : {}),
+      };
+      // It is only where to begin the next time, so nothing is said of one that fails.
+      save = () => {
+        save = null;
+        void last.save(change).catch(() => undefined);
+      };
+      const later = setTimeout(() => save?.(), 1000);
+      onCleanup(() => clearTimeout(later));
+    });
+    return () => {
+      stop();
+      save?.();
+    };
   }
   /** Say how to comment on Appliance itself, unless a window did before. */
   private async tellHow(): Promise<void> {
@@ -435,7 +501,13 @@ export class Desk {
   /** Go to an applet, here or in its own window. */
   switchTo(applet: Applet): void {
     const only = this.only.peek();
-    if (!only) return this.go(this.left[applet]);
+    if (!only) {
+      const back = this.awaited[applet];
+      this.go(this.left[applet]);
+      // Not where the person chose to go in it.
+      if (back) this.awaited[applet] = back;
+      return;
+    }
     if (applet !== only && !this.host.show(applet, only)) toast(words.window.elsewhere(words[applet]));
   }
 
@@ -577,10 +649,17 @@ export class Desk {
       this.loaded.set(true);
       // A person's own project before the one with comments on Appliance.
       const first = found.find(({ name }) => name !== SELF) ?? found[0];
-      if (!first) return;
-      this.left.workspace = `appliance:${first.name}`;
+      const back = this.awaited.workspace;
+      delete this.awaited.workspace;
+      if (back === NEW) return;
+      const has = (place?: string) => found.some(({ name }) => PROJECT + name === place);
+      const to = has(back) ? back : first && PROJECT + first.name;
+      if (to && this.left.workspace !== AGENTS_PAGE) this.left.workspace = to;
       const isTyped = this.thread.peek() || this.naming.name.peek();
-      if (this.place.peek() === NEW && !isTyped) this.place.set(this.left.workspace);
+      if (this.place.peek() !== NEW || isTyped) return;
+      // What was left is gone.
+      if (back && !has(back) && !this.only.peek() && !this.draft.peek()) this.go(BROWSE);
+      else if (to) this.place.set(to);
     });
   }
   /** Stop waiting for the projects. */
@@ -676,7 +755,10 @@ export class Desk {
       this.draft.set('');
       this.applet.set(applet);
       this.place.set(place);
-      if (place !== SETTINGS && place !== PLUGINS) this.left[applet] = place;
+      if (place !== SETTINGS && place !== PLUGINS) {
+        this.left[applet] = place;
+        delete this.awaited[applet];
+      }
       this.enlarged.set(null);
       this.customizing.set(false);
       this.details.set(null);
@@ -1627,6 +1709,7 @@ export class Desk {
 
   /** What it started ends with the window. */
   close(): void {
+    this.stopKeeping();
     this.stopGreeting();
     this.stopHinting();
     this.stopNewer();

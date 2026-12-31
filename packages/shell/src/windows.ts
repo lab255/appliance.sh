@@ -7,11 +7,13 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import { Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { parsePrefs, SELF, type Applet, type Prefs } from './applets.ts';
+import { HOME, parseLast, parsePrefs, SELF, type Applet, type Last, type Prefs } from './applets.ts';
 import type { Keeps, Shows } from './browser-asks.ts';
 import { talkOver, type Talk } from './talk.ts';
 
 const file = (home: string) => join(home, '.appliance', 'shell-window.json');
+/** Apart from what was chosen: it is written often, and a save that goes wrong may undo no choice. */
+const lastFile = (home: string) => join(home, '.appliance', 'shell-last.json');
 
 const quietly = <T>(read: () => T, otherwise: T): T => {
   try {
@@ -29,14 +31,28 @@ export function readPrefs(home = homedir()): Prefs {
   return quietly(() => parsePrefs(json, builds), parsePrefs(null, builds));
 }
 
-/** Change these, and leave the rest as it is there now. */
-export function writePrefs(change: Partial<Prefs>, home = homedir()): void {
+function put(path: string, what: object, home: string): void {
   mkdirSync(join(home, '.appliance'), { recursive: true });
-  const made = `${file(home)}.${process.pid}`;
-  writeFileSync(made, `${JSON.stringify({ ...readPrefs(home), ...change }, null, 2)}\n`);
+  const made = `${path}.${process.pid}`;
+  writeFileSync(made, `${JSON.stringify(what, null, 2)}\n`);
   // In one go, as another may read it at any time.
-  renameSync(made, file(home));
+  renameSync(made, path);
 }
+
+/** Change these, and leave the rest as it is there now. */
+export const writePrefs = (change: Partial<Prefs>, home = homedir()): void =>
+  put(file(home), { ...readPrefs(home), ...change }, home);
+
+/** Without the file it was never kept. */
+export function readLast(home = homedir()): Last {
+  try {
+    return parseLast(readFileSync(lastFile(home), 'utf8'));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? {} : HOME;
+  }
+}
+export const writeLast = (change: Last, home = homedir()): void =>
+  put(lastFile(home), { ...readLast(home), ...change }, home);
 
 /** The number of that pipe in a window, after the three that every program has. */
 export const LEAVE = 3;

@@ -69,3 +69,34 @@ export const appletOf = (place: string): Applet | null => {
   const catalogue = [BROWSE, INSTALLED, BUILD].includes(place) || place.startsWith(PLAYER) || place.startsWith(ABOUT);
   return catalogue ? 'catalogue' : 'workspace';
 };
+
+export const NEW = 'new';
+export const AGENTS_PAGE = 'agents';
+export const PROJECT = 'appliance:';
+
+/** Where the person was when Appliance was last open: the half, and the place in each. */
+export interface Last {
+  half?: Applet;
+  catalogue?: string;
+  workspace?: string;
+}
+/** An app or a project, to be looked for in what there is. */
+const NAMED = /^(app|appliance):[a-z0-9][a-z0-9._-]{0,199}$/i;
+/** What to keep of this place, or null for one that Appliance does not open at. Of an app it is the page about it: opening Appliance starts none. */
+export function lastOf(place: string): string | null {
+  const to = place.startsWith(PLAYER) ? ABOUT + place.slice(PLAYER.length) : place;
+  return [BROWSE, INSTALLED, NEW, AGENTS_PAGE].includes(to) || NAMED.test(to) ? to : null;
+}
+/** What is opened if what was kept says nothing that is known here. */
+export const HOME: Last = { half: 'catalogue' };
+/** Read what was kept. If any of it is no such place, none of it counts. */
+export function parseLast(json: string): Last {
+  const from = JSON.parse(json) as Record<keyof Last, unknown> | null;
+  if (typeof from !== 'object' || !from || Array.isArray(from)) return HOME;
+  const isHalf = [undefined, 'catalogue', 'workspace'].includes(from.half as string | undefined);
+  const { half, catalogue, workspace } = from as Last;
+  const isPlace = (place: unknown, its: Applet) =>
+    place === undefined || (typeof place === 'string' && lastOf(place) === place && appletOf(place) === its);
+  if (!isHalf || !isPlace(catalogue, 'catalogue') || !isPlace(workspace, 'workspace')) return HOME;
+  return { ...(half && { half }), ...(catalogue && { catalogue }), ...(workspace && { workspace }) };
+}
