@@ -86,7 +86,7 @@ test('a plugin with code is listed, not run, and left as it is for an Appliance 
       [false, false, false],
     ]
   );
-  writePrefs({ ...PREFS, changes: true }, folder);
+  await writePrefs({ ...PREFS, changes: true }, folder);
   assert.deepEqual(
     [parts('asked'), parts('never')],
     [

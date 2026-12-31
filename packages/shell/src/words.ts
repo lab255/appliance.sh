@@ -112,6 +112,8 @@ export function wordsFor(system: System) {
       notAnApp: 'The file is damaged or isn’t an app. Get a new copy, or choose another file.',
       tooLarge: 'The file is too large to be installed. Choose another.',
       blocked: 'It’s on the list of unsafe apps, so Appliance doesn’t install it.',
+      settings:
+        'Appliance’s settings file can’t be read. The details say where it is. Fix the file, then restart Appliance.',
     },
 
     window: {

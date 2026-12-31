@@ -3,8 +3,8 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -201,7 +201,8 @@ const PACKAGED: Record<string, string> = {
 async function launch(
   args: string[],
   copy?: { base?: string; code: number },
-  after = (_home: string) => {}
+  after = (_home: string) => {},
+  before = async (_home: string) => {}
 ): Promise<string[]> {
   const root = await mkdtemp(join(home, 'root-'));
   for (const file of ['appliance-shell.mjs', 'lock.mjs', 'parent.mjs'])
@@ -213,12 +214,16 @@ async function launch(
   await writeFile(join(root, 'src/desktop.ts'), '// 0\n');
   await writeFile(
     join(root, 'bin/window.mjs'),
-    `import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+    `import { readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 const [, , entry] = process.argv;
-console.log([entry.includes('shell-desktop') ? 'copy' : 'original', process.env.APPLIANCE_SHELL_NOTE].join(':'));
+const only = process.env.APPLIANCE_SHELL_ORIGINAL ? ['only'] : [];
+console.log([entry.includes('shell-desktop') ? 'copy' : 'original', process.env.APPLIANCE_SHELL_NOTE, ...only].join(':'));
 const once = process.env.HOME + '/reopened';
 if (process.env.REOPEN && !existsSync(once)) {
   writeFileSync(once, '');
+  // As when a person uses an edit in this window.
+  const edit = process.env.HOME + '/edit';
+  if (existsSync(edit)) renameSync(edit, process.env.HOME + '/.appliance/shell-desktop');
   writeFileSync(process.env.APPLIANCE_SHELL_REQUESTS + '/' + process.pid, '{"do":"reopen","self":null}');
   process.kill(Number(process.env.APPLIANCE_SHELL_KEEPER), 'SIGUSR2');
   setTimeout(() => {}, 10_000);
@@ -234,6 +239,7 @@ if (process.env.REOPEN && !existsSync(once)) {
     await writeFile(join(own, '.appliance/shell-desktop/src/desktop.ts'), `// ${copy.code}\n`);
     await writeFile(join(own, '.appliance/shell-desktop/base'), copy.base ?? digest(readSource(join(root, 'src'))));
   }
+  await before(own);
   const child = spawn(
     process.execPath,
     [join(root, 'bin/appliance-shell.mjs'), ...args.filter((a) => a !== 'reopen' && !(a in PACKAGED))],
@@ -280,6 +286,48 @@ test('the way back turns it off before any window opens, and plugins with code d
   assert.deepEqual(back, ['original:']);
 });
 
+const settingsOf = (home: string) => join(home, '.appliance/shell-window.json');
+/** Nothing can be saved: no lock can be made there. */
+const cannotSave = async (home: string) => void (await mkdir(join(home, '.appliance/shell-window.lock')));
+const ONLY = /^original:It wasn’t saved that changes to Appliance are off\. .* plugins with code don’t run\..*:only$/;
+
+test('the way back opens also where it can’t be turned off, and then nothing that it lets in runs', async (t) => {
+  const isGone = (home: string) => assert.ok(!existsSync(join(home, '.appliance/shell-desktop')));
+  const back = async (before: (home: string) => Promise<void>, after = isGone) => {
+    const [said, ...more] = await launch(['on', '--original'], { code: 0 }, after, before);
+    assert.match(said, ONLY);
+    assert.deepEqual(more, []);
+  };
+  await back(cannotSave);
+  // Nobody can tell whether it is on, so it is not taken for off.
+  const damaged = '{"changes": tr';
+  await back(
+    (home) => writeFile(settingsOf(home), damaged),
+    (home) => assert.equal(readFileSync(settingsOf(home), 'utf8'), damaged)
+  );
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) await back((home) => chmod(settingsOf(home), 0));
+
+  // Its windows are as if it were off.
+  const own = await mkdtemp(join(home, 'only-'));
+  await mkdir(join(own, '.appliance'));
+  await writeFile(settingsOf(own), '{"changes": true}');
+  const may = () => {
+    const { self, plugins } = new DesktopHost({ home: own, packaged: true, changeable: 'asked' });
+    return [!!self.use, plugins.code];
+  };
+  assert.deepEqual(may(), [true, true]);
+  t.after(() => delete process.env.APPLIANCE_SHELL_ORIGINAL);
+  process.env.APPLIANCE_SHELL_ORIGINAL = '1';
+  assert.deepEqual(may(), [false, false]);
+});
+
+test('the way back saves nothing where it is off already', async () => {
+  const same = (home: string) => assert.equal(readFileSync(settingsOf(home), 'utf8'), '{"changes":false}');
+  assert.deepEqual(await launch(['off', '--original'], { code: 0 }, same), ['original:']);
+  const none = (home: string) => assert.ok(!existsSync(settingsOf(home)));
+  assert.deepEqual(await launch(['off', '--original'], undefined, none, (home) => rm(settingsOf(home))), ['original:']);
+});
+
 /** What is seen on Windows: the window that asks ends, badly, as an edit that does not start. */
 const ASKED_IN_VAIN = [
   'copy:',
@@ -291,4 +339,26 @@ test(
   failsOn({ win32: { why: NO_SIGNAL, error: { actual: ASKED_IN_VAIN } } }, async () => {
     assert.deepEqual(await launch(['reopen'], { code: 0 }), ['copy:', 'copy:']);
   })
+);
+
+test(
+  'an edited copy that is there later doesn’t run either, until Appliance is opened again',
+  { skip: process.platform === 'win32' && NO_SIGNAL },
+  async () => {
+    const edit = async (home: string) => {
+      await cp(join(home, '.appliance/shell-desktop'), join(home, 'edit'), { recursive: true });
+    };
+    const isThere = (home: string) => assert.ok(existsSync(join(home, '.appliance/shell-desktop/base')));
+    // Where it could be turned off, that is what keeps it out.
+    assert.deepEqual(await launch(['on', '--original', 'reopen'], { code: 0 }, isThere, edit), [
+      'original:',
+      'original:',
+    ]);
+    const said = await launch(['on', '--original', 'reopen'], { code: 0 }, isThere, async (home) => {
+      await edit(home);
+      await cannotSave(home);
+    });
+    assert.match(said[0], ONLY);
+    assert.deepEqual(said.slice(1), ['original::only']);
+  }
 );

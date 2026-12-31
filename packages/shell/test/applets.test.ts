@@ -37,9 +37,9 @@ test('who only uses appliances gets the Catalogue, and who has built gets both',
   assert.equal(readPrefs(home).workspace, false, 'who has only commented on Appliance has not built');
   await writeFile(join(home, '.appliance/shell/shop.json'), '{}');
   assert.deepEqual(readPrefs(home), { workspace: true, together: true, changes: false });
-  writePrefs({ ...PREFS, together: false }, home);
+  await writePrefs({ ...PREFS, together: false }, home);
   assert.deepEqual(readPrefs(home), { workspace: false, together: false, changes: false });
-  writePrefs({ ...PREFS, changes: true }, home);
+  await writePrefs({ ...PREFS, changes: true }, home);
   assert.deepEqual(readPrefs(home), { ...PREFS, changes: true });
   await writeFile(join(home, '.appliance/shell-window.json'), 'not json');
   assert.deepEqual(readPrefs(home), { workspace: true, together: true, changes: false });
@@ -69,7 +69,7 @@ test('only the switch itself changes whether Appliance can be changed', async ()
     await one.savePrefs({ changes: true });
     await other.savePrefs({ workspace: false });
     assert.deepEqual(await one.prefs(), { workspace: false, together: false, changes: true });
-    assert.deepEqual(await readdir(join(own, '.appliance')), ['shell-window.json']);
+    assert.deepEqual(await readdir(join(own, '.appliance')), ['shell-window.json', 'shell-window.lock']);
   } finally {
     one.close();
     other.close();
