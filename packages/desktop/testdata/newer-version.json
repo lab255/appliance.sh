@@ -1,5 +1,5 @@
 {
-  "about": "What the two desktops take from the answer of www.appliance.sh/desktop/version.json, and from their own ~/.appliance/shell-version.json. Null: it says nothing. More than 1024 bytes also say nothing.",
+  "about": "What the two desktops take from the answer of www.appliance.sh/desktop/version.json, and from their own ~/.appliance/shell-version.json. Null: it says nothing. The version of the later look counts, by when it began. More than 1024 bytes also say nothing.",
   "answers": [
     {
       "text": "{\"version\":\"1.77.0\"}",
@@ -141,6 +141,96 @@
       "one": "1.77.0",
       "than": "next",
       "is": false
+    }
+  ],
+  "later": [
+    {
+      "about": "A later look that found a lower one: it was taken back.",
+      "file": {
+        "lookedAt": 1800000000000,
+        "newest": "1.80.0"
+      },
+      "look": {
+        "lookedAt": 1800000000001,
+        "newest": "1.79.0"
+      },
+      "now": 1800000000100,
+      "is": "1.79.0"
+    },
+    {
+      "about": "A slow answer, of a look that began earlier.",
+      "file": {
+        "lookedAt": 1800000000001,
+        "newest": "1.79.0"
+      },
+      "look": {
+        "lookedAt": 1800000000000,
+        "newest": "1.80.0"
+      },
+      "now": 1800000000100,
+      "is": "1.79.0"
+    },
+    {
+      "about": "It is not higher, but later.",
+      "file": {
+        "lookedAt": 1800000000000,
+        "newest": "1.10.0"
+      },
+      "look": {
+        "lookedAt": 1800000000005,
+        "newest": "1.9.0"
+      },
+      "now": 1800000000100,
+      "is": "1.9.0"
+    },
+    {
+      "about": "At the same time, the one that ended last.",
+      "file": {
+        "lookedAt": 1800000000000,
+        "newest": "1.79.0"
+      },
+      "look": {
+        "lookedAt": 1800000000000,
+        "newest": "1.80.0"
+      },
+      "now": 1800000000100,
+      "is": "1.80.0"
+    },
+    {
+      "about": "Nothing is written down.",
+      "file": null,
+      "look": {
+        "lookedAt": 1800000000000,
+        "newest": "1.77.0"
+      },
+      "now": 1800000000100,
+      "is": "1.77.0"
+    },
+    {
+      "about": "The clock was ahead when that was written down.",
+      "file": {
+        "lookedAt": 1800001000000,
+        "newest": "1.80.0"
+      },
+      "look": {
+        "lookedAt": 1800000000000,
+        "newest": "1.79.0"
+      },
+      "now": 1800000000100,
+      "is": "1.79.0"
+    },
+    {
+      "about": "The clock was ahead at this look, and is not any more.",
+      "file": {
+        "lookedAt": 1800000000000,
+        "newest": "1.80.0"
+      },
+      "look": {
+        "lookedAt": 1800001000000,
+        "newest": "1.79.0"
+      },
+      "now": 1800000000100,
+      "is": "1.80.0"
     }
   ],
   "written": [

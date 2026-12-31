@@ -7,6 +7,7 @@ import {
   Divider,
   Dyn,
   effect,
+  List,
   onCleanup,
   Row,
   Show,
@@ -21,6 +22,7 @@ import { appPage, asks, byline, day, sameAs, vouched, wayTo } from './app-ui.ts'
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import { ownComments } from './comments-ui.ts';
 import type { Desk } from './desk.ts';
+import type { Release } from './host.ts';
 import { APART, CARD, door, grid, leads, onCard, part, ours, yours } from './home-ui.ts';
 import {
   buttons,
@@ -307,15 +309,15 @@ const sideBySide = (all: string[]) => {
   return all.reduce((wide, name) => wide + [...name].length * letter + 29, 0);
 };
 
-/** When the list was read. */
-const checkedAt = (when: Date) =>
+/** When it was looked at. */
+const checkedAt = (when: Date, id = 'browse.checked') =>
   caption(
     when.toDateString() === new Date().toDateString()
       ? words.browse.checkedAt(when.toLocaleTimeString(undefined, { timeStyle: 'short' }))
       : words.browse.checked(day(when))
   )
     .shrink(0)
-    .testId('browse.checked');
+    .testId(id);
 
 /** What the name of the section takes beside them. */
 const NAME = 100;
@@ -778,11 +780,73 @@ function build(desk: Desk) {
   );
 }
 
+/** Which Appliance this is, and whether there is a newer one. Each line stays while another comes and goes. */
+function about(desk: Desk, { name, version }: Release) {
+  const newer = computed(() => desk.newer.get() !== null);
+  return card(
+    'settings.about.card',
+    Row(
+      heading(name).grow(),
+      ...(desk.host.newer
+        ? [
+            // A press while it looks does nothing. Turned off, it would lose the keyboard.
+            Button(words.settings.look)
+              .controlSize('small')
+              .testId('settings.look')
+              .onClick(() => void desk.lookForNewer()),
+          ]
+        : [])
+    )
+      .gap(8)
+      .align('center'),
+    // Without a gap of its own, as some of these are not always there.
+    Column(
+      // To be copied when asking for help.
+      caption(words.settings.version(version)).selectable().testId('settings.version'),
+      ...(desk.host.newer ? [] : [caption(words.settings.noLook(name)).wrap().margin({ top: 8 })]),
+      Show(
+        () => newer.get(),
+        () =>
+          Column(
+            Text(() => words.settings.newer(desk.newer.get() ?? '')).wrap(),
+            Row(
+              Button(words.settings.openDownload)
+                .controlSize('small')
+                .testId('settings.newer')
+                .onClick(() => desk.host.newer!.openPage())
+            )
+          )
+            .gap(8)
+            .align('stretch')
+            .margin({ top: 8 })
+      ),
+      Dyn(() => {
+        const looked = desk.looked.get();
+        if (!looked) return Column();
+        const newest = looked !== 'on' && looked.found === 'nothing' && !newer.get();
+        const says =
+          looked === 'on'
+            ? words.settings.looking
+            : looked.found === 'unknown'
+              ? words.settings.notLooked
+              : newest && words.settings.newest(version);
+        // One that found a version says nothing more beside it, also once that is taken back.
+        if (!says) return Column();
+        return Column(
+          Text(says).wrap().testId('settings.looked'),
+          ...(newest ? [checkedAt(looked.at, 'settings.checked')] : [])
+        )
+          .gap(4)
+          .align('stretch')
+          .margin({ top: 8 });
+      })
+    ).align('stretch')
+  );
+}
+
 export function settingsPage(desk: Desk): Child {
   const { release } = desk.host;
-  const newer = computed(() => desk.newer.get() !== null);
-  return own(
-    'settings',
+  const shown = () =>
     Dyn(() => {
       const prefs = desk.prefs.get()!;
       const layout = (together: boolean, name: string, about: string) => {
@@ -806,6 +870,7 @@ export function settingsPage(desk: Desk): Child {
       return scroll(
         Column(
           title(words.window.settings),
+          ...(release ? [about(desk, release)] : []),
           card(
             'settings.workspace.card',
             Row(
@@ -874,39 +939,15 @@ export function settingsPage(desk: Desk): Child {
                   )
                 ),
               ]
-            : []),
-          ...(release
-            ? [
-                card(
-                  'settings.about.card',
-                  heading(release.name),
-                  // To be copied when asking for help.
-                  caption(words.settings.version(release.version)).selectable().testId('settings.version'),
-                  Show(
-                    () => newer.get(),
-                    () =>
-                      Column(
-                        Text(() => words.settings.newer(desk.newer.get() ?? '')).wrap(),
-                        Row(
-                          Button(words.settings.openDownload)
-                            .controlSize('small')
-                            .testId('settings.newer')
-                            .onClick(() => desk.host.newer!.openPage())
-                        )
-                      )
-                        .gap(8)
-                        .align('stretch')
-                  )
-                ),
-              ]
             : [])
         )
           .gap(16)
           .maxWidth(560)
           .align('stretch')
       );
-    }).grow()
-  );
+    }).grow();
+  // From the menu it is a new one, as the look is told of at its top.
+  return own('settings', List(() => [desk.lookedFor.get()], shown, String).grow());
 }
 
 /** The switch between the two, where one window has both. `thumb`: big enough for one. */

@@ -21,13 +21,14 @@ import {
   type Appliance,
   type Converts,
   type Host,
+  type Newer,
   type PageComments,
   type Release,
   type Sink,
   type Status,
 } from './host.ts';
 import { boardJson, installedApp, isLocal, newBoard, parseBoard, type Board } from './model.ts';
-import { newerVersion, onNewerVersion, openDownloadPage } from './newer.ts';
+import { lookNow, newerVersion, onNewerVersion, openDownloadPage } from './newer.ts';
 import { Plain } from './output.ts';
 import { CODE_OFF, HAS_CODE } from './plugins.ts';
 import { edited } from './self-files.ts';
@@ -81,7 +82,7 @@ export class DesktopHost implements Host {
 
   readonly packaged: boolean;
   readonly release?: Release;
-  readonly newer = { version: newerVersion, onChange: onNewerVersion, openPage: openDownloadPage };
+  readonly newer?: Newer;
   readonly asksChanges: boolean;
   readonly openClassic = canSwitch() ? switchDesktop : undefined;
 
@@ -92,6 +93,8 @@ export class DesktopHost implements Host {
     this.marks = options.marks;
     this.packaged = options.packaged ?? false;
     this.release = options.release;
+    if (options.both && options.release)
+      this.newer = { version: newerVersion, look: lookNow, onChange: onNewerVersion, openPage: openDownloadPage };
     this.cli = options.cli ?? ['appliance'];
     const home = options.home ?? homedir();
     this.home = join(home, '.appliance');

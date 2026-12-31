@@ -1,7 +1,8 @@
 /**
  * Whether there is a newer Appliance to download. Once a day the program that
  * opened the windows asks Appliance's website for its version, and writes it down.
- * The windows read that. Nothing is downloaded, and nothing is said when it fails.
+ * The windows read that. A person can ask in a window, too: only that window says how
+ * it ended. Nothing is downloaded.
  *
  * Like self-files.ts, `bin/appliance-shell.mjs` always uses the original of this.
  */
@@ -53,9 +54,20 @@ export function isNewer(one: string, than: string): boolean {
   return at >= 0 && a[at]! > b[at]!;
 }
 
+/** What a look found, or what was known when it began. */
 interface Known {
+  /** When it began. */
   lookedAt: number;
   newest: string | null;
+}
+
+/**
+ * Which of the two counts: `other`, unless its look began before that of `one`. So a slow answer never takes the place of
+ * a later one, but a later one that is lower does. A time that is still to come is from a clock that was wrong.
+ */
+export function later<T extends Known>(one: T | null, other: T, now: number): T {
+  const began = (is: Known) => (is.lookedAt > now ? -1 : is.lookedAt);
+  return one && began(one) > began(other) ? one : other;
 }
 
 /** The folder, which can be a link, if it is this person's and nobody else may write in it. */
@@ -68,7 +80,10 @@ function folderOf(home: string): string {
 
 const FILE = 'shell-version.json';
 
-/** What was written down, or null: also if it was not by this. */
+/** What these say when there is no such file of ours. */
+const NOTHING = ['ENOENT', 'ENOTDIR', 'ELOOP'];
+
+/** What was written down, or null: also if it was not by this. Throws if it can't be read, as nobody knows then. */
 function read(home: string): Known | null {
   try {
     const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -82,8 +97,29 @@ function read(home: string): Known | null {
     } finally {
       closeSync(file);
     }
+  } catch (error) {
+    if (NOTHING.includes((error as NodeJS.ErrnoException).code ?? '')) return null;
+    throw error;
+  }
+}
+
+/** What this program knows, for as long as it runs. Only tests have more than one home. */
+let known: ({ home: string } & Known) | null = null;
+
+/** What is known now that the file says this: that, or what this program knows of a later look. */
+function learn(home: string, file: Known | null | undefined, now: number): Known | null {
+  const mine = known?.home === home ? known : null;
+  if (!file) return mine;
+  known = { home, ...later<Known>(mine, file, now) };
+  return known;
+}
+
+/** The same, or nothing if it can't be read: that takes nothing away that is known. */
+function readable(home: string): Known | null | undefined {
+  try {
+    return read(home);
   } catch {
-    return null;
+    return;
   }
 }
 
@@ -129,22 +165,41 @@ function get(own: string, request: typeof ask): Promise<string | null> {
 }
 
 /**
- * Look, unless that was done in the last 24 hours. The time is written down before,
- * so that a failure or a restart does not make it look again. Where it can't be
- * written down, it does not look at all.
+ * Look, unless that was done in the last 24 hours, or now if a person `asked` for it. For the look of the day the time is
+ * written down before, so that a failure or a restart does not make it look again, and where it can't be, it does not look.
+ * One of a person that fails leaves nothing behind.
+ *
+ * Returns whether there was an answer.
  */
-export async function look(own: string, { home = homedir(), now = Date.now, request = ask } = {}): Promise<void> {
-  const known = read(home);
+export async function look(
+  own: string,
+  { home = homedir(), now = Date.now, request = ask, asked = false } = {}
+): Promise<boolean> {
   const lookedAt = now();
-  // A time that is still to come is from a clock that was wrong.
-  if (known && known.lookedAt <= lookedAt && lookedAt - known.lookedAt < DAY) return;
   try {
-    write({ lookedAt, newest: known?.newest ?? null }, home);
-    const newest = await get(own, request);
-    if (newest) write({ lookedAt, newest }, home);
+    const file = read(home);
+    const before = learn(home, file, lookedAt);
+    if (!asked) {
+      // A time that is still to come is from a clock that was wrong.
+      if (file && file.lookedAt <= lookedAt && lookedAt - file.lookedAt < DAY) return false;
+      write({ lookedAt, newest: before?.newest ?? null }, home);
+    }
   } catch {
-    // It is not worth a word. It looks again tomorrow.
+    if (!asked) return false;
   }
+  const newest = await get(own, request).catch(() => null);
+  if (!newest) return false;
+  const found = { home, lookedAt, newest };
+  // Right before it is written, as another program may have found something. That goes for the file and for here.
+  const file = readable(home);
+  if (later<Known>(learn(home, file, now()), found, now()) !== found) return true;
+  known = found;
+  try {
+    if (file !== undefined) write(found, home);
+  } catch {
+    // This program knows it.
+  }
+  return true;
 }
 
 /** For as long as this program runs. A computer that sleeps is late by an hour at most. */
@@ -155,7 +210,6 @@ export function lookEachDay(own: string): void {
 
 /** What runs, also after the app was moved or another version took its place. */
 const RUNNING = readBuild(process.env.APPLIANCE_SHELL_ROOT);
-let known: { at: number; home: string; newest: string | null } | undefined;
 
 /**
  * The version that can be downloaded, if it is newer than this one, or else null.
@@ -163,20 +217,21 @@ let known: { at: number; home: string; newest: string | null } | undefined;
  */
 export function newerVersion(home = homedir(), build = RUNNING): string | null {
   if (!build.both || !build.release) return null;
-  if (known?.home !== home || Math.abs(Date.now() - known.at) >= MINUTE)
-    known = { at: Date.now(), home, newest: read(home)?.newest ?? null };
-  return known.newest && isNewer(known.newest, build.release.version) ? known.newest : null;
+  const newest = learn(home, readable(home), Date.now())?.newest;
+  return newest && isNewer(newest, build.release.version) ? newest : null;
 }
 
-/** Hear when that changes. Returns how to stop. */
+let going: Promise<boolean> | null = null;
+/** A person wants to know now. One look at a time. Returns whether there was an answer: `newerVersion` has what it found. */
+export function lookNow(home = homedir(), build = RUNNING, request = ask): Promise<boolean> {
+  if (!build.both || !build.release) return Promise.resolve(false);
+  going ??= look(build.release.version, { home, request, asked: true }).finally(() => (going = null));
+  return going;
+}
+
+/** Hear once a minute that it may have changed. Returns how to stop. */
 export function onNewerVersion(callback: () => void): () => void {
-  let last = newerVersion();
-  const timer = setInterval(() => {
-    const now = newerVersion();
-    if (now === last) return;
-    last = now;
-    callback();
-  }, MINUTE);
+  const timer = setInterval(callback, MINUTE);
   timer.unref();
   return () => clearInterval(timer);
 }

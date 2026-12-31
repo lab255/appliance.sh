@@ -52,11 +52,12 @@ async function press(name: string): Promise<void> {
   await settle();
 }
 
-test('Settings has it only where there is one, right before the version', async () => {
+test('Settings has it only where there is one, after all the rest', async () => {
   assert.ok(!(await settings()).some((id) => id.startsWith('settings.classic')));
   host.openClassic = () => true;
   const all = (await settings()).filter((id) => id.endsWith('.card'));
-  assert.deepEqual(all.slice(-3), ['settings.changes.card', 'settings.classic.card', 'settings.about.card']);
+  assert.deepEqual(all.slice(-2), ['settings.changes.card', 'settings.classic.card']);
+  assert.equal(all[0], 'settings.about.card');
 });
 
 test('it asks once and has no question of its own, and says so if nobody is there to ask', async () => {
