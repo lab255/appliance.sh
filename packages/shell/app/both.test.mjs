@@ -31,6 +31,7 @@ import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkRights } from '../scripts/rights.mjs';
+import { digest, readSource } from '../src/self-files.ts';
 import { isHosted, signal } from './ci.mjs';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -64,6 +65,39 @@ const all = () =>
     })
   );
 
+/**
+ * An edited copy that a checkout left, made from this app's own source, and the choice to use it. It says that it runs
+ * before it loads anything else, as one that then fails is followed by the original. Returns what takes it away. What
+ * is there already stays, and is an error.
+ */
+const leaveCopy = (to, ran) => {
+  const own = join(to, '.appliance');
+  const copy = join(own, 'shell-desktop');
+  const settings = join(own, 'shell-window.json');
+  const source = readSource(inside('Resources/shell/src'));
+  const made = [];
+  const clear = () => made.forEach((each) => rmSync(each, { recursive: true, force: true }));
+  try {
+    mkdirSync(own, { recursive: true });
+    mkdirSync(copy);
+    made.push(copy);
+    mkdirSync(join(copy, 'src'));
+    for (const [name, text] of source) writeFileSync(join(copy, 'src', name), text);
+    writeFileSync(join(copy, 'src/its-desktop.ts'), source.get('desktop.ts'));
+    writeFileSync(
+      join(copy, 'src/desktop.ts'),
+      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(ran)}, '');\nawait import('./its-desktop.ts');\n`
+    );
+    writeFileSync(join(copy, 'base'), digest(source));
+    writeFileSync(settings, '{"workspace":true,"together":true,"changes":true}', { flag: 'wx' });
+    made.push(settings);
+  } catch (error) {
+    clear();
+    throw error;
+  }
+  return clear;
+};
+
 let home;
 let first;
 before(() => {
@@ -90,15 +124,13 @@ test('it is one app with the earlier desktop in it, whole', () => {
 
 test('an agent can change a copy of its source, and it runs none of that', () => {
   const own = join(home, 'comments');
-  mkdirSync(join(own, '.appliance/shell-desktop/src'), { recursive: true });
-  // An edited copy that a checkout left, and the choice to use it.
-  writeFileSync(join(own, '.appliance/shell-window.json'), '{"workspace":true,"changes":true}');
-  writeFileSync(join(own, '.appliance/shell-desktop/src/desktop.ts'), 'throw 1;');
+  const ran = join(own, 'ran');
+  leaveCopy(own, ran);
   const script = `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 const [, shell, home, standIn] = process.argv;
 const at = (file) => import(shell + '/src/' + file);
-const [{ readBuild }, { DesktopHost }, { mayChange }, { readPrefs }, { newBoard }] = await Promise.all(
-  ['build.ts', 'desktop-host.ts', 'applets.ts', 'windows.ts', 'model.ts'].map(at));
+const [{ readBuild }, { DesktopHost }, { mayChange }, { readPrefs }, { newBoard }, { edited }] = await Promise.all(
+  ['build.ts', 'desktop-host.ts', 'applets.ts', 'windows.ts', 'model.ts', 'self-files.ts'].map(at));
 const build = readBuild();
 const host = new DesktopHost({ ...build, home, cli: [process.execPath, standIn] });
 const name = 'appliance-desktop';
@@ -113,7 +145,7 @@ host.close();
 console.log(JSON.stringify({
   same, edits, types: existsSync(folder + '/aluminium/index.d.ts'),
   uses: !!host.self.use, code: host.plugins.code, asks: host.asksChanges,
-  runs: mayChange(build.changeable, readPrefs(home)),
+  valid: !!edited(shell + '/src', home)?.folder, runs: mayChange(build.changeable, readPrefs(home)),
 }));
 process.exit();`;
   const { stdout, stderr } = spawnSync(
@@ -124,8 +156,14 @@ process.exit();`;
   assert.ok(stdout, stderr);
   assert.deepEqual(JSON.parse(stdout), {
     ...{ same: true, edits: ['ui.ts'], types: true },
-    ...{ uses: false, code: false, asks: false, runs: false },
+    ...{ uses: false, code: false, asks: false, valid: true, runs: false },
   });
+  assert.ok(!existsSync(ran));
+  // It would have said so: it does when it is run, also if it then fails. Here nothing gives it the interface.
+  const copy = join(own, '.appliance/shell-desktop/src/desktop.ts');
+  const alone = spawnSync(inside('MacOS/Appliance'), [copy], { encoding: 'utf8', timeout: 60_000, env: { HOME: own } });
+  assert.notEqual(alone.status, 0);
+  assert.ok(existsSync(ran), alone.stderr);
 });
 
 test('neither of the two takes links or files', () => {
@@ -423,6 +461,26 @@ before(() => {
     join(home, 'evil.mjs'),
     `import { writeFileSync } from 'node:fs'; writeFileSync('${home}/loaded', '');`
   );
+});
+
+test('it opens its own source, also over an edited copy that could run', seen, async () => {
+  const ran = join(home, 'ran');
+  const clear = leaveCopy(homedir(), ran);
+  try {
+    open();
+    const [{ pid }] = await until('the new desktop', () => news().length && news());
+    const window = run('ps', 'eww', '-o', 'command=', '-p', String(pid));
+    assert.ok(window.includes(` ${inside('Resources/shell/src')}/desktop.ts `), 'it runs its own source');
+    // It would say here that a copy was tried before.
+    assert.match(window, / APPLIANCE_SHELL_NOTE=( [A-Z_a-z]+=|$)/m);
+    await wait(2000);
+    picture('over an edited copy');
+    assert.ok(!existsSync(ran), 'the edited copy ran');
+    await quit(build.identifier);
+    assert.ok(!existsSync(ran), 'the edited copy ran later');
+  } finally {
+    clear();
+  }
 });
 
 test('it opens the new desktop, and goes to the earlier one and back only on a yes', seen, async () => {
