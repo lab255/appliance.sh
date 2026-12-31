@@ -741,10 +741,11 @@ mod tests {
         let opened = open(name).unwrap();
         assert!(crate::store::keep(name).unwrap_err().to_string().contains("is being upgraded or deleted"));
         drop(opened);
-        // A VM that runs, here in this process.
-        crate::store::write_pidfile(name).unwrap();
+        // A VM that runs.
+        let mut host = crate::store::stand_in::host(name, "/opt/bin/appliance-vm");
         assert!(open(name).unwrap_err().to_string().contains("is running. Stop it first"));
-        crate::store::clear_pidfile(name);
+        host.kill().unwrap();
+        host.wait().unwrap();
         open(name).unwrap();
         // A folder with another name than its VM.
         let (from, to) = (VmPaths::for_name(name).dir, VmPaths::for_name("opened-copy").dir);

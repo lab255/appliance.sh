@@ -128,6 +128,8 @@ impl VmBackend for VzBackend {
     fn run_foreground(&self, spec: &VmSpec) -> Result<()> {
         self.availability()?;
         let paths = VmPaths::for_name(&spec.name);
+        // What follows removes files: see the rule at `store::Host`.
+        crate::store::refuse_another_host(&spec.name)?;
         // First observable stage: any boot-media download happens here.
         // Clear any phase left by a previous boot before publishing ours.
         crate::bringup::clear(&paths.dir);
@@ -221,6 +223,8 @@ impl VmBackend for VzBackend {
             }
         };
 
+        // As before the downloads.
+        crate::store::refuse_another_host(&spec.name)?;
         // The console log is the VM's primary observable output —
         // truncate per boot so `console` shows the current boot, not
         // an append-forever scroll of every boot since creation.

@@ -270,6 +270,8 @@ impl VmBackend for WslBackend {
         let system = system_of(&spec.name)?;
         let distro = system.distro.clone();
 
+        // What follows removes files: see the rule at `store::Host`.
+        crate::store::refuse_another_host(&spec.name)?;
         // First observable stage: any tarball/k3s download happens here.
         crate::bringup::clear(&paths.dir);
         crate::bringup::set(
@@ -285,6 +287,8 @@ impl VmBackend for WslBackend {
             Some(crate::guest::ensure_k3s()?)
         };
         ensure_distro(&system, &spec.name, &paths)?;
+        // The system can be in use by a host that came during the download.
+        crate::store::refuse_another_host(&spec.name)?;
 
         // Stop any stale resident bootstrap before changing the distro. The
         // one-shot config write is the imported distro's only launch with the
@@ -371,6 +375,9 @@ impl VmBackend for WslBackend {
             Some("artifacts streamed (WSL)".to_string()),
         );
         push_bootstrap(&distro, &script)?;
+
+        // Again before what follows removes files.
+        crate::store::refuse_another_host(&spec.name)?;
 
         // `stop` while all that was fetched and written.
         if paths.stop_request().exists() {
