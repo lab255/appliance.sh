@@ -6,6 +6,8 @@
 .alu-root {
   position: relative;
   overflow: hidden;
+  /* A name can be one long word. Where text wraps, all of it is there to read. The same is in .alu-ruler. */
+  overflow-wrap: break-word;
   color: var(--alu-label);
   background: var(--alu-window-background);
   color-scheme: dark;
@@ -229,6 +231,7 @@
   left: 0;
   top: 0;
   pointer-events: none;
+  overflow-wrap: break-word;
 }
 .alu-live {
   position: absolute;

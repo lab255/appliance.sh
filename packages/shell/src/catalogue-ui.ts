@@ -723,7 +723,7 @@ function player(desk: Desk, id: string) {
           // All of this is what the question came with. What is installed may have changed by now.
           const { name, publisher, subject, again } = unvouched;
           return scroll(
-            title(words.asks.open(name)),
+            title(words.asks.open(name)).wrap(),
             ...(again ? [Text(words.asks.changed).wrap()] : []),
             Text(words.asks.openHelp(publisher)).wrap().testId('player.unvouched'),
             Row(

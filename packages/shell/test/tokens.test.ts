@@ -110,6 +110,11 @@ function role(value: string | undefined): string {
   return name.replace(/-./g, (dash) => dash[1].toUpperCase());
 }
 
+test('a long word breaks where it is drawn as where it is measured, so that none of it is cut off', () => {
+  for (const selector of ['.alu-root', '.alu-ruler'])
+    assert.equal(declared(WEB_CSS, selector, 'overflow-wrap'), 'break-word', selector);
+});
+
 /** What is over the window, from the lowest up, where we put text, marks and controls. */
 const PLACES = [
   [],

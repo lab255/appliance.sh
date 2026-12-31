@@ -1128,7 +1128,7 @@ function reviewSending(desk: Desk, live: Live, sending: Sending) {
   const command = run ? commandFor(run, TASK) : '';
   const codes = [...lines, command].some((line) => spelled(line) !== line);
   return scroll(
-    title(words.agents.askSend(name)),
+    title(words.agents.askSend(name)).wrap(),
     Text(words.agents.whole(name)).wrap(),
     Text(goes).wrap().testId('review.goes'),
     ...(command ? [mono(spelled(command)).wrap().selectable().testId('review.command')] : []),

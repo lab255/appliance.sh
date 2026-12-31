@@ -320,7 +320,7 @@ function review(desk: Desk, plugin: Plugin, reading: Signal<Plugin | null>, done
   const access = plugin.code === undefined ? words.plugins.access : words.plugins.accessCode;
   const again = before ? words.plugins.again : '';
   return card(
-    heading(words.plugins.ask(!!before, plainly(plugin.name))),
+    heading(words.plugins.ask(!!before, plainly(plugin.name))).wrap(),
     ...(plugin.about ? [Text(plainly(plugin.about)).wrap()] : []),
     caption(access + again).wrap(),
     Row(
