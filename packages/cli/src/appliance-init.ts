@@ -15,7 +15,7 @@ import { DEFAULT_VM_NAME, LOCAL_PROFILE, profileForVm, resolveVmBinary, runUp } 
 import { printCliError } from './utils/errors.js';
 import { MANIFEST_FILENAMES } from './utils/common.js';
 import { readLink } from './utils/link.js';
-import { DEFAULT_STACK_ENVIRONMENT, loadStack, STACK_FILENAME } from './utils/stack.js';
+import { DEFAULT_STACK_ENVIRONMENT, STACK_FILENAME } from './utils/stack.js';
 import chalk from 'chalk';
 
 // `appliance init` — one command from nothing to a reachable runtime.
@@ -232,81 +232,89 @@ function hasVirtualizationEntitlement(bin: string): boolean {
 
 // ---- hand-off ----------------------------------------------------------
 
-/** Whether the folder holds an app: a manifest, a stack file, or a Dockerfile,
- *  for which `appliance dev` offers to write the manifest. */
-function isAppDir(cwd: string): boolean {
-  return [...MANIFEST_FILENAMES, STACK_FILENAME, 'Dockerfile'].some((f) => fs.existsSync(path.join(cwd, f)));
+/** What says which app runs from this folder, and where. It is read once, so
+ *  that the offer, and the yes to it, are about the same thing. */
+interface Folder {
+  /** The files that can name an app, with their text, as `dev` looks for them. */
+  files: [name: string, text: string][];
+  link: { projectName?: string; environmentName?: string } | null;
+  /** The same files in the folders of the members of the stack. */
+  members: [name: string, text: string][][];
+}
+
+function readFolder(cwd: string): Folder {
+  const filesIn = (folder: string) =>
+    [STACK_FILENAME, ...MANIFEST_FILENAMES].flatMap((name): [string, string][] => {
+      try {
+        return [[name, fs.readFileSync(path.join(folder, name), 'utf8')]];
+      } catch {
+        // Not there. One that can not be read is for `dev` to report.
+        return [];
+      }
+    });
+  const files = filesIn(cwd);
+  const link = readLink();
+  return {
+    files,
+    link: link && { projectName: link.projectName, environmentName: link.environmentName },
+    members: stackFolders(files).map((folder) => filesIn(path.resolve(cwd, folder))),
+  };
+}
+
+function parse(files: Folder['files'], name: string): Record<string, unknown> {
+  try {
+    return (JSON.parse(files.find(([file]) => file === name)?.[1] ?? '{}') ?? {}) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+function stackFolders(files: Folder['files']): string[] {
+  const { apps } = parse(files, STACK_FILENAME);
+  if (!Array.isArray(apps)) return [];
+  return apps.map((app) => (app as { dir?: unknown } | null)?.dir).filter((dir) => typeof dir === 'string');
+}
+
+/** The `name` in a JSON file, if it is there and has one. */
+function nameIn(files: Folder['files'], file: string): string | undefined {
+  const { name } = parse(files, file);
+  return typeof name === 'string' && name.trim() ? name.trim() : undefined;
 }
 
 /** A human label for the app: the `name` in its stack file or JSON manifest,
  *  else the directory basename. Best-effort and cosmetic — used only to make
  *  the prompt concrete. */
-function detectAppName(cwd: string): string {
-  return nameIn(path.join(cwd, STACK_FILENAME)) ?? nameIn(path.join(cwd, 'appliance.json')) ?? path.basename(cwd);
-}
-
-/** The `name` in a JSON file, if it is there and has one. */
-function nameIn(file: string): string | undefined {
-  try {
-    const { name } = JSON.parse(fs.readFileSync(file, 'utf8')) as { name?: unknown };
-    return typeof name === 'string' && name.trim() ? name.trim() : undefined;
-  } catch {
-    return undefined;
-  }
+function appName({ files }: Folder, cwd: string): string {
+  return nameIn(files, STACK_FILENAME) ?? nameIn(files, 'appliance.json') ?? path.basename(cwd);
 }
 
 /** The command that runs the app in this folder. That is `dev`, which starts
  *  only the VM of the local profile, and names the project and environment by
  *  itself. So a folder that is linked to anything else stays with `deploy`,
  *  which follows the link and makes no second copy, and so does another VM. */
-function nextCommand(profile: string, cwd: string): 'dev' | 'deploy' {
+function nextCommand(profile: string, { files, link }: Folder): 'dev' | 'deploy' {
   if (profile !== LOCAL_PROFILE) return 'deploy';
-  const first = [STACK_FILENAME, ...MANIFEST_FILENAMES].find((file) => fs.existsSync(path.join(cwd, file)));
+  const first = files[0]?.[0];
   // Both deploy the members of a stack to the same places.
   if (first === STACK_FILENAME) return 'dev';
-  const link = readLink();
   if (!link) return 'dev';
   // The name that code gives is not known here, as this does not run it.
-  const project = first === 'appliance.json' ? nameIn(path.join(cwd, first)) : undefined;
+  const project = first === 'appliance.json' ? nameIn(files, first) : undefined;
   return link.projectName === project && link.environmentName === DEFAULT_STACK_ENVIRONMENT ? 'dev' : 'deploy';
-}
-
-/** All that says what runs from this folder, and where: the stack file, the manifests, also those of the
- *  members of the stack, and the link. */
-function whatRunsHere(cwd: string): string {
-  const folders = [cwd];
-  const stack = path.join(cwd, STACK_FILENAME);
-  if (fs.existsSync(stack)) {
-    try {
-      folders.push(...loadStack(stack).stack.apps.map((app) => path.resolve(cwd, app.dir)));
-    } catch {
-      // Not a valid stack: `dev` says what is wrong with it.
-    }
-  }
-  const contents = folders.flatMap((folder) =>
-    [STACK_FILENAME, ...MANIFEST_FILENAMES].map((name) => {
-      try {
-        return fs.readFileSync(path.join(folder, name), 'utf8');
-      } catch {
-        return null;
-      }
-    })
-  );
-  const link = readLink();
-  return JSON.stringify([contents, link?.projectName, link?.environmentName]);
 }
 
 async function handOff(ctx: { name: string; deploy: boolean; yes: boolean; isTTY: boolean }): Promise<void> {
   // The subprocess pins the VM's future profile explicitly; its
   // lazy cluster bring-up creates and activates that profile.
   const profile = profileForVm(ctx.name);
-  // Before the offer is made of it, so that no change after this one is missed.
-  const seen = whatRunsHere(process.cwd());
-  const command = nextCommand(profile, process.cwd());
+  const cwd = process.cwd();
+  const folder = readFolder(cwd);
+  const command = nextCommand(profile, folder);
   const shown = chalk.bold(`appliance ${command}${profile === LOCAL_PROFILE ? '' : ` --profile ${profile}`}`);
 
   console.log();
-  if (!isAppDir(process.cwd())) {
+  // For a Dockerfile, `appliance dev` offers to write the manifest.
+  if (folder.files.length === 0 && !fs.existsSync(path.join(cwd, 'Dockerfile'))) {
     console.log(chalk.bold('Next — run your first app:'));
     console.log(`  ${chalk.cyan('→')} from your app's folder, run ${shown}`);
     return;
@@ -323,13 +331,13 @@ async function handOff(ctx: { name: string; deploy: boolean; yes: boolean; isTTY
 
   // Interactive: offer to run it now, naming the app so the prompt is concrete.
   const verb = command === 'dev' ? 'Run' : 'Deploy';
-  const go = await confirm({ message: `${verb} ${detectAppName(process.cwd())} now?`, default: true });
+  const go = await confirm({ message: `${verb} ${appName(folder, cwd)} now?`, default: true });
   if (!go) {
     console.log(`  ${chalk.cyan('→')} when you're ready: ${shown}`);
     return;
   }
   // The question may have waited for long. The yes was about what was here before it.
-  if (seen !== whatRunsHere(process.cwd())) {
+  if (JSON.stringify(folder) !== JSON.stringify(readFolder(cwd))) {
     console.log(chalk.yellow('This folder, or its link, changed during the question. Nothing was started.'));
     console.log(`  ${chalk.cyan('→')} run \`appliance init\` again, and it offers what fits now`);
     process.exit(1);

@@ -1,5 +1,6 @@
 import * as childProcess from 'node:child_process';
-import * as fs from 'node:fs';
+import nodeFs, * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -157,6 +158,30 @@ it.each<[string, string, string, unknown]>([
   expect(output.join('\n')).toContain('Nothing was started.');
   expect(process.exit).toHaveBeenCalledWith(1);
 });
+
+// Another deploy writes the link again in place, so it can be read while it is empty.
+it.each([[1], [2], [3]])(
+  'does not start `dev` in a linked folder when read %i of the link finds it empty',
+  async (at) => {
+    write('appliance.json', { name: 'shop' });
+    write('.appliance/link.json', { projectName: 'shop', environmentName: 'production' });
+    const read = fs.readFileSync;
+    let reads = 0;
+    const spy = vi
+      .spyOn(nodeFs, 'readFileSync')
+      .mockImplementation(((file: string, ...rest: []) =>
+        String(file).endsWith('link.json') && ++reads === at ? '' : read(file, ...rest)) as never);
+    syncBuiltinESMExports();
+    try {
+      await init(true);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(reads).toBe(2);
+    expect(started()).toEqual(at > 2 ? ['deploy --profile local'] : []);
+  }
+);
 
 // `dev` starts only the default VM.
 it('stays with `deploy` for another VM, and names its profile', async () => {
