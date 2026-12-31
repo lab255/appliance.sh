@@ -13,7 +13,7 @@ import {
   writer,
   type Note,
 } from '../src/model.ts';
-import { click, finish, focused, has, input, start, ui, until, widgets } from './driver.ts';
+import { button, click, finish, focused, has, input, start, ui, until, widgets } from './driver.ts';
 
 const page = new BroadcastChannel('shell-page');
 interface Said {
@@ -95,6 +95,12 @@ test('the page’s box does not take the keyboard, nor what was begun in another
   await type('Half a comm');
   await close();
   await pause();
+  const customize = () => button('Customize')!.enabled;
+  await does({ review: true });
+  await until('nothing else is to be had', () => !customize());
+  assert.equal(await point(), false, 'nor does it open one behind what is to be read');
+  await does({ review: false });
+  await until('the board again', customize);
   // The button of the list has it, once a person closes that.
   await click('All Comments (2)');
   await until('the list', () => has('May be written by the page'));

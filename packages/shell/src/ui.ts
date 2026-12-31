@@ -277,7 +277,9 @@ function windowButtons(desk: Desk, mac: boolean, narrow: boolean) {
         () => desk.toggleShell()
       ),
       ...(narrow ? [] : [button(words.window.clearTerminal, 'window.clear', 'k', () => desk.clear())]),
-      button(words.window.customize, 'window.customize', 'e', () => desk.toggleCustomize()),
+      button(words.window.customize, 'window.customize', 'e', () => desk.toggleCustomize()).enabled(
+        () => !desk.reviewing.get()
+      ),
       Button(words.window.shutDown)
         .controlSize('small')
         .testId('window.shut-down')
@@ -417,7 +419,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     };
     const live = desk.current();
     const board = !!live && !live.problem.get();
-    state('customize', board, desk.customizing.get());
+    state('customize', board && !desk.reviewing.get(), desk.customizing.get());
     state('comment', (board || !!desk.host.self) && !desk.reviewing.get(), desk.picking.get());
     state('shell', board);
     state('stop', live?.status.get().is === 'running');
