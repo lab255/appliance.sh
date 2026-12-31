@@ -60,7 +60,7 @@ if (args.includes('--original')) {
     // This is the way back, so it opens all the same, and without what the switch lets in.
     originalOnly = true;
     first =
-      'Your change wasn’t saved, so changes to Appliance may be on again the next time. This time it is the original, and plugins with code don’t run. You can turn changes off in Settings.';
+      'It wasn’t saved that changes to Appliance are off. This time it is the original, and plugins with code don’t run. If Settings shows that changes are on, turn them off there.';
   }
   rmSync(copyIn(), { recursive: true, force: true });
 }

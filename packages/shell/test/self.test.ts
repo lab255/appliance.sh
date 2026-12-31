@@ -289,7 +289,7 @@ test('the way back turns it off before any window opens, and plugins with code d
 const settingsOf = (home: string) => join(home, '.appliance/shell-window.json');
 /** Nothing can be saved: no lock can be made there. */
 const cannotSave = async (home: string) => void (await mkdir(join(home, '.appliance/shell-window.lock')));
-const ONLY = /^original:Your change wasn’t saved, .* plugins with code don’t run\..*:only$/;
+const ONLY = /^original:It wasn’t saved that changes to Appliance are off\. .* plugins with code don’t run\..*:only$/;
 
 test('the way back opens also where it can’t be turned off, and then nothing that it lets in runs', async (t) => {
   const isGone = (home: string) => assert.ok(!existsSync(join(home, '.appliance/shell-desktop')));

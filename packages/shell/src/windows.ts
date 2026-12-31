@@ -23,8 +23,11 @@ const quietly = <T>(read: () => T, otherwise: T): T => {
   }
 };
 
-/** Bytes that are no text are an error, or they would be saved as other ones. */
-const text = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+/**
+ * Bytes that are no text are an error, or they would be saved as other ones. A mark of the byte order stays, so such a
+ * file can't be read, as before: taking it away here could turn changes on that were off until then.
+ */
+const text = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 
 /** What was chosen, or what is usual where that can't be read. */
 export function readPrefs(home = homedir()): Prefs {
