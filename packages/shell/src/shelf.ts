@@ -243,7 +243,11 @@ export class Shelf {
     this.failures = failures;
   }
 
-  readonly categories = computed(() => [...new Set((this.listings.get() ?? []).flatMap((l) => l.categories))].sort());
+  /** To choose from. One category is no choice. */
+  readonly categories = computed(() => {
+    const all = [...new Set((this.listings.get() ?? []).flatMap((l) => l.categories))].sort();
+    return all.length > 1 ? all : [];
+  });
   readonly found = computed(() => {
     const words = this.query.get().trim().toLowerCase();
     const category = this.category.get();
@@ -283,6 +287,8 @@ export class Shelf {
       this.looking.set(false);
       if (found) {
         this.listings.set(found.listings);
+        // One that is offered no more could not be left either.
+        if (!this.categories.peek().includes(this.category.peek())) this.category.set('');
         const refused = !!found.refused || (!!found.saved && this.refused.peek());
         this.refused.set(refused);
         this.stale.set(found.stale || refused);

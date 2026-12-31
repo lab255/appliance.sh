@@ -99,6 +99,7 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
   });
   const sections = (): Listing[][] => JSON.parse(left.get());
   const here = computed(() => JSON.stringify(searches.get() ? [] : (shelf.owned.get() ?? [])));
+  const alone = computed(() => here.get() === '[]');
   let typed = false;
   effect(() => {
     shelf.query.get();
@@ -144,7 +145,10 @@ function browse(desk: Desk, width: () => number, drawn: boolean) {
       Dyn(() => {
         const why = shelf.trouble.get();
         if (why)
-          return apart(trouble('browse.trouble', why, words.browse, () => void shelf.refresh(), desk.host.packaged));
+          // A Return that is meant for a card must not try again.
+          return apart(
+            trouble('browse.trouble', why, words.browse, () => void shelf.refresh(), desk.host.packaged, alone.get())
+          );
         const listings = shelf.listings.get();
         // Until it is known what is here, an app would be in the wrong section.
         if (!listings || !(shelf.owned.get() || shelf.ownTrouble.get())) {
@@ -335,8 +339,7 @@ function narrower(
   const name = computed(says);
   const controls = Dyn(() =>
     Row(
-      // One category is no choice.
-      ...(all.length < 3 || !some.get()
+      ...(!shelf.categories.get().length || !some.get()
         ? []
         : fits.get()
           ? [
@@ -392,6 +395,8 @@ function listing(desk: Desk, item: Listing) {
   const { is, label, may } = wayTo(desk, item);
   return Row(
     leads(
+      desk,
+      `browse.${item.id}`,
       card(
         `browse.${item.id}`,
         Row(

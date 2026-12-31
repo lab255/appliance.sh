@@ -54,16 +54,21 @@ export function grid(all: ReturnType<typeof Row>[], per: number) {
     .align('stretch');
 }
 
-/** A card, all of which leads to a page. */
-export function leads(view: ReturnType<typeof card>, label: string, go: () => void) {
+/** A card, all of which leads to a page. `id`: the test id of the card. */
+export function leads(desk: Desk, id: string, view: ReturnType<typeof card>, label: string, go: () => void) {
   const over = signal(false);
+  const reached = desk.cards.on(id);
   return pressedByReturn(
     view
+      .handledBy(reached.handle)
+      .onFocus((on) => reached.set(on))
       .background(() => (over.get() ? colors.fillHover : colors.groupBackground))
       .accessibilityRole('button')
       .accessibilityLabel(label)
       .onHover((on) => over.set(on))
-      .onClick(go)
+      .onClick(go),
+    'normal',
+    reached
   );
 }
 
@@ -111,6 +116,8 @@ function mine(desk: Desk, item: Owned, wide: () => boolean) {
   const says = [unseen ? words.home.background : words.state[state], ...(updates ? [words.home.updates] : [])];
   return Row(
     leads(
+      desk,
+      `home.yours.${id}`,
       card(
         `home.yours.${id}`,
         Row(
@@ -190,6 +197,8 @@ function large(desk: Desk, item: Listing) {
   // As on the grid's cards: the button is over the card, and beside it for the keyboard.
   return Column(
     leads(
+      desk,
+      `home.ours.${item.id}`,
       card(
         `home.ours.${item.id}`,
         Row(

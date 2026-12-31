@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { button, click, finish, fits, has, start, ui, until, widgets } from './driver.ts';
+import { button, click, finish, fits, focused, has, start, ui, until, widgets } from './driver.ts';
 import type { HomeCase } from './homes.ts';
 
 const go = new BroadcastChannel('shell-go');
@@ -188,6 +188,58 @@ test('a search or a category is of all apps, and gives the parts back at the end
   await ui.act({ cmd: 'clickId', id: all });
   await until('all of it once more', () => page().join() === parts.join());
   assert.deepEqual([choice('Writing'), choice('All')], [writing, all]);
+});
+
+test('a category that is no longer offered is no longer chosen, and what was typed stays', async () => {
+  const choose = async (name: string) => {
+    await ui.act({ cmd: 'clickId', id: widgets().findLast((w) => w.text === name)!.parent.surface! });
+    await until(name, () => !page().some((part) => part.startsWith('home.ours')));
+  };
+  const search = () => widgets().find((w) => w.kind === 'TextInput')!;
+  for (const [what, found] of [
+    ['one category left', 'openbook recipe-box'],
+    ['no Writing', 'recipe-box'],
+  ] as const) {
+    await show('old');
+    await choose('Writing');
+    await tell(`again: ${what}`);
+    await until('the parts again', () => page().join().includes('home.more recipe-box feed-reader photo-sorter'));
+    assert.equal(page()[0], 'home.yours openbook', what);
+    assert.equal(chooses(), what === 'no Writing', what);
+
+    await show('old');
+    await choose('Writing');
+    await ui.act({ cmd: 'type', id: search().id, text: 'and' });
+    await until('one of Writing', () => page().join() === 'browse.offline,home.more openbook');
+    await tell(`again: ${what}`);
+    // Of all apps, and no longer only of Writing.
+    await until('what was typed is searched for', () => page().join() === `home.more ${found}`);
+    assert.equal(search().text, 'and', what);
+  }
+  // One that is still offered stays.
+  await show('old');
+  await choose('Writing');
+  await tell('again: five listed');
+  assert.deepEqual(page(), ['home.more notes-suite openbook']);
+});
+
+test('a card has the keyboard also after the window got another size, or the list was read again', async () => {
+  await show('five installed');
+  const card = 'home.yours.journal';
+  await tell(`focus: ${card}`);
+  for (const width of [380, 1120]) {
+    await wide(width);
+    await until(`it has it at ${width}`, () => focused() === card);
+  }
+  await tell('again: old');
+  assert.equal(focused(), card);
+  // A search takes the card away. When it is back, it leaves the keyboard where that is by then.
+  const search = widgets().find((w) => w.kind === 'TextInput')!;
+  await ui.act({ cmd: 'type', id: search.id, text: 'feed' });
+  await until('what was found', () => page().join().includes('home.more feed-reader'));
+  await tell('all');
+  await until('the card again', () => there(card));
+  assert.notEqual(focused(), card);
 });
 
 test('who only uses apps can find out how to make some, unless something was searched for', async () => {

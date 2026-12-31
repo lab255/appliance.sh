@@ -20,8 +20,20 @@ go.onmessage = async (event) => {
     void desk.shelf.list();
     await desk.shelf.browse();
     go.postMessage('done');
+  } else if (data.startsWith('again: ')) {
+    // What is shown stays, as when it is read once more.
+    furnish(host, data.slice('again: '.length) as HomeCase);
+    await desk.shelf.browse();
+    go.postMessage('done');
+  } else if (data.startsWith('focus: ')) {
+    // As a Tab to it says. Nothing in a test without a window moves the keyboard.
+    desk.cards['at'].set(data.slice('focus: '.length));
+    go.postMessage('done');
   } else if (data.startsWith('workspace=')) {
     desk.prefs.set({ ...desk.prefs.peek()!, workspace: data.endsWith('yes') });
+    go.postMessage('done');
+  } else if (data === 'all') {
+    desk.shelf.showAll();
     go.postMessage('done');
   } else desk.go(data);
 };

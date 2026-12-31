@@ -8,6 +8,7 @@ import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { DemoHost } from '../src/demo-host.ts';
 import { systemOf } from '../src/tokens.ts';
+import { furnish } from './homes.ts';
 
 const MAC = systemOf(navigator.platform) === 'mac';
 
@@ -93,6 +94,91 @@ test('the cards of the Catalogue, and what is installed', async () => {
   desk.go('installed');
   await settle();
   await check('installed.journal');
+});
+
+test('a card keeps the focus and Return while the list is read and the window changes', async () => {
+  for (let n = 0; n < 100 && !desk.loaded.peek(); n++) await settle();
+  const { shelf } = desk;
+  const all = () => buttons().flatMap(([name, id]) => (role(id) === 'Default' ? [name] : []));
+  // A Mac gives what we draw Return only as the default button. Elsewhere it goes where the focus is.
+  const only = MAC ? ['home.yours.journal'] : [];
+  const journal = () => called('home.yours.journal');
+  const begin = async () => {
+    const undo = furnish(host, 'five installed');
+    let answer = (_: boolean) => {};
+    const { browse } = host.store;
+    host.store.browse = async () => {
+      if (await new Promise<boolean>((done) => (answer = done))) return browse();
+      throw new Error('it did not answer');
+    };
+    resize(1120, 760);
+    desk.go('installed');
+    shelf.showAll();
+    shelf.listings.set(null);
+    await shelf.list();
+    void shelf.browse();
+    desk.go('browse');
+    await settle();
+    focus(journal(), true);
+    assert.deepEqual(all(), only);
+    return { undo, answer: (yes: boolean) => (answer(yes), settle()) };
+  };
+  /** The computer gives the keyboard to what the app asks for. */
+  const obey = async (before: number) => {
+    await settle();
+    const [now] = given.slice(-1);
+    if (now === before) return;
+    focus(before, false);
+    focus(now, true);
+  };
+
+  let { undo, answer } = await begin();
+  let was = journal();
+  await answer(true);
+  assert.deepEqual([journal(), all()], [was, only], 'the list was read');
+  for (const [width, height] of [
+    [380, 760],
+    [1120, 760],
+  ]) {
+    was = journal();
+    resize(width, height);
+    await obey(was);
+    assert.equal(given.at(-1), journal(), `the card has the keyboard at ${width}`);
+    assert.deepEqual(all(), only, `at ${width}`);
+  }
+  // Whichever of two cards says it first.
+  const other = called('home.yours.openbook');
+  focus(other, true);
+  focus(journal(), false);
+  assert.deepEqual(all(), MAC ? ['home.yours.openbook'] : []);
+  focus(journal(), true);
+  focus(other, false);
+  assert.deepEqual(all(), only);
+  // It goes with the card, and nothing takes the keyboard when that is back.
+  const owned = shelf.owned.peek()!;
+  shelf.owned.set(owned.filter(({ id }) => id !== 'journal'));
+  await settle();
+  assert.deepEqual(all(), []);
+  const asked = given.length;
+  shelf.owned.set(owned);
+  await settle();
+  assert.deepEqual([all(), given.length], [[], asked]);
+  undo();
+
+  ({ undo, answer } = await begin());
+  was = journal();
+  await answer(false);
+  assert.ok([...drawn.values()].some((is) => is.AccessibilityIdentifier === 'browse.trouble.again'));
+  assert.deepEqual([journal(), all()], [was, only], 'the list could not be read');
+  const again = [...drawn].find(([, is]) => is.AccessibilityIdentifier === 'browse.trouble.again')![0];
+  assert.equal(role(again), 'Normal', 'Try Again');
+  // With no card beside it, it is the one thing to do.
+  shelf.owned.set([]);
+  await settle();
+  const alone = [...drawn].find(([, is]) => is.AccessibilityIdentifier === 'browse.trouble.again')![0];
+  assert.equal(role(alone), 'Default');
+  undo();
+  await shelf.refresh();
 });
 
 async function board() {

@@ -49,6 +49,11 @@ export const HOMES = {
   'one other listed': { listed: [FEEDS], installed: [] },
   'from files': { listed: [], installed: [have(JOURNAL), have(GARDEN, { opens: false, trouble: { exit: 1 } })] },
   'five listed': { listed: LISTED, installed: [have(BOOK)] },
+  'one category left': {
+    listed: LISTED.map((each) => (each.categories[0] === 'Writing' ? each : { ...each, categories: [] })),
+    installed: [have(BOOK)],
+  },
+  'no Writing': { listed: LISTED.filter((each) => each.categories[0] !== 'Writing'), installed: [have(BOOK)] },
   'five of Appliance': {
     listed: [NOTES, BOOK, JOURNAL, { ...RECIPES, tier: 'first-party' }, { ...FEEDS, tier: 'first-party' }],
     installed: [],
