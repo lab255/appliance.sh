@@ -2,6 +2,7 @@ import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import * as prompts from '@inquirer/prompts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -23,7 +24,7 @@ let output: string[];
 
 beforeEach(() => {
   output = [];
-  vi.spyOn(console, 'log').mockImplementation((line = '') => void output.push(line));
+  vi.spyOn(console, 'log').mockImplementation((line = '') => void output.push(stripVTControlCharacters(line)));
   vi.spyOn(process, 'exit').mockImplementation((() => {}) as never);
   vi.mocked(prompts.confirm).mockReset().mockResolvedValue(true);
   vi.mocked(childProcess.spawnSync)
