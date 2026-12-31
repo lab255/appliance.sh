@@ -39,6 +39,16 @@ do {
     while status == nil { status = result(of: started) }
     say(status!)
     say(result(of: started)!)
+  case "earlier": say(try earlierDesktops().map(String.init).joined(separator: " "))
+  case "none-open":
+    // Until none is open, as the launcher looks, or for a second.
+    let end = Date() + 1
+    var isFree = false
+    while !isFree, Date() < end {
+      isFree = isNoneOpen(listed: words.dropFirst().compactMap { pid_t($0) })
+      if !isFree { usleep(50_000) }
+    }
+    say(isFree ? "none" : "goes on looking")
   case "home": say(homeOfPerson())
   case "responsible":
     // Who macOS asks for permissions for: this process, or what started it.

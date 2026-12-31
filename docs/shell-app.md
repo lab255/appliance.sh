@@ -129,8 +129,11 @@ On a macOS before 13.5, which the new desktop needs, the earlier one always open
 **Never both.** `~/.appliance/desktop.lock` is locked (`flock`) from the launcher's start until the last program of the
 open desktop has ended. The programs of a desktop, also the server for browsers, get the open file handed down, check that it is the lock, and only
 keep it; what they start does not get it. Before the other desktop starts, the launcher takes the lock anew, which only
-works once all of them have ended. The file is never deleted. An Appliance that was installed by itself does not know the lock:
-if one is open, the launcher says so and brings it to the front.
+works once all of them have ended. The file is never deleted. An Appliance that was installed by itself knows the lock
+only from version 1.76 on. So the launcher also looks for one among all processes of the person, by the name that it is
+signed with. If one is open, the launcher says so and brings it to the front. If it can't be read what is open, nothing
+is started. The list of apps that AppKit gives is not enough: it is empty for some milliseconds now and then, while
+others start or end, and can't say that it failed.
 
 **What the earlier desktop is told.** Nothing but the lock, as file 3, and the short list of variables below. It is
 started so that macOS asks for permissions in its own name, as if a person had opened it. It checks that its parent is

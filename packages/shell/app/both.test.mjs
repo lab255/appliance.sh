@@ -9,7 +9,7 @@
 // the stand-in of app/stand-in.mjs.
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -600,6 +600,34 @@ test('an Appliance that was installed by itself is brought to the front instead'
   for (const each of registered) assert.doesNotMatch(each, /^(claimed schemes|bindings):\s*\S/m, each);
   signal(pid, 'SIGKILL');
   await nothing();
+});
+
+test('one that macOS’s own list of apps leaves out is seen too', seen, async () => {
+  // That list is empty for some milliseconds now and then, while others start.
+  // This one is never in it: it waits, and does not tell macOS that it is an app.
+  const apart = join(home, 'Not listed/Appliance.app');
+  mkdirSync(join(home, 'Not listed'));
+  run('cp', '-Rc', join(home, 'Apart/Appliance.app'), apart);
+  const program = join(apart, 'Contents/MacOS/appliance-desktop');
+  const source = join(home, 'waits.swift');
+  writeFileSync(source, 'import Foundation\nsleep(300)\n');
+  run('swiftc', source, '-o', program);
+  run('codesign', '--force', '--sign', '-', '--identifier', CLASSIC, apart);
+  const { pid } = spawn(program, { stdio: 'ignore' });
+  assert.deepEqual(running(CLASSIC), []);
+  open();
+  await question(['OK'], 'one that is not listed is open');
+  assert.equal(news().length, 0);
+  press('OK');
+  await until('the launcher ends', () => !launcher());
+  assert.equal(news().length, 0);
+  assert.ok(isThere(pid));
+
+  // Once it has ended, the new desktop opens.
+  signal(pid, 'SIGKILL');
+  open();
+  await until('the new desktop', () => news().length);
+  await quit(build.identifier);
 });
 
 test('while a program of the new desktop is left, the earlier one does not start', seen, async () => {
