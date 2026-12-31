@@ -51,6 +51,7 @@ import {
 import {
   EntitlementGrantRequiredError,
   entitlementGrantPrompt,
+  grantLine,
   promptForEntitlementGrants,
   type EntitlementGrantPromptDetails,
 } from './appliance-runtime-entitlements.js';
@@ -820,7 +821,47 @@ export async function promptForUnknownPublisher(
   }
 }
 
-export async function runRuntimeInstallCommand(args: string[]): Promise<void> {
+/** Text from the app itself, which must not control the terminal or pose as ours. */
+const fromApp = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '');
+
+const SIGNATURES = {
+  valid: 'Its signature is valid, but nobody has confirmed whose it is.',
+  unsigned: 'It is not signed, so nobody can check that.',
+  invalid: 'Its signature does not fit the file, which may have been changed.',
+};
+
+/** Why nothing was installed when a question got no yes, and how to answer it. */
+function openQuestion(cause: UnknownPublisherError | EntitlementGrantRequiredError, args: string[]): string {
+  // It was asked here, and the answer was no.
+  if (process.stdin.isTTY && process.stdout.isTTY) return 'Nothing was installed.';
+  const lines: string[] = [];
+  const { digest, version } = cause.details;
+  let yes: string;
+  if (cause instanceof UnknownPublisherError) {
+    const { name, publisher, signature, replaces } = cause.details;
+    lines.push(`Nothing was installed: the publisher of ${fromApp(`${name} ${version}`)} is not known.`);
+    lines.push(`The app says that it is from "${fromApp(publisher)}". ${SIGNATURES[signature]}`);
+    if (replaces) lines.push(fromApp(replacesText(replaces)));
+    yes = '--accept-unknown-publisher';
+  } else {
+    const { appId, grants } = cause.details;
+    lines.push(`Nothing was installed: ${fromApp(`${appId} ${version}`)} asks for permissions nobody has allowed yet.`);
+    lines.push(...grants.map((grant) => `  ${fromApp(grantLine(grant))}`));
+    yes = '--grant-all';
+  }
+  lines.push('Next: run the same command in a terminal. It shows what the app may do, and asks.');
+  // Holds the yes to this very file.
+  const options = [...(args.includes('--expect-digest') ? [] : ['--expect-digest', digest]), yes];
+  lines.push('Where there is no terminal, and only if you trust this app, add this to the command:');
+  lines.push(`  ${options.join(' ')}`);
+  return lines.join('\n');
+}
+
+/** `place`: another one than the home of the user, for tests. */
+export async function runRuntimeInstallCommand(
+  args: string[],
+  place: Pick<InstallBundleOptions, 'root' | 'verifiedBlacklist'> = {}
+): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log(
       'Usage: appliance runtime install [--expect-digest <sha256:…>] <path|https-url> [--accept-unknown-publisher] [--grant-all] [--json]'
@@ -845,6 +886,7 @@ export async function runRuntimeInstallCommand(args: string[]): Promise<void> {
   let installed: InstalledApp;
   try {
     installed = await installBundle(source, {
+      ...place,
       target,
       expectDigest,
       expectReplaced,
@@ -861,8 +903,11 @@ export async function runRuntimeInstallCommand(args: string[]): Promise<void> {
   } catch (cause) {
     const code = installProblem(cause);
     if (code && args.includes('--json')) console.log(JSON.stringify({ error: { code } }));
-    if (cause instanceof UnknownPublisherError) throw new Error(cause.serialise());
-    if (cause instanceof EntitlementGrantRequiredError) throw new Error(cause.serialise());
+    if (cause instanceof UnknownPublisherError || cause instanceof EntitlementGrantRequiredError) {
+      // The desktop apps read the details and ask with a window of their own.
+      const isForProgram = args.includes('--json') || args.includes('--desktop');
+      throw new Error(isForProgram ? cause.serialise() : openQuestion(cause, args));
+    }
     throw cause;
   }
   if (args.includes('--json')) {

@@ -23,6 +23,10 @@ The packaged app commands use manifest v2 `.appliance.zip` bundles. Run
 
 ## Package an app
 
+A project that `appliance dev` runs has a manifest v1. To package an app, write a
+manifest v2 for it: [the smallest example](../examples/runtime/journal/appliance.json).
+With both in one folder, name the second one with `--file`.
+
 From a manifest v2 project directory:
 
 ```sh

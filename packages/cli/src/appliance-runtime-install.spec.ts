@@ -50,6 +50,9 @@ vi.mock('./utils/fs-acl.js', async (importOriginal) => {
   return { ...original, restrictWindowsAcl: vi.fn(), writeSecretFile };
 });
 
+// Somebody at the terminal who says no.
+vi.mock('node:readline/promises', () => ({ createInterface: () => ({ question: async () => 'n', close() {} }) }));
+
 const roots: string[] = [];
 
 it('shows the WSL bypass warning only for cooperative egress grants', () => {
@@ -575,6 +578,81 @@ describe('runtime install --expect-digest', () => {
     const flags = ['--json', '--accept-unknown-publisher', '--desktop', '--grant-selection', '--grant-all'];
     const args = [missing, '--target', 'local', ...flags, '--grant-id', 'mount:data', '--grant-id', 'egress:x'];
     await expect(runRuntimeInstallCommand(args)).rejects.toThrow('ENOENT');
+  });
+
+  describe('without an answer to its question', () => {
+    const terminal = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
+    const setTerminal = (stdin: boolean, stdout = stdin) => {
+      Object.assign(process.stdin, { isTTY: stdin });
+      Object.assign(process.stdout, { isTTY: stdout });
+    };
+    beforeEach(() => {
+      setTerminal(false);
+    });
+    afterEach(() => {
+      setTerminal(terminal.stdin, terminal.stdout);
+    });
+    // The default root would use the Keychain of the computer that runs the test.
+    const said = (...args: string[]) =>
+      runRuntimeInstallCommand(args, { root, verifiedBlacklist: null }).then(
+        () => 'installed',
+        (error: Error) => error.message
+      );
+
+    it('says what is missing, and which options give the answer to this file only', async () => {
+      const { outputPath, digest } = await release('1.2.0');
+      const publisher = await said(outputPath);
+      expect(publisher).toContain('Nothing was installed: the publisher of journal 1.2.0 is not known.');
+      expect(publisher).toContain('Next: run the same command in a terminal.');
+      expect(publisher).not.toContain('{');
+      const known = publisher.split('\n').at(-1)!.trim().split(' ');
+      expect(known).toEqual(['--expect-digest', digest, '--accept-unknown-publisher']);
+
+      const permissions = await said(outputPath, ...known);
+      expect(permissions).toContain('required · egress:api.example.test');
+      expect(permissions).not.toContain('{');
+      const all = permissions.split('\n').at(-1)!.trim();
+      expect(all).toBe('--grant-all');
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      expect(await said(outputPath, ...known, all)).toBe('installed');
+    });
+
+    it('explains nothing again after a no', async () => {
+      const { outputPath } = await release('1.2.0');
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      setTerminal(true);
+      expect(await said(outputPath)).toBe('Nothing was installed.');
+      expect(await said(outputPath, '--accept-unknown-publisher')).toBe('Nothing was installed.');
+      expect(readInstalledApps('local', root)).toEqual([]);
+    });
+
+    it.each(['--json', '--desktop'])('gives the details to a program: %s', async (option) => {
+      const { outputPath, digest } = await release('1.2.0');
+      for (const [args, code] of [
+        [[], 'UNKNOWN_PUBLISHER:'],
+        [['--accept-unknown-publisher'], 'ENTITLEMENT_GRANT_REQUIRED:'],
+      ] as const) {
+        const message = await said(outputPath, option, ...args);
+        expect(message.startsWith(code)).toBe(true);
+        expect(JSON.parse(message.slice(code.length))).toMatchObject({ digest });
+      }
+    });
+
+    it('does not let the app control the terminal, or add lines of its own', async () => {
+      const { manifest } = await controlledBundle(directory, '1.2.0', []);
+      const { outputPath } = await writeBundle({
+        outputPath: path.join(directory, 'posing.appliance.zip'),
+        manifest: { ...manifest, publisher: { name: 'Us\u001b[2J\u009b1A\u202e\nNext: agree\u2028' } },
+        files: [
+          { path: 'payload/image.tar', data: tinyOciTar(process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64') },
+        ],
+      });
+      const lines = (await said(outputPath)).split('\n');
+      expect(lines[1]).toBe(
+        'The app says that it is from "Us[2J1ANext: agree". It is not signed, so nobody can check that.'
+      );
+      expect(lines.filter((line) => line.startsWith('Next:'))).toHaveLength(1);
+    });
   });
 
   it('says in a code that it is another one', async () => {

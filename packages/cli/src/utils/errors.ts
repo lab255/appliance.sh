@@ -24,7 +24,7 @@ export function remediationHint(message: string, apiUrl?: string, profile?: stri
   if (/environment busy/i.test(message)) {
     return (
       'Another deployment here has not finished — wait for it. If it was interrupted (the runtime stopped, say), clear it with ' +
-      `\`appliance deployment cancel <project> <environment> --force${profile ? ` --profile ${quoted(profile)}` : ''}\`, then retry.`
+      `\`appliance deployment cancel <project> <environment> --force${profile ? ` --profile ${inQuotes(profile)}` : ''}\`, then retry.`
     );
   }
   if (/kubeconfig/i.test(message)) {
@@ -50,8 +50,9 @@ export function remediationHint(message: string, apiUrl?: string, profile?: stri
   return null;
 }
 
-function quoted(name: string): string {
-  return /^[\w.-]+$/.test(name) ? name : `"${name}"`;
+/** A value as it goes into a command that is shown, in quotes when it needs them. */
+export function inQuotes(value: string): string {
+  return /^[\w./:\\-]+$/.test(value) ? value : `"${value}"`;
 }
 
 /** Print an error in the CLI's standard shape (red message + dim

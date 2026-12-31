@@ -6,7 +6,14 @@ import { loadCredentials } from './utils/credentials.js';
 import { getActiveProfileOverride, setActiveProfileOverride } from './utils/credentials.js';
 import { attachProfileOption } from './utils/profile-flag.js';
 import { choosesFolder, enterApplianceDir, registerManifestOptions } from './utils/common.js';
-import { assertSourceBundleForDeploy, existingBuildPath, isPrintedError, runDeploy } from './utils/deploy-core.js';
+import {
+  assertSomethingToDeploy,
+  assertSourceBundleForDeploy,
+  existingBuildPath,
+  isPrintedError,
+  runDeploy,
+} from './utils/deploy-core.js';
+import { STACK_FILENAME } from './utils/stack.js';
 import { printCliError } from './utils/errors.js';
 import chalk from 'chalk';
 import { ensureLocalRuntime, LEGACY_MICROVM_PROFILE, LOCAL_PROFILE } from './utils/microvm-up.js';
@@ -39,7 +46,7 @@ async function maybeDeployStack(opts: {
   envFile?: string;
   file?: string;
 }): Promise<boolean> {
-  const { STACK_FILENAME, loadStack, resolveStackApps } = await import('./utils/stack.js');
+  const { loadStack, resolveStackApps } = await import('./utils/stack.js');
   // `file` carries the manifest default ('appliance.json') — only an
   // explicit one, a full path by now, opts out of stack detection.
   if (opts.cliProject || opts.imageUri || opts.envFile || (opts.file && opts.file !== 'appliance.json')) return false;
@@ -96,6 +103,7 @@ registerManifestOptions(program)
     const ownLinkOnly = choosesFolder(program);
     try {
       enterApplianceDir(program);
+      if (!fs.existsSync(STACK_FILENAME)) assertSomethingToDeploy(program, opts);
     } catch (error) {
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exit(1);

@@ -67,7 +67,8 @@ async function runUp(opts: { vm: string; port?: number; hostPort?: number }): Pr
   if (type === 'none') {
     throw new Error(
       'no Dockerfile or compose file found in this directory.\n' +
-        "`appliance up` runs a project's own container definition — add a Dockerfile / compose file, or cd into the project root."
+        "`appliance up` runs a project's own container definition — add a Dockerfile / compose file, or cd into the project root.\n" +
+        'Next: to run an app that has none, use `appliance dev`, which builds it for you.'
     );
   }
   if (type === 'compose') {

@@ -182,7 +182,18 @@ export function enterApplianceDir(cmd: Command): void {
 
 /** Whether the folder (or the given --file / --directory) has a manifest. */
 export function hasManifest(cmd: Command): boolean {
-  return resolveManifestPath(cmd) !== null;
+  const fileOpt = cmd.getOptionValue('file') as string | undefined;
+  if (fileOpt && fileOpt !== 'appliance.json') return true;
+  const dir = resolveApplianceDir(cmd);
+  return MANIFEST_FILENAMES.some((name) => fs.existsSync(path.join(dir, name)));
+}
+
+/** What to do in a folder where a command needs a manifest and there is none. */
+export function missingManifest(dir: string, purpose: string): string {
+  return (
+    `There is no appliance.json in ${dir}, so there is nothing to ${purpose}.\n` +
+    'Next: run `appliance configure` there. It asks a few questions and writes the file.'
+  );
 }
 
 function resolveManifestPath(cmd: Command): string | null {

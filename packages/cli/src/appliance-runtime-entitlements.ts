@@ -60,12 +60,16 @@ export function entitlementGrantPrompt(
   };
 }
 
+export function grantLine(grant: EntitlementGrant): string {
+  return `${grant.control === 'mount' ? 'optional' : 'required'} · ${grant.id} · ${describeGrant(grant)}`;
+}
+
 export async function promptForEntitlementGrants(details: EntitlementGrantPromptDetails): Promise<string[] | null> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return null;
   console.error(chalk.yellow(details.upgrade ? 'UPGRADE DELTA grant' : 'GRANT requested controls'));
   console.error(`${details.appId} ${details.version} · ${details.license}`);
   for (const grant of details.grants) {
-    console.error(`  ${grant.control === 'mount' ? 'optional' : 'required'} · ${grant.id} · ${describeGrant(grant)}`);
+    console.error(`  ${grantLine(grant)}`);
   }
   const cooperativeWarning = wslCooperativeGrantWarning(details);
   if (cooperativeWarning) console.error(chalk.yellow(cooperativeWarning));

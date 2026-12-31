@@ -39,6 +39,7 @@ describe('appliance package', () => {
     );
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('Packaged:');
+    expect(result.stdout.trim().split('\n').at(-1)).toContain(`appliance runtime install ${output}`);
     expect(verifyBundle(output).manifest.name).toBe('tiny-fixture');
   });
 
@@ -56,8 +57,26 @@ describe('appliance package', () => {
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('manifest v1 source project');
-    expect(result.stderr).toContain('appliance build');
+    expect(result.stderr).toContain('docs/runtime.md');
+    expect(result.stderr).not.toContain('appliance build');
+    expect(result.stderr.trim().split('\n').at(-1)).toContain('`appliance dev`');
   });
+});
+
+it.each([
+  ['build', 'appliance configure'],
+  ['up', 'appliance dev'],
+])('`appliance %s` in an empty folder names %s', (command, next) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appliance-empty-'));
+  dirs.push(dir);
+  const result = spawnSync('bun', [path.resolve('src/appliance.ts'), command], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, HOME: dir, USERPROFILE: dir, NO_COLOR: '1' },
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`Next: `);
+  expect(result.stderr).toContain(`\`${next}\``);
 });
 
 describe('Workbench packaging protocol (real CLI)', () => {

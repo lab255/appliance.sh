@@ -71,6 +71,33 @@ async function target(folder: string, ...args: string[]): Promise<string> {
   return /Deploying linked target: (\S+)/.exec(output.join('\n'))?.[1] ?? 'not linked';
 }
 
+it('starts no VM when there is nothing to deploy', async () => {
+  const ensureLocalRuntime = vi.fn();
+  vi.doMock('./utils/microvm-up.js', () => ({ LOCAL_PROFILE: 'local', ensureLocalRuntime }));
+  vi.stubEnv('APPLIANCE_PROFILE', 'local');
+  const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+    throw new Error('exit');
+  });
+  let running: Promise<unknown> | undefined;
+  vi.spyOn(Command.prototype, 'parse').mockImplementation(function (this: Command, argv) {
+    running = this.parseAsync(argv);
+    return this;
+  });
+  fs.mkdirSync(path.join(root, 'empty'));
+  process.chdir(path.join(root, 'empty'));
+  process.argv = ['node', 'appliance-deploy'];
+  vi.resetModules();
+  try {
+    await import('./appliance-deploy.js');
+    await expect(running).rejects.toThrow('exit');
+  } finally {
+    vi.doUnmock('./utils/microvm-up.js');
+  }
+  expect(exit).toHaveBeenCalledWith(1);
+  expect(vi.mocked(console.error).mock.calls.join('\n')).toContain('`appliance configure`');
+  expect(ensureLocalRuntime).not.toHaveBeenCalled();
+});
+
 it.each([
   ['.', []],
   ['.', ['-d', '.']],
