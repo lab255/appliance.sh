@@ -1,3 +1,19 @@
+## 1.78.0 (2026-12-31)
+
+### Features
+
+- **shell:** comment on Appliance itself without the Workspace ([#348](https://github.com/lab255/appliance.sh/pull/348))
+
+### Bug Fixes
+
+- **cli:** keep what is known of an app if the engine does not answer ([#339](https://github.com/lab255/appliance.sh/pull/339))
+- **shell:** leave a right click in an app's page to the page ([#349](https://github.com/lab255/appliance.sh/pull/349))
+- **shell:** keep what is typed when an agent has something to show ([#351](https://github.com/lab255/appliance.sh/pull/351))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.77.0 (2026-12-30)
 
 ### Features
