@@ -244,7 +244,7 @@ test('the Catalogue is used from there, and shows nothing that a browser may not
   await showsUp(tab, 'Sign out');
   await none();
 
-  await press(tab, 'Browse');
+  await press(tab, 'Home');
   store.question = { about: 'needs', name: 'Journal', needs: [] };
   await press(tab, 'Journal, Someone · Known publisher. A diary.');
   await press(tab, 'Get');

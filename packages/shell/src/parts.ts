@@ -4,6 +4,7 @@ import {
   announce,
   Column,
   computed,
+  createHandle,
   Dyn,
   effect,
   onAppEvent,
@@ -19,6 +20,7 @@ import {
   useWindowSize,
   type Child,
   type Color,
+  type Handle,
   type Signal,
 } from 'aluminium';
 import type { Status } from './host.ts';
@@ -258,6 +260,35 @@ export function pressedByReturn(
 ) {
   if (!RETURN_IS_DEFAULT) return view.role(otherwise);
   return view.onFocus((on) => reached.set(on)).role(() => (reached.get() ? 'default' : otherwise));
+}
+
+/**
+ * Which app's card has the focus, or the button on it, while they are drawn anew: when the list was read again, or the
+ * window has another size. The card may be in another part of the page then. It is given the focus there. Without the
+ * card the focus is gone.
+ */
+export class CardFocus {
+  private readonly at = signal('');
+  private readonly drawn = new Map<string, number>();
+
+  /** Call it while building it. No two that are there at once may have the same `key`. */
+  on(key: string): Reached & { handle: Handle } {
+    this.drawn.set(key, (this.drawn.get(key) ?? 0) + 1);
+    onCleanup(() => {
+      const left = this.drawn.get(key)! - 1;
+      if (left) return void this.drawn.set(key, left);
+      this.drawn.delete(key);
+      // The one that takes its place is built right after this.
+      queueMicrotask(() => !this.drawn.has(key) && this.at.peek() === key && this.at.set(''));
+    });
+    const handle = createHandle();
+    if (this.at.peek() === key) handle.focus();
+    return {
+      handle,
+      get: () => this.at.get() === key,
+      set: (on) => (on || this.at.peek() === key) && this.at.set(on ? key : ''),
+    };
+  }
 }
 
 /** How large an icon button is that says nothing of its size. */

@@ -218,7 +218,8 @@ test('a card says who made it, and cards go beside each other where they can be 
   await until('the list', listed);
   for (const by of ['By Appliance', 'Lantern · Known publisher', 'R. Someone · Unknown publisher'])
     assert.ok(has(by), by);
-  const about = () => widgets().find((w) => w.text === 'A private diary that stays on your computer.')?.frame[2];
+  const about = () =>
+    widgets().find((w) => w.text === 'Keep recipes, scale them, and print a shopping list.')?.frame[2];
   const beside = about();
   // As wide as the page, and then no longer as wide as half of it.
   await ui.act({ cmd: 'resize', window: 1, width: 700, height: 760 });

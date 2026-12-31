@@ -78,7 +78,7 @@ import {
   type Spot,
 } from './model.ts';
 import { Transcript } from './output.ts';
-import { ask, commandSays, commandState, tell, toast, watchClears } from './parts.ts';
+import { ask, CardFocus, commandSays, commandState, tell, toast, watchClears } from './parts.ts';
 import {
   active,
   agentsOf,
@@ -1136,6 +1136,9 @@ export class Desk {
       box: { draft: thread.asks ? signal('') : this.draft, keeps: signal<string | null>(null) },
     });
   }
+
+  /** The focus of the cards that lead to a page. */
+  readonly cards = new CardFocus();
 
   /** What opens comments and is drawn now: the mark of each part, and the button for the list. */
   private readonly openers = new Map<string, Handle>();

@@ -27,7 +27,7 @@ after(async () => {
   await finish();
 });
 
-test('Browse is searched from the toolbar, and has no field of its own', async () => {
+test('Home is searched from the toolbar, and has no field of its own', async () => {
   go.postMessage('browse');
   await until('the list', () => has('Recipe Box') && !!field());
   assert.ok(!widgets().some((w) => w.kind === 'TextInput'));
@@ -64,7 +64,7 @@ test('in a narrow window the button for the sidebar has one place on a Mac and W
   ];
   await ui.act({ cmd: 'resize', window: 1, width: 380, height: 760 });
   go.postMessage('browse');
-  await until('Browse with its field', () => !!field() && has('Feed Reader'));
+  await until('Home with its field', () => !!field() && has('Feed Reader'));
   assert.deepEqual(places(), ['toolbar']);
   go.postMessage('installed');
   await until('a page without one', () => !field() && has('Uninstall…'));

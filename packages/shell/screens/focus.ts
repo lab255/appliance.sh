@@ -410,7 +410,7 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
   }
   await press('Journal, 1.2.0 · Appliance. What it can do');
   await check('what an app may do');
-  await go('Browse');
+  await go('Home');
   await press('Get: Recipe Box');
   await check('an app’s page');
   await press('Get');
