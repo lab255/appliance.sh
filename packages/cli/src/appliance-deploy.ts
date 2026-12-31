@@ -103,7 +103,6 @@ registerManifestOptions(program)
     const ownLinkOnly = choosesFolder(program);
     try {
       enterApplianceDir(program);
-      if (!fs.existsSync(STACK_FILENAME)) assertSomethingToDeploy(program, opts);
     } catch (error) {
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exit(1);
@@ -115,6 +114,14 @@ registerManifestOptions(program)
     // Explicit/active remote profiles remain untouched.
     if (opts.cluster && opts.profile) {
       console.error(chalk.red('Provide either --cluster or --profile, not both.'));
+      process.exit(1);
+    }
+
+    // Before the VM is started for it.
+    try {
+      if (!fs.existsSync(STACK_FILENAME)) assertSomethingToDeploy(program, opts);
+    } catch (error) {
+      console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exit(1);
     }
 
