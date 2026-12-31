@@ -3,7 +3,6 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import {
   extractApplianceFile,
-  MANIFEST_FILENAMES,
   NO_MANIFEST,
   registerManifestOptions,
   resolveApplianceDir,
@@ -11,6 +10,7 @@ import {
   saveApplianceFile,
 } from './utils/common.js';
 import { printCliError } from './utils/errors.js';
+import { howToRun } from './utils/run-hint.js';
 import { askForManifest, guessManifest } from './wizards/appliance.js';
 import * as diff from 'json-diff';
 
@@ -22,14 +22,19 @@ registerManifestOptions(program).description('interactively configure the applia
 
 const cmd = program.parse(process.argv);
 
+// Chosen once: what is saved at the end is the file that was read, also when
+// others come and go during the questions.
+const dir = resolveApplianceDir(cmd);
+const found = resolveManifestPath(cmd);
+const file = found ?? path.join(dir, 'appliance.json');
+const isNamed =
+  Boolean(cmd.getOptionValue('directory')) || !['appliance.json', undefined].includes(cmd.getOptionValue('file'));
+if (found) cmd.setOptionValue('file', found);
+
 const applianceFileResult = await extractApplianceFile(cmd);
 
 // If a file or directory was specified, but the file was not found, exit with an error.
-if (
-  ((cmd.getOptionValue('file') && cmd.getOptionValue('file') !== 'appliance.json') ||
-    cmd.getOptionValue('directory')) &&
-  !applianceFileResult.success
-) {
+if (isNamed && !applianceFileResult.success) {
   console.error(chalk.red('The specified file was not found.'));
   process.exit(1);
 }
@@ -45,8 +50,6 @@ if (!applianceFileResult.success) {
   }
 }
 
-const dir = resolveApplianceDir(cmd);
-
 try {
   const updatedApplianceFile = await askForManifest(applianceFileResult.data ?? guessManifest(dir));
 
@@ -58,16 +61,11 @@ try {
     process.exit(0);
   }
 
-  // The one that was read, so that code stays code.
-  const file = resolveManifestPath(cmd) ?? path.join(dir, 'appliance.json');
-  const saved = saveApplianceFile(file, updatedApplianceFile);
+  const saved = saveApplianceFile(file, updatedApplianceFile, { isNew: !found });
   if (!saved.success) throw saved.error;
   // Code is not written: the changes to make by hand are printed instead.
   if (path.extname(file) === '.json') console.log(`${chalk.green('✓')} wrote ${file}`);
-  // `dev` finds the file by its name, in the current folder.
-  const next = MANIFEST_FILENAMES.includes(path.basename(file)) ? 'appliance dev' : `appliance deploy --file ${file}`;
-  const where = dir === process.cwd() ? '' : ` in ${dir}`;
-  console.log(`Next: run your app with \`${next}\`${where}`);
+  console.log(`Next: run your app with ${howToRun(file, cmd.getOptionValue('variant'))}`);
 } catch (error) {
   printCliError(error);
 }

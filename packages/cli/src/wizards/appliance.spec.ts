@@ -38,6 +38,15 @@ it('writes a manifest that is valid when every question is answered with Enter',
   expect(applianceFullInput.safeParse(written()).success).toBe(true);
 });
 
+it.each([
+  [['app.py'], 'python'],
+  [['app.py', 'package.json'], 'auto'],
+])('with %j it suggests %s', async (files, framework) => {
+  for (const name of files) fs.writeFileSync(path.join(dir, name), '');
+  await offerManifest(dir);
+  expect(written()).toMatchObject({ type: 'framework', framework });
+});
+
 it('takes the port from the Dockerfile', async () => {
   fs.writeFileSync(path.join(dir, 'Dockerfile'), 'FROM scratch\nEXPOSE 3000/tcp\n');
   await offerManifest(dir);

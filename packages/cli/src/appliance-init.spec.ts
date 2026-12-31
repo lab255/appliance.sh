@@ -105,12 +105,30 @@ it('stays until the app has ended, also with Ctrl+C', async () => {
 });
 
 // `dev` would deploy a second copy next to it.
-it('stays with the environment that the folder is already deployed to', async () => {
-  write('appliance.json', { name: 'shop' });
-  write('.appliance/link.json', { projectName: 'shop', environmentName: 'production' });
+it.each([
+  ['another environment', { name: 'shop' }, 'shop', 'production'],
+  ['another project', { name: 'shop' }, 'original', 'dev'],
+  ['a project, with a manifest without a name', {}, 'shop', 'dev'],
+])('stays with `deploy` when the folder is linked to %s', async (_, manifest, projectName, environmentName) => {
+  write('appliance.json', manifest);
+  write('.appliance/link.json', { projectName, environmentName });
   await init(true);
-  expect(asked()).toEqual(['Deploy shop now?']);
   expect(started()).toEqual(['deploy --profile local']);
+});
+
+it('stays with `deploy` when the name of a linked project is only known to code', async () => {
+  write('appliance.json', { name: 'shop' });
+  write('appliance.js', '');
+  write('.appliance/link.json', { projectName: 'shop', environmentName: 'dev' });
+  await init(true);
+  expect(started()).toEqual(['deploy --profile local']);
+});
+
+it.each([['appliance.json'], ['appliance.stack.json']])('runs what `dev` deployed before again: %s', async (file) => {
+  write(file, { name: 'shop' });
+  write('.appliance/link.json', { projectName: 'shop', environmentName: 'dev' });
+  await init(true);
+  expect(started()).toEqual(['dev --profile local']);
 });
 
 // `dev` starts only the default VM.

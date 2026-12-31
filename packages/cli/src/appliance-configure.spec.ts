@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as prompts from '@inquirer/prompts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { inQuotes } from './utils/errors.js';
 
 vi.mock('@inquirer/prompts');
 
@@ -58,7 +59,42 @@ it('writes the file that it read, and says where to run it', async () => {
 it('names `deploy` for a file that `dev` does not look for', async () => {
   const file = path.join(root, 'shop/other.json');
   fs.writeFileSync(file, shop);
-  expect(await configure('shop', '--file', 'other.json')).toContain(`appliance deploy --file ${file}`);
+  expect(await configure('shop', '--file', 'other.json')).toContain(`appliance deploy --file ${inQuotes(file)}`);
+});
+
+it('names the file it wrote when `dev` would run another one', async () => {
+  vi.stubEnv('APPLIANCE_TRUST_MANIFEST', '1');
+  const file = path.join(root, 'shop/appliance.json');
+  fs.writeFileSync(file, shop);
+  fs.writeFileSync(path.join(root, 'shop/appliance.js'), 'export default {}');
+  expect(await configure('shop', '--file', './appliance.json')).toContain(`appliance deploy --file ${inQuotes(file)}`);
+});
+
+/** Does something in the folder while "Save changes?" waits, and says yes. */
+const whileItWaits = (change: () => void) =>
+  vi.mocked(prompts.confirm).mockImplementation((async () => {
+    change();
+    return true;
+  }) as never);
+
+it('does not write another file than it read, when that one goes away during the questions', async () => {
+  vi.stubEnv('APPLIANCE_TRUST_MANIFEST', '1');
+  const other = shop.replace('shop', 'other');
+  const code = path.join(root, 'shop/appliance.js');
+  fs.writeFileSync(path.join(root, 'shop/appliance.json'), other);
+  fs.writeFileSync(code, `export default ${shop}`);
+  whileItWaits(() => fs.renameSync(code, `${code}.bak`));
+  await configure('.', '--directory', 'shop');
+  expect(fs.readFileSync(path.join(root, 'shop/appliance.json'), 'utf8')).toBe(other);
+  expect(output.join('\n')).toContain('Apply the following changes by hand');
+});
+
+it('does not replace a file that appears during the questions', async () => {
+  const file = path.join(root, 'shop/appliance.json');
+  whileItWaits(() => fs.writeFileSync(file, 'mine'));
+  await configure('shop');
+  expect(fs.readFileSync(file, 'utf8')).toBe('mine');
+  expect(process.exitCode).toBe(1);
 });
 
 it('prints the changes of a manifest that is code, and writes nothing', async () => {

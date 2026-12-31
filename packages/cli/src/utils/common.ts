@@ -377,7 +377,12 @@ async function loadManifest(filePath: string, ext: string, ctx: ManifestContext)
   throw new Error(`Unsupported manifest extension: ${ext}`);
 }
 
-export function saveApplianceFile(filePath: string, appliance: Appliance): Result<void> {
+/** `isNew`: there was no such file, so one that is there by now is an error. */
+export function saveApplianceFile(
+  filePath: string,
+  appliance: Appliance,
+  options: { isNew?: boolean } = {}
+): Result<void> {
   const ext = path.extname(filePath).toLowerCase();
   if (CODE_EXTENSIONS.has(ext)) {
     console.warn(
@@ -388,7 +393,7 @@ export function saveApplianceFile(filePath: string, appliance: Appliance): Resul
     return { success: true, data: undefined };
   }
   try {
-    fs.writeFileSync(filePath, JSON.stringify(appliance, null, 2));
+    fs.writeFileSync(filePath, JSON.stringify(appliance, null, 2), { flag: options.isNew ? 'wx' : 'w' });
     return { success: true, data: undefined };
   } catch (err) {
     return { success: false, error: err as Error };

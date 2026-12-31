@@ -242,31 +242,40 @@ function isAppDir(cwd: string): boolean {
  *  else the directory basename. Best-effort and cosmetic — used only to make
  *  the prompt concrete. */
 function detectAppName(cwd: string): string {
-  for (const file of [STACK_FILENAME, 'appliance.json']) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(cwd, file), 'utf8')) as { name?: unknown };
-      if (typeof parsed.name === 'string' && parsed.name.trim()) return parsed.name.trim();
-    } catch {
-      // Missing or invalid — try the next one.
-    }
-  }
-  return path.basename(cwd);
+  return nameIn(path.join(cwd, STACK_FILENAME)) ?? nameIn(path.join(cwd, 'appliance.json')) ?? path.basename(cwd);
 }
 
-/** The command that runs the app in this folder. That is `dev`, which has its
- *  own environment and starts only the VM of the local profile. So a folder
- *  that is already deployed to another environment stays with `deploy`, which
- *  follows the link and makes no second copy, and so does another VM. */
-function nextCommand(profile: string): 'dev' | 'deploy' {
-  const environment = readLink()?.environmentName ?? DEFAULT_STACK_ENVIRONMENT;
-  return profile === LOCAL_PROFILE && environment === DEFAULT_STACK_ENVIRONMENT ? 'dev' : 'deploy';
+/** The `name` in a JSON file, if it is there and has one. */
+function nameIn(file: string): string | undefined {
+  try {
+    const { name } = JSON.parse(fs.readFileSync(file, 'utf8')) as { name?: unknown };
+    return typeof name === 'string' && name.trim() ? name.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The command that runs the app in this folder. That is `dev`, which starts
+ *  only the VM of the local profile, and names the project and environment by
+ *  itself. So a folder that is linked to anything else stays with `deploy`,
+ *  which follows the link and makes no second copy, and so does another VM. */
+function nextCommand(profile: string, cwd: string): 'dev' | 'deploy' {
+  if (profile !== LOCAL_PROFILE) return 'deploy';
+  const first = [STACK_FILENAME, ...MANIFEST_FILENAMES].find((file) => fs.existsSync(path.join(cwd, file)));
+  // Both deploy the members of a stack to the same places.
+  if (first === STACK_FILENAME) return 'dev';
+  const link = readLink();
+  if (!link) return 'dev';
+  // The name that code gives is not known here, as this does not run it.
+  const project = first === 'appliance.json' ? nameIn(path.join(cwd, first)) : undefined;
+  return link.projectName === project && link.environmentName === DEFAULT_STACK_ENVIRONMENT ? 'dev' : 'deploy';
 }
 
 async function handOff(ctx: { name: string; deploy: boolean; yes: boolean; isTTY: boolean }): Promise<void> {
   // The subprocess pins the VM's future profile explicitly; its
   // lazy cluster bring-up creates and activates that profile.
   const profile = profileForVm(ctx.name);
-  const command = nextCommand(profile);
+  const command = nextCommand(profile, process.cwd());
   const shown = chalk.bold(`appliance ${command}${profile === LOCAL_PROFILE ? '' : ` --profile ${profile}`}`);
 
   console.log();

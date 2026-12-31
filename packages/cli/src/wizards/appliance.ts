@@ -9,7 +9,12 @@ import { dnsLabel, parseExposedPort } from '../utils/sandbox.js';
 export function guessManifest(dir: string): Partial<ApplianceInput> {
   const app = { manifest: 'v1' as const, name: dnsLabel(path.basename(dir)) };
   const dockerfile = path.join(dir, 'Dockerfile');
-  if (!fs.existsSync(dockerfile)) return { ...app, type: ApplianceType.framework, framework: ApplianceFramework.Auto };
+  if (!fs.existsSync(dockerfile)) {
+    // `auto` knows Python only by its list of packages, and takes the rest for Node.
+    const isPython = !fs.existsSync(path.join(dir, 'package.json')) && fs.existsSync(path.join(dir, 'app.py'));
+    const framework = isPython ? ApplianceFramework.Python : ApplianceFramework.Auto;
+    return { ...app, type: ApplianceType.framework, framework };
+  }
   return { ...app, type: ApplianceType.container, port: parseExposedPort(dockerfile) ?? 8080 };
 }
 

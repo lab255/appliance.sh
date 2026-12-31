@@ -153,9 +153,9 @@ user into their first deploy:
   `--no-deploy`: prompt `Run <name> now? [Y/n]` and, on yes, run
   `appliance dev`, which offers to write `appliance.json` when there is none.
   Non-TTY / CI: print the exact next command only. Two cases stay with
-  `appliance deploy`: a folder that is linked to another environment than
-  `dev`, so that no second copy is made, and a VM other than the default one,
-  which `dev` does not start.
+  `appliance deploy`: a folder that is linked to another project or environment
+  than `dev` would use, so that no second copy is made, and a VM other than the
+  default one, which `dev` does not start.
 - **Desktop:** the bring-up success screen's primary CTA is **"Deploy your
   first app"** → the deploy wizard; the empty-projects dashboard state has a
   matching button, so a user who lands on the dashboard first still gets a

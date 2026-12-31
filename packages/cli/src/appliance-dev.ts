@@ -6,7 +6,7 @@ import chalk from 'chalk';
 import { DeploymentStatus, dnsName } from '@appliance.sh/sdk';
 import { attachProfileOption } from './utils/profile-flag.js';
 import { getActiveProfileOverride, setActiveProfileOverride } from './utils/credentials.js';
-import { extractApplianceFile, NO_MANIFEST } from './utils/common.js';
+import { extractApplianceFile, NO_MANIFEST, resolveManifestPath } from './utils/common.js';
 import {
   DEFAULT_STACK_ENVIRONMENT,
   loadStack,
@@ -52,12 +52,19 @@ interface DevOptions {
   watch: boolean;
 }
 
+/** Whether the folder is the home folder of the user, or one above it. */
+function holdsHome(dir: string): boolean {
+  const home = os.homedir();
+  // On Windows this does not mind the case of the letters.
+  const below = path.relative(dir, fs.existsSync(home) ? fs.realpathSync(home) : home);
+  return below.split(path.sep)[0] !== '..' && !path.isAbsolute(below);
+}
+
 /** Nothing in the current folder says how to run an app. Offers to write the
  *  file, or says what to do and ends. */
 async function writeMissingManifest(): Promise<void> {
   const dir = process.cwd();
-  const home = os.homedir();
-  if (dir === path.parse(dir).root || (fs.existsSync(home) && dir === fs.realpathSync(home))) {
+  if (dir === path.parse(dir).root || holdsHome(dir)) {
     exitWith(`There is no app in ${dir}.\nNext: go to the folder of your app, and run \`appliance dev\` there.`);
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
@@ -69,7 +76,17 @@ async function writeMissingManifest(): Promise<void> {
     );
   }
   try {
-    if (await offerManifest(dir)) return;
+    if (await offerManifest(dir)) {
+      // Only what was just agreed to runs, and nothing that came here meanwhile.
+      const first = [path.join(dir, STACK_FILENAME), resolveManifestPath(manifestCommand())].find(
+        (file) => file && fs.existsSync(file)
+      );
+      if (first === path.join(dir, 'appliance.json')) return;
+      throw new Error(
+        `${first ?? 'appliance.json'} changed during the questions. Nothing was started.\n` +
+          'Next: look at the files here, and run `appliance dev` again.'
+      );
+    }
     console.log(
       'No file was written. Next: `appliance configure` writes it, or `appliance stack init` for several apps.'
     );
