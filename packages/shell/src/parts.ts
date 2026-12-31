@@ -263,27 +263,30 @@ export function pressedByReturn(
 }
 
 /**
- * Which card has the focus, while the cards of a page are drawn anew: when the list was read again, or the window has
- * another size. The card may be in another widget then, so that one is given the focus. It goes with the card.
+ * Which app's card has the focus, or the button on it, while they are drawn anew: when the list was read again, or the
+ * window has another size. The card may be in another part of the page then. It is given the focus there. Without the
+ * card the focus is gone.
  */
 export class CardFocus {
   private readonly at = signal('');
   private readonly drawn = new Map<string, number>();
 
-  /** Call it while building the card with this id. */
-  on(id: string): Reached & { handle: Handle } {
-    const count = (by: number) => this.drawn.set(id, (this.drawn.get(id) ?? 0) + by).get(id);
-    count(1);
+  /** Call it while building it. No two that are there at once may have the same `key`. */
+  on(key: string): Reached & { handle: Handle } {
+    this.drawn.set(key, (this.drawn.get(key) ?? 0) + 1);
     onCleanup(() => {
-      // The card that takes its place is built right after this.
-      if (!count(-1)) queueMicrotask(() => !this.drawn.get(id) && this.at.peek() === id && this.at.set(''));
+      const left = this.drawn.get(key)! - 1;
+      if (left) return void this.drawn.set(key, left);
+      this.drawn.delete(key);
+      // The one that takes its place is built right after this.
+      queueMicrotask(() => !this.drawn.has(key) && this.at.peek() === key && this.at.set(''));
     });
     const handle = createHandle();
-    if (this.at.peek() === id) handle.focus();
+    if (this.at.peek() === key) handle.focus();
     return {
       handle,
-      get: () => this.at.get() === id,
-      set: (on) => (on || this.at.peek() === id) && this.at.set(on ? id : ''),
+      get: () => this.at.get() === key,
+      set: (on) => (on || this.at.peek() === key) && this.at.set(on ? key : ''),
     };
   }
 }

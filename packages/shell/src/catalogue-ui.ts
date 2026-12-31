@@ -21,7 +21,7 @@ import { appPage, asks, byline, day, sameAs, vouched, wayTo } from './app-ui.ts'
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
 import { ownComments } from './comments-ui.ts';
 import type { Desk } from './desk.ts';
-import { APART, CARD, door, grid, leads, part, ours, yours } from './home-ui.ts';
+import { APART, CARD, door, grid, leads, onCard, part, ours, yours } from './home-ui.ts';
 import {
   buttons,
   caption,
@@ -229,7 +229,7 @@ function toGet(
   const { shelf } = desk;
   const cards = (all: Listing[]) =>
     grid(
-      all.map((item) => listing(desk, item)),
+      all.map((item) => [item.id, listing(desk, item)]),
       per.get()
     );
   const row = computed(() => {
@@ -396,7 +396,7 @@ function listing(desk: Desk, item: Listing) {
   return Row(
     leads(
       desk,
-      `browse.${item.id}`,
+      item.id,
       card(
         `browse.${item.id}`,
         Row(
@@ -425,7 +425,7 @@ function listing(desk: Desk, item: Listing) {
       go
     ),
     Column(
-      Button(label)
+      onCard(desk, item.id, Button(label))
         .accessibilityLabel(() => words.choice(label(), item.name))
         .testId(`browse.${item.id}.get`)
         .enabled(may)

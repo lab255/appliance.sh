@@ -154,12 +154,21 @@ test('a card keeps the focus and Return while the list is read and the window ch
   focus(journal(), true);
   focus(other, false);
   assert.deepEqual(all(), only);
-  // It goes with the card, and nothing takes the keyboard when that is back.
-  const owned = shelf.owned.peek()!;
+  // Uninstalled, it is among those to get, and still the same app.
+  const [owned, listed] = [shelf.owned.peek()!, shelf.listings.peek()!];
+  was = journal();
   shelf.owned.set(owned.filter(({ id }) => id !== 'journal'));
   await settle();
-  assert.deepEqual(all(), []);
+  assert.equal(given.at(-1), called('home.ours.journal'));
+  assert.deepEqual(all(), MAC ? ['home.ours.journal'] : []);
+  assert.ok(!drawn.has(was), 'what had the focus is no other app’s now');
+  // The focus goes with the app, and nothing takes the keyboard when that is back.
+  was = called('home.ours.journal');
+  shelf.listings.set(listed.filter(({ id }) => id !== 'journal'));
+  await settle();
+  assert.deepEqual([drawn.has(was), all()], [false, []]);
   const asked = given.length;
+  shelf.listings.set(listed);
   shelf.owned.set(owned);
   await settle();
   assert.deepEqual([all(), given.length], [[], asked]);
@@ -177,6 +186,44 @@ test('a card keeps the focus and Return while the list is read and the window ch
   await settle();
   const alone = [...drawn].find(([, is]) => is.AccessibilityIdentifier === 'browse.trouble.again')![0];
   assert.equal(role(alone), 'Default');
+  undo();
+  await shelf.refresh();
+});
+
+test('a card keeps the focus where it goes to another part of the page', async () => {
+  const { shelf } = desk;
+  const undo = furnish(host, 'five of Appliance');
+  resize(1120, 760);
+  desk.go('browse');
+  await shelf.refresh();
+  await settle();
+  const [notes, book, journal, ...others] = shelf.listings.peek()!;
+  // The first two are large.
+  const [large, small] = [
+    [notes, book, journal, ...others],
+    [journal, notes, book, ...others],
+  ];
+  const at = (suffix: string) => [`home.ours.openbook${suffix}`, `browse.openbook${suffix}`];
+  const id = (name: string) => [...drawn].find(([, is]) => is.AccessibilityIdentifier === name)?.[0];
+  for (const suffix of ['', '.get']) {
+    const [above, below] = at(suffix);
+    assert.ok(id(above) && !id(below));
+    focus(id(above)!, true);
+    for (const [listings, now, before] of [
+      [small, below, above],
+      [large, above, below],
+    ] as const) {
+      const was = id(before)!;
+      shelf.listings.set(listings);
+      await settle();
+      assert.ok(!drawn.has(was), `${before} is gone, and is no other app’s`);
+      assert.equal(given.at(-1), id(now), `${now} is given the keyboard`);
+      focus(id(now)!, true);
+      const pressed = buttons().filter(([, each]) => role(each) === 'Default');
+      assert.deepEqual(pressed, MAC && !suffix ? [[now, id(now)]] : []);
+    }
+    focus(id(above)!, false);
+  }
   undo();
   await shelf.refresh();
 });

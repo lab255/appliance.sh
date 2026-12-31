@@ -1,6 +1,6 @@
 /** What the Catalogue's first page has besides the grid of apps to get. */
 
-import { Button, Column, Dyn, Row, signal, Surface, Text, type Child } from 'aluminium';
+import { Button, Column, Dyn, List, Row, signal, Surface, Text, type Child } from 'aluminium';
 import { byline, vouched, wayTo } from './app-ui.ts';
 import { ABOUT, BUILD, INSTALLED, PLAYER } from './applets.ts';
 import type { Desk } from './desk.ts';
@@ -37,11 +37,23 @@ export const section = (id: string, name: string, beside: Child[], ...children: 
     ...children
   );
 
-/** So many beside each other. Those missing from the last row are as wide as the others. */
-export function grid(all: ReturnType<typeof Row>[], per: number) {
+/**
+ * So many beside each other. Those missing from the last row are as wide as the others. Each has the id of its app: what
+ * is drawn for one app never becomes that of another, as who has the focus on it would then press the wrong one.
+ */
+export function grid(all: [id: string, card: ReturnType<typeof Row>][], per: number) {
   const rows: Child[] = [];
   for (let n = 0; n < all.length; n += per) {
-    const cards: Child[] = all.slice(n, n + per).map((each) => each.grow().width(0).minWidth(0));
+    const cards: Child[] = all.slice(n, n + per).map(([id, each]) =>
+      List(
+        () => [id],
+        () => each.grow().alignSelf('stretch'),
+        String
+      )
+        .grow()
+        .width(0)
+        .minWidth(0)
+    );
     while (cards.length < per) cards.push(Column().grow().width(0));
     rows.push(
       Row(...cards)
@@ -54,10 +66,16 @@ export function grid(all: ReturnType<typeof Row>[], per: number) {
     .align('stretch');
 }
 
-/** A card, all of which leads to a page. `id`: the test id of the card. */
-export function leads(desk: Desk, id: string, view: ReturnType<typeof card>, label: string, go: () => void) {
+/** The button on the card of this app. */
+export const onCard = (desk: Desk, app: string, button: ReturnType<typeof Button>) => {
+  const reached = desk.cards.on(`button:${app}`);
+  return button.handledBy(reached.handle).onFocus((on) => reached.set(on));
+};
+
+/** The card of an app, all of which leads to a page. */
+export function leads(desk: Desk, app: string, view: ReturnType<typeof card>, label: string, go: () => void) {
   const over = signal(false);
-  const reached = desk.cards.on(id);
+  const reached = desk.cards.on(app);
   return pressedByReturn(
     view
       .handledBy(reached.handle)
@@ -100,7 +118,9 @@ export function yours(desk: Desk, owned: Owned[], per: number, width: () => numb
         ]
       : [],
     grid(
-      all.slice(0, most).map((item) => mine(desk, item, () => (width() - 40 - (per - 1) * GAP) / per >= LINE)),
+      all
+        .slice(0, most)
+        .map((item) => [item.id, mine(desk, item, () => (width() - 40 - (per - 1) * GAP) / per >= LINE)]),
       per
     )
   );
@@ -117,7 +137,7 @@ function mine(desk: Desk, item: Owned, wide: () => boolean) {
   return Row(
     leads(
       desk,
-      `home.yours.${id}`,
+      id,
       card(
         `home.yours.${id}`,
         Row(
@@ -158,7 +178,7 @@ function mine(desk: Desk, item: Owned, wide: () => boolean) {
     ...(opens
       ? [
           Column(
-            Button(words.open)
+            onCard(desk, id, Button(words.open))
               .accessibilityLabel(words.does(words.open, name))
               .testId(`home.yours.${id}.open`)
               .onClick(() => desk.go(PLAYER + id))
@@ -186,7 +206,7 @@ export const ours = (desk: Desk, all: Listing[], per: number, beside: Child[]) =
     words.home.ours,
     beside,
     grid(
-      all.map((item) => Row(large(desk, item)).align('stretch')),
+      all.map((item) => [item.id, Row(large(desk, item)).align('stretch')]),
       all.length > 1 ? Math.min(2, per) : 1
     )
   );
@@ -198,7 +218,7 @@ function large(desk: Desk, item: Listing) {
   return Column(
     leads(
       desk,
-      `home.ours.${item.id}`,
+      item.id,
       card(
         `home.ours.${item.id}`,
         Row(
@@ -223,7 +243,7 @@ function large(desk: Desk, item: Listing) {
       go
     ),
     Row(
-      Button(label)
+      onCard(desk, item.id, Button(label))
         .accessibilityLabel(() => words.choice(label(), item.name))
         .testId(`home.ours.${item.id}.get`)
         .enabled(may)

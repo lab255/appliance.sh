@@ -226,7 +226,7 @@ test('a category that is no longer offered is no longer chosen, and what was typ
 test('a card has the keyboard also after the window got another size, or the list was read again', async () => {
   await show('five installed');
   const card = 'home.yours.journal';
-  await tell(`focus: ${card}`);
+  await tell('focus: journal');
   for (const width of [380, 1120]) {
     await wide(width);
     await until(`it has it at ${width}`, () => focused() === card);
