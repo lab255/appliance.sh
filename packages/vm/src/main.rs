@@ -1053,9 +1053,9 @@ fn execute(cli: Cli) -> Result<()> {
                 println!("VM '{name}' is already running (pid {pid})");
                 return Ok(());
             }
+            store::host(&name)?.forget_last_start()?;
             store::ensure_disk(&spec)?;
             store::ensure_control_plane_disk(&spec)?;
-            forget_last_start(&VmPaths::for_name(&name));
             // Re-exec ourselves detached to host the VM: the hypervisor
             // session lives inside a process, so something must stay
             // resident. Spawning the same binary keeps it to one
@@ -1210,7 +1210,7 @@ fn execute(cli: Cli) -> Result<()> {
             let already_running = store::read_live_pid(&name).is_some();
             let mut started = None;
             if !already_running {
-                forget_last_start(&paths);
+                store::host(&name)?.forget_last_start()?;
                 let mut child = spawn_host_process(&name, timeout, &release_key_id)?;
                 println!("starting VM '{name}' (host pid {})", child.id());
                 store::hand_over(held, &name, &mut child);
@@ -1418,49 +1418,7 @@ fn execute(cli: Cli) -> Result<()> {
             Ok(())
         }
 
-        Cmd::Run { name } => {
-            #[cfg(target_os = "macos")]
-            ports::raise_file_limit();
-            // Pin the bring-up clock before anything slow so hostlog
-            // prefixes measure from the very top of the host process.
-            bringup::init_host_clock();
-            // Until others can see that the VM runs.
-            let held = store::keep(&name)?;
-            let _host = store::host(&name)?;
-            backend.availability()?;
-            #[cfg(windows)]
-            if std::env::var_os(wsl_system::TRIED).is_some() {
-                backend::wsl::stop_with_the_upgrade(&name);
-            }
-            let spec = ensure_spec(&name)?;
-            store::ensure_disk(&spec)?;
-            store::ensure_control_plane_disk(&spec)?;
-            prefetch_boot_artifacts(&spec)?;
-            // An old one, for a process that was killed. From here on `stop` finds
-            // this process, and what it writes is for this one.
-            let _ = std::fs::remove_file(VmPaths::for_name(&name).stop_request());
-            store::write_pidfile(&name)?;
-            drop(held);
-            // Start the egress proxy alongside the VM so the desktop's
-            // outbound-traffic policy takes effect without a separate
-            // command. Bound where the guest can reach it (the peer
-            // guard refuses anything off the VM subnet, so this is not
-            // an open LAN proxy). Best-effort: a bind clash must not
-            // stop the VM from booting.
-            let egress_addr = SocketAddr::from(([0, 0, 0, 0], spec.egress_port));
-            if let Err(e) = egress::spawn(&name, egress_addr, false) {
-                eprintln!("warn: egress proxy not started ({e:#}); `appliance vm egress proxy` still works");
-            }
-            // The engine owns the FIRST api key: mint one at bring-up
-            // (over the vsock shell, before k3s is even up) whenever the
-            // guest key store or the host profile is missing, so an
-            // engine-only start never strands clients on a dead
-            // credential. No-op when the api-server isn't staged.
-            mint::spawn_bringup_mint(&spec);
-            let result = backend.run_foreground(&spec);
-            store::clear_pidfile(&name);
-            result
-        }
+        Cmd::Run { name } => run_host(&name, backend.as_ref(), prefetch_boot_artifacts),
 
         Cmd::Stop { name } => stop_host(&name, |pid| stop_and_wait(&name, pid)),
 
@@ -1620,6 +1578,8 @@ fn execute(cli: Cli) -> Result<()> {
             if let Some(pid) = store::read_live_pid(&name) {
                 bail!("VM '{name}' is running (pid {pid}) — stop it first");
             }
+            // Nor one that is still on its way, or whose number can't be read.
+            let _host = store::host(&name)?;
             // It is held, so nobody else changes its systems from here on.
             #[cfg(windows)]
             if let Some(text) = wsl_system::not_told(&name, told.as_deref(), backend::wsl::also_deleted(&name))? {
@@ -2960,6 +2920,49 @@ fn save_changed(name: &str, spec: &VmSpec, cluster_enabled: bool, stop: impl FnO
     store::save_spec(spec)
 }
 
+/// Hosts the VM in this process, from here to its end.
+fn run_host(name: &str, backend: &dyn backend::VmBackend, prefetch: impl Fn(&VmSpec) -> Result<()>) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    ports::raise_file_limit();
+    // Pin the bring-up clock before anything slow so hostlog
+    // prefixes measure from the very top of the host process.
+    bringup::init_host_clock();
+    // Until others can see that the VM runs.
+    let held = store::keep(name)?;
+    let host = store::host(name)?;
+    backend.availability()?;
+    #[cfg(windows)]
+    if std::env::var_os(wsl_system::TRIED).is_some() {
+        backend::wsl::stop_with_the_upgrade(name);
+    }
+    let spec = ensure_spec(name)?;
+    store::ensure_disk(&spec)?;
+    store::ensure_control_plane_disk(&spec)?;
+    prefetch(&spec)?;
+    host.show()?;
+    drop(held);
+    // Start the egress proxy alongside the VM so the desktop's
+    // outbound-traffic policy takes effect without a separate
+    // command. Bound where the guest can reach it (the peer
+    // guard refuses anything off the VM subnet, so this is not
+    // an open LAN proxy). Best-effort: a bind clash must not
+    // stop the VM from booting.
+    let egress_addr = SocketAddr::from(([0, 0, 0, 0], spec.egress_port));
+    if let Err(e) = egress::spawn(name, egress_addr, false) {
+        eprintln!("warn: egress proxy not started ({e:#}); `appliance vm egress proxy` still works");
+    }
+    // The engine owns the FIRST api key: mint one at bring-up
+    // (over the vsock shell, before k3s is even up) whenever the
+    // guest key store or the host profile is missing, so an
+    // engine-only start never strands clients on a dead
+    // credential. No-op when the api-server isn't staged.
+    mint::spawn_bringup_mint(&spec);
+    let result = backend.run_foreground(&spec);
+    store::clear_pidfile(name);
+    drop(host);
+    result
+}
+
 /// Ends the process that hosts the VM, and no other one.
 fn stop_host(name: &str, stop: impl FnOnce(i32) -> Result<()>) -> Result<()> {
     match process_of(name)? {
@@ -3056,15 +3059,6 @@ fn after_failed_start(name: &str) -> String {
     format!(
         "Next: appliance vm up{flag}, which starts it again. If that fails too, its log can say more: appliance vm console{flag}"
     )
-}
-
-/// What an earlier start left must not count for this one: neither that it was
-/// ready, in either mode, nor that it failed.
-fn forget_last_start(paths: &VmPaths) {
-    for file in [paths.kubeconfig(), paths.agent_ready(), paths.core_ready(), paths.guest_ip()] {
-        let _ = std::fs::remove_file(file);
-    }
-    bringup::clear(&paths.dir);
 }
 
 /// Ask a resident host process to stop its VM. Unix: SIGTERM — the
@@ -3945,24 +3939,205 @@ mod tests {
         std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
     }
 
-    #[test]
-    fn nothing_of_an_earlier_start_counts_for_the_next() {
-        let paths = VmPaths { dir: std::env::temp_dir().join(format!("appliance-forget-{}", std::process::id())) };
-        std::fs::create_dir_all(&paths.dir).unwrap();
-        for file in [paths.kubeconfig(), paths.agent_ready(), paths.core_ready(), paths.guest_ip()] {
-            std::fs::write(file, "x").unwrap();
+    /// Says that it can start VMs, and starts none.
+    struct NoBackend;
+
+    impl backend::VmBackend for NoBackend {
+        fn name(&self) -> &'static str {
+            "none"
         }
-        std::fs::write(paths.dir.join("vm.json"), "{}").unwrap();
-        bringup::set(&paths.dir, bringup::Phase::Failed, None);
-        forget_last_start(&paths);
-        assert!(bringup::read(&paths.dir).is_none());
-        let left: Vec<_> = [paths.kubeconfig(), paths.agent_ready(), paths.core_ready(), paths.guest_ip()]
-            .into_iter()
-            .filter(|file| file.exists())
-            .collect();
-        assert!(left.is_empty(), "{left:?}");
-        assert!(paths.dir.join("vm.json").exists());
+        fn readiness(&self) -> Result<Option<&'static str>> {
+            Ok(None)
+        }
+        fn run_foreground(&self, _: &VmSpec) -> Result<()> {
+            unreachable!("no test starts a VM")
+        }
+    }
+
+    /// The files that tell of a VM's process, without its pidfile.
+    fn told_by(paths: &VmPaths) -> Vec<std::path::PathBuf> {
+        let bringup = paths.dir.join("bringup.json");
+        vec![paths.stop_request(), paths.kubeconfig(), paths.agent_ready(), paths.core_ready(), paths.guest_ip(), bringup]
+    }
+
+    fn leave_all(paths: &VmPaths) {
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        bringup::set(&paths.dir, bringup::Phase::Ready, None);
+        let files = told_by(paths);
+        files[..5].iter().for_each(|file| std::fs::write(file, "of this one").unwrap());
+        assert!(files.iter().all(|file| file.exists()));
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Vm {
+        Preparing,
+        /// While the pidfile has the number of another program.
+        PreparingReused,
+        Ending,
+        Running,
+        /// By an engine that takes no lock.
+        RunningOld,
+        /// By a program that may be an engine.
+        #[cfg(unix)]
+        Unknown,
+        Gone,
+        /// Another program has the number of its process.
+        Reused,
+        /// The process that starts it has that number.
+        ReusedHere,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Does {
+        /// `run`, as far as to its downloads.
+        Prepare,
+        /// `run`, when it has all that a start needs.
+        Show,
+        /// What `up` and `start` do before they start a `run`.
+        Forget,
+        Delete,
+    }
+
+    /// The rule at `store::Host`, for each that does something with each kind of VM.
+    #[test]
+    fn only_the_one_host_of_a_vm_touches_its_files() {
+        let vms = [
+            Vm::Preparing,
+            Vm::PreparingReused,
+            Vm::Ending,
+            Vm::Running,
+            Vm::RunningOld,
+            #[cfg(unix)]
+            Vm::Unknown,
+            Vm::Gone,
+            Vm::Reused,
+            Vm::ReusedHere,
+        ];
+        std::thread::scope(|scope| {
+            for vm in vms {
+                for does in [Does::Prepare, Does::Show, Does::Forget, Does::Delete] {
+                    scope.spawn(move || one_with_another(vm, does));
+                }
+            }
+        });
+    }
+
+    fn one_with_another(vm: Vm, does: Does) {
+        let what = format!("{vm:?}, {does:?}");
+        let name = &format!("pair-{vm:?}-{does:?}").to_lowercase();
+        let paths = VmPaths::for_name(name);
+        let lock = matches!(vm, Vm::Preparing | Vm::PreparingReused | Vm::Ending | Vm::Running).then(|| store::host(name).unwrap());
+        leave_all(&paths);
+        let mut process = match vm {
+            Vm::Running | Vm::RunningOld => Some(store::stand_in::host(name, "/opt/bin/appliance-vm")),
+            #[cfg(unix)]
+            Vm::Unknown => Some(store::stand_in::host(name, "/opt/bin/their-engine")),
+            Vm::PreparingReused | Vm::Gone | Vm::Reused => Some(store::stand_in::other()),
+            _ => None,
+        };
+        match vm {
+            Vm::PreparingReused | Vm::Gone | Vm::Reused => store::stand_in::leave_pidfile(name, process.as_ref().unwrap().id()),
+            Vm::ReusedHere => store::stand_in::leave_pidfile(name, std::process::id()),
+            _ => {}
+        }
+        if vm == Vm::Gone {
+            process.as_mut().unwrap().kill().unwrap();
+            process.as_mut().unwrap().wait().unwrap();
+        }
+        // It ends while the other one waits.
+        let lock = if vm == Vm::Ending {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                drop(lock);
+            });
+            None
+        } else {
+            lock
+        };
+
+        let pidfile = || std::fs::read_to_string(paths.pidfile()).ok();
+        let left = || told_by(&paths).iter().filter(|file| file.exists()).count();
+        let before = pidfile();
+        let result = match does {
+            Does::Prepare => run_host(name, &NoBackend, |_| bail!("no connection")),
+            Does::Show => store::host(name).and_then(|host| {
+                host.show()?;
+                // It is not another one itself.
+                store::refuse_another_host(name)
+            }),
+            Does::Forget => store::host(name).and_then(|host| host.forget_last_start()),
+            Does::Delete => store::host(name).map(drop),
+        };
+        let said = result.err().map(|error| error.to_string()).unwrap_or_default();
+        let refused = match vm {
+            Vm::Preparing => "another process is starting the VM",
+            Vm::PreparingReused | Vm::Running | Vm::RunningOld => "is already running",
+            #[cfg(unix)]
+            Vm::Unknown => "It is not known whether",
+            _ => "",
+        };
+        let expected = if refused.is_empty() && does == Does::Prepare { "no connection" } else { refused };
+        assert!(said.contains(expected) && said.is_empty() == expected.is_empty(), "{what}: {said}");
+        // Only who has become its host has changed anything.
+        let after = match does {
+            Does::Show if refused.is_empty() => (Some(std::process::id().to_string()), 5),
+            Does::Forget if refused.is_empty() => (None, 1),
+            _ => (before, 6),
+        };
+        assert_eq!((pidfile(), left()), after, "{what}");
+        assert_eq!(paths.stop_request().exists(), does != Does::Show || !refused.is_empty(), "{what}");
+        if let Some(mut process) = process {
+            assert_eq!(process.try_wait().unwrap().is_none(), vm != Vm::Gone, "{what}");
+            let _ = process.kill();
+            process.wait().unwrap();
+        }
+        drop(lock);
         std::fs::remove_dir_all(&paths.dir).unwrap();
+    }
+
+    /// An engine that takes no lock can come at any time.
+    #[test]
+    fn an_older_engine_that_came_in_the_meantime_is_left_alone() {
+        for shows in [true, false] {
+            let name = &format!("old-host-later-{shows}");
+            let paths = VmPaths::for_name(name);
+            let old = std::cell::RefCell::new(None);
+            let comes = || {
+                old.replace(Some(store::stand_in::host(name, "/opt/bin/appliance-vm")));
+                leave_all(&paths);
+            };
+            let result = if shows {
+                run_host(name, &NoBackend, |_| {
+                    comes();
+                    Ok(())
+                })
+            } else {
+                let host = store::host(name).unwrap();
+                comes();
+                host.forget_last_start()
+            };
+            assert!(result.unwrap_err().to_string().contains("already running"));
+            let mut old = old.take().unwrap();
+            assert_eq!(store::read_live_pid(name), Some(old.id() as i32));
+            assert!(told_by(&paths).iter().all(|file| file.exists()));
+            old.kill().unwrap();
+            old.wait().unwrap();
+            std::fs::remove_dir_all(&paths.dir).unwrap();
+        }
+    }
+
+    /// Where the file system says that they are one.
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_runs_once_under_each_way_to_write_its_name() {
+        let (name, other) = ("two-shop", "Two-Shop");
+        let mut old = store::stand_in::host(name, "/opt/bin/appliance-vm");
+        if store::read_live_pid(other) == Some(old.id() as i32) {
+            assert!(store::host(other).unwrap_err().to_string().contains("already running"));
+        }
+        old.kill().unwrap();
+        old.wait().unwrap();
+        std::fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
     }
 
     #[test]

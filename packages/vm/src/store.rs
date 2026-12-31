@@ -454,7 +454,7 @@ pub fn not_known(name: &str, pid: i32, so: &str) -> String {
     )
 }
 
-pub fn write_pidfile(name: &str) -> Result<()> {
+fn write_pidfile(name: &str) -> Result<()> {
     let paths = VmPaths::for_name(name);
     fs::create_dir_all(&paths.dir)?;
     fs::write(paths.pidfile(), std::process::id().to_string())?;
@@ -536,9 +536,30 @@ pub fn starting(name: &str) -> Result<Held> {
     }
 }
 
+/// Whoever has the VM's own lock: the process that hosts it, or for a moment a
+/// command that removes something. The rule for the files that tell of a VM's
+/// process, which are its pidfile, what says that it is ready or failed, and the
+/// request to stop it:
+///
+/// - Only a `Host` removes them or writes the pidfile.
+/// - It does so only when it has just looked that no live process hosts the VM,
+///   not even one that takes no lock. Its own pidfile it removes at its end.
+/// - Wherever that is not certain, it is refused.
+///
+/// An engine before 1.74 takes no lock and does not look again. So it can still
+/// come just between a look and what follows it. And while it, or this one,
+/// prepares a start, neither sees the other: the one that shows itself last then
+/// has its number in the pidfile. If that is this one, it is refused. If not, macOS
+/// does not give the other one the disks while they are in use.
+#[derive(Debug)]
+pub struct Host {
+    name: String,
+    _lock: Held,
+}
+
 /// For the process that hosts a VM, from its beginning to its end. A second one
 /// would use the same disks, whoever started it.
-pub fn host(name: &str) -> Result<Held> {
+pub fn host(name: &str) -> Result<Host> {
     let (file, path) = host_lock(name)?;
     let deadline = std::time::Instant::now() + PATIENCE * 20;
     // The last one can still be ending.
@@ -551,7 +572,70 @@ pub fn host(name: &str) -> Result<Held> {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    Ok(Held(file))
+    refuse_another_host(name)?;
+    Ok(Host { name: name.to_string(), _lock: Held(file) })
+}
+
+impl Host {
+    /// Lets the others see that the VM runs. From here on `stop` finds this
+    /// process, and what it writes is for this one.
+    pub fn show(&self) -> Result<()> {
+        // One without a lock can have come in the meantime.
+        refuse_another_host(&self.name)?;
+        let _ = fs::remove_file(VmPaths::for_name(&self.name).stop_request());
+        write_pidfile(&self.name)
+    }
+
+    /// What an earlier start left must not count for the next: neither its
+    /// number, nor that it was ready, in either mode, nor that it failed.
+    pub fn forget_last_start(&self) -> Result<()> {
+        refuse_another_host(&self.name)?;
+        let paths = VmPaths::for_name(&self.name);
+        for file in [paths.pidfile(), paths.kubeconfig(), paths.agent_ready(), paths.core_ready(), paths.guest_ip()] {
+            let _ = fs::remove_file(file);
+        }
+        crate::bringup::clear(&paths.dir);
+        Ok(())
+    }
+}
+
+/// The number in the pidfile. `None` if there is no file, or a damaged one, but
+/// not if it can't be read.
+fn noted_pid(name: &str) -> Result<Option<i32>> {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    let pidfile = VmPaths::for_name(name).pidfile();
+    let mut more = 10;
+    loop {
+        let said = fs::read_to_string(&pidfile);
+        if let Some(pid) = said.as_ref().ok().and_then(|said| parse_pid(said)) {
+            return Ok(Some(pid));
+        }
+        match said {
+            Err(error) if error.kind() == NotFound => return Ok(None),
+            // Each engine empties the file and writes it at once, or does not go
+            // on. So after this wait no host has left it like that.
+            Ok(_) if more == 0 => return Ok(None),
+            Err(error) if more == 0 && error.kind() == InvalidData => return Ok(None),
+            Err(error) if more == 0 => {
+                return Err(error).with_context(|| format!("read {}, which says whether the VM '{name}' runs", pidfile.display()))
+            }
+            _ => more -= 1,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// An engine before 1.74 takes no lock, so only its pidfile tells of it.
+pub fn refuse_another_host(name: &str) -> Result<()> {
+    let Some(pid) = noted_pid(name)?.filter(|pid| u32::try_from(*pid) != Ok(std::process::id()) && pid_alive(*pid)) else {
+        return Ok(());
+    };
+    match is_host(name, pid) {
+        Some(true) => anyhow::bail!("the VM '{name}' is already running (pid {pid})"),
+        // It crashed, and something else has its number by now.
+        Some(false) => Ok(()),
+        None => anyhow::bail!("{}", not_known(name, pid, "it was not started")),
+    }
 }
 
 /// Until the process that was started for it is its host, which others see even
@@ -914,6 +998,39 @@ mod tests {
         let at = std::time::Duration::from_millis;
         let answers = [9_000, 10_000, 10_015, 12_000, 12_001].map(|began| began_before(at(began), at(10_000)));
         assert_eq!(answers, [true, true, true, true, false]);
+    }
+
+    /// It could be the only thing that tells of an engine without locks.
+    #[test]
+    fn a_pidfile_that_cannot_be_read_stops_a_start() {
+        let name = "unreadable";
+        let pidfile = VmPaths::for_name(name).pidfile();
+        let mut old = stand_in::host(name, "/opt/bin/appliance-vm");
+        #[cfg(unix)]
+        let mode = |mode| fs::set_permissions(&pidfile, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        #[cfg(unix)]
+        mode(0o000);
+        #[cfg(windows)]
+        let alone = std::os::windows::fs::OpenOptionsExt::share_mode(fs::File::options().read(true), 0).open(&pidfile).unwrap();
+        // An administrator reads it anyway.
+        if fs::read(&pidfile).is_err() {
+            let error = host(name).unwrap_err().to_string();
+            assert!(error.contains("which says whether the VM 'unreadable' runs"), "{error}");
+        }
+        #[cfg(unix)]
+        mode(0o600);
+        #[cfg(windows)]
+        drop(alone);
+        assert_eq!(read_live_pid(name), Some(old.id() as i32));
+        old.kill().unwrap();
+        old.wait().unwrap();
+        // One that a crash has damaged is of no host.
+        for damaged in [&b""[..], b"12x", b"\xff\xfe", b"0", b"-1"] {
+            fs::write(&pidfile, damaged).unwrap();
+            assert_eq!(read_live_pid(name), None);
+            host(name).unwrap().show().unwrap();
+        }
+        fs::remove_dir_all(VmPaths::for_name(name).dir).unwrap();
     }
 
     /// `cargo test` must never write to the real `~/.appliance`.
