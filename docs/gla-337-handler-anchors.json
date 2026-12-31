@@ -1278,5 +1278,10 @@
     "file": "packages/app/src/pages/settings-desktop.tsx",
     "component": "DesktopSwitchSection",
     "handler": "onClick={onSwitch}"
+  },
+  {
+    "file": "packages/app/src/components/newer-version.tsx",
+    "component": "DownloadButton",
+    "handler": "onClick={open}"
   }
 ]

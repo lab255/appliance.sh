@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MotionProvider } from '@appliance.sh/ui';
 import type { ConsoleHost } from '@/lib/host';
@@ -52,6 +52,16 @@ it('says nothing where there is nothing newer, no look, or one that failed', asy
   get.mockRejectedValue('no');
   await again();
   await saysNothing();
+});
+
+it('says what is known also without a network', async () => {
+  onlineManager.setOnline(false);
+  try {
+    await show({ get: async () => '1.99.0', openDownloadPage: vi.fn() });
+    await says('Appliance 1.99.0 is available');
+  } finally {
+    onlineManager.setOnline(true);
+  }
 });
 
 it('says that there is a newer version until it is closed, and again for the next one', async () => {

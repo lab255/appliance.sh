@@ -183,8 +183,8 @@ pub fn newer_version<R: tauri::Runtime>(
     Ok(start::home().ok().and_then(|home| newer_than(&own, &home)))
 }
 
-/// In the person's browser.
-#[tauri::command]
+/// In the person's browser. The window does not wait for it.
+#[tauri::command(async)]
 pub fn open_download_page<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
 ) -> Result<(), String> {

@@ -3,6 +3,7 @@ use std::fs;
 use std::net::TcpListener;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
+use std::time::Instant;
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -124,13 +125,32 @@ fn it_does_not_ask_where_the_time_can_not_be_written_down() {
 /// Answers once with this, and gives back what was asked.
 fn answers(answer: String) -> (Option<String>, String) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}/desktop/version.json", server.local_addr().unwrap());
+    let address = format!(
+        "http://{}/desktop/version.json",
+        server.local_addr().unwrap()
+    );
     let asked = std::thread::spawn(move || {
-        let (mut stream, _) = server.accept().unwrap();
+        // Neither the connection nor the request is waited for without an end.
+        let until = Instant::now() + Duration::from_secs(20);
+        server.set_nonblocking(true).unwrap();
+        let mut stream = loop {
+            match server.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("{error}"),
+            }
+            assert!(Instant::now() < until, "nobody asked");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
         let mut text = Vec::new();
         let mut part = [0; 1024];
         while !text.ends_with(b"\r\n\r\n") {
             let more = stream.read(&mut part).unwrap();
+            assert_ne!(more, 0, "it ended before the whole request");
             text.extend_from_slice(&part[..more]);
         }
         let _ = stream.write_all(answer.as_bytes());

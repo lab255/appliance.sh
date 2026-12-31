@@ -96,7 +96,8 @@ simulates the whole flow for UI work.
 
 ### Inside a package
 
-An app inside a package that is updated as a whole must not look for updates, nor put another app in its own place.
+An app inside a package that is updated as a whole has no updater of its own, and never puts another app in its own
+place. It only says that there is a newer package.
 `pnpm tauri:build:inside` makes such a Mac app. It is the ordinary one, with the same identifier and signature, but:
 
 - The updater is not in the program, in what its page may ask for, in the page, or in its settings. That is the Cargo
