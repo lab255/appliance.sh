@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { alert, button, BUILDS, click, finish, has, home, press, start, ui, until } from './driver.ts';
 
@@ -99,7 +100,15 @@ test('it is turned off the same way', async () => {
   did = [];
   await click('Turn Off…');
   await until('the question', () => alert()?.title === 'Turn off changes to Appliance itself?');
+  // It says off only once that is saved: until then it would be on again the next time.
+  const lock = new DatabaseSync(join(home, '.appliance/shell-window.lock'));
+  lock.exec('BEGIN EXCLUSIVE');
   await press('Enter');
+  await until('the question is answered', () => !alert());
+  await new Promise((done) => setTimeout(done, 300));
+  assert.ok(button('Turn Off…') && !button('Turn On…'));
+  assert.deepEqual([(await prefs()).changes, did], [true, []]);
+  lock.close();
   await until('it is off', () => !!button('Turn On…'));
   assert.equal((await prefs()).changes, false);
   await until('it opens again', () => did.length > 0);

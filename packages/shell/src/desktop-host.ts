@@ -35,7 +35,7 @@ import { locked, put } from './put.ts';
 import { quoted, Session, spawnCli } from './session.ts';
 import type { Marks } from './tokens.ts';
 import { Tunnel } from './tunnel.ts';
-import { canSwitch, readPrefs, request, switchDesktop, writePrefs } from './windows.ts';
+import { canSwitch, isOriginalOnly, readPrefs, request, switchDesktop, writePrefs } from './windows.ts';
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -92,7 +92,7 @@ export class DesktopHost implements Host {
     this.helpers = new DesktopAgents(this.cli, home);
     const { changeable = 'always' } = options;
     this.asksChanges = changeable === 'asked';
-    const may = mayChange(changeable, readPrefs(home));
+    const may = !isOriginalOnly() && mayChange(changeable, readPrefs(home));
     this.plugins = new DesktopPlugins(home, may, this.asksChanges ? CODE_OFF : HAS_CODE);
     this.self = new DesktopSelf((name, command) => this.ask(name, command), home, may);
   }

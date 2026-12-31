@@ -271,6 +271,12 @@ open -a "Appliance Preview" --args --original
 Before any window opens, this turns changes off and deletes the edited copy. Plugins stay, and those with code don't run.
 To leave out the code of plugins only this time, use `--no-plugins`. An edited copy can ignore that.
 
+If it can't save that changes are off, for example because the settings file can't be read or another window is still
+saving, Appliance says so and opens all the same. Until you quit it, it is the original, and no edited copy or code of
+plugins runs in any window. The settings file stays as it was, so the next time you open Appliance without `--original`,
+what that file says counts again. If changes are on in it, plugins with code run then. Turn changes off in Settings
+before you quit. A file that can't be read counts as off.
+
 ## What an updater needs
 
 The new desktop has none. Before there is:

@@ -16,7 +16,7 @@ import { BrowserUse } from '../src/browser-use.ts';
 import { readBuild } from '../src/build.ts';
 import { lookEachDay } from '../src/newer.ts';
 import { copyIn, edited } from '../src/self-files.ts';
-import { ASK, LEAVE, readPrefs, writePrefs } from '../src/windows.ts';
+import { ASK, LEAVE, readPrefs, turnOffChanges } from '../src/windows.ts';
 import { takeLock } from './lock.mjs';
 import { whenGone } from './parent.mjs';
 
@@ -49,16 +49,18 @@ const CRASHES = ['SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGSEGV', 'SIGTRAP'];
 
 /** What the first windows say. */
 let first;
+/** No edited copy and no code of plugins until this ends, whatever the settings say. */
+let originalOnly = false;
 if (args.includes('--original')) {
   // Here, as neither an edited copy nor a plugin has a say in it: with the switch
   // in Settings on, either could keep a person from turning it off.
   try {
-    if (readPrefs().changes) await writePrefs({ changes: false });
+    await turnOffChanges();
   } catch {
     // This is the way back, so it opens all the same, and without what the switch lets in.
-    args.push('--no-plugins');
+    originalOnly = true;
     first =
-      'Your change wasn’t saved: changes to Appliance are still on. Plugins are off for this time, so you can turn changes off in Settings.';
+      'Your change wasn’t saved, so changes to Appliance may be on again the next time. This time it is the original, and plugins with code don’t run. You can turn changes off in Settings.';
   }
   rmSync(copyIn(), { recursive: true, force: true });
 }
@@ -82,7 +84,7 @@ const browsers = process.platform === 'win32' || args.includes('--demo') ? null 
 /** `retry`: it is opened again after it crashed. */
 function open(applet, note, useCopy = true, retry = false) {
   // As it is now: it may have been turned on or off since the last window.
-  const copy = useCopy && mayChange(changeable, readPrefs()) ? edited(original) : null;
+  const copy = useCopy && !originalOnly && mayChange(changeable, readPrefs()) ? edited(original) : null;
   if (copy === 'outdated') {
     note = 'Appliance was updated, so your changes to it are not in use. They were made for the version before.';
   }
@@ -104,6 +106,7 @@ function open(applet, note, useCopy = true, retry = false) {
       ...(browsers ? { APPLIANCE_SHELL_ASKS: '1' } : {}),
       ...(args.includes('--demo') ? { APPLIANCE_SHELL_DEMO: '1' } : {}),
       ...(args.includes('--no-plugins') ? { APPLIANCE_SHELL_PLAIN: '1' } : {}),
+      ...(originalOnly ? { APPLIANCE_SHELL_ORIGINAL: '1' } : {}),
     },
   });
   // It can be gone already.

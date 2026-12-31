@@ -75,6 +75,15 @@ test('a file that can’t be read is never saved over, and none means that nothi
     assert.equal(await readFile(file, 'utf8'), damaged);
     assert.deepEqual(readPrefs(home), PREFS, 'the windows open all the same');
   }
+  // Bytes that are no text would be saved as other ones.
+  const bytes = Buffer.concat([Buffer.from('{"changes": true, "more": "'), Buffer.of(0xff), Buffer.from('"}')]);
+  await writeFile(file, bytes);
+  await assert.rejects(writePrefs({ hinted: true }, home), {
+    code: 'settings-damaged',
+    message: /shell-window\.json: /,
+  });
+  assert.deepEqual(await readFile(file), bytes);
+  assert.deepEqual(readPrefs(home), PREFS);
   await rm(file);
   await mkdir(file);
   await assert.rejects(writePrefs({ together: false }, home), { code: 'settings-damaged' });

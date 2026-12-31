@@ -23,9 +23,12 @@ const quietly = <T>(read: () => T, otherwise: T): T => {
   }
 };
 
+/** Bytes that are no text are an error, or they would be saved as other ones. */
+const text = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+
 /** What was chosen, or what is usual where that can't be read. */
 export function readPrefs(home = homedir()): Prefs {
-  const json = quietly(() => readFileSync(file(home), 'utf8'), null);
+  const json = quietly(() => text(readFileSync(file(home))), null);
   return quietly(() => prefsFrom(json, home), prefsFrom(null, home));
 }
 function prefsFrom(json: string | null, home: string): Prefs {
@@ -39,24 +42,34 @@ function prefsFrom(json: string | null, home: string): Prefs {
  * Change these, and leave the rest as it is there now. Other windows wait for that. A file that can't be read is not
  * saved over, as nobody knows then what was chosen: that is an error.
  */
-export const writePrefs = (change: Partial<Prefs>, home = homedir()): Promise<void> =>
+export const writePrefs = (change: Partial<Prefs>, home = homedir()): Promise<void> => save(() => change, home);
+
+/** For `--original`. It is an error too if nobody can tell whether changes are on. If they are off, nothing is saved. */
+export const turnOffChanges = (home = homedir()): Promise<void> =>
+  save(({ changes }) => changes && { changes: false }, home);
+
+const save = (change: (now: Prefs) => Partial<Prefs> | false, home: string): Promise<void> =>
   locked(join(home, '.appliance', 'shell-window.lock'), async () => {
     const now = prefsFrom(await chosen(file(home)), home);
-    await put(file(home), `${JSON.stringify({ ...now, ...change }, null, 2)}\n`);
+    const its = change(now);
+    if (its) await put(file(home), `${JSON.stringify({ ...now, ...its }, null, 2)}\n`);
   });
+
+/** `--original` could not turn changes off, so for as long as Appliance is open it is as if they were. */
+export const isOriginalOnly = (): boolean => process.env.APPLIANCE_SHELL_ORIGINAL === '1';
 
 /** What is in this file, or null if there is none: nothing was chosen yet. */
 async function chosen(path: string): Promise<string | null> {
   try {
-    const json = await onceFree(() => readFile(path, 'utf8'));
+    const json = text(await onceFree(() => readFile(path)));
     const holds: unknown = JSON.parse(json);
     if (typeof holds !== 'object' || !holds || Array.isArray(holds)) throw new SyntaxError(json.slice(0, 40));
     return json;
   } catch (error) {
     const { code, message } = error as NodeJS.ErrnoException;
     if (code === 'ENOENT') return null;
-    // What the system says has the path already.
-    throw Object.assign(new Error(code ? message : `${path}: ${message}`), { code: 'settings-damaged' });
+    const why = message.includes(path) ? message : `${path}: ${message}`;
+    throw Object.assign(new Error(why), { code: 'settings-damaged' });
   }
 }
 
