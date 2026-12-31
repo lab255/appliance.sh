@@ -30,11 +30,17 @@ function base64(bytes: Uint8Array): string {
   return btoa(text);
 }
 
-async function throughRust(request: Request): Promise<Response> {
+async function throughRust(request: Request, ready: Promise<void>): Promise<Response> {
   const { url, method, signal } = request;
+  if (request.redirect !== 'follow') throw new TypeError('redirects are always followed here');
   // A web view sends these by itself.
   const headers = [...request.headers, ['origin', window.location.origin], ['user-agent', navigator.userAgent]];
-  const body = new Uint8Array(await request.arrayBuffer());
+  const aborted = new Promise<never>((_, refuse) => {
+    signal.addEventListener('abort', () => refuse(signal.reason), { once: true });
+  });
+  aborted.catch(() => {});
+  const body = new Uint8Array(await Promise.race([request.arrayBuffer(), aborted]));
+  await ready;
   signal.throwIfAborted();
 
   return new Promise((answer, refuse) => {
@@ -69,7 +75,9 @@ async function throughRust(request: Request): Promise<Response> {
           stop();
         },
       });
-      answer(new Response(NO_BODY.includes(status) ? null : stream, { status, statusText, headers }));
+      const empty = method === 'HEAD' || NO_BODY.includes(status);
+      const response = new Response(empty ? null : stream, { status, statusText, headers });
+      answer(Object.defineProperty(response, 'url', { value: url }));
     });
     const asked = { url, method, headers, body: body.length ? base64(body) : null };
     const started = invoke<number>('local_name_request', { asked, onPart });
@@ -82,11 +90,12 @@ async function throughRust(request: Request): Promise<Response> {
 export function findLocalNames(): void {
   // The web view on Windows is Chromium, which finds them itself.
   if (navigator.userAgent.includes('Windows')) return;
-  // Those of this page before it was loaded again.
-  void invoke('local_name_stop').catch(() => {});
+  // Those of this page before it was loaded again. The first new one waits for this,
+  // or it could be stopped with them.
+  const ready = invoke<void>('local_name_stop').catch(() => {});
   const original = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, window.location.href);
-    return isLocalName(url) ? throughRust(new Request(input, init)) : original(input, init);
+    return isLocalName(url) ? throughRust(new Request(input, init), ready) : original(input, init);
   };
 }

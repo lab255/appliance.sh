@@ -126,8 +126,41 @@ it('ends in an error like that of the web view', async () => {
   await expect(fetch(URL_, { signal: late.signal })).rejects.toMatchObject({ name: 'AbortError' });
 });
 
+it('asks for nothing before the requests of an earlier page have stopped', async () => {
+  let stopped = () => {};
+  invoke.mockImplementationOnce(() => new Promise<void>((done) => (stopped = done)));
+  const fetch = await install();
+  const page = new AbortController();
+  void fetch(URL_).catch(() => {});
+  const given = fetch(URL_, { signal: page.signal });
+  await settled();
+  expect(calls('local_name_request')).toEqual([]);
+  page.abort();
+  stopped();
+  await expect(given).rejects.toMatchObject({ name: 'AbortError' });
+  await settled();
+  expect(calls('local_name_request')).toHaveLength(1);
+});
+
+it('can be stopped while it still reads what to send', async () => {
+  const fetch = await install();
+  const page = new AbortController();
+  const body = new ReadableStream();
+  const asked = fetch(URL_, { method: 'POST', body, duplex: 'half', signal: page.signal } as RequestInit);
+  page.abort();
+  await expect(asked).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(fetch(URL_, { redirect: 'error' })).rejects.toThrow(TypeError);
+  expect(calls('local_name_request')).toEqual([]);
+});
+
 it('knows answers without a body', async () => {
   const fetch = await install();
+  const looked = fetch(URL_, { method: 'HEAD' });
+  await settled();
+  send(head());
+  send(null);
+  const { body, url } = await looked;
+  expect([body, url]).toEqual([null, URL_]);
   const asked = fetch(URL_, { method: 'DELETE' });
   await settled();
   send(head(204));

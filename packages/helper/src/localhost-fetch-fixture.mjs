@@ -19,7 +19,8 @@ ensureLocalhostFetch();
 const results = [];
 for (const [url, init, how] of JSON.parse(process.argv[2])) {
   try {
-    const response = await (how === 'request' ? fetch(new Request(url, init)) : fetch(url, init));
+    const nothing = { method: undefined, body: undefined, headers: undefined };
+    const response = await (how === 'request' ? fetch(new Request(url, init), nothing) : fetch(url, init));
     results.push({ status: response.status, url: response.url, text: await response.text() });
   } catch (error) {
     results.push({ error: String(error.code ?? error.cause?.code ?? error.message) });

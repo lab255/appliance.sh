@@ -84,7 +84,8 @@ async function toLoopback(fetch: Fetch, url: URL, init: Init): Promise<Response>
   try {
     return await to('127.0.0.1');
   } catch (error) {
-    const refused = (error as { code?: string }).code === 'ConnectionRefused';
+    // Which of the two it says depends on Bun's version.
+    const refused = ['ECONNREFUSED', 'ConnectionRefused'].includes(String((error as { code?: string }).code));
     if (!refused || init.body instanceof ReadableStream) throw error;
     return to('[::1]');
   }
@@ -131,10 +132,14 @@ export function localhostFetch(system: Fetch): Fetch {
     const raw = request ? request.url : String(input);
     const url = URL.canParse(raw) ? new URL(raw) : undefined;
     if (!url || !isLocalName(url.hostname)) return system(input as RequestInfo, init);
-    const asked: Init = { ...init };
+    // What is `undefined` here counts as not given, so the request's own stays.
+    const given: Init = Object.fromEntries(Object.entries(init ?? {}).filter(([, value]) => value !== undefined));
+    let asked = given;
     if (request) {
-      const { method, headers, body, signal, redirect } = request;
-      Object.assign(asked, { method, headers, signal, redirect, ...(body && { body, duplex: 'half' }), ...init });
+      const { method, headers, signal, redirect } = request;
+      // Read at once: a stream could be sent only once, and not again after a redirect.
+      const body = request.body && !('body' in given) ? await request.arrayBuffer() : undefined;
+      asked = { method, headers, signal, redirect, body, ...given };
     }
     if (!agent) return bunFetch(system, url, asked);
     // Node's own fetch takes no Agent of another copy of undici.

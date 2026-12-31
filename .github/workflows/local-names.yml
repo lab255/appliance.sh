@@ -50,9 +50,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Build the command and the app
-        working-directory: packages/desktop
         run: |
-          pnpm deps:build
+          pnpm exec nx run-many -t build -p '@appliance.sh/cli' '@appliance.sh/app' '@appliance.sh/bootstrap'
+          cd packages/desktop
           pnpm sidecar:build
           pnpm cli:bundle
           # Nothing here starts a VM.

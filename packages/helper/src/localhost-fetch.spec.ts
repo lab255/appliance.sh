@@ -31,10 +31,21 @@ const answer: http.RequestListener = (request, response) => {
   });
 };
 
-async function serve(server: http.Server, host: string): Promise<number> {
+async function serve(server: http.Server, host: string, port = 0): Promise<number> {
   servers.push(server);
-  await new Promise<void>((done, failed) => server.once('error', failed).listen(0, host, done));
+  await new Promise<void>((done, failed) => server.once('error', failed).listen(port, host, done));
   return (server.address() as AddressInfo).port;
+}
+
+/** A server at ::1 only, with a port that nobody has at 127.0.0.1 either. */
+async function serveSix(): Promise<number> {
+  for (;;) {
+    const other = http.createServer();
+    const port = await serve(other, '127.0.0.1');
+    const found = await serve(http.createServer(answer), '::1', port).catch(() => undefined);
+    await new Promise((done) => other.close(done));
+    if (found) return found;
+  }
 }
 
 beforeAll(async () => {
@@ -42,12 +53,12 @@ beforeAll(async () => {
   const made = ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', key, '-out', cert, ...names];
   execFileSync('openssl', made, { stdio: 'ignore' });
   four = await serve(http.createServer(answer), '127.0.0.1');
-  six = await serve(http.createServer(answer), '::1');
   tls = await serve(https.createServer({ key: readFileSync(key), cert: readFileSync(cert) }, answer), '127.0.0.1');
   proxy = await serve(
     http.createServer((_request, response) => response.writeHead(418).end('the proxy')),
     '127.0.0.1'
   );
+  six = await serveSix();
 });
 
 afterAll(() => {
@@ -93,12 +104,14 @@ describe.each(['node', 'bun'])('requests to local names in %s', (runtime) => {
     expect(heard(results[3]).host).toBe(`not.known.anywhere.localhost:${four}`);
     expect(asked).toEqual([]);
     // The proxy stays set for everything else.
-    expect(proxies).toEqual(['example.test', null]);
+    // Windows takes both names for one.
+    expect(proxies).toEqual(['example.test', process.platform === 'win32' ? 'example.test' : null]);
   });
 
   it('go to ::1 where 127.0.0.1 refuses', async () => {
-    const { results } = await run([[`http://${NAME}:${six}/a`, { method: 'POST', body: 'hello' }]]);
-    expect(heard(results[0])).toMatchObject({ host: `${NAME}:${six}`, body: 'hello' });
+    const post: Ask = [`http://${NAME}:${six}/a`, { method: 'POST', body: 'hello' }];
+    const { results } = await run([post, [...post, 'request'] as unknown as Ask]);
+    for (const result of results) expect(heard(result)).toMatchObject({ host: `${NAME}:${six}`, body: 'hello' });
   });
 
   it('are the only ones that change', async () => {
@@ -116,6 +129,21 @@ describe.each(['node', 'bun'])('requests to local names in %s', (runtime) => {
     expect(results[1].error).toBe('ERR_TLS_CERT_ALTNAME_INVALID');
     const untrusted = await run([right], false);
     expect(untrusted.results[0].error).toBe('DEPTH_ZERO_SELF_SIGNED_CERT');
+  });
+
+  it.each([
+    [302, 'GET', ''],
+    [303, 'GET', ''],
+    [307, 'POST', 'hello'],
+    [308, 'POST', 'hello'],
+  ])('send a request on after a %d', async (status, method, body) => {
+    const url = `http://${NAME}:${four}/?status=${status}&to=/b`;
+    const post = { method: 'POST', body: 'hello' };
+    const { results } = await run([
+      [url, post],
+      [url, post, 'request'],
+    ]);
+    for (const result of results) expect(heard(result)).toMatchObject({ path: '/b', method, body });
   });
 
   it('follow a redirect with the name of its own host', async () => {
