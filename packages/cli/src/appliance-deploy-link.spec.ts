@@ -72,6 +72,40 @@ async function target(folder: string, ...args: string[]): Promise<string> {
 }
 
 it.each([
+  ['in an empty folder', [], '`appliance configure`'],
+  ['for one app in the folder of a stack only', ['demo', 'dev'], '`appliance configure`'],
+  ['for a manifest that does not exist', ['--file', 'other.json'], 'check the path after --file'],
+  ['for an image with such a manifest', ['--file', 'other.json', '--image-uri', 'x/y:1'], 'check the path after'],
+  ['for a build with such a manifest', ['--file', 'other.json', '--build', 'appliance.json'], 'check the path after'],
+])('starts no VM when there is nothing to deploy: %s', async (_, args, next) => {
+  const ensureLocalRuntime = vi.fn();
+  vi.doMock('./utils/microvm-up.js', () => ({ LOCAL_PROFILE: 'local', ensureLocalRuntime }));
+  vi.stubEnv('APPLIANCE_PROFILE', 'local');
+  const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+    throw new Error('exit');
+  });
+  let running: Promise<unknown> | undefined;
+  vi.spyOn(Command.prototype, 'parse').mockImplementation(function (this: Command, argv) {
+    running = this.parseAsync(argv);
+    return this;
+  });
+  fs.mkdirSync(path.join(root, 'empty'));
+  process.chdir(path.join(root, 'empty'));
+  if (args[0] === 'demo') fs.writeFileSync('appliance.stack.json', '{}');
+  process.argv = ['node', 'appliance-deploy', ...args];
+  vi.resetModules();
+  try {
+    await import('./appliance-deploy.js');
+    await expect(running).rejects.toThrow('exit');
+  } finally {
+    vi.doUnmock('./utils/microvm-up.js');
+  }
+  expect(exit).toHaveBeenCalledWith(1);
+  expect(vi.mocked(console.error).mock.calls.join('\n')).toContain(next);
+  expect(ensureLocalRuntime).not.toHaveBeenCalled();
+});
+
+it.each([
   ['.', []],
   ['.', ['-d', '.']],
   ['.', ['-f', 'appliance.json']],

@@ -5,7 +5,7 @@ import { input } from '@inquirer/prompts';
 import { createApplianceClient, DeploymentStatus, isDockerBase, isKubernetesBase } from '@appliance.sh/sdk';
 import type { Project, Environment, Deployment } from '@appliance.sh/sdk';
 import { getActiveProfileOverride } from './credentials.js';
-import { extractApplianceFile, hasManifest } from './common.js';
+import { extractApplianceFile, hasManifest, missingManifest } from './common.js';
 import { buildApplianceZip } from './build-package.js';
 import { withTempFolder } from './temp-folder.js';
 import { findLinkLocation, readLink, writeLink } from './link.js';
@@ -57,6 +57,24 @@ export function existingBuildPath(program: Command, build: string | undefined): 
   }
   const leftover = path.resolve(DEFAULT_BUILD_OUTPUT);
   return fs.existsSync(leftover) && !hasManifest(program) ? leftover : undefined;
+}
+
+/** Without a manifest, a build or an image there is nothing to deploy. Said
+ *  before anything is started, or created on the server, for it. */
+export function assertSomethingToDeploy(program: Command, opts: { build?: string; imageUri?: string }): void {
+  const file = program.getOptionValue('file') as string | undefined;
+  // Also with a build from elsewhere: the settings of the app come from this file.
+  if (file && file !== 'appliance.json' && !fs.existsSync(file)) {
+    throw new Error(
+      `There is no manifest at ${path.resolve(file)}, so there is nothing to deploy.\n` +
+        'Next: check the path after --file, or run `appliance configure` to write a manifest.'
+    );
+  }
+  if (opts.imageUri || hasManifest(program) || existingBuildPath(program, opts.build)) return;
+  throw new Error(
+    `${missingManifest(process.cwd(), 'deploy')}\n` +
+      'To deploy without building, pass --build <path> or --image-uri <uri>.'
+  );
 }
 
 export interface DeployOptions {
@@ -442,6 +460,7 @@ export interface RunDeployParams {
 // caller decides the exit code); throws on any pre-terminal failure.
 export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome> {
   const { client, apiUrl, program, opts } = params;
+  assertSomethingToDeploy(program, opts);
 
   // Inspect an existing archive before target resolution or API mutation so a
   // runnable/invalid bundle cannot be obscured by an unrelated link/prompt

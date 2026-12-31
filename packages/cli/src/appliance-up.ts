@@ -1,8 +1,11 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ensureHelperBinOnPath } from '@appliance.sh/helper';
+import { MANIFEST_FILENAMES } from './utils/common.js';
 import { printCliError } from './utils/errors.js';
+import { STACK_FILENAME } from './utils/stack.js';
 import { writeSandboxLink } from './utils/link.js';
 import type { SandboxLink } from './utils/link.js';
 import {
@@ -60,6 +63,27 @@ function parsePort(value: string): number {
   return n;
 }
 
+/** What to run in a folder without a Dockerfile or compose file. */
+function withoutContainerFile(cwd: string): string {
+  const first = [STACK_FILENAME, ...MANIFEST_FILENAMES].find((name) => fs.existsSync(path.join(cwd, name)));
+  if (!first) return 'Next: for an app that has none, run `appliance configure` here, and then `appliance dev`.';
+  if (first === 'appliance.json' && isV2(path.join(cwd, first))) {
+    return (
+      'Next: the app of this folder has a manifest v2. Make an app file from it with `appliance package`, ' +
+      'which ends by naming the command that installs it.'
+    );
+  }
+  return 'Next: run `appliance dev`, which builds and runs a project with a manifest v1 without one.';
+}
+
+function isV2(file: string): boolean {
+  try {
+    return (JSON.parse(fs.readFileSync(file, 'utf8')) as { manifest?: unknown } | null)?.manifest === 'v2';
+  } catch {
+    return false;
+  }
+}
+
 async function runUp(opts: { vm: string; port?: number; hostPort?: number }): Promise<void> {
   const cwd = process.cwd();
   const type = detectProjectType(cwd);
@@ -67,7 +91,8 @@ async function runUp(opts: { vm: string; port?: number; hostPort?: number }): Pr
   if (type === 'none') {
     throw new Error(
       'no Dockerfile or compose file found in this directory.\n' +
-        "`appliance up` runs a project's own container definition — add a Dockerfile / compose file, or cd into the project root."
+        "`appliance up` runs a project's own container definition — add a Dockerfile / compose file, or cd into the project root.\n" +
+        withoutContainerFile(cwd)
     );
   }
   if (type === 'compose') {

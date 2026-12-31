@@ -66,6 +66,22 @@ function holds(zip: Buffer, text: string): boolean {
   return zip.includes(checksum);
 }
 
+it('creates nothing on the server when there is nothing to deploy, and names the command that helps', async () => {
+  fs.rmSync('appliance.json');
+  const listProjects = vi.fn();
+  const program = registerManifestOptions(new Command());
+  const params = { client: { listProjects } as never, apiUrl: 'http://localhost', program };
+  const run = runDeploy({ ...params, cliProject: 'demo', cliEnvironment: 'dev', opts: { yes: true } });
+  const { message } = await run.then(
+    () => new Error('deployed'),
+    (error: Error) => error
+  );
+  expect(message).toContain(`There is no appliance.json in ${process.cwd()}`);
+  expect(message).toContain('Next: run `appliance configure` there.');
+  expect(message).toContain('--build <path> or --image-uri <uri>');
+  expect(listProjects).not.toHaveBeenCalled();
+});
+
 describe('what a deploy uploads', () => {
   it('builds again after the source changed', async () => {
     expect(holds(await deploy(), 'first')).toBe(true);

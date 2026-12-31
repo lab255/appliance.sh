@@ -6,11 +6,15 @@ import { applianceV2Input } from '@appliance.sh/sdk';
 import {
   enterApplianceDir,
   extractApplianceFile,
+  hasManifest,
+  missingManifest,
   registerManifestOptions,
   resolveApplianceDir,
 } from './utils/common.js';
 import { buildApplianceZip, hostContexts, packageRunnableAppliance } from './utils/build-package.js';
 import { imageBuilder } from './utils/image-build.js';
+import { inQuotes } from './utils/errors.js';
+import { howToRun } from './utils/run-hint.js';
 import { withTempFolder } from './utils/temp-folder.js';
 import chalk from 'chalk';
 
@@ -73,8 +77,9 @@ if (packageMode) {
         const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
         if (raw.manifest === 'v1') {
           throw new Error(
-            'This is a manifest v1 source project. `appliance package` only emits runnable manifest v2 bundles; ' +
-              'use `appliance build` to create the existing source bundle.'
+            'This is a manifest v1 source project. `appliance package` needs a manifest v2, which you write yourself: ' +
+              'https://github.com/lab255/appliance.sh/blob/main/docs/runtime.md#package-an-app\n' +
+              `Next: to run this project as it is, use ${howToRun(manifestPath)}.`
           );
         }
         const parsed = applianceV2Input.safeParse(raw);
@@ -114,6 +119,7 @@ if (packageMode) {
         console.log(chalk.green(`Packaged: ${result.outputPath} (${sizeMb} MB)`));
         console.log(chalk.dim(`Digest: ${result.digest}`));
         if (result.keyId) console.log(`Publisher keyId: ${result.keyId}`);
+        console.log(`Next: install it with \`appliance runtime install ${inQuotes(result.outputPath)}\``);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (opts.json) emit({ type: 'error', error: message });
@@ -155,6 +161,7 @@ if (packageMode) {
       } catch (error) {
         return fail(error instanceof Error ? error.message : String(error));
       }
+      if (!hasManifest(program)) return fail(missingManifest(process.cwd(), 'build'));
       const applianceFile = await extractApplianceFile(program);
       if (!applianceFile.success) {
         return fail(applianceFile.error.message);
