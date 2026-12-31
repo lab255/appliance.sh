@@ -131,21 +131,28 @@ it.each([['appliance.json'], ['appliance.stack.json']])('runs what `dev` deploye
   expect(started()).toEqual(['dev --profile local']);
 });
 
-it.each([
-  ['is linked', { name: 'shop' }, null, 'dev'],
-  ['is linked to another project', { name: 'shop' }, 'old', 'deploy'],
-  ['gets another app', { name: 'other' }, null, 'dev'],
-])('starts nothing when the folder %s during the question', async (what, manifest, linkedTo, command) => {
+const stack = (project: string) => ({ manifest: 'v1', type: 'stack', name: 'shop', apps: [{ dir: 'web', project }] });
+it.each<[string, string, string, unknown]>([
+  ['a link', '', '.appliance/link.json', { projectName: 'original', environmentName: 'dev' }],
+  ['another link', 'link', '.appliance/link.json', { projectName: 'original', environmentName: 'dev' }],
+  ['a link to another environment', 'link', '.appliance/link.json', { projectName: 'old', environmentName: 'qa' }],
+  ['another app', '', 'appliance.json', { name: 'other' }],
+  ['a manifest in code', '', 'appliance.ts', ''],
+  ['a stack of the same name', '', 'appliance.stack.json', stack('other')],
+  ['another project in its stack', 'stack', 'appliance.stack.json', stack('other')],
+  ['another name of a member of its stack', 'stack', 'web/appliance.json', { name: 'other' }],
+])('starts nothing when the folder gets %s during the question', async (_, had, file, content) => {
+  fs.mkdirSync(path.join(dir, 'web'));
+  write('web/appliance.json', { name: 'web' });
   write('appliance.json', { name: 'shop' });
-  const link = (projectName: string) => write('.appliance/link.json', { projectName, environmentName: 'dev' });
-  if (linkedTo) link(linkedTo);
+  if (had === 'link') write('.appliance/link.json', { projectName: 'old', environmentName: 'dev' });
+  if (had === 'stack') write('appliance.stack.json', stack('web'));
   vi.mocked(prompts.confirm).mockImplementation((async () => {
-    if (what.startsWith('is linked')) link('original');
-    write('appliance.json', manifest);
+    write(file, content);
     return true;
   }) as never);
   await init(true);
-  expect(asked()[0]).toMatch(command === 'dev' ? /^Run/ : /^Deploy/);
+  expect(asked()).toEqual([had === 'link' ? 'Deploy shop now?' : 'Run shop now?']);
   expect(started()).toEqual([]);
   expect(output.join('\n')).toContain('Nothing was started.');
   expect(process.exit).toHaveBeenCalledWith(1);

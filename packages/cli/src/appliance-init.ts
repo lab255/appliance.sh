@@ -15,7 +15,7 @@ import { DEFAULT_VM_NAME, LOCAL_PROFILE, profileForVm, resolveVmBinary, runUp } 
 import { printCliError } from './utils/errors.js';
 import { MANIFEST_FILENAMES } from './utils/common.js';
 import { readLink } from './utils/link.js';
-import { DEFAULT_STACK_ENVIRONMENT, STACK_FILENAME } from './utils/stack.js';
+import { DEFAULT_STACK_ENVIRONMENT, loadStack, STACK_FILENAME } from './utils/stack.js';
 import chalk from 'chalk';
 
 // `appliance init` — one command from nothing to a reachable runtime.
@@ -271,16 +271,37 @@ function nextCommand(profile: string, cwd: string): 'dev' | 'deploy' {
   return link.projectName === project && link.environmentName === DEFAULT_STACK_ENVIRONMENT ? 'dev' : 'deploy';
 }
 
-/** What a yes to the offer is about: the app, and the link that `deploy` follows (`dev` follows none). */
-function offerOf(profile: string, cwd: string): string {
-  const link = nextCommand(profile, cwd) === 'deploy' ? readLink() : null;
-  return JSON.stringify([detectAppName(cwd), link?.projectName, link?.environmentName]);
+/** All that says what runs from this folder, and where: the stack file, the manifests, also those of the
+ *  members of the stack, and the link. */
+function whatRunsHere(cwd: string): string {
+  const folders = [cwd];
+  const stack = path.join(cwd, STACK_FILENAME);
+  if (fs.existsSync(stack)) {
+    try {
+      folders.push(...loadStack(stack).stack.apps.map((app) => path.resolve(cwd, app.dir)));
+    } catch {
+      // Not a valid stack: `dev` says what is wrong with it.
+    }
+  }
+  const contents = folders.flatMap((folder) =>
+    [STACK_FILENAME, ...MANIFEST_FILENAMES].map((name) => {
+      try {
+        return fs.readFileSync(path.join(folder, name), 'utf8');
+      } catch {
+        return null;
+      }
+    })
+  );
+  const link = readLink();
+  return JSON.stringify([contents, link?.projectName, link?.environmentName]);
 }
 
 async function handOff(ctx: { name: string; deploy: boolean; yes: boolean; isTTY: boolean }): Promise<void> {
   // The subprocess pins the VM's future profile explicitly; its
   // lazy cluster bring-up creates and activates that profile.
   const profile = profileForVm(ctx.name);
+  // Before the offer is made of it, so that no change after this one is missed.
+  const seen = whatRunsHere(process.cwd());
   const command = nextCommand(profile, process.cwd());
   const shown = chalk.bold(`appliance ${command}${profile === LOCAL_PROFILE ? '' : ` --profile ${profile}`}`);
 
@@ -302,14 +323,13 @@ async function handOff(ctx: { name: string; deploy: boolean; yes: boolean; isTTY
 
   // Interactive: offer to run it now, naming the app so the prompt is concrete.
   const verb = command === 'dev' ? 'Run' : 'Deploy';
-  const offer = offerOf(profile, process.cwd());
   const go = await confirm({ message: `${verb} ${detectAppName(process.cwd())} now?`, default: true });
   if (!go) {
     console.log(`  ${chalk.cyan('→')} when you're ready: ${shown}`);
     return;
   }
-  // The question may have waited for long, and the folder can have been deployed from elsewhere.
-  if (offer !== offerOf(profile, process.cwd())) {
+  // The question may have waited for long. The yes was about what was here before it.
+  if (seen !== whatRunsHere(process.cwd())) {
     console.log(chalk.yellow('This folder, or its link, changed during the question. Nothing was started.'));
     console.log(`  ${chalk.cyan('→')} run \`appliance init\` again, and it offers what fits now`);
     process.exit(1);
