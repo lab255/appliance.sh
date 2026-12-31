@@ -64,6 +64,7 @@
         "inputs": [
           "default",
           "^default",
+          "{workspaceRoot}/README.md",
           "{workspaceRoot}/packages/vm/testdata/vm-logins.json",
           "{workspaceRoot}/packages/api-server/src/services/**/*",
           "{workspaceRoot}/packages/vm/src/guest.rs"

@@ -1,15 +1,18 @@
 # Appliance
 
-**Appliance is building the runtime of the future — the fastest, easiest way to ship AI-native apps.**
+**Build once. Run anywhere.**
 
-Everything local runs inside **one managed microVM**: a Kubernetes runtime, an image builder, the Appliance control plane (the same api-server that powers cloud installations, running as a plain binary in the guest), and the dev/agent sandbox. Your machine needs the VM engine, which comes with the [desktop app](docs/desktop.md), and the `appliance` CLI.
+Appliance runs your app in a virtual machine on your own computer, and can deploy it to your AWS account. Point it at a project in Node or Python, or at one with a `Dockerfile`. It builds the app, gives it an address, and builds it again when you save a file. You need no Docker for this.
 
-**Supported platforms:** macOS (Virtualization.framework); **Windows 11 with
-WSL2 — dev machine + App Runtime** is the supported scope, pending the
-[owner-run certification R01–R72](docs/live-test-runbook-windows.md#results-record).
-Run `wsl --install` once and reboot if needed. Agent sandboxes are macOS-only
-today. Windows egress is a cooperative, bypassable proxy boundary, not a hard
-boundary; see the [Windows egress contract](docs/egress-firewall.md#windows-wsl-backend).
+The [desktop app](docs/desktop.md) brings the virtual machine. The `appliance` command does the rest.
+
+**Where it runs:**
+
+- **macOS.**
+- **Windows 11 with WSL2.** Run `wsl --install` once, and restart if it asks. You can develop and run apps there. The [checks on a real PC](docs/live-test-runbook-windows.md#results-record) are not finished yet. An app can get around the network rules on Windows, so don't count on them to hold it back ([details](docs/egress-firewall.md#windows-wsl-backend)).
+- **Linux:** only the command, for apps on a server elsewhere.
+
+Coding agents run in the virtual machine on a Mac only.
 
 ![The Appliance desktop app — Apps page](docs/images/desktop-apps.png)
 
@@ -39,30 +42,37 @@ run it only if you allow it, so keep the `--allow-…` part.
 **3. Run your app.**
 
 ```bash
+appliance init        # checks your computer and starts the VM
 cd your-app
-appliance init     # checks your machine, boots the VM, offers your first deploy
-appliance dev      # deploys, streams logs, rebuilds on save
+appliance configure   # asks a few questions and writes appliance.json
+appliance dev         # builds and runs the app, shows its logs, builds again on save
 ```
 
-Your app is live at `http://<app>-dev.appliance.localhost:8081`. That's the
-whole loop — no Dockerfile required (framework apps get their image generated
-server-side), no Docker daemon, no registry setup. Prefer clicking to typing?
-The [desktop app](docs/desktop.md) does all of the above with buttons.
+The first start downloads a few components, so it can take some minutes.
+`appliance configure` is needed once for each app. Your app is then at
+`http://<app>-dev.appliance.localhost:8081`, where `<app>` is the name that you
+gave it.
+
+A Node app is started with the `start` script of its `package.json`, or with
+`node index.js` if it has none, and a Python app with `python app.py`. Both have to
+listen on the port in `PORT`, which is 8080 unless `port` in `appliance.json` says
+otherwise. An app with its own `Dockerfile` is started as that says, and has to
+listen on the `port` in `appliance.json`.
 
 ## The three journeys
 
 ### 1. Build & run your app locally
 
-The two commands from the quickstart are the whole journey. `appliance init` is the front door on a fresh machine: it preflights your system (auto-fixing what's safe), boots the managed VM, saves the `local` profile, and offers to run your first deploy. After that, one command is the loop:
+The commands from the quickstart are the whole journey. `appliance init` is for a computer that is new to Appliance: it checks your system, repairs what it safely can, and starts the managed VM. `appliance configure` is for a project that is new to it. After that, one command is the loop:
 
-`appliance dev` brings the managed VM (and the control plane inside it) up, deploys the current app — or **every member of a multi-service stack** — streams merged, color-prefixed logs, and rebuilds on save. Builds happen server-side against the in-VM BuildKit, so a save-to-rollout loop is a few seconds and an unchanged rebuild is a no-op. Ctrl+C ends the session; the apps keep running.
+`appliance dev` brings the managed VM (and the control plane inside it) up, deploys the current app — or **every member of a multi-service stack** — streams merged, color-prefixed logs, and rebuilds on save. Builds happen server-side against the in-VM BuildKit, so a rebuild reuses what has not changed, and a build that comes out the same is not rolled out again. Ctrl+C ends the session; the apps keep running.
 
 What changes during a build is built right after it. If each build changes files again, for example because the build script writes a new file into the project every time, `appliance dev` pauses after three such builds in a row and lists the files that are not deployed yet. The next save goes on. To avoid it, let the script write to a folder that is not watched, like `dist/` or `build/`. Files that end in `.log` are not watched either, so you can save the output of `appliance dev` in the project as `dev.log`. Two other changes can be missed until the next save:
 
 - One that was made and undone while `appliance dev` was building because of an earlier change during a build. After a build that you started yourself, it builds once more to catch this.
 - One to a file over 16 MB that keeps its size and its time. Such files are not compared by content.
 
-Every app needs an `appliance.json` (scaffold one with `appliance configure`):
+Every app needs an `appliance.json`. `appliance configure` writes it, or you write it yourself:
 
 ```json
 { "manifest": "v1", "type": "framework", "name": "my-app", "framework": "node" }
