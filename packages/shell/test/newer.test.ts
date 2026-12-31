@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { Agent, createServer, request as plain, type Server, type ServerResponse } from 'node:http';
 import type { request as ask } from 'node:https';
@@ -57,40 +57,33 @@ const written = async () => JSON.parse(await readFile(file(), 'utf8'));
 let time = 1_800_000_000_000;
 const go = (after = 0) => look('1.76.0', { home, request, now: () => (time += after) });
 
+/** Appliance Classic reads the same list, and the same file. */
+const cases: {
+  answers: { text: string; version: string | null }[];
+  newer: { one: string; than: string; is: boolean }[];
+  written: { text: string; says: { lookedAt: number; newest: string | null } | null }[];
+} = JSON.parse(readFileSync(new URL('../../desktop/testdata/newer-version.json', import.meta.url), 'utf8'));
+
 test('only three plain numbers are a version, and they are compared as numbers', () => {
-  assert.equal(versionIn('{"version":"1.77.0"}'), '1.77.0');
-  assert.equal(versionIn(' {\n  "version": "10.0.123456"\n}\n'), '10.0.123456');
-  for (const no of [
-    '',
-    'null',
-    '"1.77.0"',
-    '{}',
-    '{"version":1.77}',
-    '{"version":"1.77"}',
-    '{"version":"1.77.0.1"}',
-    '{"version":"v1.77.0"}',
-    '{"version":"1.077.0"}',
-    '{"version":"1.77.0-rc.1"}',
-    '{"version":"1.77.1234567"}',
-    '{"version":"1.77.0 "}',
-    '{"version":"1.77.0\\n"}',
-    '{"version":"https://example.com/1.77.0"}',
-    '{"version":"1.77.0","url":"https://example.com"}',
-    '{"version":"1.77.0","version":"1.78.0"}',
-    '[{"version":"1.77.0"}]',
-    '<html>1.77.0</html>',
-  ])
-    assert.equal(versionIn(no), null, no);
-  for (const [one, than, is] of [
-    ['1.77.0', '1.76.9', true],
-    ['1.10.0', '1.9.9', true],
-    ['2.0.0', '1.99.99', true],
-    ['1.76.0', '1.76.0', false],
-    ['1.75.9', '1.76.0', false],
-    ['1.77', '1.76.0', false],
-    ['1.77.0', 'next', false],
-  ] as const)
-    assert.equal(isNewer(one, than), is, `${one} ${than}`);
+  for (const { text, version } of cases.answers) assert.equal(versionIn(text), version, text);
+  for (const { one, than, is } of cases.newer) assert.equal(isNewer(one, than), is, `${one} ${than}`);
+});
+
+test('what one desktop wrote down, the other goes by', here, async () => {
+  answer = (response) => response.destroy();
+  await mkdir(join(home, '.appliance'), { mode: 0o700 });
+  for (const { text, says } of cases.written) {
+    asked = [];
+    await writeFile(file(), text);
+    const now = says?.lookedAt ?? 1_800_000_000_000;
+    await look('1.76.0', { home, request, now: () => now });
+    assert.equal(asked.length, says ? 0 : 1, text);
+    assert.deepEqual(await written(), { version: 1, ...(says ?? { lookedAt: now, newest: null }) }, text);
+    // And it writes the same text.
+    if (!says) continue;
+    await look('1.76.0', { home, request, now: () => now + DAY });
+    assert.equal(await readFile(file(), 'utf8'), text.replace(String(now), String(now + DAY)));
+  }
 });
 
 test('it asks one address, and says only its own version', here, async () => {

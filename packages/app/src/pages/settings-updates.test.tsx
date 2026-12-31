@@ -10,9 +10,11 @@ import { SettingsPage } from './settings';
 
 const updater = { check: vi.fn(), downloadAndInstall: vi.fn(), relaunch: vi.fn() };
 
+const newerVersion = { get: vi.fn(async () => '1.99.0'), openDownloadPage: vi.fn(async () => undefined) };
+
 it.each([
   ['with its own updater', { updater }, true, false],
-  ['as part of a package', { updatedWithPackage: true }, false, true],
+  ['as part of a package', { updatedWithPackage: true, newerVersion }, false, true],
   ['in a browser', {}, false, false],
 ])('says where updates come from %s', async (_, parts, button, line) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -37,6 +39,17 @@ it.each([
   expect(container.textContent).toContain('Settings');
   expect(container.textContent!.includes('Check for updates')).toBe(button);
   expect(container.textContent!.includes('Updates for Appliance Classic come with Appliance.')).toBe(line);
+  // It says what is new, and only opens the page to get it from.
+  if (line) await act(() => vi.waitFor(() => expect(container.textContent).toContain('is available')));
+  const download = [...container.querySelectorAll('button')].find(
+    (each) => each.textContent === 'Open the download page'
+  );
+  expect(container.textContent!.includes('Appliance 1.99.0 is available')).toBe(line);
+  expect(Boolean(download)).toBe(line);
+  if (download) {
+    await act(async () => download.click());
+    expect(newerVersion.openDownloadPage).toHaveBeenCalledOnce();
+  }
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
 });

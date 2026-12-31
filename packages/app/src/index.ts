@@ -100,6 +100,7 @@ export type {
   AvailableUpdate,
   UpdateProgress,
   DesktopSwitchHost,
+  NewerVersionHost,
   DesktopWork,
 } from './lib/host';
 

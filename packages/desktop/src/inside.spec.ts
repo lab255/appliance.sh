@@ -22,6 +22,7 @@ it('has an updater, unless it is built for the inside of a package', async () =>
   expect(tauriHost.updater).toBeDefined();
   expect(tauriHost.updatedWithPackage).toBeUndefined();
   expect(tauriHost.desktopSwitch).toBeUndefined();
+  expect(tauriHost.newerVersion).toBeUndefined();
 
   vi.resetModules();
   vi.stubEnv('MODE', 'inside');
@@ -29,6 +30,7 @@ it('has an updater, unless it is built for the inside of a package', async () =>
   expect(inside.updater).toBeUndefined();
   expect(inside.updatedWithPackage).toBe(true);
   expect(inside.desktopSwitch).toBeDefined();
+  expect(inside.newerVersion).toBeDefined();
 });
 
 it('names the updater only where a build without it does not look', () => {

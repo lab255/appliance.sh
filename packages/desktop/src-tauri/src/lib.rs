@@ -61,6 +61,9 @@ mod cluster_gc;
 // ---- Inspection (W3): host-only baseline and read-only snapshot API ----
 mod inspection;
 mod new_key;
+#[cfg(all(target_os = "macos", any(feature = "inside", test)))]
+#[cfg_attr(not(feature = "inside"), allow(dead_code))]
+mod newer;
 #[cfg(target_os = "macos")]
 mod start;
 #[cfg(all(feature = "inside", feature = "updater"))]
@@ -8209,6 +8212,9 @@ pub fn run() {
 
     builder
         .setup(|app| {
+            // It has no updater, so it only says that there is a newer version.
+            #[cfg(all(target_os = "macos", feature = "inside"))]
+            newer::look_each_day(app.package_info().version.to_string());
             // A private loopback rendezvous lets `appliance runtime open`
             // hand an already-resolved descriptor to this running process.
             // A stale registration is harmless: the CLI's bounded connect
@@ -8254,6 +8260,10 @@ pub fn run() {
             switch::desktop_switch_state,
             #[cfg(all(target_os = "macos", feature = "inside"))]
             switch::desktop_switch_ask,
+            #[cfg(all(target_os = "macos", feature = "inside"))]
+            newer::newer_version,
+            #[cfg(all(target_os = "macos", feature = "inside"))]
+            newer::open_download_page,
             // ---- Workbench Package (W2) ----
             workbench_package::workbench_package,
             workbench_forget,

@@ -6,6 +6,8 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
     paths: &paths
       - 'packages/shell/**'
+      # The cases that both desktops read a newer version by.
+      - 'packages/desktop/testdata/newer-version.json'
       - '.github/workflows/shell.yml'
       - '.nvmrc'
   # Pull requests can only restore what was cached on main, or by themselves.

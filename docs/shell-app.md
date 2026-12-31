@@ -150,8 +150,8 @@ version from the answer: `{"version":"1.77.0"}`, of at most 1 KB and with nothin
 found is in `~/.appliance/shell-version.json`, written before it asks, so a failure or a restart does not make it ask
 again that day. `src/newer.ts` tells the window (`newerVersion()`, `onNewerVersion()`), and its button opens
 `https://www.appliance.sh/download` (`openDownloadPage()`). The window shows it in one line above the page, which can be
-closed, and in Settings. Nothing is downloaded or installed. Appliance Classic, a checkout and Appliance Preview do not
-ask.
+closed, and in Settings. Nothing is downloaded or installed. Appliance Classic does the same, with the same file, so the
+two together ask once a day. A checkout and Appliance Preview do not ask.
 
 ## Rights
 
