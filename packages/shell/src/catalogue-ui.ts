@@ -20,10 +20,10 @@ import {
 } from 'aluminium';
 import { appPage, asks, byline, day, sameAs, vouched, wayTo } from './app-ui.ts';
 import { ABOUT, BROWSE, BUILD, INSTALLED, PLAYER, PLUGINS, SETTINGS } from './applets.ts';
-import { ownComments } from './comments-ui.ts';
+import { hintInLine, ownComments } from './comments-ui.ts';
 import type { Desk } from './desk.ts';
 import type { Release } from './host.ts';
-import { APART, CARD, door, grid, leads, onCard, part, ours, yours } from './home-ui.ts';
+import { APART, CARD, door, grid, leads, ofCard, onCard, part, ours, yours } from './home-ui.ts';
 import {
   buttons,
   caption,
@@ -61,7 +61,7 @@ import { words } from './words.ts';
 
 /** The page at `place`, if it is one of the Catalogue's. `drawn`: in a browser, which has no toolbar for the search field and no dialog for files. */
 export function cataloguePage(desk: Desk, place: string, width: () => number, drawn: boolean): Child {
-  if (place.startsWith(PLAYER)) return player(desk, place.slice(PLAYER.length));
+  if (place.startsWith(PLAYER)) return player(desk, place.slice(PLAYER.length), width);
   if (place.startsWith(ABOUT)) return own('app', appPage(desk, place.slice(ABOUT.length), width));
   if (place === BUILD) return own('build', build(desk));
   return place === INSTALLED
@@ -427,11 +427,16 @@ function listing(desk: Desk, item: Listing) {
       go
     ),
     Column(
-      onCard(desk, item.id, Button(label))
-        .accessibilityLabel(() => words.choice(label(), item.name))
-        .testId(`browse.${item.id}.get`)
-        .enabled(may)
-        .onClick(() => (is() === 'open' ? desk.go(PLAYER + item.id) : go()))
+      onCard(
+        desk,
+        item.id,
+        `browse.${item.id}`,
+        Button(label)
+          .accessibilityLabel(() => words.choice(label(), item.name))
+          .testId(`browse.${item.id}.get`)
+          .enabled(may)
+          .onClick(() => (is() === 'open' ? desk.go(PLAYER + item.id) : go()))
+      )
     )
       .width(BUTTON)
       .shrink(0)
@@ -585,6 +590,8 @@ function row(desk: Desk, item: Owned, beside: boolean) {
     ...(item.running ? [small(words.stop, 'stop', () => void shelf.stop(item))] : []),
     ...(desk.host.remote ? [] : [small(words.installed.uninstall, 'uninstall', () => shelf.uninstall(item))]),
   ];
+  /** They are beside what the row is known by. */
+  const its = (view: Child) => ofCard(`installed.${item.id}`, view);
   const facts = words.installed.facts(item.version, item.publisher, item.opens);
   const state = chip(() => (item.trouble ? 'failed' : item.running ? 'running' : 'stopped'), item.name, {
     id: `installed.${item.id}.state`,
@@ -625,28 +632,39 @@ function row(desk: Desk, item: Owned, beside: boolean) {
     what,
     // As wide in every row, so that the states are below each other.
     ...(beside
-      ? [Row(state).width(STATE).shrink(0), Row(buttons(ways, true)).minWidth(WAYS).shrink(0).justify('end')]
+      ? [
+          Row(state).width(STATE).shrink(0),
+          Row(its(buttons(ways, true)))
+            .minWidth(WAYS)
+            .shrink(0)
+            .justify('end'),
+        ]
       : [state])
   )
     .gap(16)
     .align('center');
   const said = Text(words.app.itself).wrap();
-  if (!item.trouble) return beside ? top : all(top, buttons(ways, true));
+  if (!item.trouble) return beside ? top : all(top, its(buttons(ways, true)));
   const { exit } = item.trouble;
-  if (!exit) return all(top, said, ...(beside ? [] : [buttons(ways, true)]));
+  if (!exit) return all(top, said, ...(beside ? [] : [its(buttons(ways, true))]));
   return details(
     `installed.${item.id}`,
     words.app.exit(exit),
     (more) =>
       beside
-        ? all(top, Row(said.grow().minWidth(0), more.draw()).gap(16).align('center'))
-        : all(top, said, buttons([...ways, more], true)),
+        ? all(top, Row(said.grow().minWidth(0), its(more.draw())).gap(16).align('center'))
+        : all(top, said, its(buttons([...ways, more], true))),
     item.name
   );
 }
 
+/** What the line above an app's own page needs for its name and the hint beside it. */
+const BOTH = 600;
+
 /** An installed appliance, in use. */
-function player(desk: Desk, id: string) {
+function player(desk: Desk, id: string, width: () => number) {
+  const hinted = computed(() => desk.waits.get() && desk.showsApp());
+  const alone = () => hinted.get() && width() < BOTH;
   const { shelf } = desk;
   const name = () => shelf.owned.get()?.find((o) => o.id === id)?.name ?? id;
   tells(() => {
@@ -657,7 +675,19 @@ function player(desk: Desk, id: string) {
   });
   return Column(
     Row(
-      heading(name).truncation('end').grow().minWidth(0),
+      heading(name)
+        .truncation('end')
+        .grow()
+        .minWidth(0)
+        // Beside the hint, where there is room for both.
+        .hidden(alone),
+      Row()
+        .grow()
+        .hidden(() => !alone()),
+      Show(
+        () => hinted.get(),
+        () => hintInLine(desk)
+      ).margin([0, -8]),
       Button(words.done)
         .controlSize('small')
         .testId('player.done')
@@ -730,7 +760,7 @@ function player(desk: Desk, id: string) {
             Text(words.asks.openHelp(publisher)).wrap().testId('player.unvouched'),
             Row(
               Button(words.cancel)
-                .role('cancel')
+                .role(desk.cancels)
                 .testId('player.cancel')
                 .onClick(() => desk.go(INSTALLED)),
               Button(words.asks.once)

@@ -80,12 +80,13 @@ test('its agent gets the comments, in the appliance’s own shell', async () => 
   await until('it is chosen', () => has('Chosen: Scribe'));
   await click('Done');
   await click('Comment');
-  await until('it waits for a press', () => has('Press what you mean'));
+  await until('it waits for a press', () => has('Choose what to comment on'));
   await click('Greet');
   await until('a comment', () => has('Button “Greet”'));
   await paste('Say it louder');
   await click('Add Comment');
   await until('its count', () => has('All Comments (1)'));
+  await click('Comment');
   await click('All Comments (1)');
   await click('Send');
   await until('it was told', () => log().includes('told: Read .appliance/shell/feedback.md and do what it asks.'));

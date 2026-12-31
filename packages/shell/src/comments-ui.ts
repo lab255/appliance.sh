@@ -16,9 +16,9 @@ import {
   type Child,
 } from 'aluminium';
 import { AGENTS_PAGE, LIST, type Box, type Desk, type Live, type Thread } from './desk.ts';
-import { changes, noteName, partName, spotName } from './feedback.ts';
+import { appAt, changes, noteName, partName, spotName } from './feedback.ts';
 import { SELF } from './host.ts';
-import { isOn, writer, type Board, type Note } from './model.ts';
+import { isOn, writer, type Board, type Note, type Spot } from './model.ts';
 import { caption, card, heading, iconButton, pressedByReturn, select, type Reached } from './parts.ts';
 import { colors, target } from './tokens.ts';
 import { words } from './words.ts';
@@ -84,6 +84,13 @@ const raised = (...children: Child[]) =>
     .borderWidth(1)
     .shadow({ color: colors.shadow, blur: 32, x: 0, y: 12 });
 
+/** What a comment is on, for a person: on the card of an app also which. That name is from a catalogue, so no agent gets it. */
+const spotShown = (desk: Desk, spot: Spot): string => {
+  const { owned, listings } = desk.shelf;
+  const app = appAt(spot, [...(owned.peek() ?? []), ...(listings.peek() ?? [])]);
+  return app ? `${spotName(spot)}, ${app.name}` : spotName(spot);
+};
+
 /** Between the parts of a panel. */
 const GAP = 12;
 /** It may be shorter than what is in it: what scrolls gives way. */
@@ -142,25 +149,70 @@ export const floats = (desk: Desk, live: Live): boolean =>
 const opened = (desk: Desk) =>
   desk.reviewing.get() ? { thread: null, listing: false } : { thread: desk.thread.get(), listing: desk.listing.get() };
 
-/** The next press picks what to comment on, and how to have it not. */
-export const waits = (desk: Desk) =>
-  Row(
-    caption(words.comments.press),
-    Button(words.comments.escape)
-      .role('cancel')
-      .controlSize('small')
-      .accessibilityLabel(words.comments.stopPicking)
-      .testId('comments.stop')
-      .onClick(() => desk.pick(false))
+/** Over the end of the page: it takes no height, so the page is laid out as if it were not there. */
+const overEnd = (...children: Child[]) =>
+  Column(
+    Column(...children)
+      .align('center')
+      .margin({ bottom: 11 })
+      .shrink(0)
   )
-    .gap(10)
-    .align('center');
+    .height(0)
+    .justify('end')
+    .align('center')
+    .shrink(0);
+
+/** While Comment is on: what to do, and how to be done. */
+const waits = (desk: Desk) =>
+  Show(
+    () => desk.waits.get(),
+    () =>
+      raised(
+        Row(
+          caption(words.comments.press),
+          Button(words.done)
+            .role('cancel')
+            .controlSize('small')
+            .tooltip(words.comments.stopPicking)
+            .testId('comments.stop')
+            .onClick(() => desk.pick(false))
+        )
+          .gap(10)
+          .align('center')
+      )
+        .cornerRadius(target / 2 + RING + 1)
+        .padding({ left: 14, top: RING + 1, right: RING + 5, bottom: RING + 1 })
+        .margin({ bottom: 7 })
+        .testId('comments.hint')
+  ).shrink(0);
+
+/** The same over any page but a board, which has more there, and an app's own, which nothing is drawn over. */
+export const hint = (desk: Desk) => {
+  const board = () => !!desk.current() && desk.loaded.get() && !desk.problem.get();
+  return overEnd(
+    Show(
+      () => !board() && !desk.showsApp(),
+      () => waits(desk)
+    )
+  );
+};
+
+/** For the line above an app's own page, which is as high without it. That has a Done of its own already. */
+export const hintInLine = (desk: Desk) =>
+  Row(
+    caption(words.comments.pressOutside).wrap().lineLimit(2).minWidth(0),
+    iconButton('close', words.comments.stopPicking, () => desk.pick(false), { quiet: true, cancels: true }).testId(
+      'comments.stop'
+    )
+  )
+    .gap(4)
+    .align('center')
+    .minWidth(0);
 
 /**
  * What floats over the end of the board: a small toolbar, and above it the
  * list, or the comments of a part that was picked without a pointer, unless the
- * window is too small to have them there. The layer itself has no height, so the
- * board is laid out as if it were not there.
+ * window is too small to have them there.
  */
 export function floating(
   desk: Desk,
@@ -173,48 +225,36 @@ export function floating(
   const shown = computed(() => floats(desk, live));
   const wide = computed(() => Math.min(PANEL, width() - 24));
   const focus = new Focus();
-  return Column(
-    Column(
-      // Apart from the buttons below, which stay as they are while this comes and goes.
-      Dyn(() => {
-        const { thread, listing } = opened(desk);
-        // In a small window the popover has them.
-        if (!small()) {
-          if (thread && !thread.at)
-            return Column(comments(desk, live, thread, wide.get(), mac, focus)).margin({ bottom: 7 });
-          if (listing) return Column(list(desk, live, wide.get(), focus)).margin({ bottom: 7 });
-        }
-        focus.drawn('');
-        return Column();
-      }),
-      Show(
-        () => shown.get(),
-        () => pill(desk, live, mac, keys)
-      )
+  return overEnd(
+    // Apart from the buttons below, which stay as they are while this comes and goes.
+    Dyn(() => {
+      const { thread, listing } = opened(desk);
+      // In a small window the popover has them.
+      if (!small()) {
+        if (thread && !thread.at)
+          return Column(comments(desk, live, thread, wide.get(), mac, focus)).margin({ bottom: 7 });
+        if (listing) return Column(list(desk, live, wide.get(), focus)).margin({ bottom: 7 });
+      }
+      focus.drawn('');
+      return Column();
+    }),
+    waits(desk),
+    Show(
+      () => shown.get(),
+      () => pill(desk, live, mac, keys)
     )
-      .align('center')
-      .margin({ bottom: 11 })
-      .shrink(0)
-  )
-    .height(0)
-    .justify('end')
-    .align('center')
-    .shrink(0);
+  );
 }
 
 function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
-  const picking = () => desk.picking.get();
   const count = () => live.board.get().notes.length;
-  const pick = iconButton(
-    'chat',
-    () => (picking() ? words.cancel : words.window.comment),
-    () => desk.pick(!desk.picking.peek()),
-    {
-      size: 32,
-      on: picking,
-      hint: () => (picking() ? words.comments.stopPicking : words.comments.hint(words.comments.pickKeys)),
-    }
-  ).testId('comments.pick');
+  const pick = iconButton('chat', words.window.comment, () => desk.pick(!desk.picking.peek()), {
+    size: 32,
+    on: () => desk.picking.get(),
+    hint: () => words.comments.hint(words.comments.pickKeys),
+  })
+    .accessibilitySelected(() => desk.picking.get())
+    .testId('comments.pick');
   // Elsewhere the menu has it.
   if (keys) pick.keyEquivalent('a', mac ? { meta: true, shift: true } : { control: true, shift: true });
   const opener = desk.opener(LIST);
@@ -231,42 +271,37 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
   return raised(
     Row(
       pick,
-      Dyn(() => {
-        if (picking()) {
-          return waits(desk).margin({ left: 6, right: 6 });
-        }
-        return Row(
-          Row(
-            iconButton('list', () => words.comments.all(count()), toggle, {
-              size: 32,
-              on: () => desk.listing.get(),
-              quiet: true,
-            })
-              .testId('comments.list')
-              .handledBy(opener),
-            Show(
-              () => count() > 0,
-              () => number(count).margin({ left: RING + 1, right: 8 })
-            ).shrink(0)
-          ).align('center'),
+      Row(
+        Row(
+          iconButton('list', () => words.comments.all(count()), toggle, {
+            size: 32,
+            on: () => desk.listing.get(),
+            quiet: true,
+          })
+            .testId('comments.list')
+            .handledBy(opener),
           Show(
-            () => says() !== '',
-            () =>
-              Button(says)
-                .role(() => (live.proposal.get() ? 'default' : 'normal'))
-                .controlSize('small')
-                .testId('comments.status')
-                .onClick(() => !desk.listing.peek() && toggle())
-                .margin({ left: 4, right: 8 })
-          ).shrink(0),
-          Surface().background(colors.separator).width(1).height(18).margin([4, 0]),
-          iconButton('edit', words.comments.customize, () => desk.customize(null), { size: 32 }).testId(
-            'comments.customize'
-          )
+            () => count() > 0,
+            () => number(count).margin({ left: RING + 1, right: 8 })
+          ).shrink(0)
+        ).align('center'),
+        Show(
+          () => says() !== '',
+          () =>
+            Button(says)
+              .role(() => (live.proposal.get() ? 'default' : 'normal'))
+              .controlSize('small')
+              .testId('comments.status')
+              .onClick(() => !desk.listing.peek() && toggle())
+              .margin({ left: 4, right: 8 })
+        ).shrink(0),
+        Surface().background(colors.separator).width(1).height(18).margin([4, 0]),
+        iconButton('edit', words.comments.customize, () => desk.customize(null), { size: 32 }).testId(
+          'comments.customize'
         )
-          .gap(2)
-          .align('center');
-      })
+      )
+        .gap(2)
+        .align('center')
     )
       .gap(2)
       .align('center')
@@ -350,7 +385,7 @@ function comments(desk: Desk, live: Live | null, thread: Thread, width: number, 
   const item = !own && part!.includes('.') ? part!.split('.')[1] : null;
   const some = !!to?.board.peek().notes.some(here);
   // What is pressed may show an app, so the title says that this is not about that one.
-  const where = own ? spotName(spot!) : null;
+  const where = own ? spotShown(desk, spot!) : null;
   focus.drawn(JSON.stringify([part, spot, about, place]));
   if (!some) focus.rows(0);
   return panel(
@@ -474,7 +509,15 @@ function commentRows(
           ...(n ? [line()] : []),
           Row(
             Column(
-              ...(only && !note.spot ? [] : [caption(noteName(live.board.peek(), note)).truncation('end')]),
+              ...(only && !note.spot
+                ? []
+                : [
+                    caption(
+                      note.on === 'desktop' && note.spot
+                        ? spotShown(desk, note.spot)
+                        : noteName(live.board.peek(), note)
+                    ).truncation('end'),
+                  ]),
               Text(note.text).wrap(),
               ...(by === 'person'
                 ? []

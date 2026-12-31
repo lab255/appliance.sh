@@ -154,9 +154,8 @@ export function commentLayer(bridge: Bridge, roles: string, tags: string[] = [],
   box.append(what);
   const pill = make('div', 'pill');
   const pick = icon('Comment', 'M21 12a8 8 0 0 1-8 8H4l1.8-3.2A8 8 0 1 1 21 12z');
-  const hint = make('span', 'hint', 'Press what you mean');
-  const stop = make('button', 'stop', 'Esc');
-  stop.setAttribute('aria-label', 'Stop picking');
+  const hint = make('span', 'hint', 'Choose what to comment on');
+  const stop = make('button', 'stop', 'Done');
   const all = icon('Comments on this page', 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01');
   const count = make('span', 'count');
   pill.append(pick, hint, stop, all, count);
@@ -234,7 +233,7 @@ export function commentLayer(bridge: Bridge, roles: string, tags: string[] = [],
   const setPicking = (on: boolean) => {
     picking = on;
     pick.classList.toggle('on', on);
-    pick.title = on ? 'Stop picking' : 'Pick something to comment on, or right-click it';
+    pick.title = on ? 'Stop commenting' : 'Pick something to comment on, or right-click it';
     pick.setAttribute('aria-label', on ? 'Cancel' : 'Comment');
     draw();
   };

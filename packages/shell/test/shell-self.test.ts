@@ -31,7 +31,7 @@ test('point at the window, have it changed, read the change, use it', { timeout:
   const copy = join(home, '.appliance/shell-desktop/src/ui.ts');
   await until('its board', () => has('Build This Board'));
   await click('Comment');
-  await until('it waits for a press', () => has('Press what you mean'));
+  await until('it waits for a press', () => has('Choose what to comment on'));
   await click('Stop');
   await until('a comment on the window', () => has('What should change in Appliance?'));
   const area = widgets().find((w) => w.kind === 'TextArea')!;
@@ -47,6 +47,7 @@ test('point at the window, have it changed, read the change, use it', { timeout:
 
   // Its count is shown first, and closing the comment would close the list too.
   await until('it was kept', () => !has('Add Comment'));
+  await click('Comment');
   await click('All Comments (1)');
   assert.ok(!has('Done'));
   await click('Send');

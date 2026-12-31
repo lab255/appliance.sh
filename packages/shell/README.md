@@ -92,7 +92,9 @@ move upstream. `sendOp` and `onAppEvent` in the patch pass the core's own
 messages on, which is how alerts, toasts, menus and the window's toolbar are
 made here. Comments are built on its other additions: `onContextClick`, for
 which the core reports a right click on a node that has no menu,
-`inspectPresses` and `autofocus`. The test driver also says what role each
+`inspectPresses`, which is what the switch called Comment turns on, and
+`autofocus`. In the toolbar of a Mac and of Linux the patch shows a toggle that has
+no icon as its word beside the system's own switch. The test driver also says what role each
 button of an alert has.
 
 To change the patch, edit `.aluminium` and write it out again:
@@ -297,7 +299,9 @@ screens at three widths, made by `screens/run.mjs`, for looking at.
 On Linux it also presses real keys in a real window (`screens/keys.test.ts`), which
 the headless one can't stand in for, and Tab in the web version in Chrome
 (`screens/focus.ts`): each control has to show a ring that nothing cuts and that can
-be told from what is round it. It also reads what a screen reader is told there. With Chrome here, or another Chromium in `CHROME`:
+be told from what is round it. It also reads what a screen reader is told there. On Linux and
+macOS it presses Comment in the toolbar with the real pointer (`screens/switch.test.ts`). With Chrome here,
+or another Chromium in `CHROME`:
 
 ```sh
 pnpm run build && pnpm run focus

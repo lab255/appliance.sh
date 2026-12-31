@@ -3,7 +3,6 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { systemOf } from '../src/tokens.ts';
 import { alert, button, click, finish, has, start, ui, until, widgets } from './driver.ts';
 
 interface Search {
@@ -53,7 +52,7 @@ test('it is empty again once everything is shown, and gone from other pages', as
   assert.ok(!has('Recipe Box'));
 });
 
-test('in a narrow window the button for the sidebar has one place on a Mac and Windows, whatever else the toolbar holds', async () => {
+test('in a narrow window the button for the sidebar has one place, whatever else the toolbar holds', async () => {
   const places = () => [
     ...(ui.command({ cmd: 'toolbar', window: 1 }) as unknown as { title: string }[])
       .filter(({ title }) => title === 'Show Sidebar')
@@ -68,7 +67,7 @@ test('in a narrow window the button for the sidebar has one place on a Mac and W
   assert.deepEqual(places(), ['toolbar']);
   go.postMessage('installed');
   await until('a page without one', () => !field() && has('Uninstall…'));
-  assert.deepEqual(places(), [systemOf(navigator.platform) === 'linux' ? 'page' : 'toolbar']);
+  assert.deepEqual(places(), ['toolbar']);
   await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
   assert.deepEqual(places(), []);
 });

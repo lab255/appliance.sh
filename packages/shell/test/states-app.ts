@@ -68,7 +68,13 @@ Object.assign(host.store, {
     return install.call(host.store, source, { ...consent, digest: item.digest });
   },
   open: (id: string) =>
-    answer(async () => (less ? { lacks: 'Connect to weather.example.com' } : open.call(host.store, id))),
+    answer(async () =>
+      store === 'unvouched'
+        ? { name: 'Journal', publisher: 'R. Someone', subject: {} }
+        : less
+          ? { lacks: 'Connect to weather.example.com' }
+          : open.call(host.store, id)
+    ),
   permissions: async (id: string) => ({ ...(await permissions.call(host.store, id)), less }),
   installed: () =>
     answer(async () => {

@@ -44,11 +44,11 @@ const HOW = 'Right-click any part of Appliance, outside an app’s own page, to 
 test('the menu has it, and the window says that it waits for a press', async () => {
   await until('what there is to get', () => has('Journal') && !!button('Get'));
   await pick();
-  await until('it waits', () => has('Press what you mean'));
+  await until('it waits', () => has('Choose what to comment on'));
   await press('Escape');
-  await until('it does not any more', () => !has('Press what you mean'));
+  await until('it does not any more', () => !has('Choose what to comment on'));
   await pick();
-  await until('it waits', () => has('Press what you mean'));
+  await until('it waits', () => has('Choose what to comment on'));
   // It says what is meant, and gets nothing.
   await click('Get');
   await write('Say what it costs');
@@ -70,19 +70,19 @@ test('Settings has them, with the way to an agent, and removes one', async () =>
   await until('the list', () => has('Comments on Appliance') && has('Say what it costs'));
   assert.ok(has('Kept on this computer. Turn on the Workspace to have an agent work on these.'));
   assert.ok(!button('Send') && !has('Open the comments on Appliance'));
-  // Another one, on this page, is there at once.
-  await pick();
+  // Another one, on this page, is there at once. It is still on.
   await click('Turn on the Workspace');
   await write('Larger');
   await until('both', () => has('Larger') && has('Say what it costs'));
   assert.ok(!(await prefs()).workspace, 'it was meant, not pressed');
   // So are the buttons of a comment.
-  await pick();
   await click('Resolve: Say what it costs');
   await until('a place to write', () => has('What should change in Appliance?'));
   await press('Escape');
   await until('it is closed', () => !has('What should change in Appliance?'));
   assert.equal((await notes()).length, 2);
+  await press('Escape');
+  await until('it is off', () => !has('Choose what to comment on'));
   await click('Resolve: Say what it costs');
   await until('it is gone', () => !has('Say what it costs'));
   assert.deepEqual(

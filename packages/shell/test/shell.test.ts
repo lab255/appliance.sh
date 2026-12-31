@@ -78,7 +78,7 @@ test('comment on a part, have an agent answer, and choose whether to use what it
   const board = async () => JSON.parse(await readFile(file, 'utf8'));
   const ran = log().split('\npinned 42').length;
   await click('Comment');
-  await until('it waits for a press', () => has('Press what you mean'));
+  await until('it waits for a press', () => has('Choose what to comment on'));
   await click('Echo');
   await until('a comment on the button, not a run of it', () => has('Button “Echo”'));
   assert.equal(log().split('\npinned 42').length, ran);
@@ -97,6 +97,7 @@ test('comment on a part, have an agent answer, and choose whether to use what it
   await press('Enter', COMMAND);
   await until('its count', () => has('All Comments (1)'));
   assert.equal(all(), before);
+  await click('Comment');
   assert.deepEqual((await board()).notes, [{ id: 'note', on: 'run.echo', text: 'Call it Answer' }]);
 
   await click('All Comments (1)');
@@ -130,9 +131,9 @@ test('comment on a part, have an agent answer, and choose whether to use what it
 });
 
 test('a long list of comments scrolls inside the window, however small', async () => {
+  await click('Comment');
+  await until('it waits for a press', () => has('Choose what to comment on'));
   for (let n = 1; n <= 6; n++) {
-    await click('Comment');
-    await until('it waits for a press', () => has('Press what you mean'));
     await click('Answer');
     await until('a comment on the button', () => has('Button “Answer”'));
     await ui.act({ cmd: 'type', id: widgets().find((w) => w.kind === 'TextArea')!.id, text: `Thought ${n}` });
@@ -140,6 +141,7 @@ test('a long list of comments scrolls inside the window, however small', async (
     // The count is there a little before the comment closes.
     await until('its count', () => has(`All Comments (${n})`) && !widgets().some((w) => w.kind === 'TextArea'));
   }
+  await click('Comment');
   await click('All Comments (6)');
   for (const [width, height] of [
     [1120, 760],

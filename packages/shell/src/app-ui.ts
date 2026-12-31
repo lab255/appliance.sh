@@ -231,7 +231,8 @@ function head(desk: Desk, item: Listing | undefined, have: Owned | undefined, as
  * and stays so. What does nothing yet can't be allowed. `more`: it is there
  * already, and this is what is new. `updates`: to another version.
  */
-export function asks({ shelf }: Desk, { needs, changed }: Asking, name: string, more: boolean, updates = false): Child {
+export function asks(desk: Desk, { needs, changed }: Asking, name: string, more: boolean, updates = false): Child {
+  const { shelf } = desk;
   const row = ({ id, text, required, notYet, chosen }: Asking['needs'][number]) => {
     const open = !required && !notYet;
     // Beside the box and not in it, as there they would not go on in a second line.
@@ -271,7 +272,7 @@ export function asks({ shelf }: Desk, { needs, changed }: Asking, name: string, 
     // Not the default: a key that is still down from before may not agree to anything.
     Row(
       Button(words.cancel)
-        .role('cancel')
+        .role(desk.cancels)
         .testId('consent.cancel')
         // The button that led here is gone.
         .autofocus()

@@ -89,6 +89,8 @@ test('the page’s box does not take the keyboard, nor what was begun in another
     await click('Comment');
     await click('Stop');
     await until('a box of ours', asks);
+    // A press after this one is used as ever.
+    await click('Comment');
   };
   await comment();
   assert.equal(focused(), 'comments.text');

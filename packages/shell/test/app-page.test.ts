@@ -94,6 +94,50 @@ test('what it asks for is on its page, and only what it can do without is up to 
   await until('no question', () => !!button('Get') && !has('Recipe Box asks to'));
 });
 
+/** One Escape is one step: what is open of the comments, then Comment, then the question, which it leaves as it was. */
+async function escapes(question: () => boolean, comment: () => Promise<unknown>) {
+  const on = () => has('Choose what to comment on');
+  const writes = () => widgets().some((w) => w.kind === 'TextArea');
+  const now = () => [question(), on(), writes()];
+  await click('Comment');
+  await until('Comment is on', on);
+  await comment();
+  await until('the box', writes);
+  for (const [what, left] of [
+    ['the box is closed', [true, true, false]],
+    ['Comment is off', [true, false, false]],
+    ['the question is answered', [false, false, false]],
+  ] as const) {
+    await press('Escape');
+    await until(what, () => String(now()) === String(left));
+  }
+}
+
+test('Escape ends Comment before it cancels what an app asks for', async () => {
+  tell('app:recipe-box');
+  await until('its page', () => has('Back') && !!button('Get'));
+  await click('Get');
+  const asks = () => !!button('Allow and Install');
+  await until('what it asks for', asks);
+  // The keyboard is on Cancel then, and stays there without a comment.
+  await click('Comment');
+  await press('Escape');
+  await ui.settle();
+  assert.deepEqual([asks(), has('Choose what to comment on')], [true, false]);
+  await escapes(asks, () => click('Allow and Install'));
+  assert.ok(button('Get') && !button('Open'), 'nothing was agreed to');
+});
+
+test('Escape ends Comment before it cancels the opening of an app', async () => {
+  await told('now=unvouched');
+  tell('open:journal');
+  const asks = () => !!button('Open Once');
+  await until('the question', asks);
+  await escapes(asks, () => click('Cancel'));
+  await until('what is installed', () => !!card('Journal'));
+  await told('now=works');
+});
+
 test('one that nobody vouches for says so before and after Get', async () => {
   tell('app:photo-sorter');
   await until('its page', () => has('Back') && starts('Nobody vouches for R. Someone.'));
@@ -201,7 +245,21 @@ test('the states of installed apps are below each other, whatever can be done wi
   // And what can be done ends at the same place.
   const last = widgets().filter((w) => w.a11yLabel?.startsWith('Uninstall Has '));
   assert.equal(last.length, 4);
-  assert.equal(new Set(last.map((w) => Math.round(w.frame[0] + w.frame[2]))).size, 1);
+  // They are in a part of the row, which is as wide as they are.
+  const all = new Map(widgets().map((w) => [w.id, w]));
+  const ends = (w: (typeof last)[number]) => w.frame[0] + all.get(w.parent.surface!)!.frame[0] + w.frame[2];
+  const details = widgets().filter((w) => /^show details$/i.test(w.text));
+  assert.equal(details.length, 1);
+  assert.equal(new Set([...last, ...details].map((w) => Math.round(ends(w)))).size, 1);
+  // In a narrow window they are below the name, and each row is below the one before.
+  await ui.act({ cmd: 'resize', window: 1, width: 380, height: 760 });
+  const tops = () => {
+    const now = new Map(widgets().map((w) => [w.id, w]));
+    const those = [...now.values()].filter((w) => w.a11yLabel?.startsWith('Uninstall Has '));
+    return those.map((w) => now.get(w.parent.surface!)!.frame[1]);
+  };
+  await until('each in a row of its own', () => tops().every((top, n, all) => !n || top - all[n - 1] > 60));
+  await ui.act({ cmd: 'resize', window: 1, width: 1120, height: 760 });
   tell('store=works');
   await until('the one there was', () => !!card('Journal'));
 });

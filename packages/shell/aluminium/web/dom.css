@@ -32,6 +32,14 @@
 .alu-surface {
   overflow: hidden;
 }
+/* What is round a card's own buttons only says whose they are. As on the platforms, the pointer goes through it to the
+   card, but while a press picks what to comment on. */
+.alu-surface[data-testid$='.beside']:not(.alu-clickable) {
+  pointer-events: none;
+}
+.alu-surface[data-testid$='.beside'] .alu-button {
+  pointer-events: auto;
+}
 .alu-scroll {
   overflow: auto;
   /* Room for the ring of what the keyboard brings into view. */
@@ -48,6 +56,7 @@
 .alu-button:focus-visible,
 .alu[role='button']:focus-visible,
 .alu[role='radiogroup']:focus-visible,
+.alu[role='switch']:focus-visible,
 .alu-checkbox input:focus-visible,
 .alu-switch input:focus-visible {
   outline: 2px solid var(--alu-focus-ring);
@@ -168,6 +177,14 @@
   align-items: center;
   gap: 6px;
   height: 100%;
+}
+/* Off, a drawn switch is an empty track, so that no fill of it is near the one that says on. The theme sets its own on
+   the elements. */
+.alu[role='switch'][aria-checked='false'] > .alu-content > .alu {
+  background: none !important;
+}
+.alu[role='switch'][aria-checked='false'] > .alu-content > .alu > .alu-content > .alu {
+  background: var(--alu-secondary-label) !important;
 }
 .alu-divider {
   border-top: 1px solid var(--alu-separator);

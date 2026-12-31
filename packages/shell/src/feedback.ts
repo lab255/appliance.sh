@@ -24,7 +24,8 @@ export function partAt(path: string[]): string | null {
 /** Appliance's own part a press landed on: the closest `testId`, whatever it is. */
 export const spotAt = (path: string[], page: string): Spot => ({
   page,
-  element: path.find((id) => !id.endsWith('.pin')) ?? 'window',
+  // What is beside a card is a part of it.
+  element: (path.find((id) => !id.endsWith('.pin')) ?? 'window').replace(/\.beside$/, ''),
   shows: '',
 });
 
@@ -34,6 +35,10 @@ const OWN: [RegExp, string][] = [
   [/^sidebar$/, PARTS.sidebar],
   [/^(page\.new$|new\.)/, PARTS.newProject],
   [/^(page\.agents$|agents\.)/, PARTS.agents],
+  [/^(page\.browse$|browse\.|home\.)/, PARTS.home],
+  [/^(page\.installed$|installed\.)/, PARTS.installed],
+  [/^(page\.app$|app\.|player\.)/, PARTS.app],
+  [/^(page\.settings$|settings\.)/, PARTS.settings],
   [/^(page\.customize$|customize\.|item\.|add\.|edit\.)/, PARTS.customize],
   [/^comments\./, PARTS.comments],
   [/^(page\.power$|power\.)/, PARTS.start],
@@ -43,6 +48,13 @@ const OWN: [RegExp, string][] = [
   [/^shell/, PARTS.terminal],
 ];
 export const spotName = ({ element }: Spot) => OWN.find(([is]) => is.test(element))?.[1] ?? PARTS.window;
+
+/** Which of these apps has the card or the row that it is on. */
+export function appAt<T extends { id: string }>({ element }: Spot, apps: T[]): T | undefined {
+  const [, on] = /^(?:home\.(?:yours|ours)|browse|installed)\.(.+)$/.exec(element) ?? [];
+  const its = apps.filter(({ id }) => on === id || on?.startsWith(`${id}.`));
+  return its.sort((a, b) => b.id.length - a.id.length)[0];
+}
 
 export const noteName = (board: Board, { on, spot }: Note): string => {
   if (on === 'desktop') return spot ? spotName(spot) : PARTS.window;

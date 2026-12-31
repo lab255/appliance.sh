@@ -66,10 +66,19 @@ export function grid(all: [id: string, card: ReturnType<typeof Row>][], per: num
     .align('stretch');
 }
 
-/** The button on the card of this app. */
-export const onCard = (desk: Desk, app: string, button: ReturnType<typeof Button>) => {
+/**
+ * What is drawn over the card `id`, or beside it, but belongs to it: a comment there is on that. It takes no more room.
+ * With a margin below 0 it has to be free to shrink, or what is around it counts it as nothing.
+ */
+export const ofCard = (id: string, view: Child) => Surface(view).padding(RING).margin(-RING).testId(`${id}.beside`);
+
+/** The button on the card `id`, which is of this app. */
+export const onCard = (desk: Desk, app: string, id: string, button: ReturnType<typeof Button>) => {
   const reached = desk.cards.on(`button:${app}`);
-  return button.handledBy(reached.handle).onFocus((on) => reached.set(on));
+  return ofCard(
+    id,
+    button.handledBy(reached.handle).onFocus((on) => reached.set(on))
+  );
 };
 
 /** The card of an app, all of which leads to a page. */
@@ -178,10 +187,15 @@ function mine(desk: Desk, item: Owned, wide: () => boolean) {
     ...(opens
       ? [
           Column(
-            onCard(desk, id, Button(words.open))
-              .accessibilityLabel(words.does(words.open, name))
-              .testId(`home.yours.${id}.open`)
-              .onClick(() => desk.go(PLAYER + id))
+            onCard(
+              desk,
+              id,
+              `home.yours.${id}`,
+              Button(words.open)
+                .accessibilityLabel(words.does(words.open, name))
+                .testId(`home.yours.${id}.open`)
+                .onClick(() => desk.go(PLAYER + id))
+            )
           )
             .width(OPEN)
             .shrink(0)
@@ -243,11 +257,16 @@ function large(desk: Desk, item: Listing) {
       go
     ),
     Row(
-      onCard(desk, item.id, Button(label))
-        .accessibilityLabel(() => words.choice(label(), item.name))
-        .testId(`home.ours.${item.id}.get`)
-        .enabled(may)
-        .onClick(go)
+      onCard(
+        desk,
+        item.id,
+        `home.ours.${item.id}`,
+        Button(label)
+          .accessibilityLabel(() => words.choice(label(), item.name))
+          .testId(`home.ours.${item.id}.get`)
+          .enabled(may)
+          .onClick(go)
+      )
     )
       .height(target)
       .align('center')

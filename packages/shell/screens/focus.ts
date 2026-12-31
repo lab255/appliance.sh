@@ -3,7 +3,8 @@
 // sides, and can it be told from what is next to it? test/tokens.test.ts reads
 // the stylesheets, and can't see that another rule wins or that a parent cuts.
 // It presses the marks of comments in an app's page too: those are where only a
-// browser knows which one a press is on. And it reads what a screen reader is told.
+// browser knows which one a press is on. It compares the switch when it is on and
+// off. And it reads what a screen reader is told.
 //
 //   pnpm run build && pnpm run focus
 //
@@ -379,6 +380,25 @@ async function tour(system: keyof typeof SYSTEMS, size: Size, more: boolean) {
 
   await go('Workspace');
   await go('Corner Shop');
+  /** The colour of the track of Comment, so far along it. Its knob is at the other end. */
+  const track = async (along: number) => {
+    const { x, y, width, height } = await page.run<DOMRect>(
+      `document.querySelector('[data-testid="window.comment"]').getBoundingClientRect().toJSON()`
+    );
+    const clip = { x, y, width, height, scale: 1 };
+    const { data: png } = await page.send<{ data: string }>('Page.captureScreenshot', { format: 'png', clip });
+    const at = [Math.round(width * along), Math.round(height / 2)];
+    return (await reader.run<Rgb[]>(`(${pixels})(${JSON.stringify(png)}, ${JSON.stringify([at])})`))[0]!;
+  };
+  if (!low) {
+    const off = await track(0.75);
+    await page.run(`document.querySelector('[data-testid="window.comment"]').click()`);
+    await settle();
+    const apart = ratio(await track(0.25), off);
+    if (apart < 3) faults.push(`${when}: Comment on and off are ${apart.toFixed(2)}:1`);
+    await page.run(`document.querySelector('[data-testid="window.comment"]').click()`);
+    await settle();
+  }
   if (!low) await check('a board');
   const comment = async (on: string, words: string) => {
     await press(on, 'right');

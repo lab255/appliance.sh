@@ -99,7 +99,7 @@ export async function replace(file: string, value: object): Promise<void> {
 export function click(label: string): Promise<unknown> {
   const found = widgets().find((w) => (w.kind === 'Button' && says(w.text, label)) || says(w.a11yLabel, label));
   assert.ok(found, `no button “${label}”`);
-  return ui.act({ cmd: 'clickId', id: found.id });
+  return ui.act({ cmd: found.kind === 'Switch' ? 'flip' : 'clickId', id: found.id });
 }
 /** The page scrolls in no more than `room`: what doesn't fit is scrolled to, not drawn over the rest. */
 export function fits(room: number): void {

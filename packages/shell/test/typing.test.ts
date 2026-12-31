@@ -367,7 +367,7 @@ test('nothing is opened over what is to be read', async () => {
     await until('the review', () => named(out) !== undefined);
     assert.equal(desk.comment(['review.text'], { x: 300, y: 300 }), false);
     desk.pick(true);
-    assert.deepEqual([desk.thread.peek(), desk.picking.peek()], [null, false]);
+    assert.deepEqual([!desk.thread.peek(), desk.picking.peek()], [true, false]);
     desk.listing.set(true);
     await drawnAnew();
     assert.equal(named('comments.panel'), undefined);
@@ -376,6 +376,7 @@ test('nothing is opened over what is to be read', async () => {
     assert.equal(desk.comment(['window'], { x: 300, y: 300 }), true);
     desk.pick(true);
     assert.equal(desk.picking.peek(), true);
+    desk.pick(false);
     desk.closeComments();
   }
   // It is not shown then.

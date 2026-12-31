@@ -1347,6 +1347,109 @@ index 70cc760..594e7dc 100644
 +        assert!(f.x >= 20.0 && f.x + f.width <= 360.0, "{text}: {f:?}");
 +    }
 +}
+diff --git a/crates/aluminium-gtk/src/linux/chrome.rs b/crates/aluminium-gtk/src/linux/chrome.rs
+index 0038eae..4160e2c 100644
+--- a/crates/aluminium-gtk/src/linux/chrome.rs
++++ b/crates/aluminium-gtk/src/linux/chrome.rs
+@@ -595,6 +595,48 @@ fn stays(old: &NativeToolbarItem, item: &NativeToolbarItem) -> bool {
+     old.id == item.id
+         && old.placement == item.placement
+         && old.checked.is_some() == item.checked.is_some()
++        && is_switch(old) == is_switch(item)
++}
++
++/// Whether `item` is shown as its title beside a switch: a pressed button
++/// with a word in it differs too little from one that is not.
++fn is_switch(item: &NativeToolbarItem) -> bool {
++    item.checked.is_some() && item.icon.is_none()
++}
++
++/// A toggle with its title and a switch in it. It is the one control: the
++/// switch only shows its state, to the eye.
++fn titled_switch() -> gtk4::ToggleButton {
++    let toggle: gtk4::ToggleButton = gtk4::glib::Object::builder()
++        .property("accessible-role", gtk4::AccessibleRole::Switch)
++        .build();
++    let switch = gtk4::Switch::new();
++    switch.set_can_target(false);
++    switch.set_focusable(false);
++    switch.set_valign(gtk4::Align::Center);
++    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
++    // The small one: the usual one would make the header bar higher.
++    row.add_css_class(super::props::SMALL_CLASS);
++    row.append(&gtk4::Label::new(None));
++    row.append(&switch);
++    row.update_state(&[gtk4::accessible::State::Hidden(true)]);
++    toggle.set_child(Some(&row));
++    toggle.add_css_class("flat");
++    toggle.add_css_class("alu-titled-switch");
++    toggle
++        .bind_property("active", &switch, "active")
++        .sync_create()
++        .build();
++    let say = |toggle: &gtk4::ToggleButton| {
++        let checked = match toggle.is_active() {
++            true => gtk4::AccessibleTristate::True,
++            false => gtk4::AccessibleTristate::False,
++        };
++        toggle.update_state(&[gtk4::accessible::State::Checked(checked)]);
++    };
++    say(&toggle);
++    toggle.connect_active_notify(say);
++    toggle
+ }
+ 
+ /// Give a kept item's widget the item's new properties.
+@@ -613,12 +655,18 @@ fn update_item(chrome: &Chrome, item: &NativeToolbarItem, widget: &ItemWidget) {
+ 
+ /// A button's icon or title, and its tooltip.
+ fn dress(button: &gtk4::Button, item: &NativeToolbarItem) {
+-    match item.icon.and_then(super::icons::name) {
+-        Some(name) => {
++    let row = button.child().and_downcast::<gtk4::Box>();
++    let beside = row.and_then(|row| row.first_child().and_downcast::<gtk4::Label>());
++    match (beside, item.icon.and_then(super::icons::name)) {
++        (Some(beside), _) => {
++            beside.set_text(&item.title);
++            button.update_property(&[gtk4::accessible::Property::Label(&item.title)]);
++        }
++        (None, Some(name)) => {
+             button.set_icon_name(name);
+             button.update_property(&[gtk4::accessible::Property::Label(&item.title)]);
+         }
+-        None => {
++        (None, None) => {
+             button.reset_property(gtk4::AccessibleProperty::Label);
+             button.set_label(&item.title);
+         }
+@@ -706,7 +754,10 @@ fn build_item(
+         }
+         _ => match item.checked {
+             Some(checked) => {
+-                let toggle = gtk4::ToggleButton::new();
++                let toggle = match is_switch(item) {
++                    true => titled_switch(),
++                    false => gtk4::ToggleButton::new(),
++                };
+                 dress(toggle.upcast_ref(), item);
+                 toggle.set_sensitive(item.enabled);
+                 toggle.set_active(checked);
+diff --git a/crates/aluminium-gtk/src/linux/css.rs b/crates/aluminium-gtk/src/linux/css.rs
+index d4cab38..1826bce 100644
+--- a/crates/aluminium-gtk/src/linux/css.rs
++++ b/crates/aluminium-gtk/src/linux/css.rs
+@@ -52,6 +52,11 @@ checkbutton.alu-size-large check, .alu-size-large checkbutton radio {
+ .alu-size-small scale trough { min-height: 4px; }
+ .alu-size-large scale slider { min-width: 24px; min-height: 24px; }
+ 
++/* A switch in a toolbar's button (`chrome`). Adwaita gives one in a header
++   bar a margin of its own, which would make the bar higher. */
++button.alu-titled-switch { padding-left: 6px; padding-right: 6px; }
++button.alu-titled-switch switch { margin-top: 0; margin-bottom: 0; }
++
+ /* A borderless text area (`Prop::Borderless`): its text sits on the
+    content behind it, so the view paints no background of its own. (A
+    borderless entry takes the theme's own `.flat` class.) */
 diff --git a/crates/aluminium-gtk/src/linux/props.rs b/crates/aluminium-gtk/src/linux/props.rs
 index 070ac81..d4cc98d 100644
 --- a/crates/aluminium-gtk/src/linux/props.rs
@@ -1655,19 +1758,50 @@ index a256154..c96003f 100644
      fn shortcuts_map_to_key_equivalents() {
          let (key, mask) = key_equivalent(Shortcut::new(
 diff --git a/crates/aluminium-macos/src/appkit/toolbar.rs b/crates/aluminium-macos/src/appkit/toolbar.rs
-index 0cfdd28..977f90b 100644
+index 0cfdd28..98dbf52 100644
 --- a/crates/aluminium-macos/src/appkit/toolbar.rs
 +++ b/crates/aluminium-macos/src/appkit/toolbar.rs
-@@ -53,7 +53,7 @@ use objc2_app_kit::{
-     NSToolbarItemIdentifier, NSToolbarItemVisibilityPriorityLow,
+@@ -28,7 +28,9 @@
+ //!
+ //! Buttons are standard toolbar items (an SF Symbol from their icon, or
+ //! their title as a bordered button), toggles a pressed-state button in
+-//! the item, and the search item an `NSSearchToolbarItem`. Each item's tag
++//! the item, or without an icon their title beside a small switch (a
++//! pressed button with a word in it differs too little from one that is
++//! not), and the search item an `NSSearchToolbarItem`. Each item's tag
+ //! is its `ToolbarItemId`, so an action from a toolbar replaced since is
+ //! recognised as stale and ignored.
+ 
+@@ -45,18 +47,20 @@ use objc2::rc::Retained;
+ use objc2::runtime::{AnyObject, ProtocolObject};
+ use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
+ use objc2_app_kit::{
+-    NSAccessibility, NSApplication, NSButton, NSButtonType, NSCellImagePosition, NSControl,
+-    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEventType,
+-    NSImage, NSMenuItem, NSResponder, NSSearchField, NSSearchFieldDelegate, NSSearchToolbarItem,
+-    NSSplitView, NSTextField, NSTextFieldDelegate, NSTextInputClient, NSTextView, NSToolbar,
+-    NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
+-    NSToolbarItemIdentifier, NSToolbarItemVisibilityPriorityLow,
++    NSAccessibility, NSAccessibilityCheckBoxRole, NSAccessibilitySwitchSubrole, NSApplication,
++    NSButton, NSButtonType, NSCellImagePosition, NSControl, NSControlSize, NSControlStateValueOff,
++    NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventType, NSImage, NSMenuItem,
++    NSResponder, NSSearchField, NSSearchFieldDelegate, NSSearchToolbarItem, NSSplitView,
++    NSStackView, NSSwitch, NSTextField, NSTextFieldDelegate, NSTextInputClient, NSTextView,
++    NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier,
++    NSToolbarItem, NSToolbarItemIdentifier, NSToolbarItemVisibilityPriorityLow,
      NSToolbarItemVisibilityPriorityStandard, NSToolbarSidebarTrackingSeparatorItemIdentifier,
      NSToolbarSpaceItemIdentifier, NSTrackingSeparatorToolbarItem, NSView, NSWindow,
 -    NSWindowTitleVisibility,
 +    NSWindowTitleVisibility, NSWindowToolbarStyle,
  };
  use objc2_foundation::{
-     NSArray, NSNotification, NSNumber, NSObject, NSObjectProtocol, NSRange, NSSet, NSString,
-@@ -307,9 +307,10 @@ fn tracking_separator(split: &NSSplitView) -> (Retained<NSString>, Retained<NSTo
+-    NSArray, NSNotification, NSNumber, NSObject, NSObjectProtocol, NSRange, NSSet, NSString,
++    NSArray, NSEdgeInsets, NSNotification, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRange,
++    NSRect, NSSet, NSString,
+ };
+ 
+ use super::app::Shared;
+@@ -307,9 +311,10 @@ fn tracking_separator(split: &NSSplitView) -> (Retained<NSString>, Retained<NSTo
      (id, separator.into_super())
  }
  
@@ -1681,7 +1815,272 @@ index 0cfdd28..977f90b 100644
          NSWindowTitleVisibility::Hidden
      } else {
          NSWindowTitleVisibility::Visible
-@@ -1439,7 +1440,7 @@ impl Shared {
+@@ -371,6 +376,104 @@ fn declared_order(
+     order
+ }
+ 
++/// Whether `item` is shown as its title beside a switch.
++fn is_switch(item: &NativeToolbarItem) -> bool {
++    item.checked.is_some() && item.icon.is_none()
++}
++
++pub(super) struct TitledSwitchIvars {
++    title: Retained<NSTextField>,
++    switch: Retained<NSSwitch>,
++}
++
++define_class!(
++    // SAFETY:
++    // - NSStackView has no subclassing requirements beyond NSView's.
++    // - `TitledSwitch` does not implement `Drop`.
++    /// A title and its switch, as one control: a press on the title is one on the switch, which is all
++    /// that takes the keyboard and all that assistive technology sees.
++    #[unsafe(super(NSStackView))]
++    #[name = "AluminiumTitledSwitch"]
++    #[ivars = TitledSwitchIvars]
++    pub(super) struct TitledSwitch;
++
++    // SAFETY: `NSObjectProtocol` has no safety requirements.
++    unsafe impl NSObjectProtocol for TitledSwitch {}
++
++    impl TitledSwitch {
++        #[unsafe(method_id(hitTest:))]
++        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
++            // SAFETY: NSView's method, with its own signature.
++            let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
++            hit.map(|hit| match hit.isDescendantOf(&self.ivars().switch) {
++                true => hit,
++                false => self.retain().into_super().into_super(),
++            })
++        }
++
++        // Taken, so that the release comes here, too.
++        #[unsafe(method(mouseDown:))]
++        fn mouse_down(&self, _: &NSEvent) {}
++
++        #[unsafe(method(mouseUp:))]
++        fn mouse_up(&self, event: &NSEvent) {
++            let at = self.convertPoint_fromView(event.locationInWindow(), None);
++            if self.mouse_inRect(at, self.bounds()) {
++                // It does nothing while it is disabled.
++                // SAFETY: the sender is not used.
++                unsafe { self.ivars().switch.performClick(None) };
++            }
++        }
++
++        #[unsafe(method(mouseDownCanMoveWindow))]
++        fn mouse_down_can_move_window(&self) -> bool {
++            false
++        }
++    }
++);
++
++impl TitledSwitch {
++    fn new(mtm: MainThreadMarker) -> Retained<Self> {
++        let title = NSTextField::labelWithString(&NSString::new(), mtm);
++        // Its cell is what assistive technology would find.
++        if let Some(cell) = title.cell() {
++            cell.setAccessibilityElement(false);
++        }
++        let switch = NSSwitch::new(mtm);
++        super::button::set_switch_size(&switch, NSControlSize::Small);
++        // SAFETY: the role constants are immutable NSStrings.
++        unsafe {
++            // NSSwitch reports itself as a plain button.
++            switch.setAccessibilityRole(Some(NSAccessibilityCheckBoxRole));
++            switch.setAccessibilitySubrole(Some(NSAccessibilitySwitchSubrole));
++        }
++        let this = Self::alloc(mtm).set_ivars(TitledSwitchIvars { title, switch });
++        // SAFETY: NSStackView's designated initializer.
++        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
++        this.setAccessibilityElement(false);
++        this.setSpacing(6.0);
++        this.setEdgeInsets(NSEdgeInsets {
++            top: 0.0,
++            left: 8.0,
++            bottom: 0.0,
++            right: 8.0,
++        });
++        this.addArrangedSubview(&this.ivars().title);
++        this.addArrangedSubview(&this.ivars().switch);
++        this
++    }
++
++    fn set_title(&self, title: &NSString) {
++        self.ivars().title.setStringValue(title);
++        self.ivars().switch.setAccessibilityLabel(Some(title));
++    }
++}
++
++/// The switch of `native`, if it is shown as one.
++fn titled_switch(native: &NSToolbarItem) -> Option<Retained<TitledSwitch>> {
++    native.view()?.downcast::<TitledSwitch>().ok()
++}
++
+ /// Set `native`'s labels, tooltip and priority from `item`; its title.
+ fn label(native: &NSToolbarItem, item: &NativeToolbarItem) -> Retained<NSString> {
+     let title = NSString::from_str(&item.title);
+@@ -399,12 +502,25 @@ fn show_checked(native: &NSToolbarItem, checked: bool) {
+     if let Some(button) = native.view().and_then(|v| v.downcast::<NSButton>().ok()) {
+         button.setState(state);
+     }
++    if let Some(titled) = titled_switch(native) {
++        titled.ivars().switch.setState(state);
++    }
+     if let Some(menu_item) = native.menuFormRepresentation() {
+         menu_item.setState(state);
+         native.setMenuFormRepresentation(Some(&menu_item));
+     }
+ }
+ 
++fn show_enabled(native: &NSToolbarItem, enabled: bool) {
++    native.setEnabled(enabled);
++    if let Some(titled) = titled_switch(native) {
++        titled.ivars().title.setEnabled(enabled);
++        titled.ivars().switch.setEnabled(enabled);
++    } else if let Some(control) = native.view().and_then(|v| v.downcast::<NSControl>().ok()) {
++        control.setEnabled(enabled);
++    }
++}
++
+ /// The symbol a button shows, described by its title.
+ fn item_image(item: &NativeToolbarItem, title: &NSString) -> Option<Retained<NSImage>> {
+     let image = item
+@@ -640,13 +756,15 @@ impl ToolbarDelegate {
+             let native = self.native_item(item.id);
+             let native = match (before, native) {
+                 (Some(before), Some(native)) => {
+-                    if before.checked.is_some() == item.checked.is_some() {
++                    if before.checked.is_some() == item.checked.is_some()
++                        && is_switch(before) == is_switch(item)
++                    {
+                         if before != item {
+                             self.dress(&native, item);
+                         }
+                         Some(native)
+                     } else {
+-                        // A button and a toggle are different items.
++                        // A button, a toggle and a switch are different items.
+                         replaced.push(id.clone());
+                         self.native_for(mtm, item)
+                     }
+@@ -734,6 +852,11 @@ impl ToolbarDelegate {
+                 field.setPlaceholderString(Some(&NSString::from_str(placeholder)));
+             }
+             field.setAccessibilityLabel(Some(&title));
++        } else if let Some(titled) = titled_switch(native) {
++            titled.set_title(&title);
++            if let Some(menu_item) = native.menuFormRepresentation() {
++                menu_item.setTitle(&title);
++            }
+         } else {
+             let shown = match image {
+                 Some(_) => NSString::new(),
+@@ -900,36 +1023,37 @@ impl ToolbarDelegate {
+                 }
+             }
+             Some(checked) => {
+-                // A toggle: a push-on/push-off button shows its state.
+-                let button = match &image {
+-                    // SAFETY: the target outlives the button (as above).
+-                    Some(image) => unsafe {
+-                        NSButton::buttonWithImage_target_action(
+-                            image,
+-                            Some(target),
+-                            Some(sel!(aluToolbarItem:)),
+-                            mtm,
+-                        )
+-                    },
+-                    None => unsafe {
+-                        NSButton::buttonWithTitle_target_action(
+-                            &title,
+-                            Some(target),
+-                            Some(sel!(aluToolbarItem:)),
+-                            mtm,
+-                        )
+-                    },
+-                };
+-                button.setButtonType(NSButtonType::PushOnPushOff);
+-                button.setBezelStyle(objc2_app_kit::NSBezelStyle::Toolbar);
+-                button.setTag(item.id.0 as isize);
+-                button.setState(if checked {
+-                    NSControlStateValueOn
+-                } else {
+-                    NSControlStateValueOff
+-                });
+-                button.setAccessibilityLabel(Some(&title));
+-                native.setView(Some(&button));
++                match &image {
++                    // A toggle: a push-on/push-off button shows its state.
++                    Some(image) => {
++                        // SAFETY: the target outlives the button (as above).
++                        let button = unsafe {
++                            NSButton::buttonWithImage_target_action(
++                                image,
++                                Some(target),
++                                Some(sel!(aluToolbarItem:)),
++                                mtm,
++                            )
++                        };
++                        button.setButtonType(NSButtonType::PushOnPushOff);
++                        button.setBezelStyle(objc2_app_kit::NSBezelStyle::Toolbar);
++                        button.setTag(item.id.0 as isize);
++                        button.setAccessibilityLabel(Some(&title));
++                        native.setView(Some(&button));
++                    }
++                    None => {
++                        let titled = TitledSwitch::new(mtm);
++                        titled.set_title(&title);
++                        let switch = &titled.ivars().switch;
++                        switch.setTag(item.id.0 as isize);
++                        // SAFETY: as above.
++                        unsafe {
++                            switch.setTarget(Some(target));
++                            switch.setAction(Some(sel!(aluToolbarItem:)));
++                        }
++                        native.setView(Some(&titled));
++                    }
++                }
+                 // In the overflow menu, a checkable menu item.
+                 let menu_item = NSMenuItem::new(mtm);
+                 menu_item.setTitle(&title);
+@@ -939,18 +1063,11 @@ impl ToolbarDelegate {
+                     menu_item.setTarget(Some(target));
+                     menu_item.setAction(Some(sel!(aluToolbarItem:)));
+                 }
+-                menu_item.setState(if checked {
+-                    NSControlStateValueOn
+-                } else {
+-                    NSControlStateValueOff
+-                });
+                 native.setMenuFormRepresentation(Some(&menu_item));
++                show_checked(&native, checked);
+             }
+         }
+-        native.setEnabled(item.enabled);
+-        if let Some(button) = native.view().and_then(|v| v.downcast::<NSButton>().ok()) {
+-            button.setEnabled(item.enabled);
+-        }
++        show_enabled(&native, item.enabled);
+         native
+     }
+ 
+@@ -1397,13 +1514,7 @@ impl ToolbarDelegate {
+             }
+         }
+         let quiet = self.ivars().quiet.replace(true);
+-        native.setEnabled(enabled);
+-        if let Some(control) = native
+-            .view()
+-            .and_then(|v| v.downcast::<objc2_app_kit::NSControl>().ok())
+-        {
+-            control.setEnabled(enabled);
+-        }
++        show_enabled(native, enabled);
+         if let Some(search) = native.downcast_ref::<NSSearchToolbarItem>() {
+             search.searchField().setEnabled(enabled);
+             // Disabling it may have ended a search with no word of it.
+@@ -1439,7 +1550,7 @@ impl Shared {
          ) {
              if delegate.repeats(&model.items) {
                  delegate.update(&current, model.items.clone());
@@ -1690,7 +2089,7 @@ index 0cfdd28..977f90b 100644
                  return;
              }
          }
-@@ -1479,7 +1480,7 @@ impl Shared {
+@@ -1479,7 +1590,7 @@ impl Shared {
          toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
          toolbar.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
          delegate.centre(&toolbar);
@@ -1699,7 +2098,7 @@ index 0cfdd28..977f90b 100644
          // `setToolbar:` keeps the frame's height in step with the toolbar's
          // whole height, but a unified toolbar takes in the title bar, so the
          // content view would come out a title bar taller than the app asked
-@@ -1615,7 +1616,7 @@ impl Shared {
+@@ -1615,7 +1726,7 @@ impl Shared {
                  )
              {
                  delegate.retrack(&toolbar, tracking);
@@ -2913,7 +3312,7 @@ index 9fb7058..1a9546c 100644
        // The last window closed: the core quits, and the runner stops this
        // worker once the backend returns.
 diff --git a/packages/aluminium-ts/index.d.ts b/packages/aluminium-ts/index.d.ts
-index ac7592d..4607918 100644
+index ac7592d..0156e2d 100644
 --- a/packages/aluminium-ts/index.d.ts
 +++ b/packages/aluminium-ts/index.d.ts
 @@ -641,6 +641,10 @@ export interface ViewMethods extends View {
@@ -2949,7 +3348,7 @@ index ac7592d..4607918 100644
  }
  
  /** A `Shape`: an outline with a fill, a stroke or a gradient. */
-@@ -1187,3 +1199,32 @@ export interface RunOptions {
+@@ -1187,3 +1199,45 @@ export interface RunOptions {
   * (from a handler or effect) throws.
   */
  export function run(options: RunOptions, root: () => Child): void;
@@ -2969,11 +3368,24 @@ index ac7592d..4607918 100644
 +
 +/**
 + * While `f` is set, a press on a button, or on a Surface with a `testId`,
-+ * goes to it rather than to the view's own handler, disabled ones included.
++ * goes to it rather than to the view's own handler, disabled ones included,
++ * whose own handler never runs.
 + * It gets the `testId`s from the view pressed up to the window's root, and
 + * returns whether it took the press. `null` ends it.
 + */
-+export function inspectPresses(f: ((path: string[]) => boolean) | null): void;
++export function inspectPresses(f: ((path: string[]) => boolean) | null, options?: InspectOptions): void;
++
++export interface InspectOptions {
++  /** Those with such a `testId`, and all that is in them, are used as ever. */
++  except?: RegExp;
++  /**
++   * The `testId` of what a press there is about, or `null`. While the pointer is over that Surface it
++   * has an outline. No platform reports the pointer over a button, so there it is the Surface around it.
++   */
++  about?(path: string[]): string | null;
++  /** Of the outline. Default: the accent colour. */
++  color?: Color;
++}
 +
 +/**
 + * While `f` is set, a right click on a button, or on a Surface with a
@@ -2983,7 +3395,7 @@ index ac7592d..4607918 100644
 + */
 +export function onContextClick(f: ((path: string[], at: { x: number; y: number }) => void) | null): void;
 diff --git a/packages/aluminium-ts/index.js b/packages/aluminium-ts/index.js
-index f15c716..1836054 100644
+index f15c716..36f1d71 100644
 --- a/packages/aluminium-ts/index.js
 +++ b/packages/aluminium-ts/index.js
 @@ -18,6 +18,8 @@
@@ -3059,21 +3471,23 @@ index f15c716..1836054 100644
    emit(
      parent.slot === undefined
        ? { InsertChild: { parent: parent.id, child: child.id, before } }
-@@ -2740,6 +2778,9 @@ function configureTheme(m, view) {
+@@ -2740,6 +2778,10 @@ function configureTheme(m, view) {
  
  function sendProp(m, name, value) {
    if (name === 'AccessibilityLabel') m.label = value;
 +  m.now.set(name, value);
-+  // A disabled button takes no press, so it is enabled while inspecting.
-+  if (inspector && name === 'Enabled' && m.view.kind === 'button') return;
++  // While inspecting that is not up to the view: see `arm` and `mark`.
++  if (m.armed && name === 'Enabled' && m.view.kind === 'button') return;
++  if (m === marked && name in UNMARKED) return;
    emit({ SetProp: { id: m.id, prop: { [name]: value } } });
  }
  
-@@ -2817,6 +2858,99 @@ function configure(m, view, win, fresh, content) {
+@@ -2817,6 +2859,164 @@ function configure(m, view, win, fresh, content) {
    } else {
      reconcile(m, view.children, win);
    }
-+  if (inspector) arm(m);
++  // What it is in is known only once it is in the window.
++  if (inspector) fresh ? queueMicrotask(() => inspector && nodes.get(m.id) === m && arm(m)) : arm(m);
 +  if (contextClick) askable(m);
 +  if (m.handle !== view.itsHandle) {
 +    m.handle?._detach(m);
@@ -3090,21 +3504,36 @@ index f15c716..1836054 100644
 +// Inspecting: pointing at the UI instead of using it.
 +
 +let inspector = null;
++/** What the pointer is over, of what can be inspected. */
++const pointed = new Set();
++/** The surface with an outline. */
++let marked;
++/** What the outline takes, and how it is for one that says nothing of it. */
++const UNMARKED = { BorderColor: { Rgba: { r: 0, g: 0, b: 0, a: 0 } }, BorderWidth: 0, Cursor: 'Default' };
 +
 +/**
 + * While `f` is set, a press on a button, or on a Surface with a `testId`,
-+ * goes to it rather than to the view's own handler, disabled ones included.
++ * goes to it rather than to the view's own handler, disabled ones included,
++ * whose own handler never runs.
 + * It gets the `testId`s from the view pressed up to the window's root, and
 + * returns whether it took the press. `null` ends it.
++ *
++ * `except`: those with such a `testId`, and all that is in them, are used as
++ * ever. `about(path)`: the `testId` of what a press there is about, or
++ * `null`, also of one beside it. While the pointer is there, that Surface has an outline of
++ * `color`. No platform reports the pointer over a button, so there it is
++ * the Surface around it.
 + */
-+export function inspectPresses(f) {
++export function inspectPresses(f, { except, about, color = { system: 'accent' } } = {}) {
 +  const was = inspector;
-+  inspector = f;
-+  if (!was === !f) return;
++  inspector = f && { press: f, except, about, color: wireColor(color) };
++  if (!was === !f) return mark();
 +  for (const m of nodes.values()) {
 +    if (f) arm(m);
 +    else disarm(m);
 +  }
++  pointed.clear();
++  mark();
 +}
 +
 +const testIdOf = (m) =>
@@ -3112,34 +3541,83 @@ index f15c716..1836054 100644
 +    ? untrack(() => read(m.view.client.get('AccessibilityIdentifier')))
 +    : m.now.get('AccessibilityIdentifier');
 +
++const isNamed = (m) => m.view.kind === 'surface' && !!testIdOf(m);
++const excepted = (path) => !!inspector.except && path.some((id) => inspector.except.test(id));
++
++/** Whether it is a button that can't be pressed, whatever `arm` shows. */
++const isOff = (m) => m.view.kind === 'button' && m.now.get('Enabled') === false;
++
 +function arm(m) {
-+  if (m.view.kind === 'button' && m.now.get('Enabled') === false) {
++  // One that is used as ever only tells that the pointer is not over what is behind it.
++  const armed = !excepted(pathOf(m));
++  if (m.armed && !armed) disarm(m);
++  m.armed = armed;
++  if (m.armed && isOff(m)) {
 +    emit({ SetProp: { id: m.id, prop: { Enabled: true } } });
-+  } else if (m.view.kind === 'surface' && testIdOf(m) && !m.on.click) {
-+    m.armed = true;
-+    emit({ SetProp: { id: m.id, prop: { Clickable: true } } });
-+    emit({ Listen: { id: m.id, events: m.mask | MASK.CLICKED } });
++  } else if (isNamed(m)) {
++    if (m.armed && !m.on.click) emit({ SetProp: { id: m.id, prop: { Clickable: true } } });
++    emit({ SetProp: { id: m.id, prop: { Hoverable: true } } });
++    emit({ Listen: { id: m.id, events: m.mask | MASK.HOVER | (m.armed ? MASK.CLICKED : 0) } });
 +  }
 +}
 +
 +function disarm(m) {
-+  if (m.view.kind === 'button' && m.now.get('Enabled') === false) {
++  if (m.armed && isOff(m)) {
 +    emit({ SetProp: { id: m.id, prop: { Enabled: false } } });
-+  } else if (m.armed) {
-+    m.armed = false;
-+    emit({ SetProp: { id: m.id, prop: { Clickable: m.now.get('Clickable') ?? false } } });
++  } else if (isNamed(m)) {
++    if (m.armed && !m.on.click) emit({ SetProp: { id: m.id, prop: { Clickable: m.now.get('Clickable') ?? false } } });
++    emit({ SetProp: { id: m.id, prop: { Hoverable: m.now.get('Hoverable') ?? false } } });
 +    emit({ Listen: { id: m.id, events: m.mask } });
 +  }
++  m.armed = false;
 +}
 +
 +function inspected(m) {
 +  if (!inspector) return false;
++  const path = pathOf(m);
++  if (excepted(path)) return isOff(m);
 +  try {
-+    return inspector(pathOf(m)) === true;
++    return inspector.press(path) === true || isOff(m);
 +  } catch (e) {
 +    report('error in inspector', e);
 +    return true;
 +  }
++}
++
++/** The pointer came over `m`, or left it. */
++function point(m, over) {
++  if (over) pointed.add(m);
++  else pointed.delete(m);
++  mark();
++}
++
++/** Outline what a press would be about, where the pointer is now. */
++function mark() {
++  let over = [];
++  for (const m of pointed) {
++    if (nodes.get(m.id) !== m) {
++      pointed.delete(m);
++      continue;
++    }
++    const path = [];
++    for (let at = m; at; at = at.parent) path.push(at);
++    if (path.length > over.length) over = path;
++    if (!excepted(pathOf(m))) continue;
++    over = [];
++    break;
++  }
++  let id = null;
++  if (over.length && inspector.about) guard('error in inspector', () => (id = inspector.about(pathOf(over[0]))));
++  const is = (m) => isNamed(m) && testIdOf(m) === id;
++  const next = id === null ? undefined : (over.find(is) ?? [...nodes.values()].find(is));
++  if (next === marked) return;
++  const show = (m, props) => {
++    for (const name of Object.keys(props)) emit({ SetProp: { id: m.id, prop: { [name]: props[name] } } });
++  };
++  if (marked && nodes.get(marked.id) === marked)
++    show(marked, Object.fromEntries(Object.keys(UNMARKED).map((name) => [name, marked.now.get(name) ?? UNMARKED[name]])));
++  marked = next;
++  if (next) show(next, { BorderColor: inspector.color, BorderWidth: 2, Cursor: 'Crosshair' });
 +}
 +
 +let contextClick = null;
@@ -3169,7 +3647,7 @@ index f15c716..1836054 100644
  }
  
  /**
-@@ -3427,6 +3561,7 @@ function nodeEvent({ id, seq, subject, kind }) {
+@@ -3427,6 +3627,7 @@ function nodeEvent({ id, seq, subject, kind }) {
    if (!m) return;
    if (subject === m.subject) heard(m);
    handlerWindow = m.win;
@@ -3177,7 +3655,15 @@ index f15c716..1836054 100644
    if (m.view instanceof Component) return componentEvent(m, seq, kind, subject);
    if (kind === 'Clicked') return call(m, 'click');
    if (kind === 'Submitted') return call(m, 'submit');
-@@ -3452,6 +3587,9 @@ function nodeEvent({ id, seq, subject, kind }) {
+@@ -3443,6 +3644,7 @@ function nodeEvent({ id, seq, subject, kind }) {
+     case 'SelectionChanged':
+       return call(m, 'select', value);
+     case 'HoverChanged':
++      if (inspector) point(m, value);
+       return call(m, 'hover', value);
+     case 'FocusChanged':
+       return call(m, 'focus', value);
+@@ -3452,6 +3654,9 @@ function nodeEvent({ id, seq, subject, kind }) {
        return call(m, 'pointer', pointerEvent(value));
      case 'AccessibilityAdjusted':
        return call(m, 'adjust', value);
@@ -3187,7 +3673,7 @@ index f15c716..1836054 100644
      default:
        return undefined;
    }
-@@ -3512,6 +3650,7 @@ function dispatch(events) {
+@@ -3512,6 +3717,7 @@ function dispatch(events) {
          report('an event from the core was lost (a bug in aluminium)', `${name}: ${error}`);
        } else if (!event.Rejected) {
          shell.shellEvent(event);
