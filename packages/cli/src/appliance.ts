@@ -12,9 +12,9 @@ import { mustFinish, runCommandsToTheirEnd } from './utils/run-to-end.js';
 // entry directly.
 ensureHelperBinOnPath();
 
-// Windows' resolver doesn't implement RFC 6761 `.localhost`, which the
-// microVM runtime's URLs (`api.appliance.localhost`, per-deploy
-// hostnames) depend on — teach this process' fetch to resolve them.
+// Not every system knows the `.localhost` names that the microVM
+// runtime's URLs have (`api.appliance.localhost`, per-deploy hostnames),
+// so this process' fetch finds them itself, always at loopback.
 ensureLocalhostFetch();
 
 runCommandsToTheirEnd();
