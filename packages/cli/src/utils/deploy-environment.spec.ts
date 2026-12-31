@@ -58,6 +58,38 @@ it.each([
   expect(await offered('local', projects, environments)).toBe(name);
 });
 
+it('asks again when production appeared while the question waited', async () => {
+  setActiveProfileOverride('local');
+  let environments = list();
+  const createEnvironment = vi.fn(async () => failure);
+  const client = {
+    listProjects: async () => list('demo'),
+    listEnvironments: async () => environments,
+    createEnvironment,
+  } as never;
+  vi.mocked(input).mockImplementation((async ({ default: offered }: { default: string }) => {
+    environments = list('production');
+    return offered;
+  }) as never);
+  const program = registerManifestOptions(new Command());
+  await runDeploy({ client, apiUrl: '', program, opts: { yes: false } }).catch(() => {});
+  expect(vi.mocked(input).mock.calls.map(([question]) => question.default)).toEqual(['dev', 'production']);
+  expect(createEnvironment).not.toHaveBeenCalledWith(expect.objectContaining({ name: 'dev' }));
+});
+
+it('takes a name that was typed, whatever changed meanwhile', async () => {
+  setActiveProfileOverride('local');
+  let environments = list();
+  const client = { listProjects: async () => list('demo'), listEnvironments: async () => environments } as never;
+  vi.mocked(input).mockImplementation((async () => {
+    environments = list('production');
+    return 'staging';
+  }) as never);
+  const program = registerManifestOptions(new Command());
+  await runDeploy({ client, apiUrl: '', program, opts: { yes: false } }).catch(() => {});
+  expect(input).toHaveBeenCalledTimes(1);
+});
+
 it('stays with production on another server', async () => {
   expect(await offered('cloud', list(), list())).toBe('production');
 });

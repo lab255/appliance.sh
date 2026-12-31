@@ -290,7 +290,17 @@ async function resolveTarget(
         'No environment to deploy to. Pass `<environment>` as an argument or run `appliance setup` to link this folder.'
       );
     }
-    environmentName = await input({ message: 'Environment name:', default: await offerEnvironment(projectName) });
+    for (let offered = await offerEnvironment(projectName); ; ) {
+      environmentName = await input({ message: 'Environment name:', default: offered });
+      if (environmentName !== offered) break;
+      // The question may have waited for long: an offer that was taken must still be the right one.
+      const now = await offerEnvironment(projectName);
+      if (now === offered) break;
+      console.log(
+        chalk.yellow(`The environments of ${projectName} changed, or can not be read any more. Please choose again.`)
+      );
+      offered = now;
+    }
     if (!environmentName) throw new Error('Environment name is required.');
     source = source === 'link' ? 'link' : 'prompt';
   }
