@@ -276,6 +276,13 @@ test('install, open, stop and uninstall, agreeing to each thing first', async ()
   assert.deepEqual(JSON.parse(await readFile(join(home, 'apps.json'), 'utf8'))[id].granted, ['mount:data']);
   assert.equal(await store.open(id), 'http://127.0.0.1:4555/');
   assert.equal((await store.installed())[0].running, true);
+  // It was never stopped, but its machine was: the first answer is already right.
+  process.env.APPS_MACHINE = 'broken';
+  assert.equal((await store.installed())[0].running, true, 'nobody knows better');
+  process.env.APPS_MACHINE = 'off';
+  assert.equal((await store.installed())[0].running, false);
+  delete process.env.APPS_MACHINE;
+  assert.equal(await store.open(id), 'http://127.0.0.1:4555/');
   await store.stop(id);
   assert.equal((await store.installed())[0].running, false);
 
