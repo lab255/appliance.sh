@@ -5,7 +5,7 @@ import { hasNewerLicense, isClosed, licenseMeant, namesSeveral, OLD_LICENSES, PU
 import { choicesOf, fieldsOf, limitsOf, modelAt, nearest, valueAt } from './model';
 import { problem, wrongValue, type ManifestProblem, type Path } from './problem';
 import { fieldPath } from './quote';
-import { holdsPrivateKey, looksLikeSecret } from './secret';
+import { holdsPrivateKey, holdsSecret, looksLikeSecret } from './secret';
 import { orList } from './sentences';
 
 type Issue = z.core.$ZodIssue;
@@ -45,15 +45,33 @@ export function checkManifest(raw: unknown, options: CheckOptions = {}): Manifes
         : problem('manifest.unknown', ['manifest'], value),
     ];
   }
-  const parsed =
-    kind === 'v1'
-      ? applianceV1FileInput.safeParse(raw)
-      : applianceV2Input.safeParse(options.isAppFile ? raw : withoutSchemaField(raw));
+  const file = options.isAppFile ? raw : withoutSchemaField(raw);
+  const issues = (kind === 'v1' ? applianceV1FileInput : applianceV2Input).safeParse(file).error?.issues ?? [];
   const meant = new Set<string>();
-  const described = (parsed.error?.issues ?? []).flatMap((issue) => describe(issue, raw, kind, meant));
+  const described = [
+    ...issues.flatMap((issue) => describe(issue, raw, kind, meant)),
+    ...(issues.some(({ path }) => path.length === 1 && path[0] === 'type') ? whateverTheType(raw, kind) : []),
+  ];
   // `prot` is the one mistake, and that `port` is missing is the same one.
   const found = described.filter(({ path }) => !meant.has(path));
   return tidy([...found, ...notes(raw, kind, options)], raw);
+}
+
+/**
+ * What is wrong in the fields that every type has. Without a type that it
+ * knows, a model looks at nothing else.
+ */
+function whateverTheType(raw: object, kind: 'v1' | 'v2'): ManifestProblem[] {
+  const [model, types] =
+    kind === 'v1'
+      ? [applianceV1FileInput, ['framework', 'container']]
+      : [applianceV2FileInput, ['container', 'binary', 'compound']];
+  const shared = types.map((type) => fieldsOf(modelAt(model, { type }, [])));
+  const file = { ...raw, type: types[0] };
+  return (model.safeParse(file).error?.issues ?? [])
+    .filter(({ path }) => path.length && shared.every((fields) => fields.includes(String(path[0]))))
+    .filter(({ path }) => path[0] !== 'payload' && path[0] !== 'type')
+    .flatMap((issue) => describe(issue, file, kind, new Set()));
 }
 
 /** One sentence for each mistake: a rule can report the same one twice. */
@@ -73,11 +91,7 @@ function tidy(problems: ManifestProblem[], raw: unknown): ManifestProblem[] {
 
 /** What is worth a look, and what only the code of the commands refuses. */
 function notes(raw: object, kind: 'v1' | 'v2', { isCode, here }: CheckOptions): ManifestProblem[] {
-  const found = isCode ? [] : keysIn(raw);
-  for (const [name, value] of Object.entries((isCode ? undefined : valueAt(raw, ['env'])) ?? {})) {
-    if (typeof value === 'string' && looksLikeSecret(value) && !holdsPrivateKey(value))
-      found.push(problem(kind === 'v1' ? 'env.secret' : 'env.secret:app', ['env', name], name));
-  }
+  const found = isCode ? [] : secretsIn(raw, kind);
   if (kind === 'v1') {
     const framework = valueAt(raw, ['framework']);
     if (typeof framework === 'string' && !['auto', 'node', 'python', 'other'].includes(framework)) {
@@ -94,12 +108,31 @@ function notes(raw: object, kind: 'v1' | 'v2', { isCode, here }: CheckOptions): 
   return found;
 }
 
-/** The fields that hold a private key. */
-function keysIn(value: unknown, path: Path = []): ManifestProblem[] {
-  if (typeof value === 'string') return holdsPrivateKey(value) ? [problem('file.key', path, fieldPath(path))] : [];
+/** Each text in a file, wherever it is. */
+function textsIn(value: unknown, path: Path = []): Array<[path: Path, text: string]> {
+  if (typeof value === 'string') return [[path, value]];
   if (typeof value !== 'object' || value === null || path.length > 20) return [];
   const isList = Array.isArray(value);
-  return Object.entries(value).flatMap(([key, one]) => keysIn(one, [...path, isList ? Number(key) : key]));
+  return Object.entries(value).flatMap(([key, one]) => textsIn(one, [...path, isList ? Number(key) : key]));
+}
+
+/** What holds a private key, and where a secret can be that looks like one. */
+function secretsIn(raw: object, kind: 'v1' | 'v2'): ManifestProblem[] {
+  return textsIn(raw).flatMap(([path, text]) => {
+    if (holdsPrivateKey(text)) return [problem('file.key', path, fieldPath(path))];
+    const [parent, field, name] = [path[path.length - 4], path[path.length - 2], path[path.length - 1]];
+    if (field === 'env' && path.length === 2) {
+      if (kind === 'v1') return looksLikeSecret(text) ? [problem('env.secret', path, name)] : [];
+      return holdsSecret(text) ? [problem('env.secret:app', path, name)] : [];
+    }
+    if (kind === 'v1' || !holdsSecret(text)) return [];
+    if (field === 'env' && parent === 'services') {
+      return [problem('env.secret:app', path, `${String(path[path.length - 3])}.${String(name)}`)];
+    }
+    // The arguments of a program, and the command of a health check.
+    const isCommand = typeof name === 'number' && (field === 'args' || field === 'command');
+    return isCommand ? [problem('command.secret', path, fieldPath(path))] : [];
+  });
 }
 
 function missingHere(service: unknown, path: Path, here: string): ManifestProblem[] {
@@ -143,11 +176,20 @@ function describe(issue: Issue, raw: unknown, kind: 'v1' | 'v2', meant: Set<stri
   ];
 }
 
-const isNumberInQuotes = (value: unknown): value is string => typeof value === 'string' && /^\d{1,9}$/.test(value);
+/** A number that is only written as a text, and is right without the quotes. */
+const isNumberInQuotes = (value: unknown, model: z.ZodType | undefined): value is string =>
+  typeof value === 'string' && /^\d{1,9}$/.test(value) && Boolean(model?.safeParse(Number(value)).success);
 
 /** A number that is wrong, and what to say when it is only written as a text. */
-const wrongNumber = (key: 'port.invalid' | 'ports.guest', path: Path, value: unknown): ManifestProblem =>
-  isNumberInQuotes(value) ? { ...problem('field.type:number', path, value), code: key } : wrongValue(key, path, value);
+const wrongNumber = (
+  key: 'port.invalid' | 'ports.guest',
+  path: Path,
+  value: unknown,
+  model: z.ZodType | undefined
+): ManifestProblem =>
+  isNumberInQuotes(value, model)
+    ? { ...problem('field.type:number', path, value), code: key }
+    : wrongValue(key, path, value);
 
 /** What fits any field. */
 function anyField(issue: Issue, value: unknown, raw: unknown, model: z.ZodType): ManifestProblem {
@@ -166,8 +208,9 @@ function anyField(issue: Issue, value: unknown, raw: unknown, model: z.ZodType):
   }
   if (choices.length) return problem('field.choice', path, text, value, choices);
   if (isNumber) {
-    if (isNumberInQuotes(value)) return problem('field.type:number', path, value);
-    if (typeof value !== 'number') return problem('field.type', path, text, 'a number');
+    if (isNumberInQuotes(value, at)) return problem('field.type:number', path, value);
+    if (typeof value !== 'number' && !/^-?\d+$/.test(String(value)))
+      return problem('field.type', path, text, 'a number');
     return problem('field.range', path, text, value, ...limitsOf(at));
   }
   if (issue.code === 'invalid_type')
@@ -198,7 +241,9 @@ function projectField(issue: Issue, value: unknown, raw: unknown): ManifestProbl
     case 'type':
       return problem('type.invalid:project', path, value);
     case 'port':
-      return value === undefined ? problem('port.missing', path) : wrongNumber('port.invalid', path, value);
+      return value === undefined
+        ? problem('port.missing', path)
+        : wrongNumber('port.invalid', path, value, modelAt(applianceV1FileInput, raw, path));
     case 'platform':
       return wrongValue('platform.invalid', path, value);
     case 'memory':
@@ -291,7 +336,7 @@ function appField(issue: Issue, value: unknown, raw: unknown): ManifestProblem |
     case 'ports.name':
       return wrongValue('ports.name', path, value);
     case 'ports.guest':
-      return wrongNumber('ports.guest', path, value);
+      return wrongNumber('ports.guest', path, value, modelAt(applianceV2FileInput, raw, path));
     case 'ports.protocol':
       return wrongValue('ports.protocol', path, value);
     case 'ports.expose':

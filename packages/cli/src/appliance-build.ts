@@ -11,7 +11,13 @@ import {
   registerManifestOptions,
   resolveApplianceDir,
 } from './utils/common.js';
-import { buildApplianceZip, hostContexts, packableManifest, packageRunnableAppliance } from './utils/build-package.js';
+import {
+  buildApplianceZip,
+  hostContexts,
+  noteSecrets,
+  packableManifest,
+  packageRunnableAppliance,
+} from './utils/build-package.js';
 import { readManifestFile } from './utils/project-file.js';
 import { imageBuilder } from './utils/image-build.js';
 import { inQuotes } from './utils/errors.js';
@@ -84,7 +90,8 @@ if (packageMode) {
               `Next: to run this project as it is, use ${howToRun(manifestPath)}.`
           );
         }
-        const manifest = packableManifest(raw, projectDir, path.basename(manifestPath));
+        const isBuilt = !opts.image.length && !opts.build.length;
+        const manifest = packableManifest(raw, projectDir, path.basename(manifestPath), { isBuilt });
         const outputPath = path.resolve(opts.out ?? `${manifest.name}.appliance.zip`);
         const result = await packageRunnableAppliance({
           manifest,
@@ -96,6 +103,7 @@ if (packageMode) {
           buildImage: opts.vm ? hostContexts(projectDir, imageBuilder(projectDir, opts.vm)) : undefined,
           onStage: stage,
         });
+        for (const note of noteSecrets(manifest)) stage(note);
         if (opts.json) {
           emit({
             type: 'result',

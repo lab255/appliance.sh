@@ -567,6 +567,20 @@ export const ROWS: Row[] = [
     says: 'The value of "API_KEY" looks like a secret. Everyone who installs this app receives what is in `env`. Take it out if it is one.',
   },
   {
+    key: 'command.secret',
+    path: 'payload.targets.linux/arm64.args[1]',
+    v2: {
+      type: 'binary',
+      payload: {
+        targets: {
+          'linux/arm64': { root: 'payload/arm64', entrypoint: 'app', args: ['--quiet', `--token=${SECRET}`] },
+        },
+      },
+    },
+    folder: { ...V2_FOLDER, 'payload/arm64/app': '' },
+    says: '`payload.targets.linux/arm64.args[1]` looks like it holds a secret. Everyone who installs this app receives it. Take it out if it is one.',
+  },
+  {
     key: 'resources.range',
     path: 'resources.memoryMib',
     v2: { resources: { memoryMib: 256 } },
@@ -803,6 +817,29 @@ export const ROWS: Row[] = [
     says: 'keys/release.txt looks like a private key. Everything in this folder can end up in the app. Keep keys outside it.',
   },
   {
+    key: 'folder.key:build',
+    path: '',
+    v2: {},
+    folder: {
+      ...V2_FOLDER,
+      '.dockerignore': '*.pem\n!certs/*.pem',
+      'dev.pem': '-----BEGIN PRIVATE KEY-----',
+      'certs/server.pem': '-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----',
+    },
+    says: 'certs/server.pem looks like a private key, and the app is built from all of this folder. Keep keys outside it, or name this file in .dockerignore.',
+  },
+  {
+    key: 'folder.key:payload',
+    path: 'payload.targets.linux/arm64.root',
+    v2: binary,
+    folder: {
+      ...V2_FOLDER,
+      'payload/arm64/app': '',
+      'payload/arm64/etc/ssl/private/server.key': '-----BEGIN PRIVATE KEY-----',
+    },
+    says: 'payload/arm64/etc/ssl/private/server.key looks like a private key, and everyone who installs this app would get it. Take it out.',
+  },
+  {
     key: 'folder.link',
     path: '',
     v1: {},
@@ -833,5 +870,6 @@ export const SAID_BY_THE_COMMAND: readonly string[] = [
   'file.unreadable',
   'file.link',
   'file.large',
+  'file.extension',
   'file.code',
 ];

@@ -3,10 +3,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Command } from 'commander';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applianceFileSchema, jsonMistake } from '@appliance.sh/sdk';
 import { ROWS, V1, V1_FOLDER, V2, V2_FOLDER } from '../../sdk/src/check/check.data.js';
-import { packableManifest, packageRunnableAppliance } from './utils/build-package.js';
+import { hostContexts, packableManifest, packageRunnableAppliance } from './utils/build-package.js';
 import { verifyBundle } from './utils/bundle-read.js';
 import { extractApplianceFile, registerManifestOptions } from './utils/common.js';
 import { readManifestFile } from './utils/project-file.js';
@@ -32,6 +32,7 @@ function run(args: string[], bun: string[] = []) {
   const { status, stdout, stderr } = spawnSync('bun', [...bun, appliance, ...args], {
     cwd: dir,
     encoding: 'utf8',
+    timeout: 30_000,
     // Bun keeps what it compiles in the home folder, unless it is told not to.
     env: {
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0',
@@ -39,6 +40,9 @@ function run(args: string[], bun: string[] = []) {
       SystemRoot: process.env.SystemRoot,
       HOME: home,
       USERPROFILE: home,
+      TMPDIR: root,
+      TMP: root,
+      TEMP: root,
       NO_COLOR: '1',
     },
   });
@@ -98,6 +102,12 @@ describe('appliance check', () => {
     ['something else than JSON', 'file.not-json', () => write('appliance.json', '{'), 'at line 1, column 2: '],
     ['a large file', 'file.large', () => write('appliance.json', `"${'x'.repeat(256 * 1024)}"`), 'larger than 256 KB'],
     ['a name in no folder', 'file.not-found', () => ['-f', 'no/other.json'], 'There is no file at '],
+    [
+      'a file with another ending',
+      'file.extension',
+      () => (write('shop.conf', V1), write('index.js', ''), ['-f', 'shop.conf']),
+      'Rename shop.conf, like appliance.json.',
+    ],
     ['code', 'file.code', () => write('appliance.js', 'throw new Error("ran")'), '`appliance check` runs no code'],
   ])('says what to do with %s', (_, code, prepare, says) => {
     const args = prepare() ?? [];
@@ -107,6 +117,19 @@ describe('appliance check', () => {
     expect(stderr).toBe('');
     expect(stdout).not.toContain('ran');
     expect(problemsOf(args)).toEqual([expect.objectContaining({ code, level: 'problem', path: '' })]);
+  });
+
+  it('takes a file of an app with any ending, as `package` does', () => {
+    write('shop.conf', { ...V2, assets: undefined });
+    expect(run(['check', '-f', 'shop.conf']).status).toBe(0);
+  });
+
+  // Windows has no such files.
+  it.skipIf(process.platform === 'win32')('waits for no pipe, and nor does `configure`', () => {
+    expect(spawnSync('mkfifo', [path.join(dir, 'Dockerfile'), path.join(dir, 'package.json')]).status).toBe(0);
+    expect(run(['configure', '--yes']).status).toBe(0);
+    write('appliance.json', { manifest: 'v1', type: 'container', name: 'shop', port: 80 });
+    expect(problemsOf()).toEqual([expect.objectContaining({ code: 'dockerfile.missing' })]);
   });
 
   it('prints the schema', () => {
@@ -126,7 +149,7 @@ describe('appliance check', () => {
       };
       close(require('node:child_process'), ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']);
       close(require('node:net'), ['connect', 'createConnection']);
-      close(fs, ['writeFileSync', 'writeFile', 'mkdirSync', 'mkdtempSync', 'createWriteStream', 'renameSync']);
+      close(fs, ['writeFileSync', 'writeFile', 'mkdirSync', 'mkdtempSync', 'createWriteStream', 'renameSync', 'linkSync', 'copyFileSync']);
       close(globalThis, ['fetch']);`
     );
     write('appliance.json', { $schema: 'https://example.com/schema.json', ...V2, colour: 'red' });
@@ -180,7 +203,14 @@ describe('the commands', () => {
   const isLinked = ({ folder }: (typeof ROWS)[number]) =>
     Object.values(folder ?? {}).some((text) => text.startsWith('-> '));
   const rows = ROWS.filter((row) => process.platform !== 'win32' || !isLinked(row));
-  const NOTES = ['env.secret:app', 'license.public-domain', 'payload.here', 'assets.no-icon', 'folder.link'];
+  const NOTES = [
+    'env.secret:app',
+    'command.secret',
+    'license.public-domain',
+    'payload.here',
+    'assets.no-icon',
+    'folder.link',
+  ];
 
   it.each(rows.filter(({ v2 }) => v2).map((row) => [`${row.key} ${row.says}`, row] as const))(
     '`package` refuses with the same sentence: %s',
@@ -225,6 +255,24 @@ describe('the commands', () => {
     ]);
   });
 
+  it('take a file whatever its hint for editors says', async () => {
+    write('appliance.json', { ...V1, $schema: 1 });
+    expect((await extractApplianceFile(manifestCommand())).success).toBe(true);
+    for (const file of [V1, V2]) {
+      write('appliance.json', { ...file, $schema: 1 });
+      expect(JSON.parse(run(['manifest', 'read', '.']).stdout)).toMatchObject({ ok: true });
+    }
+  });
+
+  it('refuse a project in a file with another ending, in the words of the check', async () => {
+    write('shop.conf', V1);
+    const command = registerManifestOptions(new Command('dev')).parse(['-f', path.join(dir, 'shop.conf')], {
+      from: 'user',
+    });
+    const result = await extractApplianceFile(command);
+    expect(!result.success && result.error.message).toBe(problemsOf(['-f', 'shop.conf'])[0].message);
+  });
+
   it('say what to do in a folder without a file, and for an app file that is not there', () => {
     expect(run(['package']).stderr).toContain(`There is no appliance.json in ${dir}, so there is nothing to package.`);
     // `configure` writes the other kind of file, which `package` does not take.
@@ -250,6 +298,65 @@ describe('an app file', () => {
   it('never has the `$schema` of the project', async () => {
     const { outputPath } = await pack({ $schema: 'https://appliance.sh/schema/appliance.json', ...manifest });
     expect(verifyBundle(outputPath).manifest).not.toHaveProperty('$schema');
+  });
+
+  const KEY = '-----BEGIN PRIVATE KEY-----\nabc';
+
+  it.each([
+    ['payload/bin/etc/ssl/private/server.key', KEY],
+    ['payload/bin/server.pem', `-----BEGIN CERTIFICATE-----\n${'abc\n'.repeat(500)}-----END CERTIFICATE-----\n${KEY}`],
+    ['payload/bin/node_modules/a/id_ed25519', ''],
+    ['assets/README.md', KEY],
+  ])('holds no private key: %s', async (name, text) => {
+    write(name, text);
+    const raw = name.startsWith('assets/') ? { ...manifest, assets: { readme: name } } : manifest;
+    const says = `${name} looks like a private key, and everyone who installs this app would get it.`;
+    expect(() => packableManifest(raw, dir)).toThrow(says);
+    // Again for each file that is packed: it may be new since then.
+    const outputPath = path.join(dir, 'a.zip');
+    await expect(
+      packageRunnableAppliance({ manifest: packableManifest(raw), projectDir: dir, outputPath })
+    ).rejects.toThrow(says);
+    expect(fs.existsSync(outputPath)).toBe(false);
+  });
+
+  it('is built from no folder with a private key', async () => {
+    const build = vi.fn(async () => {});
+    const from = (source: { context: string; dockerfile?: string }) =>
+      hostContexts(dir, build)(source, 'linux/arm64', path.join(dir, 'i.tar'));
+    write('server/Dockerfile', '');
+    write('server/a/b/c/dev.key', KEY);
+    expect(() => from({ context: 'server' })).toThrow('a/b/c/dev.key looks like a private key');
+    expect(build).not.toHaveBeenCalled();
+    write('server/.dockerignore', '**/*.key');
+    await from({ context: 'server' });
+    expect(build).toHaveBeenCalledOnce();
+    // The Dockerfile's own list is the one that counts.
+    write('server/web', '');
+    write('server/web.dockerignore', 'x');
+    expect(() => from({ context: 'server', dockerfile: 'web' })).toThrow('looks like a private key');
+  });
+
+  it('can be made with an image that is ready, whatever is in the folder that it was built from', () => {
+    write('assets/icon.png', '');
+    write('node_modules/a/test/key.pem', KEY);
+    expect(() => packableManifest(V2, dir)).toThrow('node_modules/a/test/key.pem looks like a private key');
+    expect(() => packableManifest(V2, dir, 'appliance.json', { isBuilt: false })).not.toThrow();
+  });
+
+  it('is made with a word about a value that looks like a secret', () => {
+    write('appliance.json', { ...manifest, env: { API_TOKEN: 'aB3xK9mQ2pL7vR5tY8wZ' } });
+    const note =
+      'Note: The value of "API_TOKEN" looks like a secret. Everyone who installs this app receives what is in `env`. ' +
+      'Take it out if it is one.';
+    const { status, stdout, stderr } = run(['package']);
+    expect(status, stderr).toBe(0);
+    expect(stdout.split('\n').filter((line) => line.startsWith('Note'))).toEqual([note]);
+    const events = run(['package', '--json']).stdout.trim().split('\n');
+    expect(events.map((line) => JSON.parse(line)).slice(-2)).toMatchObject([
+      { type: 'stage', message: note },
+      { type: 'result' },
+    ]);
   });
 
   // Windows makes links only with a special right.

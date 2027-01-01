@@ -16,6 +16,7 @@ export type Path = readonly PropertyKey[];
 
 const NOTES = new Set([
   'env.secret:app',
+  'command.secret',
   'license.public-domain',
   'payload.here',
   'assets.no-icon',
@@ -23,6 +24,7 @@ const NOTES = new Set([
   'framework.none',
   'start.none',
   'folder.link',
+  'folder.many',
 ]);
 
 const codeOf = (key: string): string => key.split(':')[0];

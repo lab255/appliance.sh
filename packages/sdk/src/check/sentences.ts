@@ -77,6 +77,8 @@ export const SENTENCES = {
     `${file} is a link to a place outside its folder, so it is not read. Put the file itself in the folder.`,
   'file.code': (file: string) =>
     `${file} is code, and \`appliance check\` runs no code. Name an appliance.json with --file, or see what the code gives with \`appliance manifest read\`.`,
+  'file.extension': (file: string) =>
+    `A project to run needs a file that ends in .json. Rename ${file}, like appliance.json.`,
   'file.large': (file: string) => `${file} is larger than 256 KB, which is more than a project file can be.`,
   'file.key': (path: string) =>
     `\`${path}\` holds what looks like a private key. A project file is not a place for one. Take it out.`,
@@ -184,6 +186,8 @@ export const SENTENCES = {
   'env.secret:app': (name: unknown) =>
     `The value of ${quote(name)} looks like a secret. ` +
     'Everyone who installs this app receives what is in `env`. Take it out if it is one.',
+  'command.secret': (path: string) =>
+    `\`${path}\` looks like it holds a secret. Everyone who installs this app receives it. Take it out if it is one.`,
   'resources.range': range,
   'assets.icon-type': () => 'The icon must be a PNG, JPEG or WebP picture.',
   'assets.readme-type': () => 'The readme must be a Markdown file, like assets/README.md.',
@@ -228,6 +232,18 @@ export const SENTENCES = {
   // The folder.
   'folder.key': (path: string) =>
     `${path} looks like a private key. Everything in this folder can end up in the app. Keep keys outside it.`,
+  'folder.key:build': (path: string) =>
+    `${path} looks like a private key, and the app is built from all of this folder. ` +
+    'Keep keys outside it, or name this file in .dockerignore.',
+  'folder.key:payload': (path: string) =>
+    `${path} looks like a private key, and everyone who installs this app would get it. Take it out.`,
+  'folder.many': (most: number) =>
+    `Only the first ${most} files of this folder were looked at. One after them can still be a private key.`,
+  'folder.many:build': (most: number) =>
+    `This folder holds more than ${most} files, too many to look for private keys in. ` +
+    'Name in .dockerignore what the app does not need, like node_modules.',
+  'folder.many:payload': (path: string, most: number) =>
+    `${path} holds more than ${most} files, too many for an app. Take out what it does not need.`,
   'folder.link': (path: string) =>
     `${path} is a link to a place outside this folder. What it leads to is not read, and is not in the app.`,
   'folder.link:used': (path: string, leadsOut: boolean) =>

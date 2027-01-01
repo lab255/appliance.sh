@@ -1,8 +1,6 @@
 // Line breaks, escape codes, what turns the direction of the text around, and
 // letters that look like nothing. A file can come from somebody else.
-const HIDDEN =
-  // eslint-disable-next-line no-control-regex
-  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]/g;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 const LONGEST = 40;
 
 /** Text from a file, on one line and with nothing hidden in it. */

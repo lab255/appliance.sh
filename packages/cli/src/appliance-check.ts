@@ -73,6 +73,8 @@ function check(): Result {
     }
     const raw = readManifestFile(file);
     const here = `linux/${process.arch === 'arm64' ? 'arm64' : 'amd64'}`;
+    const isUnread = manifestKind(raw) === 'v1' && path.extname(file).toLowerCase() !== '.json';
+    if (isUnread) return unread(file, manifestProblem('file.extension', [], path.basename(file)));
     const found = checkManifest(raw, { file: path.basename(file), here });
     const problems = [...found, ...checkFolder(raw, projectFolder(path.dirname(file)), found)];
     return { file, manifest: manifestKind(raw) ?? null, problems };

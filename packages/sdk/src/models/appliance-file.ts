@@ -38,12 +38,12 @@ export const applianceV2FileInput: z.ZodType = z.discriminatedUnion('type', [
 
 /**
  * The manifest in a project's file. `$schema` is for editors: it belongs to the
- * file and not to the app, and an app file never has it.
+ * file and not to the app, whatever it says, and an app file never has it.
  */
 export function withoutSchemaField(raw: unknown): unknown {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
-  const { $schema, ...manifest } = raw as Record<string, unknown>;
-  return $schema === undefined || typeof $schema === 'string' ? manifest : raw;
+  const { $schema: _, ...manifest } = raw as Record<string, unknown>;
+  return manifest;
 }
 
 /** What can be in the file of a project. Each is a definition of its own in the schema. */

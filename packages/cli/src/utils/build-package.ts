@@ -29,8 +29,11 @@ import chalk from 'chalk';
 import {
   ApplianceType,
   BUILD_FILES,
+  checkContext,
   checkFolder,
   checkManifest,
+  type FolderOptions,
+  isPrivateKey,
   manifestProblem,
   withoutNotes,
   withoutSchemaField,
@@ -217,10 +220,31 @@ function refuseLinkOut(folder: string, file: string): void {
   }
 }
 
+/** What goes into an app goes to everyone who installs it. */
+function refuseKey(projectDir: string, file: string): void {
+  const size = fs.lstatSync(path.join(projectDir, file)).size;
+  if (isPrivateKey(projectFolder(projectDir), file, size)) {
+    throw new Error(manifestProblem('folder.key:payload', [], file).message);
+  }
+}
+
+/** What to look at once more in an app that can be packaged as it is. */
+export const noteSecrets = (manifest: ApplianceV2): string[] =>
+  checkManifest(manifest, { isAppFile: true })
+    .filter(({ code }) => code === 'env.secret' || code === 'command.secret')
+    .map(({ message }) => `Note: ${message}`);
+
 /** The manifest of a project, when `appliance package` can make an app file from it and its folder. */
-export function packableManifest(raw: unknown, projectDir?: string, file = 'appliance.json'): ApplianceV2 {
+export function packableManifest(
+  raw: unknown,
+  projectDir?: string,
+  file = 'appliance.json',
+  options: FolderOptions = {}
+): ApplianceV2 {
   const found = checkManifest(raw, { file });
-  const problems = withoutNotes(projectDir ? [...found, ...checkFolder(raw, projectFolder(projectDir), found)] : found);
+  const problems = withoutNotes(
+    projectDir ? [...found, ...checkFolder(raw, projectFolder(projectDir), found, options)] : found
+  );
   if (problems.length) throw new ManifestError(file, problems);
   return applianceV2Input.parse(withoutSchemaField(raw));
 }
@@ -298,13 +322,21 @@ function buildSource(value: string): ImageSource {
 
 /** Find build folders under the project on this computer. */
 export function hostContexts(projectDir: string, build: BuildImage): BuildImage {
+  const looked = new Set<string>();
   return (source, platform, destination) => {
     if ('ref' in source) return build(source, platform, destination);
     const context = path.resolve(projectDir, source.context);
     if (!fs.existsSync(path.join(context, source.dockerfile ?? 'Dockerfile'))) {
       throw new Error('Container runnable packaging needs a Dockerfile or --image <ref-or-tar>.');
     }
-    for (const name of [source.dockerfile ?? 'Dockerfile', '.dockerignore']) refuseLinkOut(context, name);
+    const dockerfile = source.dockerfile ?? 'Dockerfile';
+    for (const name of [dockerfile, `${dockerfile}.dockerignore`, '.dockerignore']) refuseLinkOut(context, name);
+    // Once for all platforms: an image is built for each.
+    if (!looked.has(`${context}#${dockerfile}`)) {
+      const problems = checkContext(projectFolder(context), dockerfile.split(path.sep).join('/'));
+      if (problems.length) throw new ManifestError(path.relative(projectDir, context) || 'This folder', problems);
+      looked.add(`${context}#${dockerfile}`);
+    }
     return build({ ...source, context }, platform, destination);
   };
 }
@@ -397,6 +429,7 @@ function collectAssets(manifest: ApplianceV2, projectDir: string, files: BundleF
     if (!fs.existsSync(sourcePath) || !fs.lstatSync(sourcePath).isFile()) {
       throw new Error(`Manifest asset is missing or not a regular file: ${asset}`);
     }
+    refuseKey(projectDir, asset);
     files.push({ path: asset, sourcePath });
   }
 }
@@ -415,6 +448,7 @@ function addDirectoryFiles(projectDir: string, root: string, files: BundleFileIn
       if (entry.isDirectory()) walk(absolute);
       else if (entry.isFile()) {
         const relative = path.relative(projectDir, absolute).split(path.sep).join('/');
+        refuseKey(projectDir, relative);
         files.push({ path: relative, sourcePath: absolute });
       } else {
         throw new Error(`Binary payload may contain only regular files and directories: ${absolute}`);

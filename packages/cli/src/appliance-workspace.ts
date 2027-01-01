@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { ensureHelperBinOnPath } from '@appliance.sh/helper';
 import { adapterForType, connectAgent, installCommandFor, readAgentKey, supportedAgentTypes } from './utils/agent.js';
-import { packableManifest, packageRunnableAppliance } from './utils/build-package.js';
+import { noteSecrets, packableManifest, packageRunnableAppliance } from './utils/build-package.js';
 import { parseManifestText, readManifestFile } from './utils/project-file.js';
 import { type EngineCapability, engineCapabilities } from './utils/engine-capabilities.js';
 import { guestContext, vmImages } from './utils/image-build.js';
@@ -235,7 +235,9 @@ async function packageProject(name: string, opts: PackageOpts): Promise<void> {
     : parseManifestText(
         guest(opts.vm, `cat ${projectDir(name)}/appliance.json`, `read ${name}'s appliance.json`, true)
       );
-  const manifest = packableManifest(raw, file && path.dirname(file), file && path.basename(file));
+  const manifest = packableManifest(raw, file && path.dirname(file), file && path.basename(file), {
+    isBuilt: false, // in the VM, and not from this folder
+  });
   const result = await packageRunnableAppliance({
     manifest,
     // Files the manifest names besides images, such as an icon, sit
@@ -248,6 +250,7 @@ async function packageProject(name: string, opts: PackageOpts): Promise<void> {
     buildImage: vmImages(opts.vm, guestContext(`/persist/workspace/${name}`)),
     onStage: step,
   });
+  for (const note of noteSecrets(manifest)) console.log(note);
   console.log(chalk.green(`Packaged ${result.outputPath} (${(result.sizeBytes / 1024 / 1024).toFixed(0)} MB)`));
   console.log(`  Install   appliance runtime install ${result.outputPath}`);
 }
