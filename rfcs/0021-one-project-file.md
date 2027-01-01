@@ -89,6 +89,7 @@ From a Dockerfile:
 
 Rules:
 
+- `dockerfile`, `context`, `includes` and `excludes` are paths relative to the project folder. They stay inside it: nothing absolute, no `..`, and no link that leads out.
 - A file has `payload` or `project.build`, never both. With `project.build` the file names no image files; `appliance package` builds them and fills `payload` in, in the app file only.
 - The built app is given `PORT`, the `guest` number of its main port. The main port is the one `ui.port` names, or the one marked `"primary": true`.
 - An app of several services (`"type": "compound"`) gives one build for each service that is built, under `project.services.<name>.build`, where `<name>` is the service's name. A service with its own `payload` needs none.
@@ -110,9 +111,10 @@ What a deployment to a server needs and an installed app does not. It holds thes
 1. **It is JSON.** A project file of the second kind cannot be written as code. The first kind keeps its code form (`appliance.ts`, `appliance.js`).
 2. **It is data.** No field of it is a command that runs on the developer's computer, now or later. What `project.build` describes runs only where images are built. What `project.workspace` describes runs only in the project's machine. The first kind's `scripts.build`, which runs on the developer's computer, has no counterpart here.
 3. **It is small.** A project file larger than 256 KB is refused.
-4. **`project` never leaves the folder.** `appliance package` writes into the app file the second kind exactly as it is today: without `project`, without `$schema`, and with `payload` filled in. The manifest inside an app file stays closed, and reading an app file does not tolerate either field.
+4. **`$schema` is never fetched.** It is a hint for editors. No command of Appliance, and nothing else of it, opens that address.
+5. **`project` never leaves the folder.** `appliance package` writes into the app file the second kind exactly as it is today: without `project`, without `$schema`, and with `payload` filled in. The manifest inside an app file stays closed, and reading an app file does not tolerate either field.
 
-Rule 4 is what keeps every installed Appliance working. A test keeps the model of the last release before this change as a fixture, and reads every packaged sample with it.
+Rule 5 is what keeps every installed Appliance working. A test keeps the model of the last release before this change as a fixture, and reads every packaged sample with it.
 
 ### Who reads it
 
@@ -142,6 +144,14 @@ Rule 4 is what keeps every installed Appliance working. A test keeps the model o
 - **`dev` and `deploy` take one container.** For an app of several services they say so and name `appliance package`.
 - **One processor.** An app file made on Apple silicon holds an image for `linux/arm64` only. `appliance package` says so in its last line.
 
+## Reading and writing in a project folder
+
+These hold for every project folder, whoever wrote what is in it.
+
+- **Reading.** `appliance check`, `appliance package`, and whatever sends a project's files to be built read only files that are inside the folder. A link that leads out of the folder is not followed.
+- **Writing.** What Appliance writes into the folder is never written through a link either. That covers the project file from `appliance configure`, `appliance.v1.json`, a `workspace.json` that is moved into the project file, and the app file from `appliance package`. Each is written under a new name in the folder and then renamed.
+- **Running.** Nothing a project file of the second kind says is run on the developer's computer.
+
 ## Licence values
 
 Today `license` takes exactly one current SPDX licence id. Three things follow from that:
@@ -160,8 +170,12 @@ With this RFC `license` is one of:
 
 Rules:
 
-- The value is 100 characters at most, which is what the Catalogue's list takes.
-- `LicenseRef-Proprietary` stands alone. It cannot be part of an expression, and no other `LicenseRef-` value is taken.
+- The ids come from the SPDX list of one fixed version, which ships with whatever reads the file. The list is never fetched. An id must match it letter for letter, capitals included.
+- `WITH` is followed only by an id from the SPDX list of exceptions, as in `GPL-2.0-only WITH Classpath-exception-2.0`.
+- `LicenseRef-Proprietary` is exact, capitals included, and stands alone. It cannot be part of an expression. No other `LicenseRef-` value is taken, and no `DocumentRef-`.
+- The value is 100 characters at most, which is what the Catalogue's list takes, and plain ASCII.
+- The value is checked against these rules before it is shown anywhere. What is shown can then hold only ids, spaces, brackets and the three words.
+- Whatever reads an app file also takes an id that a later SPDX list has retired, such as `GPL-3.0`, so that a newer Appliance does not refuse an older app file. `appliance check` notes such an id in a project file and names the current one.
 - `appliance check` asks back, as a note and not as a refusal, when the value gives the app away without conditions (`Unlicense`, `CC0-1.0`, `0BSD`): "This gives the app to everybody, to use and change without conditions. If that is not meant, write the licence you mean."
 - Where a person is asked about an app, the licence is shown as in the table. Nothing else about the question changes.
 
@@ -234,7 +248,8 @@ With this RFC the desktop can open a folder of the person's computer as a projec
 **Appliance on the person's computer treats the folder as data.**
 
 - It never runs anything from the folder on the person's computer: no script, no hook, no setting of an editor or an agent.
-- `appliance check`, `appliance package`, and whatever sends the project's files to be built read only files that are inside the folder. A link that leads out of the folder is not followed.
+- Of the project's description it reads only `appliance.json`. A project file written as code (`appliance.ts`, `appliance.js`) is refused in such a folder, and so is a file of the first kind with `scripts.build`. Every command refuses them there with a plain sentence, whoever runs it and from whichever folder inside the project, until the share is ended.
+- The rules of [Reading and writing in a project folder](#reading-and-writing-in-a-project-folder) hold here as everywhere.
 
 **Ending.** Deleting the project, or ending the share, takes the folder out of the machine. It never deletes the folder or anything in it.
 
