@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import chalk from 'chalk';
-import { vmBinary, type EngineVmStatus } from './microvm-up.js';
+import { releaseTrustPin, vmBinary, type EngineVmStatus } from './microvm-up.js';
 
 // Shared plumbing for the `appliance up`/`down`/`logs`/`status` sandbox
 // commands (docs/up.md). These drive the in-guest Docker engine inside
@@ -539,7 +539,8 @@ export async function ensureSandboxVm(vm: string, projectDir: string, opts: Ensu
 
   // `--dev` provisions the dev toolchain + workspace on the SAME VM the
   // deploy runtime lives in (persisted one-way by the engine).
-  const upArgs = ['up', vm, '--dev', '--mount', desiredMount];
+  // The key of the api-server above: without it a VM that has a cluster refuses it.
+  const upArgs = ['up', vm, '--dev', '--mount', desiredMount, ...releaseTrustPin()];
   if (docker) upArgs.push('--docker');
   console.log(
     chalk.cyan(`» bringing up VM '${vm}' (${desiredMount} → ${GUEST_WORKSPACE}${docker ? ' + docker' : ''})`)

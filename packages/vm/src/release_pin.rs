@@ -91,15 +91,23 @@ pub(crate) fn store(vm_dir: &Path, key: &str) -> Result<()> {
     write
 }
 
-/// The keyId to boot with: `supplied` if non-empty (stored for later
-/// starts), else the stored one, else empty. `supplied` must already be
-/// validated.
+/// The keyId to boot with: `supplied` if non-empty, else the stored one,
+/// else empty. `supplied` must already be validated. Stores nothing: that is
+/// for after `check_start`, so that a start which is refused leaves the VM
+/// with the keyId it had.
 pub(crate) fn resolve(vm_dir: &Path, supplied: &str) -> Result<String> {
     if !supplied.is_empty() {
-        store(vm_dir, supplied)?;
         return Ok(supplied.to_string());
     }
     Ok(stored(vm_dir)?.unwrap_or_default())
+}
+
+/// Keep a supplied keyId for later starts. Without one, what is stored stays.
+pub(crate) fn keep(vm_dir: &Path, supplied: &str) -> Result<()> {
+    if supplied.is_empty() {
+        return Ok(());
+    }
+    store(vm_dir, supplied)
 }
 
 /// For the resident host process: the keyId its launcher passed in the
@@ -169,6 +177,7 @@ mod tests {
         let dir = vm_dir("empty");
         assert_eq!(stored(&dir).unwrap(), None);
         assert_eq!(resolve(&dir, "").unwrap(), "");
+        keep(&dir, "").unwrap();
         assert!(!path(&dir).exists(), "an empty keyId is never stored");
         fs::remove_dir_all(dir).unwrap();
     }
@@ -177,6 +186,8 @@ mod tests {
     fn supplied_key_is_stored_and_reused() {
         let dir = vm_dir("reuse");
         assert_eq!(resolve(&dir, KEY_A).unwrap(), KEY_A);
+        assert!(!path(&dir).exists(), "only `keep` stores it");
+        keep(&dir, KEY_A).unwrap();
         assert_eq!(
             fs::read_to_string(path(&dir)).unwrap(),
             format!("{KEY_A}\n")
@@ -197,6 +208,8 @@ mod tests {
         let dir = vm_dir("rotate");
         store(&dir, KEY_A).unwrap();
         assert_eq!(resolve(&dir, KEY_B).unwrap(), KEY_B);
+        assert_eq!(stored(&dir).unwrap().as_deref(), Some(KEY_A));
+        keep(&dir, KEY_B).unwrap();
         assert_eq!(stored(&dir).unwrap().as_deref(), Some(KEY_B));
         assert_eq!(resolve(&dir, "").unwrap(), KEY_B);
         let leftovers: Vec<_> = fs::read_dir(&dir)
@@ -232,6 +245,7 @@ mod tests {
         }
         // An explicit keyId still wins and repairs it.
         assert_eq!(resolve(&dir, KEY_A).unwrap(), KEY_A);
+        keep(&dir, KEY_A).unwrap();
         assert_eq!(stored(&dir).unwrap().as_deref(), Some(KEY_A));
         fs::remove_dir_all(dir).unwrap();
     }
