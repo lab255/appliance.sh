@@ -70,7 +70,7 @@ async function writeMissingManifest(): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     exitWith(
       `There is no appliance.json in ${dir}, so there is nothing to run. No file was written.\n` +
-        'Next: run `appliance configure` there in a terminal, or write appliance.json yourself, for example:\n' +
+        'Next: run `appliance configure --yes` there, which asks nothing, or write appliance.json yourself, for example:\n' +
         `  ${JSON.stringify(guessManifest(dir))}\n` +
         'Several apps at once need a stack: `appliance stack init`.'
     );

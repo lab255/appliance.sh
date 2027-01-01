@@ -172,7 +172,7 @@ async function devWithoutManifest(isTTY: boolean, answer: boolean, ...args: stri
 it('names the command without a terminal, and writes nothing', async () => {
   expect(await devWithoutManifest(false, true)).toBe(1);
   expect(output.join('\n')).toContain(`There is no appliance.json in ${root}`);
-  expect(output.join('\n')).toContain('run `appliance configure` there');
+  expect(output.join('\n')).toContain('run `appliance configure --yes` there');
   expect(fs.readdirSync(root)).toEqual([]);
   expect(deployed()).toEqual([]);
 });

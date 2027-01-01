@@ -1,8 +1,11 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Command } from 'commander';
 import chalk from 'chalk';
+import { checkManifest } from '@appliance.sh/sdk';
 import {
   extractApplianceFile,
+  missingManifest,
   NO_MANIFEST,
   registerManifestOptions,
   resolveApplianceDir,
@@ -10,17 +13,29 @@ import {
   saveApplianceFile,
 } from './utils/common.js';
 import { printCliError } from './utils/errors.js';
+import { ManifestError } from './utils/manifest-error.js';
+import { readManifestFile } from './utils/project-file.js';
 import { howToRun } from './utils/run-hint.js';
-import { askForManifest, guessManifest } from './wizards/appliance.js';
+import { type Answers, askForManifest, fillManifest, guessManifest } from './wizards/appliance.js';
 import * as diff from 'json-diff';
 
 import * as prompt from '@inquirer/prompts';
 
 const program = new Command();
 
-registerManifestOptions(program).description('interactively configure the appliance manifest in this folder');
+registerManifestOptions(program)
+  .description('write or change the appliance.json of this folder: it asks a few questions')
+  .option('--name <name>', 'name of the app')
+  .option('--type <type>', 'framework (Node or Python, without a Dockerfile) or container (with one)')
+  .option('--framework <framework>', 'auto, node or python')
+  .option('--port <port>', 'port that the app listens on')
+  .option('--platform <platform>', 'linux/amd64 or linux/arm64')
+  .option('-y, --yes', 'ask nothing: take the options, and for the rest what the folder says')
+  .option('--force', 'with --yes, also change a file that is there already');
 
 const cmd = program.parse(process.argv);
+const { yes, force } = program.opts<{ yes?: boolean; force?: boolean }>();
+const given = answers(program.opts());
 
 // Chosen once: what is saved at the end is the file that was read, also when
 // others come and go during the questions.
@@ -31,31 +46,39 @@ const isNamed =
   Boolean(cmd.getOptionValue('directory')) || !['appliance.json', undefined].includes(cmd.getOptionValue('file'));
 if (found) cmd.setOptionValue('file', found);
 
-const applianceFileResult = await extractApplianceFile(cmd);
-
-// If a file or directory was specified, but the file was not found, exit with an error.
-if (isNamed && !applianceFileResult.success) {
-  console.error(chalk.red('The specified file was not found.'));
-  process.exit(1);
+if (!yes && !(process.stdin.isTTY && process.stdout.isTTY)) {
+  stop(
+    'This needs a terminal to ask its questions. Without one: `appliance configure --yes`, ' +
+      'with --name, --type and --port if the guess is wrong.'
+  );
 }
+if (yes && !force && found && fs.existsSync(found)) {
+  stop(`There is already ${found}, and nothing was changed. To change it with these options, add --force.`);
+}
+
+const applianceFileResult = await extractApplianceFile(cmd);
 
 if (!applianceFileResult.success) {
   if (applianceFileResult.error.name === NO_MANIFEST) {
+    if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) stop(`Folder not found: ${dir}`);
+    if (isNamed && !yes) stop(missingManifest(dir, 'change'));
     console.log(chalk.dim('No existing manifest found — starting from scratch.'));
   } else {
     // Anything else (parse error, untrusted programmatic manifest) is
     // not safe to silently overwrite with wizard output.
-    console.error(chalk.red(`Could not read the existing manifest: ${applianceFileResult.error.message}`));
-    process.exit(1);
+    stop(applianceFileResult.error.message);
   }
 }
 
 try {
-  const updatedApplianceFile = await askForManifest(applianceFileResult.data ?? guessManifest(dir));
+  const current = applianceFileResult.data ?? guessManifest(dir);
+  const answered = yes ? fillManifest(current, given) : await askForManifest(current, given);
+  refuseWrong(answered);
+  const updatedApplianceFile = { ...schemaField(), ...answered };
 
   console.log(diff.colorize(diff.diff(applianceFileResult.data, updatedApplianceFile)));
 
-  const saveChanges = await prompt.confirm({ message: 'Save changes?', default: true });
+  const saveChanges = yes || (await prompt.confirm({ message: 'Save changes?', default: true }));
   if (!saveChanges) {
     console.log('Changes cancelled.');
     process.exit(0);
@@ -68,4 +91,27 @@ try {
   console.log(`Next: run your app with ${howToRun(file, cmd.getOptionValue('variant'))}`);
 } catch (error) {
   printCliError(error);
+}
+
+function stop(message: string): never {
+  console.error(chalk.red(message));
+  process.exit(1);
+}
+
+/** What the options say. A port is a number in the file. */
+function answers({ name, type, framework, port, platform }: Record<string, string | undefined>): Answers {
+  const all = { name, type, framework, port: port && /^\d+$/.test(port) ? Number(port) : port, platform };
+  return Object.fromEntries(Object.entries(all).filter(([, value]) => value !== undefined));
+}
+
+/** An option can hold anything, and the file is for `appliance check` to be content with. */
+function refuseWrong(manifest: object): void {
+  const problems = checkManifest(manifest).filter(({ code, level }) => level === 'problem' || code === 'field.unknown');
+  if (problems.length) throw new ManifestError('The answer', problems);
+}
+
+/** For editors, and no part of the app: the loader leaves it out. */
+function schemaField(): object {
+  const raw = found && path.extname(found) === '.json' ? (readManifestFile(found) as { $schema?: unknown }) : {};
+  return typeof raw.$schema === 'string' ? { $schema: raw.$schema } : {};
 }

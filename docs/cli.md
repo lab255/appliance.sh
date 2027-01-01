@@ -6,16 +6,62 @@ Appliance has two command namespaces. Existing Builder commands remain available
 
 `appliance builder <verb>` routes to the existing command implementation for:
 
-`build`, `package`, `configure`, `deploy`, `deployment`, `destroy`, `dev`, `down`, `env`, `init`, `install`, `link`, `logs`, `manifest`, `open`, `shell`, `stack`, `test`, `unlink`, and `up`.
+`build`, `check`, `package`, `configure`, `deploy`, `deployment`, `destroy`, `dev`, `down`, `env`, `init`, `install`, `link`, `logs`, `manifest`, `open`, `shell`, `stack`, `test`, `unlink`, and `up`.
 
 Use `appliance builder --help` for the descriptions. The top-level `list`, `logs`, and `open` commands retain their existing application/deployment behavior.
+
+### `check`
+
+`appliance check` reads the `appliance.json` of a folder and says what is wrong with it, field by field, with what to write instead. It starts no VM, runs nothing from the folder, opens no connection and writes nothing.
+
+```sh
+appliance check                 # the appliance.json of this folder
+appliance check -d api          # the one of another folder
+appliance check --json          # the same problems, for programs
+appliance check --schema        # the JSON Schema of appliance.json
+```
+
+It ends with exit code 0 when there is no problem, and with 1 when there is one or the file cannot be read. A note says what is worth a look and does not count as a problem. `package` and, for a manifest v1, `dev`, `deploy` and `build` refuse a file with the same sentences.
+
+With `--json` it prints one object. `code` is stable, and the words of `message` can change:
+
+```json
+{
+  "ok": false,
+  "file": "/projects/shop/appliance.json",
+  "manifest": "v2",
+  "problems": [
+    {
+      "code": "version.invalid",
+      "level": "problem",
+      "path": "version",
+      "message": "\"one\" is not a version. Write three numbers, like 0.1.0."
+    }
+  ]
+}
+```
+
+In a project folder Appliance reads only files that are inside it: a link to a place outside is not followed, and neither is one in the place of a file that it writes. A file that looks like a private key is a problem, so keep keys outside the folder. An `appliance.json` can be 256 KB at most. A manifest that is code, such as `appliance.ts`, is not checked, because `check` runs no code.
+
+The schema is in the package `@appliance.sh/sdk` as `@appliance.sh/sdk/schema/appliance.json`. It describes the shape of both kinds of file, and not what the fields have to do with each other. A file can name its schema in `$schema`. That is a hint for editors only: Appliance never fetches it, and an app file never has it.
+
+### `configure`
+
+`appliance configure` asks a few questions and writes `appliance.json`. Each question has an option, which answers it: `--name`, `--type`, `--framework`, `--port` and `--platform`. Without a terminal, `--yes` asks nothing and takes what the folder says for the rest:
+
+```sh
+appliance configure --yes
+appliance configure --yes --type container --port 3000
+```
+
+With `--yes` it does not change a file that is there, unless `--force` is given too.
 
 ### `builder package`
 
 `appliance builder package` turns a manifest v2 project into a runnable bundle. `appliance package` is the identical top-level alias.
 
 ```sh
-appliance builder package [--out my-app.appliance.zip] [--sign ./dev-key.pem]
+appliance builder package [--out my-app.appliance.zip] [--sign ../dev-key.pem]
 ```
 
 Container manifests are built for every declared Linux platform with the local Docker/buildkit engine and exported as OCI image-layout tar files. For a prebuilt image or a CI fixture, bypass the build with a repeatable `--image` selector:
