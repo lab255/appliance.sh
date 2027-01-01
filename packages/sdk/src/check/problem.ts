@@ -15,6 +15,7 @@ export interface ManifestProblem {
 export type Path = readonly PropertyKey[];
 
 const NOTES = new Set([
+  'env.secret:app',
   'license.public-domain',
   'payload.here',
   'assets.no-icon',

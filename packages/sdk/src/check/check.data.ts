@@ -561,6 +561,12 @@ export const ROWS: Row[] = [
     says: 'The value of "API_KEY" looks like a secret. Take it out of this file, and give it with --env-file when you deploy.',
   },
   {
+    key: 'env.secret:app',
+    path: 'env.API_KEY',
+    v2: { env: { API_KEY: SECRET } },
+    says: 'The value of "API_KEY" looks like a secret. Everyone who installs this app receives what is in `env`. Take it out if it is one.',
+  },
+  {
     key: 'resources.range',
     path: 'resources.memoryMib',
     v2: { resources: { memoryMib: 256 } },

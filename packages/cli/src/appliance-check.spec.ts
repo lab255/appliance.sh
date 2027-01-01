@@ -180,7 +180,7 @@ describe('the commands', () => {
   const isLinked = ({ folder }: (typeof ROWS)[number]) =>
     Object.values(folder ?? {}).some((text) => text.startsWith('-> '));
   const rows = ROWS.filter((row) => process.platform !== 'win32' || !isLinked(row));
-  const NOTES = ['license.public-domain', 'payload.here', 'assets.no-icon', 'folder.link'];
+  const NOTES = ['env.secret:app', 'license.public-domain', 'payload.here', 'assets.no-icon', 'folder.link'];
 
   it.each(rows.filter(({ v2 }) => v2).map((row) => [`${row.key} ${row.says}`, row] as const))(
     '`package` refuses with the same sentence: %s',

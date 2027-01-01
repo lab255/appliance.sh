@@ -181,6 +181,9 @@ export const SENTENCES = {
   'env.value': (name: unknown) => `The value of ${quote(name)} must be a text in quotes, like "8080".`,
   'env.secret': (name: unknown) =>
     `The value of ${quote(name)} looks like a secret. Take it out of this file, and give it with --env-file when you deploy.`,
+  'env.secret:app': (name: unknown) =>
+    `The value of ${quote(name)} looks like a secret. ` +
+    'Everyone who installs this app receives what is in `env`. Take it out if it is one.',
   'resources.range': range,
   'assets.icon-type': () => 'The icon must be a PNG, JPEG or WebP picture.',
   'assets.readme-type': () => 'The readme must be a Markdown file, like assets/README.md.',

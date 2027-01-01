@@ -74,14 +74,14 @@ function tidy(problems: ManifestProblem[], raw: unknown): ManifestProblem[] {
 /** What is worth a look, and what only the code of the commands refuses. */
 function notes(raw: object, kind: 'v1' | 'v2', { isCode, here }: CheckOptions): ManifestProblem[] {
   const found = isCode ? [] : keysIn(raw);
+  for (const [name, value] of Object.entries((isCode ? undefined : valueAt(raw, ['env'])) ?? {})) {
+    if (typeof value === 'string' && looksLikeSecret(value) && !holdsPrivateKey(value))
+      found.push(problem(kind === 'v1' ? 'env.secret' : 'env.secret:app', ['env', name], name));
+  }
   if (kind === 'v1') {
     const framework = valueAt(raw, ['framework']);
     if (typeof framework === 'string' && !['auto', 'node', 'python', 'other'].includes(framework)) {
       found.push(problem('framework.unknown', ['framework'], framework));
-    }
-    for (const [name, value] of Object.entries((isCode ? undefined : valueAt(raw, ['env'])) ?? {})) {
-      if (typeof value === 'string' && looksLikeSecret(value) && !holdsPrivateKey(value))
-        found.push(problem('env.secret', ['env', name], name));
     }
     return found;
   }
