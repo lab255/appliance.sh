@@ -113,13 +113,20 @@ Rules:
 - For a framework: the files of the project folder, chosen by `includes` and `excludes` as in the first kind.
 - What the build needs from the project file is handed over beside the files. No project file is among them.
 
-**No project file is ever sent,** whichever one the build is for. A folder can hold more than one: `staging.json` beside `appliance.json`, each with its own variables for deployments. So the rule goes by what a file is, not by which one was chosen. Before anything is sent, for a Dockerfile as for a framework, these are taken out of the files at every depth:
+**No project file is ever put into an app or sent to be built,** whichever one the build is for. A folder can hold more than one: `staging.json` beside `appliance.json`, each with its own variables for deployments. A project file may also have any name: `--file staging.conf` is read today whatever its ending. So the rule goes by what a file is, and never by its name alone. Before anything is sent, for a Dockerfile as for a framework, these are taken out of the files at every depth:
 
-1. every file with one of the seven names of [Which file is the project file](#which-file-is-the-project-file);
-2. every file whose name ends in `.json`, that is 256 KiB at most, and that holds one object with `"manifest": "v1"` or `"manifest": "v2"`. That covers a project file under a name of its own, the backup of a converted file, and what an interrupted conversion left, which all end in `.json`;
-3. what the first kind never sends today, such as `.git`, `.env` and `.env.*`.
+1. **the file the command is working from,** known by which file it is on the disk and not by its name or its content;
+2. **every folder named `.appliance`.** It is Appliance's own place in a project, and a conversion keeps its backup and its unfinished work only there, so a file that was cut off half-written is covered too;
+3. every file with one of the seven names of [Which file is the project file](#which-file-is-the-project-file), capitals or not;
+4. every other file of 256 KiB at most that holds one JSON object with `"manifest": "v1"` or `"manifest": "v2"` at its top, whatever its name or ending;
+5. what the first kind never sends today, such as `.git`, `.env` and `.env.*`.
 
-A `.json` file over 256 KiB with `"manifest"` at its top cannot be a project file, and the build refuses to guess: it stops and names the file. A project file written as code under a name of its own cannot be told from source. It is the one case this rule does not reach, and `appliance check` says so when `--file` names such a file; `excludes` or `.dockerignore` keeps it out.
+Two cases this rule does not reach, and `appliance check` says so when `--file` names such a file; `excludes` or `.dockerignore` keeps them out:
+
+- a project file written as code under a name of its own, which cannot be told from source;
+- a file of the first kind larger than 256 KiB under a name of its own. The first kind has no limit on its size today.
+
+**The same holds for a binary.** `appliance package` copies every plain file under the folder that `payload.targets` names into the app file. If one of them falls under the rule above, it refuses and names the path. It does not leave the file out silently, because it might be a file the program needs.
 
 - All of a build happens where images are built. Nothing is installed or run on the developer's computer for it. Where a deployment today prepares a project there first (a Python project's packages are installed before the upload), a project file of the second kind is refused with a plain sentence until that work is done in the builder.
 
@@ -251,7 +258,7 @@ This changes what happens in a folder that holds both a code file and `appliance
 These hold for every project folder, whoever wrote what is in it.
 
 - **Reading.** `appliance check`, `appliance package`, and whatever sends a project's files to be built read only files that are inside the folder. A link that leads out of the folder is not followed.
-- **Writing.** What Appliance writes into the folder is never written through a link either. That covers the project file from `appliance configure`, the backup of a converted file, a `workspace.json` that is moved into the project file, and the app file from `appliance package`. Each is written under a new name in the folder and then renamed, or created only where no file is.
+- **Writing.** What Appliance writes into the folder is never written through a link either. That covers the project file from `appliance configure`, the backup of a converted file in `.appliance`, a `workspace.json` that is moved into the project file, and the app file from `appliance package`. Each is written under a new name in the folder and then renamed, or created only where no file is.
 - **Running.** Nothing a project file of the second kind says is run on the developer's computer.
 
 ## Licence values
@@ -355,13 +362,15 @@ The order makes sure that a reader exists before a file does. It does nothing fo
 
 1. The new file is made in memory and checked as `appliance check` checks a file.
 2. The old file is read again. If it has changed since the questions began, or is a link, `configure` stops.
-3. The backup is made as a copy of the old file, beside it, with `.v1` before the ending: `appliance.v1.json`, `staging.v1.json`. It is created only if no file of that name is there. If one is, `configure` refuses and nothing has changed.
-4. The new file is written beside the old one, with `.new` before the ending: `appliance.new.json`. It is created only if no file of that name is there.
+3. The backup is made as a copy of the old file in `.appliance/backup/` in the project folder, under the old file's own name. It is created only if no file of that name is there. If one is, `configure` refuses and nothing has changed.
+4. The new file is written in the same folder, `.appliance/backup/`, with `.new` after its name. It is created only if no file of that name is there.
 5. It is renamed over the old file, in one step. Until that step the old file is in its place, and after it the new one is.
 
-**If something fails:** before step 5 the project is as it was. `configure` removes the file of step 4 and the backup of step 3, which it made itself, and says what failed. After step 5 there is nothing to undo. If it is interrupted and cannot tidy up, a backup or a file with the new name may be left beside an untouched project file; the next run says so and names them.
+Nothing of a conversion is ever written beside the project's own files, so a file that is cut off half-written lies only in `.appliance`, which is never sent to be built. If `.appliance` or `.appliance/backup` is a link, `configure` refuses.
 
-Appliance does not delete a backup that a finished conversion left, and never sends one to be built.
+**If something fails:** before step 5 the project is as it was. `configure` removes the file of step 4 and the backup of step 3, which it made itself, and says what failed. After step 5 there is nothing to undo. If it is interrupted and cannot tidy up, a backup or an unfinished file may be left in `.appliance/backup/` beside an untouched project file; the next run says so and names them.
+
+Appliance does not delete a backup that a finished conversion left.
 
 With `--yes` and a flag for each answer, `configure` does the same without asking, so that a program can use it. Also with `--yes`, no variable is put at the top of the file unless it is named, and no script is dropped unless it is named.
 
@@ -423,6 +432,7 @@ Each step is a pull request or two.
 - `project.build` for `"type": "binary"`.
 - `appliance dev` for an app of several services, and holding a project to its app's rules while it is developed.
 - The name of an app file, and opening one from outside Appliance.
+- When a project file written as code is evaluated. That gets an RFC of its own.
 
 ## Open questions
 
