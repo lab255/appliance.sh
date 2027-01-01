@@ -344,7 +344,9 @@ export function hostContexts(projectDir: string, build: BuildImage): BuildImage 
     for (const name of [dockerfile, `${dockerfile}.dockerignore`, '.dockerignore']) refuseLinkOut(context, name);
     // Once for all platforms: an image is built for each.
     if (!looked.has(`${context}#${dockerfile}`)) {
-      const problems = checkContext(projectFolder(context), { dockerfile: dockerfile.split(path.sep).join('/') });
+      const problems = checkContext(projectFolder(context, { isStrict: true }), {
+        dockerfile: dockerfile.split(path.sep).join('/'),
+      });
       if (problems.length) throw new ManifestError(path.relative(projectDir, context) || 'This folder', problems);
       looked.add(`${context}#${dockerfile}`);
     }
@@ -482,7 +484,8 @@ function packageContainerSource(archive: archiver.Archiver, output: string[]) {
   }
   console.error(chalk.dim('Packaging container build context (built server-side).'));
   const isOutput = ignoredBy([...output, ...ALWAYS_EXCLUDES].join('\n'));
-  for (const name of filesToBuild(projectFolder('.'))) if (!isOutput.has(name)) archive.file(name, { name });
+  for (const name of filesToBuild(projectFolder('.', { isStrict: true })))
+    if (!isOutput.has(name)) archive.file(name, { name });
 }
 
 function packageFramework(

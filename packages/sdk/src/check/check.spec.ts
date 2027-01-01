@@ -325,6 +325,12 @@ it('says to take the quotes away only where the number is right', () => {
   expect(says({ port: '70000' })[0]).toContain('"70000" is not a port number');
 });
 
+it('does not fail for a type that is no text', () => {
+  for (const type of [{ toString: 'x' }, ['container'], null]) {
+    expect(checkFolder({ ...V1, type }, folderOf(V1_FOLDER), [])).toEqual([]);
+  }
+});
+
 it('looks at the other fields when it does not know the type', () => {
   const paths = (raw: object) => checkManifest(raw).map(({ path }) => path);
   expect(paths({ ...V1, type: 'contaner', port: 1, memory: -1, env: { x: 123 } })).toEqual(['type', 'memory', 'env.x']);

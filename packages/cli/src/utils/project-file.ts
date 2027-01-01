@@ -99,9 +99,20 @@ export function parseManifestText(text: string, name = 'appliance.json'): unknow
   }
 }
 
-/** The folder of a project for `checkFolder`. It is only looked at. */
-export function projectFolder(root: string): ProjectFolder {
+/**
+ * The folder of a project for `checkFolder`. It is only looked at. With
+ * `isStrict`, what is there and cannot be read is an error, and not left out.
+ */
+export function projectFolder(root: string, { isStrict = false } = {}): ProjectFolder {
   const at = (file: string) => path.join(root, ...file.split('/'));
+  const read = <T>(what: () => T, otherwise: T): T => {
+    try {
+      return what();
+    } catch (error) {
+      if (isStrict) throw error;
+      return otherwise; // not allowed to read it, or gone since
+    }
+  };
   const look: ProjectFolder['look'] = (file) => {
     if (leadsOut(root, at(file))) return 'outside';
     const itself = fs.lstatSync(at(file), { throwIfNoEntry: false });
@@ -112,31 +123,37 @@ export function projectFolder(root: string): ProjectFolder {
   return {
     look,
     entries: (folder) => {
-      if (folder && look(folder) !== 'folder') return [];
-      try {
-        return fs.readdirSync(at(folder), { withFileTypes: true }).map((entry): FolderEntry => {
-          const kind = kindOf(entry);
-          const size = kind === 'file' ? (fs.lstatSync(path.join(at(folder), entry.name)).size ?? 0) : 0;
-          return { name: entry.name, kind, size };
-        });
-      } catch {
-        return []; // not allowed to read it, or gone since
+      if (folder && look(folder) !== 'folder') {
+        if (isStrict) throw new Error(`${at(folder)} is no folder any more.`);
+        return [];
       }
+      const entries = read(() => fs.readdirSync(at(folder), { withFileTypes: true }), []);
+      return entries.map((entry): FolderEntry => {
+        const kind = kindOf(entry);
+        const size = kind === 'file' ? read(() => fs.lstatSync(path.join(at(folder), entry.name)).size, 0) : 0;
+        return { name: entry.name, kind, size };
+      });
     },
     text: (file, bytes) => {
-      if (!['file', 'link'].includes(look(file) ?? '') || !fs.statSync(at(file)).isFile()) return undefined;
-      let descriptor: number | undefined;
-      try {
-        descriptor = fs.openSync(at(file), 'r');
-        const buffer = Buffer.alloc(bytes);
-        return buffer.toString('utf8', 0, fs.readSync(descriptor, buffer, 0, bytes, 0));
-      } catch {
+      const kind = look(file);
+      if (!kind || !['file', 'link'].includes(kind) || !fs.statSync(at(file)).isFile()) {
+        if (isStrict && kind) throw new Error(`${at(file)} is no file that can be read.`);
         return undefined;
-      } finally {
-        if (descriptor !== undefined) fs.closeSync(descriptor);
       }
+      return read(() => beginningOf(at(file), bytes), undefined);
     },
   };
+}
+
+function beginningOf(file: string, bytes: number): string {
+  if (bytes === Infinity) return fs.readFileSync(file, 'utf8');
+  const descriptor = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(Math.min(bytes, fs.fstatSync(descriptor).size));
+    return buffer.toString('utf8', 0, fs.readSync(descriptor, buffer, 0, buffer.length, 0));
+  } finally {
+    fs.closeSync(descriptor);
+  }
 }
 
 function kindOf(entry: fs.Dirent | fs.Stats): FolderEntry['kind'] {

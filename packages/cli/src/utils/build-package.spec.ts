@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
-import { applianceFullInput, checkFolder } from '@appliance.sh/sdk';
+import { applianceFullInput, checkFolder, filesToBuild } from '@appliance.sh/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApplianceZip, hostContexts } from './build-package.js';
 import { projectFolder } from './project-file.js';
@@ -219,6 +219,7 @@ describe.skipIf(process.platform === 'win32')('a link that leads out of the proj
   it.each<[string, object]>([
     ['Dockerfile', container],
     ['.dockerignore', container],
+    ['Dockerfile.dockerignore', container],
     ['package.json', node],
     ['requirements.txt', { type: 'framework', framework: 'python' }],
   ])('is not read as the %s', async (name, manifest) => {
@@ -288,6 +289,44 @@ describe('the zip of a project with a Dockerfile', () => {
     expect(keys.map(({ message }) => message.split(' ')[0]).sort()).toEqual(
       expected.filter((name) => name.endsWith('.key')).sort()
     );
+  });
+
+  // Windows has no such rights, and nothing is closed to the root user.
+  const canClose = process.platform !== 'win32' && process.getuid?.() !== 0;
+  it.skipIf(!canClose).each(['.dockerignore', 'Dockerfile.dockerignore', 'src', 'src/deep'])(
+    'is not made when %s cannot be read, and neither is an image',
+    async (closed) => {
+      write('Dockerfile', 'FROM scratch');
+      write('.dockerignore', 'local.txt');
+      write('Dockerfile.dockerignore', 'local.txt');
+      write('local.txt', '');
+      write('src/deep/start.js', '');
+      write(path.join(out, 'a.zip'), 'before');
+      fs.chmodSync(closed, 0);
+      try {
+        await expect(build(container)).rejects.toThrow(/EACCES.*(?:dockerignore|src)/);
+        expect(fs.readFileSync(path.join(out, 'a.zip'), 'utf8')).toBe('before');
+        const image = vi.fn(async () => {});
+        expect(() => hostContexts(dir, image)({ context: '.' }, 'linux/arm64', 'i.tar')).toThrow(/EACCES/);
+        expect(image).not.toHaveBeenCalled();
+      } finally {
+        fs.chmodSync(closed, 0o755);
+      }
+    }
+  );
+
+  it('is not made with a folder in the place of .dockerignore', async () => {
+    write('Dockerfile', 'FROM scratch');
+    fs.mkdirSync('.dockerignore');
+    await expect(build(container)).rejects.toThrow('.dockerignore is no file that can be read.');
+  });
+
+  it('holds no folder that is left out, and the files in it that are taken back', async () => {
+    write('Dockerfile', 'FROM scratch');
+    write('.dockerignore', '*\n!README\n!src/a.js');
+    for (const name of ['README', 'lib/b.js', 'src/a.js', 'src/b.js']) write(name, '');
+    const names = filesToBuild(projectFolder(dir));
+    expect(names.sort()).toEqual(['Dockerfile', 'README', 'src/a.js']);
   });
 
   it('has the Dockerfile and the manifest, whatever is left out', async () => {

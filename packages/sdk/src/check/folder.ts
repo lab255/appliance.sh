@@ -15,14 +15,15 @@ export interface FolderEntry {
 
 /**
  * The folder of a project, for reading only. Paths are relative, with `/`. It
- * follows no link that leads out of the folder.
+ * follows no link that leads out of the folder. To look at a project, what can
+ * not be read is not there; to make something of it, that has to be an error.
  */
 export interface ProjectFolder {
   /** What is in a folder; nothing when it can not be read. */
   entries(path: string): FolderEntry[];
   /** What a path leads to: `outside` the folder, a `link` to something in it, or what is there itself. */
   look(path: string): 'outside' | 'link' | 'file' | 'folder' | 'other' | undefined;
-  /** The text at the beginning of a file, or undefined when there is none to read. */
+  /** The text at the beginning of a file, or all of it with `Infinity`. Undefined when there is none to read. */
   text(path: string, bytes: number): string | undefined;
 }
 
@@ -34,7 +35,13 @@ const SKIPPED = ['node_modules', '.git', '.venv', 'dist', 'build'];
 const PYTHON_FILES = ['requirements.txt', 'Pipfile', 'pyproject.toml'];
 
 /** The files that say how a project is built. They are read on this computer. */
-export const BUILD_FILES: readonly string[] = ['Dockerfile', '.dockerignore', 'package.json', ...PYTHON_FILES];
+export const BUILD_FILES: readonly string[] = [
+  'Dockerfile',
+  'Dockerfile.dockerignore',
+  '.dockerignore',
+  'package.json',
+  ...PYTHON_FILES,
+];
 
 export interface FolderOptions {
   /** Whether the image of a container is built from this folder, and not from another or ready already. */
@@ -61,7 +68,7 @@ export function checkFolder(
   return [
     ...problems.filter(({ path }) => !fields.has(path)),
     ...(type === 'container' && isBuilt ? checkContext(folder, kind === 'v1' ? { isProject: true } : {}) : []),
-    ...strays(folder, String(type), contexts)
+    ...strays(folder, type, contexts)
       .filter(({ path }) => !said(path))
       .map(({ problem }) => problem),
   ];
@@ -160,19 +167,18 @@ export interface ContextOptions {
 
 /** What is not sent to build an image from a folder. */
 function leftOut(folder: ProjectFolder, { dockerfile = 'Dockerfile', isProject }: ContextOptions): Walk['isLeftOut'] {
-  const [own, general] = [`${dockerfile}.dockerignore`, '.dockerignore'].map((name) =>
-    folder.text(name, MOST_KEY_BYTES)
-  );
+  const [own, general] = [`${dockerfile}.dockerignore`, '.dockerignore'].map((name) => folder.text(name, Infinity));
   // Docker takes the list with the name of the Dockerfile only, and its older
   // builder the other one only. Which of them builds an app is not known here,
   // so it has to be in both. The zip of a project holds what the first takes.
   const lists = own === undefined || isProject ? [own ?? general ?? ''] : [own, general ?? ''];
   const ignored = lists.map(ignoredBy);
   const isWhole = ignored.every((list) => list.isWhole);
-  return (path, kind) => {
-    if (isProject && (path.split('/').some((name) => name.startsWith('.')) || NEVER_SENT.has(path))) return true;
+  return (path) => {
+    if (isProject && (path.split('/').some((name) => name.startsWith('.')) || NEVER_SENT.has(path))) return 'whole';
     // The builder needs it in any case.
-    return path !== dockerfile && (kind !== 'folder' || isWhole) && ignored.every((list) => list.has(path));
+    if (path === dockerfile || !ignored.every((list) => list.has(path))) return undefined;
+    return isWhole ? 'whole' : 'itself';
   };
 }
 
@@ -205,7 +211,7 @@ export function checkContext(folder: ProjectFolder, options: ContextOptions = {}
  */
 function strays(
   folder: ProjectFolder,
-  type: string,
+  type: unknown,
   contexts: readonly string[]
 ): Array<{ path: string; problem: ManifestProblem }> {
   const found: Array<{ path: string; problem: ManifestProblem }> = [];
@@ -214,10 +220,10 @@ function strays(
   const isIgnored = (path: string) =>
     type === 'compound' &&
     path.split('/').some((_, index, parts) => {
-      const text = folder.text([...parts.slice(0, index), '.dockerignore'].join('/'), MOST_KEY_BYTES);
+      const text = folder.text([...parts.slice(0, index), '.dockerignore'].join('/'), Infinity);
       return text !== undefined && ignoredBy(text).has(parts.slice(index).join('/'));
     });
-  const isLeftOut = (path: string) => SKIPPED.includes(path);
+  const isLeftOut = (path: string) => (SKIPPED.includes(path) ? 'whole' : undefined);
   const isWhole = walk(folder, { levels: 2, most: MOST_ENTRIES, isLeftOut }, ({ kind, path, size }) => {
     if (kind === 'link' && folder.look(path) === 'outside') {
       found.push({ path, problem: problem('folder.link', [], visible(path)) });
@@ -247,7 +253,8 @@ interface Walk {
   levels?: number;
   /** How many files and folders to look at. */
   most: number;
-  isLeftOut?: (path: string, kind: FolderEntry['kind']) => boolean;
+  /** What is not shown: a folder with all that is in it, or only the folder itself. */
+  isLeftOut?: (path: string) => 'whole' | 'itself' | undefined;
 }
 
 /** Shows `see` what is in a folder. Returns false when that is more than `most`. */
@@ -261,9 +268,10 @@ function walk(
   for (const { path, level } of waiting) {
     for (const entry of folder.entries(path)) {
       const at = path ? `${path}/${entry.name}` : entry.name;
-      if (isLeftOut?.(at, entry.kind)) continue;
+      const out = isLeftOut?.(at);
+      if (out === 'whole' || (out && entry.kind !== 'folder')) continue;
       if ((seen += 1) > most) return false;
-      see({ ...entry, path: at });
+      if (!out) see({ ...entry, path: at });
       if (entry.kind === 'folder' && level < levels) waiting.push({ path: at, level: level + 1 });
     }
   }
