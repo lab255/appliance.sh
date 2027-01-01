@@ -31,9 +31,9 @@ export class DesktopAgents {
     this.folder = join(home, '.appliance', 'shell-agents');
   }
 
-  private exec([command, ...args]: string[], input = '', timeout = 20_000): Promise<string> {
+  private exec([command, ...args]: string[], input = '', timeout = 20_000, more = {}): Promise<string> {
     return new Promise((resolve, reject) => {
-      const options = { timeout, maxBuffer: 16 << 20, env: { ...process.env, NO_COLOR: '1' } };
+      const options = { timeout, maxBuffer: 16 << 20, env: { ...process.env, NO_COLOR: '1', ...more } };
       const child = execFile(command, args, options, (error, out, err) => {
         this.running.delete(child);
         if (!error) return resolve(out);
@@ -49,7 +49,54 @@ export class DesktopAgents {
     });
   }
 
-  private readonly bb = (...args: string[]) => [process.env.BB_CLI || 'bb', ...args];
+  /** Run `bb`. `at` is where its server is, if it has to be told. */
+  private readonly bb = (at: string | null, args: string[], input = '', timeout?: number): Promise<string> =>
+    this.exec([process.env.BB_CLI || 'bb', ...args], input, timeout, at ? { BB_SERVER_URL: at } : {});
+
+  /** The folders that bb may have here: of its own server, and of each server that this computer works for. */
+  private async bbFolders(): Promise<string[]> {
+    const all = join(this.home, '.bb-machines');
+    const folders = [join(this.home, '.bb'), ...(await readdir(all).catch(() => [])).map((name) => join(all, name))];
+    if (process.env.BB_DATA_DIR) folders.unshift(process.env.BB_DATA_DIR);
+    return folders;
+  }
+
+  /**
+   * Where bb's worker on this computer passes commands on to a server that is
+   * elsewhere. bb tells only what it starts itself, and the port is another one
+   * each time. So: what else the worker listens on here, and answers as bb.
+   */
+  private async bbDoor(): Promise<string | null> {
+    for (const folder of await this.bbFolders()) {
+      const own = Number(await readFile(join(folder, 'host-daemon-port'), 'utf8').catch(() => ''));
+      const id = (await readFile(join(folder, 'host-id'), 'utf8').catch(() => '')).trim();
+      if (!own || !id) continue;
+      const ask = (port: number, path: string) =>
+        fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(5000), redirect: 'error' })
+          .then((answer) => answer.json() as Promise<unknown>)
+          .catch(() => null);
+      // The file may be from before, and the port another program's by now.
+      if (((await ask(own, '/status')) as { hostId?: unknown } | null)?.hostId !== id) continue;
+      for (const port of await this.besides(own).catch(() => [])) {
+        const machines = await ask(port, '/api/v1/hosts');
+        if (Array.isArray(machines) && machines.some((machine) => machine?.id === id))
+          return `http://127.0.0.1:${port}`;
+      }
+    }
+    return null;
+  }
+
+  /** The other ports of this computer that the program which listens on `port` has, if it is this person's. */
+  private async besides(port: number): Promise<number[]> {
+    // `netstat` has the programs of every person who uses the computer, and doesn't say whose they are.
+    if (process.platform === 'win32') return [];
+    // On a Mac it is where a terminal's path may not lead.
+    const lsof = process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof';
+    const listens = [lsof, '-nP', '-a', '-sTCP:LISTEN'];
+    const program = (await this.exec([...listens, `-iTCP@127.0.0.1:${port}`, '-t'])).trim().split('\n')[0];
+    const names = await this.exec([...listens, '-iTCP@127.0.0.1', '-p', program, '-Fn']);
+    return [...names.matchAll(/^n127\.0\.0\.1:(\d+)$/gm)].map((found) => Number(found[1])).filter((n) => n !== port);
+  }
 
   async states(): Promise<AgentState[]> {
     return (await Promise.all([this.own(), this.bbState(), this.herdrState()])).flat();
@@ -72,25 +119,30 @@ export class DesktopAgents {
   }
 
   /**
-   * This computer, as bb knows it. bb may run agents on several, and only
-   * one here can reach the appliance.
+   * bb's server, and this computer as it knows it. bb may run agents on
+   * several, and only one here can reach the appliance. The server that `bb`
+   * finds by itself comes first; where it finds none, the one this computer works for.
    */
-  private async bbMachine(): Promise<string> {
-    const known = JSON.parse(await this.exec(this.bb('machine', 'list', '--json'))) as { id: string }[];
-    const all = join(this.home, '.bb-machines');
-    const folders = [join(this.home, '.bb'), ...(await readdir(all).catch(() => [])).map((name) => join(all, name))];
-    if (process.env.BB_DATA_DIR) folders.unshift(process.env.BB_DATA_DIR);
-    for (const folder of folders) {
+  private async bbHere(): Promise<{ at: string | null; machine: string }> {
+    const list = (at: string | null) => this.bb(at, ['machine', 'list', '--json']);
+    let at: string | null = null;
+    const said = await list(null).catch(async (error) => {
+      if (!(error instanceof Missing) && !process.env.BB_SERVER_URL) at = await this.bbDoor();
+      if (!at) throw error;
+      return list(at);
+    });
+    const known = JSON.parse(said) as { id: string }[];
+    for (const folder of await this.bbFolders()) {
       const id = (await readFile(join(folder, 'host-id'), 'utf8').catch(() => '')).trim();
-      if (known.some((machine) => machine.id === id)) return id;
+      if (known.some((machine) => machine.id === id)) return { at, machine: id };
     }
     throw new Error('this computer is not one of its machines');
   }
 
   private async bbState(): Promise<AgentState> {
     try {
-      await this.bbMachine();
-      const all = JSON.parse(await this.exec(this.bb('project', 'list', '--json'))) as { id: string; name: string }[];
+      const { at } = await this.bbHere();
+      const all = JSON.parse(await this.bb(at, ['project', 'list', '--json'])) as { id: string; name: string }[];
       return {
         id: 'bb',
         ready: true,
@@ -139,11 +191,12 @@ export class DesktopAgents {
     const folder = join(this.folder, name);
     await mkdir(folder, { recursive: true });
     if (id === 'bb') {
-      const where = ['--project', pick, '--machine', await this.bbMachine(), '--environment', folder];
+      const { at, machine } = await this.bbHere();
+      const where = ['--project', pick, '--machine', machine, '--environment', folder];
       const spawn = ['thread', 'spawn', ...where, '--title', title];
-      const out = await this.exec(this.bb(...spawn, '--prompt-file', '-', '--json'), prompt, 60_000);
+      const out = await this.bb(at, [...spawn, '--prompt-file', '-', '--json'], prompt, 60_000);
       const thread = (JSON.parse(out) as { id: string }).id;
-      return { done: this.exec(this.bb('thread', 'wait', thread, '--timeout', '1h'), '', HOUR).then(() => undefined) };
+      return { done: this.bb(at, ['thread', 'wait', thread, '--timeout', '1h'], '', HOUR).then(() => undefined) };
     }
     // In a file, as what is typed into an agent's terminal is best one line.
     await writeFile(join(folder, 'comments.md'), prompt);
