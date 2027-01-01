@@ -526,7 +526,7 @@ export function wordsFor(system: System) {
         processEnded: 'It stopped working several times.',
         engineUnavailable: 'The part of this computer that shows web pages is missing, or didn’t start.',
         other: 'The details say why.',
-        refused: 'Only its own pages open here. The details have the address, to open in a browser.',
+        refused: 'It can’t open here. The details have the address, to open in a browser.',
       },
       /** A link or a script of the page led to another one. */
       away: 'This page leads to another address',

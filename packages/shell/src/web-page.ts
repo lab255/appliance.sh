@@ -55,6 +55,7 @@ export function webPage(
   const there = signal(false);
   /** The server of this computer that a frame of it is from, which is not shown. */
   const part = signal<string | null>(null);
+  let last = '';
   const page = ui.WebView.handle();
   const again = () =>
     batch(() => {
@@ -94,7 +95,9 @@ export function webPage(
         batch(() => {
           came?.(at);
           missed.set(null);
-          part.set(null);
+          // Another part of the same document, which some systems say too, has the same frames. Loaded again, it may not.
+          if (at === last || at.split('#')[0] !== last.split('#')[0]) part.set(null);
+          last = at;
           there.set(true);
         }),
       onLoadFailed: (failure) => {

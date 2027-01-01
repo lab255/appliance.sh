@@ -39,7 +39,8 @@ asks about a video in a page as it does about a link, and does not say which it 
 **What a page can have in a frame.** Pages of the web, and what its own server has. Another server of this computer is
 not loaded, whatever the page is and however deep the frame: that is one at `127.0.0.1`, `::1`, `localhost` or a name
 under `localhost`, at another port or by another of these names. Aluminium sees to it, and the note below the page says
-which server it was.
+which server it was. On Linux it is refused as a link would be, so the card says above the page that it leads to another
+address.
 
 The pages of projects, and of installed apps in a card, go through the page server in `src/desktop-pages.ts`. Two more
 things are so for them, and not for a card with a page of the web, which is loaded as it is:
