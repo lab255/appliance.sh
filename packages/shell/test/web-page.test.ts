@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { DemoHost } from '../src/demo-host.ts';
+import { systemOf } from '../src/tokens.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- what Aluminium is sent, of which this looks at a part
 type Op = Record<string, any>;
@@ -161,7 +162,7 @@ test('a page that leads elsewhere stays, and says so once', async () => {
   await press(`${card}.run`);
   address = ADDRESS;
   await press(`${card}.run`);
-  assert.equal(view()[1].opens, process.platform === 'linux' ? 'Https' : 'SameOrigin');
+  assert.equal(view()[1].opens, systemOf(navigator.platform) === 'linux' ? 'Https' : 'SameOrigin');
   send(view()[0], { Navigated: ADDRESS });
   ops.length = 0;
   for (const url of ['https://example.com/?a=1', 'http://[::1]:4101/?token=x']) {
@@ -176,4 +177,24 @@ test('a page that leads elsewhere stays, and says so once', async () => {
   assert.ok(shows('http://[::1]:4101/?token=x'), 'whole, for the person’s browser');
   await press(`${card}.problem.close`);
   assert.ok(!named(`${card}.problem`));
+});
+
+test('what is said of a document is not said of another one, nor of one at the same path elsewhere', async () => {
+  const run = desk.current()!.runs.get('shop')!;
+  const { origin } = new URL(ADDRESS);
+  const warns = async (url: string) => {
+    send(view()[0], { Navigated: url });
+    await settle();
+    return !!named(`${card}.framed`);
+  };
+  desk.framed(run, '/start?a=1', 'localhost:5174');
+  desk.framed(run, '/basket', null);
+  assert.equal(await warns(`${origin}/start?a=1`), true);
+  // Some systems say this too when a page changes its own address. It is the same page still.
+  assert.equal(await warns(`${origin}/start/step-2`), true);
+  for (const elsewhere of ['https://example.com/another', 'https://example.com/start?a=1', 'about:blank']) {
+    assert.equal(await warns(elsewhere), false, elsewhere);
+    assert.equal(await warns(`${origin}/start?a=1`), true, 'back again');
+  }
+  assert.equal(await warns(`${origin}/basket`), false);
 });

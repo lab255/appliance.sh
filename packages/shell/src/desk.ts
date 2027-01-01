@@ -1102,7 +1102,8 @@ export class Desk {
   }
   /** The page is at another document. Some systems also say it when the same one only changes its address. */
   came(run: Run, url: string): void {
-    const { pathname, search } = new URL(url, 'http://localhost');
+    const { origin, pathname, search } = new URL(url, 'http://localhost');
+    if (origin !== new URL(run.page.peek() ?? '', 'http://localhost').origin) return run.at.set(null);
     if (pathname + search in run.framed.peek()) run.at.set(pathname + search);
   }
   private readonly watchers = new Set<{ live: Live; tell: () => void }>();

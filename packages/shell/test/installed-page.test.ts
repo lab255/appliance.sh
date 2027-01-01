@@ -13,6 +13,7 @@ import {
   writer,
   type Note,
 } from '../src/model.ts';
+import { systemOf } from '../src/tokens.ts';
 import { button, click, finish, focused, has, input, says, start, ui, until, widgets } from './driver.ts';
 
 const page = new BroadcastChannel('shell-page');
@@ -106,12 +107,23 @@ test('the page points, and the person writes in Appliance’s box', async () => 
   await closePanel();
   await until('it is closed', () => !has(empty));
   // Nor does a link or a script of it lead to another project or app in the card, or to the web.
-  for (const url of [
-    'http://[::1]:5174/',
-    'http://127.0.0.1:5173/',
-    'http://localhost:43103/',
-    'https://example.com/',
-  ]) {
+  const web = 'https://example.com/';
+  const linux = systemOf(navigator.platform) === 'linux';
+  if (linux) {
+    // There a page may go on to the web, as what it has in a frame is asked about in the same way.
+    await framed(['/basket', 'localhost:5174']);
+    await until('that it is said', () => has(empty));
+    for (const path of ['another', 'basket']) {
+      assert.equal(follow(web + path), true);
+      await until('the page of the web, of which it is not so', () => !has(empty));
+      assert.equal(follow('http://[::1]:5173/basket'), true);
+      await until('the same page again', () => has(empty));
+    }
+    await closePanel();
+    await until('it is closed', () => !has(empty));
+  }
+  const others = ['http://[::1]:5174/', 'http://127.0.0.1:5173/', 'http://localhost:43103/'];
+  for (const url of linux ? others : [...others, web]) {
     assert.equal(follow(url), false, url);
     await until('that it is said', () => has('This page leads to another address'));
     assert.equal(follow(url, true), false, `${url}, in a new window`);
