@@ -23,14 +23,17 @@ export interface ProjectFolder {
   entries(path: string): FolderEntry[];
   /** What a path leads to: `outside` the folder, a `link` to something in it, or what is there itself. */
   look(path: string): 'outside' | 'link' | 'file' | 'folder' | 'other' | undefined;
-  /** The text at the beginning of a file, or all of it with `Infinity`. Undefined when there is none to read. */
+  /** The text at the beginning of a file. Undefined when there is none to read. */
   text(path: string, bytes: number): string | undefined;
+  /** All the text of a file, or `null` when it has more than `most` bytes. Undefined when there is none to read. */
+  whole(path: string, most: number): string | null | undefined;
 }
 
 const MOST_ENTRIES = 2_000;
 const MOST_PAYLOAD_ENTRIES = 20_000;
 const MOST_BUILD_ENTRIES = 100_000;
 const MOST_KEY_BYTES = 4 * 1024 * 1024;
+const MOST_IGNORE_BYTES = 8 * 1024 * 1024;
 const SKIPPED = ['node_modules', '.git', '.venv', 'dist', 'build'];
 const PYTHON_FILES = ['requirements.txt', 'Pipfile', 'pyproject.toml'];
 
@@ -165,13 +168,21 @@ export interface ContextOptions {
   isProject?: boolean;
 }
 
-/** What is not sent to build an image from a folder. */
-function leftOut(folder: ProjectFolder, { dockerfile = 'Dockerfile', isProject }: ContextOptions): Walk['isLeftOut'] {
-  const [own, general] = [`${dockerfile}.dockerignore`, '.dockerignore'].map((name) => folder.text(name, Infinity));
+/** What is not sent to build an image from a folder, or what is wrong with the list of it. */
+function leftOut(
+  folder: ProjectFolder,
+  { dockerfile = 'Dockerfile', isProject }: ContextOptions
+): NonNullable<Walk['isLeftOut']> | ManifestProblem {
+  const names = [`${dockerfile}.dockerignore`, '.dockerignore'];
+  const texts = names.map((name) => folder.whole(name, MOST_IGNORE_BYTES));
+  // Half of a list would send what the other half leaves out, or the other way round.
+  const large = names.find((_, index) => texts[index] === null);
+  if (large) return problem('folder.ignore', [], visible(large));
+  const [own, general] = texts;
   // Docker takes the list with the name of the Dockerfile only, and its older
   // builder the other one only. Which of them builds an app is not known here,
   // so it has to be in both. The zip of a project holds what the first takes.
-  const lists = own === undefined || isProject ? [own ?? general ?? ''] : [own, general ?? ''];
+  const lists = own == null || isProject ? [own ?? general ?? ''] : [own, general ?? ''];
   const ignored = lists.map(ignoredBy);
   const isWhole = ignored.every((list) => list.isWhole);
   return (path) => {
@@ -185,7 +196,9 @@ function leftOut(folder: ProjectFolder, { dockerfile = 'Dockerfile', isProject }
 /** What the zip of a project with a Dockerfile holds: files, links and folders. */
 export function filesToBuild(folder: ProjectFolder): string[] {
   const paths: string[] = [];
-  walk(folder, { most: Infinity, isLeftOut: leftOut(folder, { isProject: true }) }, ({ path }) => paths.push(path));
+  const isLeftOut = leftOut(folder, { isProject: true });
+  if (typeof isLeftOut !== 'function') throw new Error(isLeftOut.message);
+  walk(folder, { most: Infinity, isLeftOut }, ({ path }) => paths.push(path));
   return paths;
 }
 
@@ -196,6 +209,7 @@ export function filesToBuild(folder: ProjectFolder): string[] {
 export function checkContext(folder: ProjectFolder, options: ContextOptions = {}): ManifestProblem[] {
   const problems: ManifestProblem[] = [];
   const isLeftOut = leftOut(folder, options);
+  if (typeof isLeftOut !== 'function') return [isLeftOut];
   const isWhole = walk(folder, { most: MOST_BUILD_ENTRIES, isLeftOut }, ({ kind, path, size }) => {
     if (kind === 'file' && isPrivateKey(folder, path, size)) {
       problems.push(problem('folder.key:build', [], visible(path)));
@@ -220,8 +234,8 @@ function strays(
   const isIgnored = (path: string) =>
     type === 'compound' &&
     path.split('/').some((_, index, parts) => {
-      const text = folder.text([...parts.slice(0, index), '.dockerignore'].join('/'), Infinity);
-      return text !== undefined && ignoredBy(text).has(parts.slice(index).join('/'));
+      const text = folder.whole([...parts.slice(0, index), '.dockerignore'].join('/'), MOST_IGNORE_BYTES);
+      return text != null && ignoredBy(text).has(parts.slice(index).join('/'));
     });
   const isLeftOut = (path: string) => (SKIPPED.includes(path) ? 'whole' : undefined);
   const isWhole = walk(folder, { levels: 2, most: MOST_ENTRIES, isLeftOut }, ({ kind, path, size }) => {
