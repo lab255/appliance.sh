@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import '@appliance.sh/app/styles.css';
 import { createTauriHost, reopenApp, tauriHost } from './host';
+import { findLocalNames } from './local-names';
 
 const container = document.getElementById('root');
 if (!container) throw new Error('#root element not found');
@@ -40,6 +41,7 @@ if (appWindow) {
       const { mockHostEnabled, createMockHost } = await import('./mock-host');
       if (mockHostEnabled()) return createMockHost();
     }
+    findLocalNames();
     return createTauriHost();
   }
 

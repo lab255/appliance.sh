@@ -60,6 +60,7 @@ fn workbench_forget(
 mod cluster_gc;
 // ---- Inspection (W3): host-only baseline and read-only snapshot API ----
 mod inspection;
+mod local_names;
 mod new_key;
 #[cfg(all(target_os = "macos", any(feature = "inside", test)))]
 #[cfg_attr(not(feature = "inside"), allow(dead_code))]
@@ -4151,9 +4152,11 @@ async fn kubectl_apply_manifest(manifest: &str) -> Result<(), String> {
 async fn wait_for_api_server_url(url: &str, max_wait: Duration) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + max_wait;
     let target = format!("{}/bootstrap/status", url.trim_end_matches('/'));
+    let names = local_names::curl_args(&target);
+    let mut curl = vec!["curl", "-fsS", "-o", "/dev/null", target.as_str()];
+    curl.extend(names.iter().map(String::as_str));
     loop {
-        let (ok, _stdout, _stderr) =
-            run_status_command(&["curl", "-fsS", "-o", "/dev/null", &target]).await?;
+        let (ok, _stdout, _stderr) = run_status_command(&curl).await?;
         if ok {
             return Ok(());
         }
@@ -4196,6 +4199,7 @@ async fn mint_api_key_with(
     let mut child = quiet_command(curl)
         .args(["-q", "-fsS", "-X", "POST", &url, "-H", "@-"])
         .args(["-H", "content-type: application/json", "-d", &body])
+        .args(local_names::curl_args(&url))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -8264,6 +8268,10 @@ pub fn run() {
             newer::newer_version,
             #[cfg(all(target_os = "macos", feature = "inside"))]
             newer::open_download_page,
+            #[cfg(unix)]
+            local_names::local_name_request,
+            #[cfg(unix)]
+            local_names::local_name_stop,
             // ---- Workbench Package (W2) ----
             workbench_package::workbench_package,
             workbench_forget,

@@ -154,9 +154,9 @@ interface ClusterConfig {
   ingressClassName: string;
 }
 
-// `.localhost` is reserved by RFC 6761 and resolves to 127.0.0.1
-// client-side in every modern browser plus macOS / systemd-resolved /
-// Windows 10+. That makes `<project>-<env>.appliance.localhost` Just
+// `.localhost` is reserved by RFC 6761 for this computer. Chromium and
+// curl find such names themselves, and so do our own command and desktop
+// app. Safari asks the system, and macOS 15 does not know them. That makes `<project>-<env>.appliance.localhost` Just
 // Work in a browser the moment the cluster is up — no /etc/hosts,
 // no dnsmasq, no `.local` mDNS collisions. Override via
 // `base.local.cluster.hostnameSuffix` if you want a different TLD.

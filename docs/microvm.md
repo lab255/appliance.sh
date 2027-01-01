@@ -298,8 +298,10 @@ A build is non-release when its CLI `VERSION` starts with `0.0.0` or contains
 `{"keys":{"<keyId>":"<pubkey>"},"generationFloor":N,"blacklistedKeyIds":[]}`;
 `blacklistedKeyIds` is optional.
 
-Because `.localhost` names resolve to 127.0.0.1 everywhere, hostname
-routing needs zero new machinery — only the port forward.
+`.localhost` names mean this computer (RFC 6761), so hostname routing needs
+only the port forward. Chrome, curl, the `appliance` command and the desktop
+app find them on any system. Safari asks macOS, and macOS 15 does not know
+them: use another browser there.
 
 ### Multiple VMs
 
