@@ -64,6 +64,12 @@ jobs:
       - name: Build Aluminium
         if: steps.aluminium.outputs.cache-hit != 'true'
         run: node scripts/setup.mjs
+      - name: Test Aluminium's web view with our patch
+        if: steps.aluminium.outputs.cache-hit != 'true'
+        working-directory: packages/shell/.aluminium
+        run: cargo test --locked -p aluminium-apple-web
+      - name: Check that pages of different stores stay apart
+        run: node --test app/stores.test.mjs
 
       - name: Make the app
         id: made
