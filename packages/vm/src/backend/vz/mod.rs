@@ -295,8 +295,8 @@ impl VmBackend for VzBackend {
         // that the shell agent this host booted speaks protocol v2.
         shell::spawn_relay(&queue, &vm, paths.shell_v2_sock());
         shell::spawn_artifact_relay(&queue, &vm, paths.artifact_sock());
+        shell::spawn_ports_relay(&queue, &vm, paths.ports_sock());
         if spec.dev {
-            shell::spawn_ports_relay(&queue, &vm, paths.ports_sock());
             crate::ports::spawn(spec.name.clone(), paths.ports_sock(), paths.ports_status());
         }
         crate::gateway::keep_running(spec.name.clone());
@@ -318,9 +318,14 @@ impl VmBackend for VzBackend {
             // What THIS boot's media carries decides the readiness gate —
             // captured at media build, never re-probed at readiness time.
             let apiserver_staged = boot_media.apiserver_staged;
+            let agent = paths.ports_sock();
             std::thread::spawn(move || {
+                let forward = |port, guest| match &netstack {
+                    Some(ns) => crate::net::spawn_proxy_netstack(port, guest, ns.clone()),
+                    None => crate::ports::forward(port, guest, agent.clone()),
+                };
                 if let Err(err) =
-                    crate::guest::host_services(&spec, &paths_dir, netstack.as_ref(), apiserver_staged, &STOP_REQUESTED)
+                    crate::guest::host_services(&spec, &paths_dir, netstack.as_ref(), forward, apiserver_staged, &STOP_REQUESTED)
                 {
                     crate::bringup::hostlog(&format!("host services: {err:#}"));
                     // Record the failure so `up` can stop waiting and
