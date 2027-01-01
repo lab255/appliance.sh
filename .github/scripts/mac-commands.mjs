@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 /** Whose Developer ID they carry. It can be read in each of them. */
 const TEAM = 'CPSYSMAZTA';
@@ -29,6 +30,11 @@ const PROGRAMS = [
   ['appliance-credhelper-aarch64-apple-darwin', 'appliance-credhelper', 'arm64'],
   ['appliance-credhelper-x86_64-apple-darwin', 'appliance-credhelper', 'x86_64'],
 ];
+/**
+ * The rights (entitlements) of each. `appliance` may compile while it runs, and nothing wider:
+ * without that Bun only interprets, and packaging a project takes two to four times as long.
+ */
+const RIGHTS = { appliance: ['com.apple.security.cs.allow-jit'], 'appliance-credhelper': [] };
 /** The list for the job that uploads them. It is not on the release. */
 const LIST = 'mac-commands.sha256';
 
@@ -62,14 +68,22 @@ function developerId() {
 function sign(from, to, released) {
   const who = released ? developerId() : ['--timestamp=none', '--sign', '-'];
   mkdirSync(to, { recursive: true });
-  for (const [file, name, wanted] of PROGRAMS) {
-    const path = join(to, file);
-    copyFileSync(join(from, file), path);
-    chmodSync(path, 0o755);
-    processor(path, wanted);
-    // No rights, like the same programs inside the app.
-    run('codesign', '--force', '--options', 'runtime', '--identifier', name, ...who, path);
-    console.log(`${file} is signed`);
+  const place = mkdtempSync(join(tmpdir(), 'mac-commands-'));
+  try {
+    const rights = join(place, 'rights.plist');
+    for (const [file, name, wanted] of PROGRAMS) {
+      const path = join(to, file);
+      copyFileSync(join(from, file), path);
+      chmodSync(path, 0o755);
+      processor(path, wanted);
+      const keys = RIGHTS[name].map((right) => `<key>${right}</key><true/>`).join('');
+      writeFileSync(rights, `<?xml version="1.0"?><plist version="1.0"><dict>${keys}</dict></plist>`);
+      const its = keys ? ['--entitlements', rights] : [];
+      run('codesign', '--force', '--options', 'runtime', '--identifier', name, ...its, ...who, path);
+      console.log(`${file} is signed`);
+    }
+  } finally {
+    rmSync(place, { recursive: true, force: true });
   }
 }
 
@@ -104,6 +118,17 @@ function notarize(folder) {
   }
 }
 
+/** Its rights, each with its value. */
+function rightsOf(path) {
+  const list = run('codesign', '--display', '--entitlements', '-', '--xml', path).stdout.trim();
+  if (!list) return {};
+  const { status, stdout } = spawnSync('plutil', ['-convert', 'json', '-o', '-', '-'], {
+    input: list,
+    encoding: 'utf8',
+  });
+  return status === 0 ? JSON.parse(stdout) : fail(`The rights of ${path} can't be read:\n${list}`);
+}
+
 /** Fails unless it is signed as it should be. */
 function signature(path, name, wanted, released) {
   processor(path, wanted);
@@ -111,8 +136,10 @@ function signature(path, name, wanted, released) {
   const about = run('codesign', '--display', '--verbose=4', path).stderr;
   if (!/^CodeDirectory .* flags=0x[0-9a-f]+\((?:\w+,)*runtime\)/m.test(about))
     fail(`${path} does not have the hardened runtime:\n${about}`);
-  const rights = run('codesign', '--display', '--entitlements', '-', '--xml', path).stdout;
-  if (rights.trim()) fail(`${path} has rights, and should have none:\n${rights}`);
+  const rights = rightsOf(path);
+  const right = Object.fromEntries(RIGHTS[name].map((key) => [key, true]));
+  if (!isDeepStrictEqual(rights, right))
+    fail(`${path} has the rights ${JSON.stringify(rights)}, not ${JSON.stringify(right)}`);
   if (released && !/^Timestamp=./m.test(about)) fail(`${path} has no secure timestamp:\n${about}`);
 }
 

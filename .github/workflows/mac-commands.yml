@@ -99,9 +99,9 @@ jobs:
           shasum -a 256 --check mac-commands.sha256
           shasum -a 256 --check ./*.sha256
 
-      # The half of the check that needs Apple's answer, with a command that has it, and
+      # The half of the check that needs Apple's answer, with a helper that has it, and
       # with one that does not.
-      - name: Check that only a command of ours passes as released
+      - name: Check that only a helper of ours passes as released
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -110,7 +110,7 @@ jobs:
           cd "$RUNNER_TEMP/app"
           gh release download v1.80.0 --repo "$GITHUB_REPOSITORY" --pattern Appliance_aarch64.app.tar.gz
           tar -xzf Appliance_aarch64.app.tar.gz
-          ours=$(find . -path '*/MacOS/appliance' -type f)
-          check() { node "$GITHUB_WORKSPACE/.github/scripts/mac-commands.mjs" check-one "$1" appliance arm64 released; }
+          ours=$(find . -path '*/MacOS/appliance-credhelper' -type f)
+          check() { node "$GITHUB_WORKSPACE/.github/scripts/mac-commands.mjs" check-one "$1" appliance-credhelper arm64 released; }
           check "$ours"
-          ! check "$RUNNER_TEMP/signed/appliance-aarch64-apple-darwin" || { echo '::error::One that is not ours passed'; exit 1; }
+          ! check "$RUNNER_TEMP/signed/appliance-credhelper-aarch64-apple-darwin" || { echo '::error::One that is not ours passed'; exit 1; }

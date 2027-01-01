@@ -134,9 +134,11 @@ follow-up signs it too. The one for Mac is signed, as below.
 
 `release-cli-binaries.yml` releases `appliance` and `appliance-credhelper` for both Macs. Linux compiles the command,
 one Mac builds the helper, and neither uploads anything. The job **Sign the commands for Mac** then signs all four with
-our Developer ID, the hardened runtime and a secure timestamp, and has Apple check them. They have no entitlements, like
-the same programs inside the app. Once each signature is checked and the programs start, the next job uploads all four at
-once, with the checksums of the signed helpers.
+our Developer ID, the hardened runtime and a secure timestamp, and has Apple check them. Once each signature is checked
+and the programs start, the next job uploads all four at once, with the checksums of the signed helpers.
+
+`appliance` has one entitlement, `com.apple.security.cs.allow-jit`. Without it Bun can't compile while it runs, and
+`appliance build` and `appliance package` take two to four times as long. The helper has none.
 
 The certificate is only in that one job, in the `publish` environment and only for a tag. The job installs and builds
 nothing, and deletes the certificate before it starts any of the programs. The steps are in
@@ -151,7 +153,8 @@ release. The ones for Linux and Windows are, and the release before it stays the
 version is out by then, so installing it on a Mac fails until the files are there. To go on:
 
 1. Open the run and choose **Re-run failed jobs**. It signs what was built before, and sends it to Apple again. What was
-   built is kept for 7 days. After that, run the workflow again for the same tag.
+   built is kept for 7 days. After that, run the workflow again for the same tag. If only the upload failed, some of the
+   four can be missing from the release, and the same button uploads the signed ones again.
 2. If the last job of `release-desktop.yml` has given up waiting for the files, run that one again too.
 
 ## Alpine in the VMs
