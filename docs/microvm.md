@@ -387,13 +387,14 @@ verbatim. The vsock channel above already gives it a clean way in.
    the pinned k3s binary; Alpine's own diskless init handles module
    loading and root assembly, then openrc runs our bootstrap which
    formats/mounts the data disk and starts k3s. Host↔guest
-   connectivity needs no agent: the VZ NAT subnet is host-reachable,
-   the guest's address is discovered from the macOS DHCP lease table
-   via the VM's fixed MAC (the Lima approach), the guest serves
-   readiness markers over HTTP, the kubeconfig is read through the
-   engine's own shell channel, and the resident host process runs
-   plain TCP forwards (`127.0.0.1:6443 → guest:6443`,
-   `127.0.0.1:8081 → guest:80`). `appliance-vm up` returns a working
+   connectivity goes over vsock: the resident host process forwards
+   ports (`127.0.0.1:6443 → guest:6443`, `127.0.0.1:8081 → guest:80`)
+   through the port agent in the guest, the guest serves readiness
+   markers over HTTP on such a port, and the kubeconfig is read through
+   the engine's own shell channel. Nothing here connects to the guest's
+   address, because macOS would then ask about the local network and cut
+   the connections until the answer. The address is still looked up, in
+   the macOS DHCP lease table via the VM's fixed MAC (the Lima approach). `appliance-vm up` returns a working
    kubeconfig; `kubectl get nodes` is Ready ~30s after a warm boot and
    Traefik serves `<name>.appliance.localhost:8081` exactly like the
    k3d runtime.

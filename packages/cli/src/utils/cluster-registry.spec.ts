@@ -1,6 +1,9 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import type { Profile } from './profile-store.js';
-import { classifyCluster, planRemoval, type ClusterEntry } from './cluster-registry.js';
+import { classifyCluster, localVmStates, planRemoval, type ClusterEntry } from './cluster-registry.js';
 
 const profile = (over: Partial<Profile> = {}): Profile => ({
   apiUrl: 'http://api.appliance.localhost:8081',
@@ -84,3 +87,31 @@ describe('planRemoval', () => {
     }
   });
 });
+
+it.skipIf(process.platform === 'win32')(
+  'does not wait for an engine that gives no answer',
+  () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silent-engine-'));
+    const engine = path.join(dir, 'engine');
+    const before = process.env.APPLIANCE_VM;
+    process.env.APPLIANCE_VM = engine;
+    const states = (script: string) => {
+      fs.writeFileSync(engine, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      const began = Date.now();
+      const found = [...localVmStates(1_500)];
+      expect(Date.now() - began).toBeLessThan(8_000);
+      return found;
+    };
+    try {
+      const list = `echo '[{"name":"shop","running":false}]'`;
+      expect(states(`[ "$1" = --version ] || ${list}`)).toEqual([['shop', false]]);
+      expect(states('[ "$1" = --version ] || exec sleep 30')).toEqual([]);
+      expect(states('exec sleep 30')).toEqual([]);
+    } finally {
+      if (before === undefined) delete process.env.APPLIANCE_VM;
+      else process.env.APPLIANCE_VM = before;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  30_000
+);

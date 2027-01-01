@@ -20,6 +20,10 @@
     the appliance.localhost domain and its subdomains. Tauri v2 merges
     this file into the generated macOS Info.plist at bundle time.
   -->
+  <!-- macOS shows this when it asks about the local network. VMs on this
+       computer do not need it: their ports do not go through the network. -->
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Appliance needs this only when you, a project or an app connects to a server on your network.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSExceptionDomains</key>

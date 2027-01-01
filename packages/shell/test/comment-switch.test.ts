@@ -280,6 +280,30 @@ test('a button of a card or a row marks that, whatever it lies over, and the com
   }
 });
 
+test('what a command said is pressed as its card is, and can be selected again after that', async () => {
+  await reset();
+  desk.go('appliance:corner-shop');
+  await settle();
+  await press('block.tests.run');
+  const cover = () => named('block.tests.beside');
+  assert.equal(cover(), undefined, 'the text is not covered');
+  desk.pick(true);
+  await settle();
+  assert.equal(is('block.tests.beside').Clickable, true);
+  await press('block.tests.beside');
+  assert.equal(open(), 'block.tests');
+  assert.equal(desk.thread.peek()!.spot?.element, 'block.tests');
+  await reset();
+  assert.equal(cover(), undefined);
+  // The text of a note is the system's own to select, too.
+  const note = () => [...drawn.values()].find(({ Text: text }) => String(text).startsWith('Run the tests, then'))!;
+  assert.equal(note().Selectable, true);
+  desk.pick(true);
+  await settle();
+  assert.equal(note().Selectable, false);
+  await reset();
+});
+
 test('what an app is called reaches no agent', () => {
   const board = newBoard('Appliance');
   addNote(board, 'desktop', 'Larger', { page: 'browse', element: 'home.ours.notes-suite.get', shows: '' });

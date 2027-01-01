@@ -1,6 +1,6 @@
 # RFC 0008: Manifest v2 -- Appliance Types and Image Formats
 
-- **Status:** Draft — not implemented (the manifest remains v1)
+- **Status:** Withdrawn — never built. The `"manifest": "v2"` that exists is a different one: see [docs/runtime.md](../docs/runtime.md) and [RFC 0021](./0021-one-project-file.md)
 - **Created:** 2026-03-04
 
 ## Summary

@@ -508,7 +508,8 @@ export async function runUp(
   // `showDeployHint` controls the banner's closing `Deploy:` line.
   // `appliance vm up` leaves it on; `appliance init` suppresses it so its
   // own hand-off prints the single, unambiguous next command.
-  opts: { showDeployHint?: boolean; cluster?: boolean; allowUnsigned?: boolean } = {}
+  // `keepActive` leaves the active profile as it is, unless there is none.
+  opts: { showDeployHint?: boolean; cluster?: boolean; allowUnsigned?: boolean; keepActive?: boolean } = {}
 ): Promise<void> {
   if (!opts.cluster) {
     if (imageOverride) {
@@ -596,7 +597,8 @@ export async function runUp(
   await waitForApiServerUrl(apiServerUrl, engineReady ? 60_000 : 600_000);
   const mint = () => mintVmKey(name, apiServerUrl, readVmBootstrapToken(name));
   const outcome = 'The VM runs, but no login was changed.';
-  const { mintedId, unsettled } = await renewVmLogins(name, apiServerUrl, seen, mint, { outcome, makeActive: true });
+  const makeActive = !opts.keepActive;
+  const { mintedId, unsettled } = await renewVmLogins(name, apiServerUrl, seen, mint, { outcome, makeActive });
   for (const reason of unsettled) console.log(chalk.yellow(reason));
   console.log(
     mintedId

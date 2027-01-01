@@ -44,8 +44,14 @@ interface Row {
     publisher: { name: string; tier: string };
     digest: string;
   };
-  descriptor: { ui: { type: string }; state: string; exitCode?: number };
+  descriptor: { ui: { type: string } } & Ends;
 }
+/** How an app is, and the code it ended with. */
+interface Ends {
+  state: string;
+  exitCode?: number;
+}
+const WARM = ['starting', 'running', 'degraded'];
 type Grant = { id: string } & (
   | { control: 'egress-host'; value: { host: string } }
   | { control: 'mount'; value: { name: string; source: string; access: string } }
@@ -335,20 +341,41 @@ export class DesktopStore implements Store {
 
   async installed(): Promise<Owned[]> {
     const rows = JSON.parse(await this.run('list', '--json')) as Row[];
-    return rows.map(({ app, descriptor: { ui, state, exitCode } }) => ({
-      id: app.appId,
-      name: app.name,
-      version: app.version,
-      license: app.license,
-      publisher: app.publisher.name,
-      tier: tier(app.publisher.tier),
-      digest: app.digest,
-      running: ['starting', 'running', 'degraded'].includes(state),
-      ...(state === 'failed' || (state === 'exited' && exitCode)
-        ? { trouble: exitCode ? { exit: exitCode } : {} }
-        : {}),
-      opens: ui.type === 'web',
-    }));
+    const now = await this.now(rows);
+    return rows.map(({ app, descriptor }) => {
+      const { state, exitCode } = now(app.appId) ?? descriptor;
+      return {
+        id: app.appId,
+        name: app.name,
+        version: app.version,
+        license: app.license,
+        publisher: app.publisher.name,
+        tier: tier(app.publisher.tier),
+        digest: app.digest,
+        running: WARM.includes(state),
+        ...(state === 'failed' || (state === 'exited' && exitCode)
+          ? { trouble: exitCode ? { exit: exitCode } : {} }
+          : {}),
+        opens: descriptor.ui.type === 'web',
+      };
+    });
+  }
+
+  /**
+   * `list` has what was last written down. An app that ran when this computer, or only its machine, was
+   * turned off still runs by that. So where one does, the machine is asked. If it can't be, what was
+   * written is all there is.
+   */
+  private async now(rows: Row[]): Promise<(id: string) => Ends | undefined> {
+    if (!rows.some(({ descriptor }) => WARM.includes(descriptor.state))) return () => undefined;
+    try {
+      const all = JSON.parse(await this.run('ps', '--json')) as (Ends & { appId: string })[];
+      const ran = new Set(rows.filter(({ descriptor }) => WARM.includes(descriptor.state)).map(({ app }) => app.appId));
+      // It leaves out those that the machine does not know.
+      return (id) => all.find(({ appId }) => appId === id) ?? (ran.has(id) ? { state: 'stopped' } : undefined);
+    } catch {
+      return () => undefined;
+    }
   }
 
   /** An older command knows no `--expect-digest`, and would install whatever is there. */
@@ -446,6 +473,7 @@ export class DesktopStore implements Store {
     await this.run('entitlements', 'revoke', id, permission, '--yes', '--json');
   }
   async uninstall(id: string): Promise<void> {
-    await this.run('uninstall', id);
+    // The question here was about this app, and all that it has saved on this computer.
+    await this.run('uninstall', id, '--by-id', '--all-targets');
   }
 }
