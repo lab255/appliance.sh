@@ -1039,13 +1039,14 @@ fn execute(cli: Cli) -> Result<()> {
             // The CLI may pass the pin in the environment (it wins and is
             // stored); otherwise reuse the one stored by the last `vm up`.
             let vm_dir = VmPaths::for_name(&name).dir;
-            let release_key_id =
-                release_pin::resolve(&vm_dir, &guest::pinned_release_key_id_from_env()?)?;
+            let supplied_key = guest::pinned_release_key_id_from_env()?;
+            let release_key_id = release_pin::resolve(&vm_dir, &supplied_key)?;
             release_pin::check_start(
                 &name,
                 &release_key_id,
                 release_pin::staged_release_key_id(&spec).as_deref(),
             )?;
+            release_pin::keep(&vm_dir, &supplied_key)?;
 
             // Only now, as all that can be refused has been. Its disks are in use until then.
             stop_failed_start(&name)?;
@@ -1093,24 +1094,30 @@ fn execute(cli: Cli) -> Result<()> {
             let mut starting = Some(store::starting(&name)?);
             // A supplied pin replaces the stored one (key rotation); without
             // one, `up` boots with the stored pin like `start` does.
-            let release_key_id =
-                release_pin::resolve(&VmPaths::for_name(&name).dir, &release_key_id)?;
-            // As `start` does, and before anything is written or waited for. A
-            // VM that runs already is past its guest's gate.
-            if store::read_live_pid(&name).is_none()
-                || why_start_failed(bringup::read(&VmPaths::for_name(&name).dir)).is_some()
-            {
-                let saved = store::load_spec(&name)?.unwrap_or_else(|| VmSpec::defaults(&name));
-                let next = VmSpec {
-                    cluster: saved.cluster || cluster,
-                    agent_only: saved.agent_only || agent_only,
-                    ..saved
-                };
-                release_pin::check_start(
-                    &name,
-                    &release_key_id,
-                    release_pin::staged_release_key_id(&next).as_deref(),
-                )?;
+            let vm_dir = VmPaths::for_name(&name).dir;
+            let supplied_key = release_key_id;
+            let release_key_id = release_pin::resolve(&vm_dir, &supplied_key)?;
+            // As `start` does, and before anything is written, stopped or waited for.
+            let saved = store::load_spec(&name)?.unwrap_or_else(|| VmSpec::defaults(&name));
+            // A VM that runs is past its guest's gate, unless this starts it again.
+            let goes_on = store::read_live_pid(&name).is_some()
+                && why_start_failed(bringup::read(&vm_dir)).is_none()
+                && (saved.cluster || !cluster);
+            let next = VmSpec {
+                cluster: saved.cluster || cluster,
+                agent_only: saved.agent_only || agent_only,
+                ..saved
+            };
+            let checked = release_pin::check_start(
+                &name,
+                &release_key_id,
+                release_pin::staged_release_key_id(&next).as_deref(),
+            );
+            match checked {
+                Ok(()) => release_pin::keep(&vm_dir, &supplied_key)?,
+                // Nor is a key kept that the next start would be refused with.
+                Err(_) if goes_on => {}
+                Err(refused) => return Err(refused),
             }
             let up_started = std::time::Instant::now();
             reject_unsupported_sizing(Platform::HERE, cpus, memory, None)?;

@@ -285,10 +285,10 @@ fn guest_seed_warning_finding(name: &str) -> Option<Finding> {
         "if [ -s /persist/.apiserver-seed-warning ]; then cat /persist/.apiserver-seed-warning; fi",
     )
     .ok()?;
-    classify_seed_warning(output.trim())
+    classify_seed_warning(name, output.trim())
 }
 
-fn classify_seed_warning(detail: &str) -> Option<Finding> {
+fn classify_seed_warning(name: &str, detail: &str) -> Option<Finding> {
     if detail.is_empty() {
         return None;
     }
@@ -300,10 +300,10 @@ fn classify_seed_warning(detail: &str) -> Option<Finding> {
             if refused { Severity::Fail } else { Severity::Warn },
             detail.to_string(),
         )
-        .remedy(
-            "stop the VM, then run `appliance vm up --cluster`, which puts the api-server of this release in; inspect /var/log/appliance-api-server.log if the finding remains"
-                .to_string(),
-        ),
+        .remedy(format!(
+            "run `appliance vm stop{flag}`, then `appliance vm up --cluster{flag}`, which puts the api-server of this release in; inspect /var/log/appliance-api-server.log if the finding remains",
+            flag = name_flag(name)
+        )),
     )
 }
 
@@ -657,16 +657,22 @@ mod tests {
     #[test]
     fn refused_seed_marker_is_a_hard_doctor_finding() {
         let finding = classify_seed_warning(
+            "shop",
             "signed control-plane seed digest mismatch; api-server start refused",
         )
         .unwrap();
         assert_eq!(finding.severity, Severity::Fail);
         assert_eq!(finding.id, "engine:apiserver-seed");
+        let next = finding.remediation.unwrap();
+        for command in ["`appliance vm stop --name shop`", "`appliance vm up --cluster --name shop`"] {
+            assert!(next.contains(command), "{next}");
+        }
     }
 
     #[test]
     fn unsigned_pre_mv0_seed_marker_warns() {
         let finding = classify_seed_warning(
+            "shop",
             "unsigned pre-MV0 control-plane seed accepted; self-update disabled",
         )
         .unwrap();
@@ -676,6 +682,7 @@ mod tests {
     #[test]
     fn console_only_seed_marker_warns_while_api_remains_available() {
         let finding = classify_seed_warning(
+            "shop",
             "signed console bundle digest/size mismatch; console skipped (api-server remains headless)",
         )
         .unwrap();

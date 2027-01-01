@@ -5340,9 +5340,9 @@ mod tests {
         // Each refusal names its own reason, and nothing passes that did not before.
         let good = fs::read_to_string(&checksums).unwrap();
         let why = |pin: &str, checksums: &str, sidecar_arch: &str| {
-            fs::write(&root.join("case.sha256"), checksums).unwrap();
+            fs::write(root.join("case.sha256"), checksums).unwrap();
             fs::write(
-                &root.join("case.properties"),
+                root.join("case.properties"),
                 format!("keyId={key_id}\nversion=1.57.0\ngeneration=225\narch={sidecar_arch}\n"),
             )
             .unwrap();
