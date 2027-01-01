@@ -26,12 +26,29 @@ import * as path from 'node:path';
 import { execFileSync, execSync, type StdioOptions } from 'node:child_process';
 import archiver from 'archiver';
 import chalk from 'chalk';
-import { ApplianceType } from '@appliance.sh/sdk';
+import {
+  ApplianceType,
+  BUILD_FILES,
+  checkFolder,
+  checkManifest,
+  manifestProblem,
+  withoutNotes,
+  withoutSchemaField,
+  applianceV2Input,
+} from '@appliance.sh/sdk';
 import type { ApplianceFullInput, ApplianceV2, ApplianceV2Service } from '@appliance.sh/sdk';
 import { verifyBundle } from './bundle-read.js';
-import { writeArchive, writeBundle, type BundleFileInput, type WriteBundleResult } from './bundle-write.js';
+import {
+  outputFolder,
+  writeArchive,
+  writeBundle,
+  type BundleFileInput,
+  type WriteBundleResult,
+} from './bundle-write.js';
 import { imageBuilder, type BuildImage, type ImageSource } from './image-build.js';
 import { writeSingleImage } from './oci-single.js';
+import { ManifestError } from './manifest-error.js';
+import { leadsOut, projectFolder } from './project-file.js';
 import { environmentPython } from './python-deps.js';
 import { fileBehind, TEMP_PREFIX, withTempFolder } from './temp-folder.js';
 
@@ -107,6 +124,8 @@ async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promis
     }
   }
 
+  for (const name of BUILD_FILES) refuseLinkOut('.', name);
+
   const archive = archiver('zip', { zlib: { level: 9 } });
 
   // Strip per-environment runtime config from the archived manifest;
@@ -122,6 +141,7 @@ async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promis
   } = appliance as typeof appliance & { memory?: number; timeout?: number; storage?: number };
   archive.append(JSON.stringify(manifestForZip, null, 2), { name: 'appliance.json' });
 
+  const within = outputFolder('.', outputPath);
   const target = fileBehind(outputPath);
   const output = outputPatterns(outputPath, target);
   if (appliance.type === ApplianceType.container) {
@@ -133,7 +153,7 @@ async function writeApplianceZip(opts: BuildOptions, stagingDir: string): Promis
   }
 
   // Opened only now, so nothing is left open when the project cannot be packaged.
-  await writeArchive(archive, target);
+  await writeArchive(archive, target, { within });
 
   const stats = fs.statSync(outputPath);
   return { outputPath, sizeBytes: stats.size };
@@ -190,6 +210,21 @@ function* filesIn(folder: string): Generator<string> {
   }
 }
 
+/** The project's own files only: what a link leads to outside its folder is not read. */
+function refuseLinkOut(folder: string, file: string): void {
+  if (leadsOut(folder, path.resolve(folder, file))) {
+    throw new Error(manifestProblem('folder.link:used', [], file, true).message);
+  }
+}
+
+/** The manifest of a project, when `appliance package` can make an app file from it and its folder. */
+export function packableManifest(raw: unknown, projectDir?: string, file = 'appliance.json'): ApplianceV2 {
+  const found = checkManifest(raw, { file });
+  const problems = withoutNotes(projectDir ? [...found, ...checkFolder(raw, projectFolder(projectDir), found)] : found);
+  if (problems.length) throw new ManifestError(file, problems);
+  return applianceV2Input.parse(withoutSchemaField(raw));
+}
+
 /** Build/copy v2 payload leaves, then write one runnable bundle. */
 export async function packageRunnableAppliance(options: RunnablePackageOptions): Promise<WriteBundleResult> {
   return withTempFolder((stagingDir) => writeRunnableAppliance(options, stagingDir));
@@ -235,6 +270,7 @@ async function writeRunnableAppliance(options: RunnablePackageOptions, stagingDi
 
   collectBinaryPayloads(options.manifest, projectDir, files);
   collectAssets(options.manifest, projectDir, files);
+  const within = outputFolder(projectDir, options.outputPath);
   const target = fileBehind(options.outputPath);
   const isTarget = sameFileAs(target);
   const isOutput = (file: string) => path.resolve(file) === path.resolve(options.outputPath) || !!isTarget?.(file);
@@ -245,6 +281,7 @@ async function writeRunnableAppliance(options: RunnablePackageOptions, stagingDi
     manifest: options.manifest,
     files: files.filter(({ sourcePath }) => !isOutput(sourcePath!)),
     signingKeyPath: options.signingKeyPath,
+    within,
     check: (file) => {
       options.onStage?.('Verifying hand-off file…');
       verifyBundle(file);
@@ -267,6 +304,7 @@ export function hostContexts(projectDir: string, build: BuildImage): BuildImage 
     if (!fs.existsSync(path.join(context, source.dockerfile ?? 'Dockerfile'))) {
       throw new Error('Container runnable packaging needs a Dockerfile or --image <ref-or-tar>.');
     }
+    for (const name of [source.dockerfile ?? 'Dockerfile', '.dockerignore']) refuseLinkOut(context, name);
     return build({ ...source, context }, platform, destination);
   };
 }
@@ -339,6 +377,7 @@ function collectBinaryPayloads(manifest: ApplianceV2, projectDir: string, files:
           addDirectoryFiles(projectDir, target.root, files);
         }
         const entrypoint = path.join(projectDir, ...target.root.split('/'), ...target.entrypoint.split('/'));
+        refuseLinkOut(projectDir, `${target.root}/${target.entrypoint}`);
         if (!fs.existsSync(entrypoint) || !fs.lstatSync(entrypoint).isFile()) {
           throw new Error(`Binary entrypoint is missing or not a regular file: ${target.root}/${target.entrypoint}`);
         }
@@ -354,6 +393,7 @@ function collectAssets(manifest: ApplianceV2, projectDir: string, files: BundleF
   for (const asset of [manifest.assets?.icon, manifest.assets?.readme]) {
     if (!asset) continue;
     const sourcePath = path.join(projectDir, ...asset.split('/'));
+    refuseLinkOut(projectDir, asset);
     if (!fs.existsSync(sourcePath) || !fs.lstatSync(sourcePath).isFile()) {
       throw new Error(`Manifest asset is missing or not a regular file: ${asset}`);
     }
@@ -363,6 +403,7 @@ function collectAssets(manifest: ApplianceV2, projectDir: string, files: BundleF
 
 function addDirectoryFiles(projectDir: string, root: string, files: BundleFileInput[]): void {
   const sourceRoot = path.join(projectDir, ...root.split('/'));
+  refuseLinkOut(projectDir, root);
   if (!fs.existsSync(sourceRoot) || !fs.lstatSync(sourceRoot).isDirectory()) {
     throw new Error(`Binary target root is missing or not a directory: ${root}`);
   }

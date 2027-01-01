@@ -1,8 +1,10 @@
 import { Command } from 'commander';
 import path from 'node:path';
 import * as fs from 'node:fs';
-import { type ManifestContext } from '@appliance.sh/sdk';
+import { manifestProblem, type ManifestContext } from '@appliance.sh/sdk';
 import { evaluateManifest } from './sandbox/index.js';
+import { ManifestError } from './utils/manifest-error.js';
+import { readManifestFile } from './utils/project-file.js';
 import { parseApplianceManifestForPrint } from './utils/common.js';
 
 // `appliance manifest read` evaluates a programmatic manifest in the
@@ -42,7 +44,7 @@ program
 
       let raw: unknown;
       if (ext === '.json') {
-        raw = JSON.parse(fs.readFileSync(resolved, 'utf-8'));
+        raw = readManifestFile(resolved);
       } else {
         raw = await evaluateManifest(resolved, ctx, {
           timeoutMs: opts.timeout ? Number(opts.timeout) : undefined,
@@ -53,7 +55,13 @@ program
       if (opts.validate !== false) {
         const parsed = parseApplianceManifestForPrint(raw);
         if (!parsed.success) {
-          fail({ ok: false, kind: 'validation', error: parsed.error.message, path: resolved });
+          fail({
+            ok: false,
+            kind: 'validation',
+            error: parsed.error.message,
+            problems: of(parsed.error),
+            path: resolved,
+          });
         }
         emit({ ok: true, path: resolved, manifest: parsed.data });
       } else {
@@ -61,9 +69,12 @@ program
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      fail({ ok: false, kind: 'runtime', error: message });
+      fail({ ok: false, kind: 'runtime', error: message, problems: of(err) });
     }
   });
+
+/** Each problem of a manifest for itself, as `appliance check --json` prints them. */
+const of = (error: unknown) => (error instanceof ManifestError ? error.problems : undefined);
 
 function resolveManifestPath(pathArg: string | undefined): string {
   const cwd = process.cwd();
@@ -76,7 +87,8 @@ function resolveManifestPath(pathArg: string | undefined): string {
   }
 
   const resolved = path.isAbsolute(pathArg) ? pathArg : path.resolve(cwd, pathArg);
-  const stat = fs.statSync(resolved);
+  const stat = fs.statSync(resolved, { throwIfNoEntry: false });
+  if (!stat) throw new ManifestError('', [manifestProblem('file.not-found', [], resolved)]);
   if (stat.isDirectory()) {
     for (const name of DEFAULT_FILENAMES) {
       const candidate = path.join(resolved, name);

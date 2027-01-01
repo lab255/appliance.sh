@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { applianceFullInput } from '@appliance.sh/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildApplianceZip } from './build-package.js';
+import { buildApplianceZip, hostContexts } from './build-package.js';
 import { withTempFolder } from './temp-folder.js';
 
 // What `appliance build` puts in the zip, and what it leaves alone.
@@ -209,6 +209,51 @@ describe.skipIf(process.platform === 'win32')('the zip before', () => {
     const listed = filesOf('release.zip').map(([name]) => name);
     expect(listed.includes('Release.zip')).toBe(names.length === 2);
     expect(fs.readdirSync('.').sort()).toEqual([...names, 'index.js'].sort());
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('a link that leads out of the project', () => {
+  const container = { type: 'container', port: 8080 };
+
+  it.each<[string, object]>([
+    ['Dockerfile', container],
+    ['.dockerignore', container],
+    ['package.json', node],
+    ['requirements.txt', { type: 'framework', framework: 'python' }],
+  ])('is not read as the %s', async (name, manifest) => {
+    write('Dockerfile', 'FROM scratch');
+    write('index.js', 'app');
+    write(path.join(out, 'theirs'), 'SECRET');
+    fs.rmSync(name, { force: true });
+    fs.symlinkSync(path.join(out, 'theirs'), name);
+
+    await expect(build(manifest)).rejects.toThrow(`${name} is a link to a place outside this folder`);
+    expect(fs.readdirSync(out)).toEqual(['theirs']);
+  });
+
+  it('is in the zip as a link, without what it leads to', async () => {
+    write('index.js', 'app');
+    write(path.join(out, 'theirs/file'), 'SECRET');
+    fs.symlinkSync(path.join(out, 'theirs/file'), 'file');
+    fs.symlinkSync(path.join(out, 'theirs'), 'folder');
+
+    const files = await build(node);
+
+    expect(files.map(([name]) => name)).not.toContain('folder/file');
+    expect(JSON.stringify(files)).not.toContain('SECRET');
+  });
+
+  it.each(['Dockerfile', '.dockerignore'])('is not the %s of an image', (name) => {
+    write('server/Dockerfile', 'FROM scratch');
+    write(path.join(out, 'theirs'), 'FROM scratch');
+    fs.rmSync(path.join('server', name), { force: true });
+    fs.symlinkSync(path.join(out, 'theirs'), path.join('server', name));
+    const buildImage = vi.fn(async () => {});
+
+    const run = () => hostContexts(dir, buildImage)({ context: 'server' }, 'linux/arm64', path.join(out, 'i.tar'));
+
+    expect(run).toThrow(`${name} is a link to a place outside this folder`);
+    expect(buildImage).not.toHaveBeenCalled();
   });
 });
 

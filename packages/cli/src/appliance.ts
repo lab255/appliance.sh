@@ -85,6 +85,10 @@ const SUBCOMMANDS: Record<string, SubcommandDef> = {
     description: 'build and ship your own apps (`appliance builder <verb>`)',
     load: async () => {},
   },
+  check: {
+    description: 'check the appliance.json of this folder, and say what to change',
+    load: () => import('./appliance-check.js'),
+  },
   cluster: {
     description: 'list, switch, and forget clusters (shared with the desktop app)',
     load: () => import('./appliance-cluster.js'),
@@ -268,6 +272,7 @@ const CLOUD_VERBS: Record<string, string> = {
 // `builder <verb>` share exactly the same implementation.
 const BUILDER_VERBS: Record<string, string> = {
   build: 'build',
+  check: 'check',
   configure: 'configure',
   deploy: 'deploy',
   deployment: 'deployment',
@@ -327,6 +332,7 @@ const COMMAND_GROUPS: Array<{ title: string; names: string[] }> = [
       'builder',
       'init',
       'dev',
+      'check',
       'build',
       'package',
       'install',

@@ -10,10 +10,17 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { crc32, inflateRawSync } from 'node:zlib';
-import { applianceV2Input, type ApplianceV2, type ApplianceV2Service } from '@appliance.sh/sdk';
+import {
+  applianceV2Input,
+  checkManifest,
+  withoutNotes,
+  type ApplianceV2,
+  type ApplianceV2Service,
+} from '@appliance.sh/sdk';
 import { canonicalJsonBytes, computeBundleDigest } from './bundle-digest.js';
 import { validateEnvelope, verifyEnvelope, type DevSigningKey } from './bundle-sign.js';
 import { validateOciImageTar } from './bundle-oci.js';
+import { count, problemLines } from './manifest-error.js';
 
 export interface BundleLimits {
   maxCompressedBytes: number;
@@ -134,10 +141,10 @@ export function verifyBundle(filePath: string, options: VerifyBundleOptions = {}
   }
   const parsed = applianceV2Input.safeParse(bounded.manifest);
   if (!parsed.success) {
-    const issues = parsed.error.issues
-      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-      .join('; ');
-    throw new Error(`Invalid runnable manifest: ${issues}`);
+    const problems = withoutNotes(checkManifest(bounded.manifest, { isAppFile: true }));
+    throw new Error(
+      `This app file cannot be read: its description has ${count(problems.length, 'problem')}.\n\n${problemLines(problems)}`
+    );
   }
 
   const digestBytes = readEntry(zip, requiredEntry(zip, 'digest'));
@@ -197,6 +204,15 @@ export function classifyBundleManifest(manifest: unknown): BundleClassification 
 
 type ZipInspectionMode = 'strict' | 'source';
 
+function fileStat(file: string): fs.Stats {
+  try {
+    return fs.statSync(file);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === 'ENOENT') (cause as Error).message = `There is no file at ${file}.`;
+    throw cause;
+  }
+}
+
 function inspectZip(
   filePath: string,
   overrides: Partial<BundleLimits> = {},
@@ -204,7 +220,7 @@ function inspectZip(
 ): InspectedZip {
   const limits = { ...DEFAULT_BUNDLE_LIMITS, ...overrides };
   const absolute = path.resolve(filePath);
-  const stat = fs.statSync(absolute);
+  const stat = fileStat(absolute);
   if (!stat.isFile()) throw new Error(`Bundle is not a regular file: ${absolute}`);
   if (stat.size > limits.maxCompressedBytes) throw new Error('Bundle exceeds the compressed size limit.');
 
