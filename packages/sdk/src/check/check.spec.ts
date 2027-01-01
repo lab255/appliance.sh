@@ -10,6 +10,7 @@ import {
   checkContext,
   checkFolder,
   checkManifest,
+  filesToBuild,
   jsonMistake,
   manifestProblem,
   type ManifestProblem,
@@ -23,7 +24,7 @@ import { SENTENCES, VALUES } from './sentences';
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
 const rawOf = ({ raw, v1, v2 }: Row) => json(raw ?? (v1 ? { ...V1, ...v1 } : { ...V2, ...v2 }));
 /** They have a test of their own, and no row: the files would all be written for the commands. */
-const OF_MANY_FILES = ['folder.many', 'folder.many:build', 'folder.many:payload'];
+const WITHOUT_ROW = ['folder.many', 'folder.many:build', 'folder.many:payload', 'folder.ignore'];
 const codeOf = (key: string) => key.split(':')[0];
 
 /** A folder that is only said to be there. */
@@ -47,6 +48,7 @@ function folderOf(files: Record<string, string>): ProjectFolder {
       return names.some((name) => name.startsWith(`${path}/`)) ? 'folder' : undefined;
     },
     text: (path, bytes) => files[path]?.slice(0, bytes),
+    whole: (path, most) => (files[path]?.length > most ? null : files[path]),
   };
 }
 
@@ -80,7 +82,7 @@ describe('each sentence', () => {
   });
 
   it('has a broken file', () => {
-    const rows = new Set([...ROWS.map(({ key }) => key), ...SAID_BY_THE_COMMAND, ...OF_MANY_FILES, 'other']);
+    const rows = new Set([...ROWS.map(({ key }) => key), ...SAID_BY_THE_COMMAND, ...WITHOUT_ROW, 'other']);
     expect([...Object.keys(SENTENCES), ...Object.keys(VALUES)].filter((key) => !rows.has(key))).toEqual([]);
   });
 
@@ -259,6 +261,21 @@ describe('a private key', () => {
     expect(sent({ 'Dockerfile.dockerignore': '*' })).toHaveLength(3);
   });
 
+  it('is not looked for by half of a list', () => {
+    const large = `#${'x'.repeat(8 * 1024 * 1024)}\n*.key`;
+    for (const name of ['.dockerignore', 'Dockerfile.dockerignore']) {
+      const folder = folderOf({ ...V1_FOLDER, Dockerfile: '', 'dev.key': KEY, [name]: large });
+      const says = expect.stringMatching(`^${name} is larger than 8 MB`);
+      const problem = { code: 'folder.ignore', level: 'problem', path: '', message: says };
+      expect(checkContext(folder)).toEqual([problem]);
+      expect(checkFolder({ ...V1, type: 'container' }, folder, [])).toEqual([problem]);
+      expect(() => filesToBuild(folder)).toThrow(`${name} is larger than 8 MB`);
+    }
+    // Where no image is known to be built from the folder, the list only does not count.
+    const folder = folderOf({ ...V2_FOLDER, 'dev.key': KEY, '.dockerignore': large });
+    expect(files(checkFolder({ ...V2, type: 'compound' }, folder, []))).toContain('dev.key');
+  });
+
   it('is not called absent when there are too many files to look at', () => {
     const many = (folder: string, count: number) =>
       Object.fromEntries(Array.from({ length: count }, (_, n) => [`${folder}${n}.txt`, '']));
@@ -277,7 +294,7 @@ describe('a private key', () => {
     ]);
     const tree = folderOf(many('', 100_001));
     expect(codes(checkContext(tree))).toEqual([['folder.many', 'problem']]);
-    expect(codes(checkContext({ ...tree, text: () => '*' }))).toEqual([]);
+    expect(codes(checkContext({ ...tree, whole: () => '*' }))).toEqual([]);
   });
 });
 

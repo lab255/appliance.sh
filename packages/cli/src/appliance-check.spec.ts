@@ -132,6 +132,39 @@ describe('appliance check', () => {
     expect(problemsOf()).toEqual([expect.objectContaining({ code: 'dockerfile.missing' })]);
   });
 
+  // Between the look at a file and the reading of it, somebody else can put a pipe in its place.
+  it.skipIf(process.platform === 'win32')('waits for no pipe that takes the place of a file', () => {
+    const swap = path.join(root, 'swap.cjs');
+    fs.writeFileSync(
+      swap,
+      `const fs = require('node:fs');
+      const { spawnSync } = require('node:child_process');
+      for (const name of ['openSync', 'readFileSync']) {
+        const real = fs[name];
+        fs[name] = (file, ...more) => {
+          if (String(file).endsWith('.dockerignore') && fs.lstatSync(file).isFile()) {
+            fs.rmSync(file);
+            spawnSync('mkfifo', [file]);
+          }
+          return real(file, ...more);
+        };
+      }`
+    );
+    const ignore = path.join(dir, '.dockerignore');
+    write('appliance.json', { manifest: 'v1', type: 'container', name: 'shop', port: 80 });
+    write('Dockerfile', 'FROM scratch');
+    for (const args of [['check'], ['build', '--output', path.join(root, 'a.zip')]]) {
+      write('.dockerignore', 'node_modules');
+      const { status, stdout, stderr } = run(args, ['--preload', swap]);
+      expect(fs.lstatSync(ignore).isFIFO()).toBe(true);
+      // To look at, it is not there. To make a zip, it has to be.
+      expect(status, stdout + stderr).toBe(args[0] === 'check' ? 0 : 1);
+      if (args[0] === 'build') expect(stdout + stderr).toContain('.dockerignore is no file that can be read.');
+      fs.rmSync(ignore);
+    }
+    expect(fs.existsSync(path.join(root, 'a.zip'))).toBe(false);
+  });
+
   it('prints the schema', () => {
     expect(JSON.parse(run(['check', '--schema']).stdout)).toEqual(JSON.parse(JSON.stringify(applianceFileSchema())));
   });

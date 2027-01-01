@@ -315,6 +315,28 @@ describe('the zip of a project with a Dockerfile', () => {
     }
   );
 
+  it('goes by the end of a long list too, and so does `check`', async () => {
+    write('Dockerfile', 'FROM scratch');
+    write('dev.key', 'x');
+    write('.dockerignore', `*\n#${'x'.repeat(5 * 1024 * 1024)}\n!dev.key`);
+    expect((await build(container)).map(([name]) => name).sort()).toEqual(['Dockerfile', 'appliance.json', 'dev.key']);
+    expect(checkFolder({ manifest: 'v1', ...container }, projectFolder(dir), [])).toMatchObject([
+      { code: 'folder.key', message: expect.stringMatching(/^dev\.key /) },
+    ]);
+  });
+
+  it('is not made with a list that is too large, and neither is an image', async () => {
+    write('Dockerfile', 'FROM scratch');
+    write('.dockerignore', 'x'.repeat(8 * 1024 * 1024));
+    expect((await build(container)).map(([name]) => name)).toContain('Dockerfile');
+    fs.appendFileSync('.dockerignore', 'x');
+    const says = '.dockerignore is larger than 8 MB';
+    await expect(build(container)).rejects.toThrow(says);
+    const image = vi.fn(async () => {});
+    expect(() => hostContexts(dir, image)({ context: '.' }, 'linux/arm64', 'i.tar')).toThrow(says);
+    expect(image).not.toHaveBeenCalled();
+  });
+
   it('is not made with a folder in the place of .dockerignore', async () => {
     write('Dockerfile', 'FROM scratch');
     fs.mkdirSync('.dockerignore');
@@ -335,6 +357,25 @@ describe('the zip of a project with a Dockerfile', () => {
     fs.mkdirSync('empty');
     expect((await build(container)).map(([name]) => name).sort()).toEqual(['Dockerfile', 'appliance.json']);
   });
+});
+
+// Windows has no such rights, and nothing is closed to the root user.
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each([
+  ['src', true],
+  ['src', false],
+  ['src/deep', true],
+  ['src/deep', false],
+])('makes no zip of a framework when the folder %s cannot be read (for Lambda: %s)', async (closed, lambdaPrep) => {
+  write('index.js', 'app');
+  write('src/deep/start.js', '');
+  write(path.join(out, 'a.zip'), 'before');
+  fs.chmodSync(closed, 0);
+  try {
+    await expect(build(node, 'a.zip', lambdaPrep)).rejects.toThrow(/EACCES.*src/);
+    expect(fs.readFileSync(path.join(out, 'a.zip'), 'utf8')).toBe('before');
+  } finally {
+    fs.chmodSync(closed, 0o755);
+  }
 });
 
 describe('a failed build', () => {

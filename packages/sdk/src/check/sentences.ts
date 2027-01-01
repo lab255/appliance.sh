@@ -244,6 +244,9 @@ export const SENTENCES = {
     'Name in .dockerignore what the app does not need, like node_modules.',
   'folder.many:payload': (path: string, most: number) =>
     `${path} holds more than ${most} files, too many for an app. Take out what it does not need.`,
+  'folder.ignore': (file: string) =>
+    `${file} is larger than 8 MB, which is too large to read. ` +
+    'Name whole folders in it, or patterns like *.log, and not each file.',
   'folder.link': (path: string) =>
     `${path} is a link to a place outside this folder. What it leads to is not read, and is not in the app.`,
   'folder.link:used': (path: string, leadsOut: boolean) =>

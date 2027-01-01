@@ -99,6 +99,8 @@ export function parseManifestText(text: string, name = 'appliance.json'): unknow
   }
 }
 
+const noFile = (file: string) => new Error(`${file} is no file that can be read.`);
+
 /**
  * The folder of a project for `checkFolder`. It is only looked at. With
  * `isStrict`, what is there and cannot be read is an error, and not left out.
@@ -120,6 +122,24 @@ export function projectFolder(root: string, { isStrict = false } = {}): ProjectF
     if (itself.isSymbolicLink()) return fs.existsSync(at(file)) ? 'link' : undefined;
     return kindOf(itself) as 'file' | 'folder' | 'other';
   };
+  const withFile = <T>(file: string, use: (descriptor: number, size: number) => T): T | undefined => {
+    const kind = look(file);
+    if (kind !== 'file' && kind !== 'link') {
+      if (isStrict && kind) throw noFile(at(file));
+      return undefined;
+    }
+    return read(() => {
+      // What is there by now can be a pipe: opening it must not wait, and it is told from a file only when it is open.
+      const descriptor = fs.openSync(at(file), fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+      try {
+        const stat = fs.fstatSync(descriptor);
+        if (!stat.isFile()) throw noFile(at(file));
+        return use(descriptor, stat.size);
+      } finally {
+        fs.closeSync(descriptor);
+      }
+    }, undefined);
+  };
   return {
     look,
     entries: (folder) => {
@@ -134,26 +154,17 @@ export function projectFolder(root: string, { isStrict = false } = {}): ProjectF
         return { name: entry.name, kind, size };
       });
     },
-    text: (file, bytes) => {
-      const kind = look(file);
-      if (!kind || !['file', 'link'].includes(kind) || !fs.statSync(at(file)).isFile()) {
-        if (isStrict && kind) throw new Error(`${at(file)} is no file that can be read.`);
-        return undefined;
-      }
-      return read(() => beginningOf(at(file), bytes), undefined);
-    },
+    text: (file, bytes) => withFile(file, (descriptor, size) => beginningOf(descriptor, Math.min(bytes, size))),
+    whole: (file, most) => withFile(file, (descriptor, size) => (size > most ? null : beginningOf(descriptor, size))),
   };
 }
 
-function beginningOf(file: string, bytes: number): string {
-  if (bytes === Infinity) return fs.readFileSync(file, 'utf8');
-  const descriptor = fs.openSync(file, 'r');
-  try {
-    const buffer = Buffer.alloc(Math.min(bytes, fs.fstatSync(descriptor).size));
-    return buffer.toString('utf8', 0, fs.readSync(descriptor, buffer, 0, buffer.length, 0));
-  } finally {
-    fs.closeSync(descriptor);
-  }
+function beginningOf(descriptor: number, bytes: number): string {
+  const buffer = Buffer.alloc(bytes);
+  let end = 0;
+  // One read can give less than was asked for.
+  for (let got = -1; got !== 0 && end < bytes; end += got) got = fs.readSync(descriptor, buffer, end, bytes - end, end);
+  return buffer.toString('utf8', 0, end);
 }
 
 function kindOf(entry: fs.Dirent | fs.Stats): FolderEntry['kind'] {
