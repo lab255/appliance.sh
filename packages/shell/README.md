@@ -95,7 +95,8 @@ which the core reports a right click on a node that has no menu,
 `inspectPresses`, which is what the switch called Comment turns on, and
 `autofocus`. In the toolbar of a Mac and of Linux the patch shows a toggle that has
 no icon as its word beside the system's own switch. The test driver also says what role each
-button of an alert has.
+button of an alert has. A `WebView` takes `opens`, which is where the links of its page may lead, and loads no frame of
+another server of this computer than the page's own.
 
 To change the patch, edit `.aluminium` and write it out again:
 

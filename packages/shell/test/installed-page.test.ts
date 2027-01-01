@@ -132,6 +132,16 @@ test('the page points, and the person writes in Appliance’s box', async () => 
     await closePanel();
     await until('it is gone', () => !has('This page leads to another address'));
   }
+  // Nor does a page have one of them in a frame, however deep it is.
+  const frame = (url: string) => ui.command({ cmd: 'follow', id: site, url, frame: true }) as unknown as boolean;
+  const part = 'A part of this page is empty. It comes from 127.0.0.1:5173, another server on this computer.';
+  assert.equal(frame('http://[::1]:5173/own'), true);
+  assert.equal(frame(web), true);
+  assert.equal(frame('http://127.0.0.1:5173/'), false);
+  await until('that it is said', () => has(part));
+  assert.equal(tall().length, 2, 'the page stays');
+  await closePanel();
+  await until('it is closed', () => !has(part));
   const { can } = await does({});
   assert.deepEqual(can, [
     ['journal', 'point', 'watch'],
