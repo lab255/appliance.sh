@@ -114,6 +114,7 @@ test(
     await program(
       'bb',
       `echo "at $BB_SERVER_URL" >> "$HOME/told"
+[ "$BB_SERVER_URL" != http://127.0.0.1:2 ] || { echo "no answer" >&2; exit 1; }
 [ -n "$BB_SERVER_URL" ] || [ -e "$HOME/own-server" ] || { echo "Cannot connect to BB server" >&2; exit 1; }
 case "$1" in machine) echo '[{"id":"h2"}]' ;; project) echo '[]' ;; thread) echo '{"id":"thr_2"}' ;; esac`
     );
@@ -142,6 +143,8 @@ case "$1" in machine) echo '[{"id":"h2"}]' ;; project) echo '[]' ;; thread) echo
       await rm(join(home, 'own-server'));
       process.env.BB_SERVER_URL = 'http://127.0.0.1:1';
       assert.equal(await at(), 'at http://127.0.0.1:1', 'what it was told comes first');
+      process.env.BB_SERVER_URL = 'http://127.0.0.1:2';
+      assert.equal(await at(), 'at http://127.0.0.1:2', 'and no other takes its place when it does not answer');
     } finally {
       delete process.env.BB_SERVER_URL;
       await rm(file, { force: true });
