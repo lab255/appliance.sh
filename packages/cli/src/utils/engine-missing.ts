@@ -32,7 +32,8 @@ export const engineAgain = (platform = process.platform, arch = process.arch) =>
 export function missingEngine(
   platform: NodeJS.Platform = process.platform,
   isSource = sourcePackages() !== null,
-  arch: NodeJS.Architecture = process.arch
+  arch: NodeJS.Architecture = process.arch,
+  applications = ['/Applications', path.join(os.homedir(), 'Applications')]
 ): MissingEngine {
   const chosen = process.env.APPLIANCE_VM;
   if (chosen) {
@@ -58,6 +59,16 @@ export function missingEngine(
     return {
       detail: 'the VM engine is installed, but it does not run. The file may be damaged',
       remediation: `${capital(engineAgain(platform, arch))}, which installs the engine again.`,
+    };
+  }
+  // The app puts it there, and has not yet since it came to this computer.
+  const app = applications.map((folder) => path.join(folder, 'Appliance.app')).find((file) => fs.existsSync(file));
+  if (app && platform === 'darwin') {
+    return {
+      detail: `the VM engine is not installed yet. It comes with the Appliance desktop app, which is here: ${app}`,
+      remediation: `${
+        installsWhenOpened(platform, arch) ? 'Open the app once' : 'Open the app and choose "Set up hosting"'
+      }. Then run this command again. If that does not help, update the app first.`,
     };
   }
   return {
