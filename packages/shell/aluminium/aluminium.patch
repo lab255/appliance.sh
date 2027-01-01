@@ -2071,6 +2071,18 @@ index b0a3787..329f1b4 100644
              AccessibilityRole::Button => (NSAccessibilityButtonRole, None),
              AccessibilityRole::Link => (NSAccessibilityLinkRole, None),
              AccessibilityRole::Checkbox => (NSAccessibilityCheckBoxRole, None),
+diff --git a/crates/aluminium-macos/src/appkit/app.rs b/crates/aluminium-macos/src/appkit/app.rs
+index 90133d0..ae03535 100644
+--- a/crates/aluminium-macos/src/appkit/app.rs
++++ b/crates/aluminium-macos/src/appkit/app.rs
+@@ -697,6 +697,7 @@ impl Shared {
+             self.rebuild_key_loops();
+         }
+         self.finish_focus();
++        self.sync_list_ring();
+         for (window, appearance) in appearances {
+             self.report_appearance(window, appearance);
+         }
 diff --git a/crates/aluminium-macos/src/appkit/context_menu.rs b/crates/aluminium-macos/src/appkit/context_menu.rs
 index 1c4a0d2..a1a23a3 100644
 --- a/crates/aluminium-macos/src/appkit/context_menu.rs
@@ -2108,6 +2120,39 @@ index 1c4a0d2..a1a23a3 100644
      )
  }
  
+diff --git a/crates/aluminium-macos/src/appkit/focus.rs b/crates/aluminium-macos/src/appkit/focus.rs
+index 3a4ae50..fff1eda 100644
+--- a/crates/aluminium-macos/src/appkit/focus.rs
++++ b/crates/aluminium-macos/src/appkit/focus.rs
+@@ -387,6 +387,28 @@ impl Shared {
+         }
+     }
+ 
++    /// Give the focused list its ring, or none (see
++    /// [`ring_unless_selection_shows`](super::surface::ring_unless_selection_shows)).
++    /// Called once a batch is applied, where a moved focus and a new
++    /// selection both end, and with the row step, after rows have scrolled.
++    pub(super) fn sync_list_ring(&self) {
++        let (surface, table) = {
++            let st = self.state.borrow();
++            let entry = st.focused.and_then(|id| st.widgets.get(&id));
++            match entry.map(|entry| &entry.widget) {
++                Some(NativeWidget::Surface(surface)) => (Some(surface.retain()), None),
++                Some(NativeWidget::Table(table)) => (None, Some(table.view.retain())),
++                _ => return,
++            }
++        };
++        if let Some(surface) = surface {
++            super::surface::ring_unless_selection_shows(&surface);
++        }
++        if let Some(table) = table {
++            table.ring_unless_selection_shows();
++        }
++    }
++
+     /// Make `id`'s view the first responder of its window, and that window
+     /// the focus window.
+     fn request_focus(self: &Rc<Self>, id: WidgetId) {
 diff --git a/crates/aluminium-macos/src/appkit/menu.rs b/crates/aluminium-macos/src/appkit/menu.rs
 index a256154..c96003f 100644
 --- a/crates/aluminium-macos/src/appkit/menu.rs
@@ -2318,6 +2363,137 @@ index a256154..c96003f 100644
      #[test]
      fn shortcuts_map_to_key_equivalents() {
          let (key, mask) = key_equivalent(Shortcut::new(
+diff --git a/crates/aluminium-macos/src/appkit/row_step.rs b/crates/aluminium-macos/src/appkit/row_step.rs
+index 13a6f38..33f24ca 100644
+--- a/crates/aluminium-macos/src/appkit/row_step.rs
++++ b/crates/aluminium-macos/src/appkit/row_step.rs
+@@ -110,6 +110,7 @@ impl Shared {
+             self.core.run_row_step();
+             // The native tables' rounds (`table/`, W6-G).
+             self.tables_step();
++            self.sync_list_ring();
+         }
+     }
+ }
+diff --git a/crates/aluminium-macos/src/appkit/surface.rs b/crates/aluminium-macos/src/appkit/surface.rs
+index d0127cf..76920ab 100644
+--- a/crates/aluminium-macos/src/appkit/surface.rs
++++ b/crates/aluminium-macos/src/appkit/surface.rs
+@@ -1565,6 +1565,51 @@ fn shape_mask(path: &CGPath, bounds: NSRect) -> Retained<CALayer> {
+     Retained::into_super(mask)
+ }
+ 
++/// Whether at least half the height of `row` is in `visible`, in the same
++/// coordinates: less of a selected row is easily missed.
++pub(super) fn mostly_in_sight(row: NSRect, visible: NSRect) -> bool {
++    let top = row.origin.y.max(visible.origin.y);
++    let bottom = (row.origin.y + row.size.height).min(visible.origin.y + visible.size.height);
++    visible.size.width > 0.0 && bottom > top && bottom - top >= row.size.height / 2.0
++}
++
++/// Whether a selected row of the list `list` is in sight. A list in one of
++/// its rows has a selection of its own.
++fn shows_selected_row(list: &NSView) -> bool {
++    list.subviews().iter().any(|view| {
++        if view.isHidden() {
++            return false;
++        }
++        let role = view
++            .downcast_ref::<SurfaceView>()
++            .and_then(|surface| surface.ivars().explicit_role.get());
++        match role {
++            Some(AccessibilityRole::ListItem) => {
++                view.isAccessibilitySelected() && mostly_in_sight(view.bounds(), view.visibleRect())
++            }
++            Some(AccessibilityRole::List) => false,
++            _ => shows_selected_row(&view),
++        }
++    })
++}
++
++/// The system's own lists show where the keyboard is by their selected row,
++/// and have no ring round them. So a list has its ring only while no
++/// selected row is in sight, when there is nothing else to see.
++pub(super) fn ring_unless_selection_shows(list: &SurfaceView) {
++    if list.ivars().explicit_role.get() != Some(AccessibilityRole::List) {
++        return;
++    }
++    let ring = if shows_selected_row(list) {
++        NSFocusRingType::None
++    } else {
++        NSFocusRingType::Default
++    };
++    if list.focusRingType() != ring {
++        list.setFocusRingType(ring);
++    }
++}
++
+ /// Whether `view` sits in a list row: its nearest surface ancestor has the
+ /// `ListItem` role (a `List`'s rows; see `icons::ROW_ICON_BOX`).
+ pub(super) fn in_list_row(view: &NSView) -> bool {
+diff --git a/crates/aluminium-macos/src/appkit/table/view.rs b/crates/aluminium-macos/src/appkit/table/view.rs
+index 3732b5a..86bec45 100644
+--- a/crates/aluminium-macos/src/appkit/table/view.rs
++++ b/crates/aluminium-macos/src/appkit/table/view.rs
+@@ -23,9 +23,9 @@ use objc2::{
+ };
+ use objc2_app_kit::{
+     NSBackgroundStyle, NSBezierPath, NSClipView, NSColor, NSControlTextEditingDelegate, NSEvent,
+-    NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
+-    NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
+-    NSView,
++    NSFocusRingType, NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableRowView,
++    NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea,
++    NSTrackingAreaOptions, NSView,
+ };
+ use objc2_foundation::{
+     NSIndexSet, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+@@ -337,6 +337,7 @@ define_class!(
+ 
+         #[unsafe(method(tableViewSelectionDidChange:))]
+         fn selection_did_change(&self, _notification: &NSNotification) {
++            self.ring_unless_selection_shows();
+             if !self.ivars().syncing.get() {
+                 super::native_selection_changed(self);
+             }
+@@ -574,6 +575,37 @@ impl AluTableView {
+         self.ivars().syncing.set(was);
+     }
+ 
++    /// As in the system's own lists, the selected row says by its colour that
++    /// the list has the keyboard, and no ring is drawn round the list. Only
++    /// while no selected row is in sight is the ring all there is to see.
++    pub(in super::super) fn ring_unless_selection_shows(&self) {
++        let mut visible = self.visibleRect();
++        // The header lies over the rows.
++        let header = super::native_header_height(self);
++        if let Some(scroll) = self.enclosingScrollView() {
++            let under = scroll.contentView().bounds().origin.y + header - visible.origin.y;
++            if under > 0.0 {
++                visible.origin.y += under;
++                visible.size.height = (visible.size.height - under).max(0.0);
++            }
++        }
++        let rows = self.rowsInRect(visible);
++        let shows = (rows.location..rows.location + rows.length)
++            .map(|row| row as NSInteger)
++            .any(|row| {
++                self.isRowSelected(row)
++                    && super::super::surface::mostly_in_sight(self.rectOfRow(row), visible)
++            });
++        let ring = if shows {
++            NSFocusRingType::None
++        } else {
++            NSFocusRingType::Default
++        };
++        if self.focusRingType() != ring {
++            self.setFocusRingType(ring);
++        }
++    }
++
+     /// The native selection, as ranges.
+     pub(super) fn native_ranges(&self) -> Vec<RowRange> {
+         index_set_ranges(&self.selectedRowIndexes())
 diff --git a/crates/aluminium-macos/src/appkit/toolbar.rs b/crates/aluminium-macos/src/appkit/toolbar.rs
 index 0cfdd28..98dbf52 100644
 --- a/crates/aluminium-macos/src/appkit/toolbar.rs
@@ -2668,6 +2844,174 @@ index 0cfdd28..98dbf52 100644
              }
          }
      }
+diff --git a/crates/aluminium-macos/tests/native/macos/sidebar.rs b/crates/aluminium-macos/tests/native/macos/sidebar.rs
+index 762c25d..f95b289 100644
+--- a/crates/aluminium-macos/tests/native/macos/sidebar.rs
++++ b/crates/aluminium-macos/tests/native/macos/sidebar.rs
+@@ -6,7 +6,8 @@
+ 
+ use std::cell::RefCell;
+ 
+-use aluminium_core::inspect::BackendTestDriver;
++use aluminium_core::components::shell::{NavigationSplit, Sidebar, SidebarItem, SidebarSection};
++use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+ use aluminium_core::prelude::*;
+ use aluminium_core::{
+     Icon, Pane, SplitChange, SplitView, Toolbar, ToolbarItem, ToolbarPlacement, WidgetKind,
+@@ -17,12 +18,12 @@ use aluminium_macos::MacosTestDriver;
+ use objc2::rc::Retained;
+ use objc2::MainThreadMarker;
+ use objc2_app_kit::{
+-    NSSplitViewController, NSSplitViewItem, NSSplitViewItemBehavior, NSView, NSWindowStyleMask,
+-    NSWindowTitleVisibility,
++    NSFocusRingType, NSSplitViewController, NSSplitViewItem, NSSplitViewItemBehavior, NSView,
++    NSWindowStyleMask, NSWindowTitleVisibility,
+ };
+ use objc2_foundation::{NSPoint, NSRect};
+ 
+-use super::common::{driver, find_text, make_key, only, QUIET, SETTLE};
++use super::common::{click_native, driver, find_text, make_key, only, QUIET, SETTLE};
+ 
+ pub const TESTS: &[(&str, fn())] = &[
+     (
+@@ -89,6 +90,10 @@ pub const TESTS: &[(&str, fn())] = &[
+         "sidebar::closing_the_window_removes_the_layouts_observer",
+         closing_the_window_removes_the_layouts_observer,
+     ),
++    (
++        "sidebar::a_sidebar_has_a_ring_only_while_no_selected_row_is_in_sight",
++        a_sidebar_has_a_ring_only_while_no_selected_row_is_in_sight,
++    ),
+ ];
+ 
+ thread_local! {
+@@ -962,3 +967,73 @@ fn a_window_resize_keeps_three_panes_dividers() {
+     let changes = take_changes();
+     assert!(changes.is_empty(), "the resize is reported: {changes:?}");
+ }
++
++/// A sidebar's selected row shows where the keyboard is, as in the system's
++/// own sidebars; the ring round its list is for when there is none.
++fn a_sidebar_has_a_ring_only_while_no_selected_row_is_in_sight() {
++    let place = signal(None::<usize>);
++    let app = App::new().window(
++        Window::new("Main", move || {
++            NavigationSplit::new(
++                move || {
++                    let rows = (1..40).map(|n| SidebarItem::new(n, format!("Row {n}")));
++                    let home = SidebarSection::untitled().item(SidebarItem::new(0, "Home"));
++                    Sidebar::new(place).section(rows.fold(home, |section, row| section.item(row)))
++                },
++                move || Button::new("Clear").on_click(move || place.set(None)),
++            )
++            .into()
++        })
++        .size(900.0, 400.0),
++    );
++    let mut driver = driver(app);
++    make_key(&mut driver, WindowId(1));
++    let mut list = None;
++    for _ in 0..8 {
++        driver
++            .key_press(WindowId(1), Key::Tab, Modifiers::NONE)
++            .unwrap();
++        driver.pump(SETTLE);
++        list = driver.widget_ids().into_iter().find(|&id| {
++            let snapshot = driver.snapshot(id).unwrap();
++            snapshot.focused && snapshot.a11y_role.as_deref() == Some("AXList")
++        });
++        if list.is_some() {
++            break;
++        }
++    }
++    let list = driver.view(list.expect("Tab reaches the list")).unwrap();
++    assert_eq!(list.focusRingType(), NSFocusRingType::Default);
++    driver
++        .key_press(WindowId(1), Key::ArrowDown, Modifiers::NONE)
++        .unwrap();
++    driver.pump(SETTLE);
++    assert!(place.get().is_some(), "an arrow key chooses a row");
++    assert_eq!(list.focusRingType(), NSFocusRingType::None);
++    let clear = only(&driver, WidgetKind::Button);
++    driver.perform(clear, NativeAction::Click);
++    driver.pump(SETTLE);
++    assert_eq!(place.get(), None);
++    assert_eq!(list.focusRingType(), NSFocusRingType::Default);
++
++    // A click chooses a row and gives its list the keyboard at once.
++    let home = find_text(&driver, "Home");
++    let home = driver.view(home).unwrap();
++    click_native(&mut driver, &home);
++    driver.pump(SETTLE);
++    assert_eq!(place.get(), Some(0));
++    assert_eq!(list.focusRingType(), NSFocusRingType::None);
++
++    // Scrolled away the row shows nothing, until it is back.
++    let scroll = home.enclosingScrollView().expect("the sidebar scrolls");
++    let clip = scroll.contentView();
++    for (y, ring) in [
++        (400.0, NSFocusRingType::Default),
++        (0.0, NSFocusRingType::None),
++    ] {
++        clip.scrollToPoint(NSPoint::new(0.0, y));
++        scroll.reflectScrolledClipView(&clip);
++        driver.pump(SETTLE);
++        assert_eq!(list.focusRingType(), ring, "scrolled to {y}");
++    }
++}
+diff --git a/crates/aluminium-macos/tests/native/macos/table.rs b/crates/aluminium-macos/tests/native/macos/table.rs
+index 28b8941..1516fa2 100644
+--- a/crates/aluminium-macos/tests/native/macos/table.rs
++++ b/crates/aluminium-macos/tests/native/macos/table.rs
+@@ -19,7 +19,8 @@ use objc2::rc::Retained;
+ use objc2::runtime::AnyObject;
+ use objc2::{msg_send, MainThreadOnly, Message};
+ use objc2_app_kit::{
+-    NSEvent, NSEventModifierFlags, NSEventType, NSScrollView, NSScrollerStyle, NSTableView, NSView,
++    NSEvent, NSEventModifierFlags, NSEventType, NSFocusRingType, NSScrollView, NSScrollerStyle,
++    NSTableView, NSView,
+ };
+ use objc2_foundation::{NSArray, NSNumber, NSPoint, NSString};
+ 
+@@ -38,6 +39,10 @@ pub const TESTS: &[(&str, fn())] = &[
+         "table::shift_click_extends_from_the_anchor_and_command_click_toggles",
+         shift_click_extends_from_the_anchor_and_command_click_toggles,
+     ),
++    (
++        "table::a_list_has_a_ring_only_while_no_selected_row_is_in_sight",
++        a_list_has_a_ring_only_while_no_selected_row_is_in_sight,
++    ),
+     (
+         "table::space_continues_a_typed_prefix_and_toggles_nothing",
+         space_continues_a_typed_prefix_and_toggles_nothing,
+@@ -387,6 +392,27 @@ fn shift_click_extends_from_the_anchor_and_command_click_toggles() {
+     assert!(has(&d, id, 7) && has(&d, id, 9));
+ }
+ 
++/// The selected row shows where the keyboard is, as in the system's own
++/// lists; the ring round the list is for when there is none.
++fn a_list_has_a_ring_only_while_no_selected_row_is_in_sight() {
++    let mut d = driver(machines(50, true));
++    let id = table_of(&d);
++    let ring = |d: &MacosTestDriver| table_view(d, id).focusRingType();
++    assert_eq!(ring(&d), NSFocusRingType::Default);
++    d.click_table_row(id, 3, Modifiers::NONE).unwrap();
++    assert_eq!(ring(&d), NSFocusRingType::None);
++    // Scrolled away the row shows nothing, until it is back.
++    d.scroll_table(id, 30).unwrap();
++    d.pump(SETTLE);
++    assert_eq!(ring(&d), NSFocusRingType::Default);
++    d.scroll_table(id, 0).unwrap();
++    d.pump(SETTLE);
++    assert_eq!(ring(&d), NSFocusRingType::None);
++    d.click_table_row(id, 3, Modifiers::META).unwrap();
++    assert!(!has(&d, id, 3));
++    assert_eq!(ring(&d), NSFocusRingType::Default);
++}
++
+ /// On macOS Space toggles nothing (§3.5: Ctrl-Space toggles on Windows and
+ /// GNOME only): it continues a typed prefix, and alone it passes.
+ fn space_continues_a_typed_prefix_and_toggles_nothing() {
 diff --git a/crates/aluminium-node/src/lib.rs b/crates/aluminium-node/src/lib.rs
 index dbef2e6..edf00fb 100644
 --- a/crates/aluminium-node/src/lib.rs
