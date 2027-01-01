@@ -111,7 +111,16 @@ Rules:
 
 - For a Dockerfile: the files of `context`, less what a `.dockerignore` at the top of `context` leaves out; and the Dockerfile itself, also when it lies outside `context`.
 - For a framework: the files of the project folder, chosen by `includes` and `excludes` as in the first kind.
-- Never sent, in either case: the project file itself, under whatever name it has, and the backup of a converted file. What the build needs from the project file is handed over beside the files.
+- What the build needs from the project file is handed over beside the files. No project file is among them.
+
+**No project file is ever sent,** whichever one the build is for. A folder can hold more than one: `staging.json` beside `appliance.json`, each with its own variables for deployments. So the rule goes by what a file is, not by which one was chosen. Before anything is sent, for a Dockerfile as for a framework, these are taken out of the files at every depth:
+
+1. every file with one of the seven names of [Which file is the project file](#which-file-is-the-project-file);
+2. every file whose name ends in `.json`, that is 256 KiB at most, and that holds one object with `"manifest": "v1"` or `"manifest": "v2"`. That covers a project file under a name of its own, the backup of a converted file, and what an interrupted conversion left, which all end in `.json`;
+3. what the first kind never sends today, such as `.git`, `.env` and `.env.*`.
+
+A `.json` file over 256 KiB with `"manifest"` at its top cannot be a project file, and the build refuses to guess: it stops and names the file. A project file written as code under a name of its own cannot be told from source. It is the one case this rule does not reach, and `appliance check` says so when `--file` names such a file; `excludes` or `.dockerignore` keeps it out.
+
 - All of a build happens where images are built. Nothing is installed or run on the developer's computer for it. Where a deployment today prepares a project there first (a Python project's packages are installed before the upload), a project file of the second kind is refused with a plain sentence until that work is done in the builder.
 
 ### The main port
@@ -161,7 +170,7 @@ For `appliance dev` and a deployment, a later one of these wins over an earlier 
 2. top-level `env`;
 3. `project.deploy.env`;
 4. what a stack gives its members;
-5. the file given with `--env-file`;
+5. the file given with `--env-file`; if none is given, `.env.<environment>` in the folder, if there is one. A file that is named and missing is an error, and the two are never merged;
 6. the variables that Appliance itself sets for the place it deploys to.
 
 This is the order of today, with the first kind's `env` now in two places, 2 and 3. A value in the project file still wins over a stored one, and a stored one is still what a deployment gets when the file says nothing.
@@ -318,37 +327,36 @@ The order makes sure that a reader exists before a file does. It does nothing fo
 
 **The rest is carried over:**
 
-| First kind                                             | New file                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `name`                                                 | `name`                                                                                                |
-| `type: "framework"`, `framework`                       | `type: "container"`, `project.build.framework`                                                        |
-| `type: "container"`                                    | `type: "container"`, `project.build.dockerfile: "Dockerfile"`                                         |
-| `port`                                                 | One entry in `ports`, named `web`, with `"protocol": "tcp"`, `"expose": "host"` and `"primary": true` |
-| No `port`, for a framework                             | The same entry with `8080`, which is what the project runs on today                                   |
-| The port is the page                                   | `ui`, naming that port                                                                                |
-| `scripts.start`, for a framework                       | `project.build.start`                                                                                 |
-| `includes`, `excludes`                                 | `project.build`, as patterns                                                                          |
-| `env`                                                  | `project.deploy.env`, all of it                                                                       |
-| `memory`, `timeout`, `storage`, `replicas`, `platform` | `project.deploy`                                                                                      |
+| First kind                                                                 | New file                                                                                              |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `name`                                                                     | `name`                                                                                                |
+| `type: "framework"`, `framework`, and no `Dockerfile` among the sent files | `type: "container"`, `project.build.framework`                                                        |
+| `type: "container"`                                                        | `type: "container"`, `project.build.dockerfile: "Dockerfile"`                                         |
+| `port`                                                                     | One entry in `ports`, named `web`, with `"protocol": "tcp"`, `"expose": "host"` and `"primary": true` |
+| No `port`, for a framework                                                 | The same entry with `8080`, which is what the project runs on today                                   |
+| The port is the page                                                       | `ui`, naming that port                                                                                |
+| `scripts.start`, where the new file builds as a framework                  | `project.build.start`                                                                                 |
+| `includes`, `excludes`                                                     | `project.build`, as patterns                                                                          |
+| `env`                                                                      | `project.deploy.env`, all of it                                                                       |
+| `memory`, `timeout`, `storage`, `replicas`, `platform`                     | `project.deploy`                                                                                      |
 
 **It leaves the project on the first kind, and says why in one sentence each,** when the new file could not hold it or would build something else:
 
 - a name longer than 63 characters;
 - a variable whose name is not letters, digits and `_`, such as `A-B`;
 - a `framework` other than `auto`, `node` and `python`;
-- a project with a Dockerfile and `scripts.start`, because there the Dockerfile says how the app starts;
 - `includes` or `excludes` that are absolute or hold `..`;
 - **a framework project whose sent files hold a `Dockerfile`.** Today the image is then made from that file on some places a project deploys to, with the framework's choice of files. The new file cannot say both: `framework` would no longer use the Dockerfile, and `dockerfile` cannot carry `includes` and `excludes`. So the person chooses, with `--build framework` or `--build dockerfile`, and `configure` says what changes with each. Whether a `Dockerfile` is among the sent files is decided as the first kind decides it, after `includes` and `excludes`: one that is excluded is not there;
 - **a project that is deployed where the first kind prepares it on the developer's computer.** The new file is refused on that path, so a deployment that works would stop working. `configure` looks at the environments the folder is linked to. Where it cannot tell, it says so and asks.
 
-**A script is never dropped silently.** `scripts.build` runs on the developer's computer before the project is built, and what it writes may be needed. The new file has no place for it. So `configure` lists every script it cannot carry over and stops, unless the person says for each that it is no longer needed. `--yes` does not say so; each has to be named.
+**A script is never dropped silently.** `scripts.build` runs on the developer's computer before the project is built, and what it writes may be needed. The new file has no place for it. Nor has it one for `scripts.start` where the image is built from a Dockerfile, for a container project and after `--build dockerfile` alike, because there the Dockerfile says how the app starts; with `--build framework` it is carried to `project.build.start`. So `configure` lists every script it cannot carry over and stops, unless the person says for each that it is no longer needed. `--yes` does not say so; each has to be named.
 
 **Nothing is replaced before the whole is known to be right, and the project file is there at every moment:**
 
 1. The new file is made in memory and checked as `appliance check` checks a file.
 2. The old file is read again. If it has changed since the questions began, or is a link, `configure` stops.
 3. The backup is made as a copy of the old file, beside it, with `.v1` before the ending: `appliance.v1.json`, `staging.v1.json`. It is created only if no file of that name is there. If one is, `configure` refuses and nothing has changed.
-4. The new file is written under a new name beside the old one.
+4. The new file is written beside the old one, with `.new` before the ending: `appliance.new.json`. It is created only if no file of that name is there.
 5. It is renamed over the old file, in one step. Until that step the old file is in its place, and after it the new one is.
 
 **If something fails:** before step 5 the project is as it was. `configure` removes the file of step 4 and the backup of step 3, which it made itself, and says what failed. After step 5 there is nothing to undo. If it is interrupted and cannot tidy up, a backup or a file with the new name may be left beside an untouched project file; the next run says so and names them.
@@ -411,7 +419,7 @@ Each step is a pull request or two.
 ## Not in this RFC
 
 - Publisher and signature.
-- Building an app file for several processors in one run.
+- Writing a `payload` for several processors when the file names none. A `payload` that is written in the file is built for every processor it names.
 - `project.build` for `"type": "binary"`.
 - `appliance dev` for an app of several services, and holding a project to its app's rules while it is developed.
 - The name of an app file, and opening one from outside Appliance.
