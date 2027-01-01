@@ -15,10 +15,11 @@ export type ImageSource = { ref: string } | { context: string; dockerfile?: stri
 export type BuildImage = (source: ImageSource, platform: string, destination: string) => Promise<void>;
 
 /** The Docker on this computer when it can export images, else the one in
- *  the VM. `vm` skips the choice. */
-export function imageBuilder(projectDir: string, vm?: string): BuildImage {
+ *  the VM. `vm` skips the choice. Each question to Docker may take `patience`
+ *  milliseconds: one that hangs never answers. */
+export function imageBuilder(projectDir: string, vm?: string, patience = 20_000): BuildImage {
   if (vm) return vmImages(vm, hostContext(vm));
-  if (spawnSync('docker', ['buildx', 'inspect'], { stdio: 'ignore' }).status === 0) return hostImages(projectDir);
+  if (askDocker(patience, 'buildx', 'inspect') === 'yes') return hostImages(projectDir);
   if (process.platform === 'win32') return vmImages(DEFAULT_SANDBOX_VM, hostContext(DEFAULT_SANDBOX_VM));
   const shared = readVmSpec(DEFAULT_SANDBOX_VM);
   if (shared?.docker && shared.dev && vmStatus(DEFAULT_SANDBOX_VM)?.running) {
@@ -26,21 +27,35 @@ export function imageBuilder(projectDir: string, vm?: string): BuildImage {
   }
   return () => {
     throw new Error(
-      `${whyNotHere()} Or use the Docker in a VM:\n` +
+      `${whyNotHere(patience)} Or use the Docker in a VM:\n` +
         '  appliance vm dev up --docker, then package again (or name another VM with --vm).'
     );
   };
 }
 
+function askDocker(patience: number, ...args: string[]): 'yes' | 'no' | 'missing' | 'silent' {
+  const { status, error } = spawnSync('docker', args, { stdio: 'ignore', timeout: patience, killSignal: 'SIGKILL' });
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'ENOENT') return 'missing';
+  if (code === 'ETIMEDOUT') return 'silent';
+  return status === 0 ? 'yes' : 'no';
+}
+
 /** What the Docker on this computer lacks for building the images. */
-function whyNotHere(): string {
-  const works = (...args: string[]) => spawnSync('docker', args, { stdio: 'ignore' }).status === 0;
-  if (!works('info'))
-    return 'Building the images needs Docker, and this computer has none running. Start it and package again.';
-  return works('buildx', 'version')
-    ? 'Docker runs on this computer, but its builder does not answer. Run `docker buildx inspect` to see why.'
-    : 'Docker runs on this computer, but without buildx, which builds the images. ' +
-        'Install buildx (https://github.com/docker/buildx#installing) and package again.';
+function whyNotHere(patience: number): string {
+  const info = askDocker(patience, 'info');
+  if (info === 'missing') return 'Building the images needs Docker, and this computer has none.';
+  if (info === 'silent') return 'The Docker on this computer does not answer. Run `docker info` to see why.';
+  if (info === 'no') {
+    return (
+      'Building the images needs Docker, and `docker` cannot reach it. ' +
+      'Start Docker and package again, or run `docker info` to see why.'
+    );
+  }
+  return askDocker(patience, 'buildx', 'version') === 'no'
+    ? 'Docker runs on this computer, but without buildx, which builds the images. ' +
+        'Install buildx (https://github.com/docker/buildx#installing) and package again.'
+    : 'Docker runs on this computer, but its builder does not answer. Run `docker buildx inspect` to see why.';
 }
 
 function hostImages(projectDir: string): BuildImage {

@@ -92,23 +92,33 @@ it('leaves out only plainly named ignored folders, and none when a rule brings s
   expect(contextExcludes(dir)).toEqual([]);
 });
 
-// A Docker that fails at everything but what is named.
+// A Docker that fails at everything but what it can do, or hangs at.
 it.skipIf(process.platform === 'win32').each([
-  ['', 'this computer has none running'],
-  ['info', 'Docker runs on this computer, but without buildx'],
-  ['info|"buildx version"', 'its builder does not answer'],
-])('says what is missing of the Docker here, when it can do: %j', async (can, why) => {
-  const bin = folder();
-  fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh\ncase "$*" in ${can || 'nothing'}) exit 0;; esac\nexit 1\n`, {
-    mode: 0o755,
-  });
-  // No VM to use instead.
-  for (const [name, value] of Object.entries({ PATH: bin, HOME: bin })) vi.stubEnv(name, value);
-  try {
-    const build = async () => imageBuilder(bin)({ ref: 'org/web:1' }, 'linux/arm64', path.join(bin, 'out.tar'));
-    await expect(build()).rejects.toThrow(why);
-    await expect(build()).rejects.toThrow('appliance vm dev up --docker');
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
+  ['none', '', '', 'this computer has none'],
+  ['one that is off', '', '', '`docker` cannot reach it'],
+  ['one that hangs', '', 'info', 'The Docker on this computer does not answer'],
+  ['one whose builder hangs', 'info|"buildx version"', '"buildx inspect"', 'its builder does not answer'],
+  ['one without buildx', 'info', '', 'Docker runs on this computer, but without buildx'],
+  ['one without a builder', 'info|"buildx version"', '', 'its builder does not answer'],
+])(
+  'says what is missing of the Docker here: %s',
+  async (what, can, hangs, why) => {
+    const bin = folder();
+    const script = `#!/bin/sh
+case "$*" in ${can || 'nothing'}) exit 0;; ${hangs || 'nothing'}) exec /bin/sleep 60;; esac
+exit 1
+`;
+    if (what !== 'none') fs.writeFileSync(path.join(bin, 'docker'), script, { mode: 0o755 });
+    // No VM to use instead.
+    for (const [name, value] of Object.entries({ PATH: bin, HOME: bin })) vi.stubEnv(name, value);
+    try {
+      const build = async () =>
+        imageBuilder(bin, undefined, hangs ? 2_000 : undefined)({ ref: 'org/web:1' }, 'linux/arm64', 'out.tar');
+      await expect(build()).rejects.toThrow(why);
+      await expect(build()).rejects.toThrow('appliance vm dev up --docker');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+  20_000
+);
