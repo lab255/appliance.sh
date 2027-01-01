@@ -1686,7 +1686,7 @@ index 98fc463..919c617 100644
          self.attach(root, NativeParent::Window(window), window);
          self.layout_dirty = true;
 diff --git a/crates/aluminium-core/src/tree/wire/tags.rs b/crates/aluminium-core/src/tree/wire/tags.rs
-index 620de98..a2e6ec6 100644
+index 620de98..79a233e 100644
 --- a/crates/aluminium-core/src/tree/wire/tags.rs
 +++ b/crates/aluminium-core/src/tree/wire/tags.rs
 @@ -50,6 +50,7 @@ pub(super) fn index_op(value: &Op) -> u8 {
@@ -1749,7 +1749,7 @@ index 620de98..a2e6ec6 100644
      assert_eq!(
          samples.len(),
 -        7,
-+        8,
++        9,
          "one sample per variant of WebViewFailureReason"
      );
      for (i, value) in samples.iter().enumerate() {
