@@ -69,7 +69,7 @@ Everything outside `project` is the second kind as it is today, field for field.
 
 ### `project.build`
 
-How the app's image is made. It is one of two shapes.
+How an image of the app is made. It is one of two shapes.
 
 From a framework, with no Dockerfile:
 
@@ -90,37 +90,38 @@ From a Dockerfile:
 Rules:
 
 - `dockerfile` and `context` are paths relative to the project folder. `includes` and `excludes` are patterns relative to it. None is absolute, none holds `..`, and none reaches a file through a link that leads out of the folder.
-- **`framework` and a Dockerfile in the folder.** With `framework`, the image is made from the Dockerfile that Appliance generates, and a `Dockerfile` in the folder is not used. `appliance check` notes it. To build from it, name it in `dockerfile`.
-- **An app of several services** (`"type": "compound"`) gives one build for each runnable service that is built, under `project.services.<name>.build`. `<name>` is the service's own name, at whatever depth it lies; those names are already unique in an app.
-- `"type": "binary"` has no build in this RFC. Such a file names its built programs in `payload`, as today.
+- **`framework` means the generated Dockerfile, always.** With `framework`, the image is made from the Dockerfile that Appliance generates, whatever files are sent. A `Dockerfile` among them is not used, and `appliance check` notes it. To build from it, name it in `dockerfile`. This is said in the file and not found out from the files, which is how the first kind decides today.
+- **An app of several services** (`"type": "compound"`) gives one build for each container service that is built, under `project.services.<name>.build`. `<name>` is the service's own name, at whatever depth it lies; those names are already unique in an app.
+- **Only containers are built.** A binary, as an app or as a service, has no build in this RFC. It names its built programs in `payload.targets`, as today.
 
-**`payload` and `project.build`.** `payload` says where an image lies in the app file and for which processor. `project.build` says how it is made. They go together in three ways:
+**`payload` and `project.build`.** `payload` says where an image lies in the app file and for which processors. `project.build` says how it is made. For each container they go together in three ways:
 
-| The file has                     | `appliance package`                                                                                                                                                       |
+| The container has                | `appliance package`                                                                                                                                                       |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `project.build` and no `payload` | Builds for the processor of this computer and writes `payload` itself, in the app file only.                                                                              |
-| Both                             | Builds for each processor that `payload` names, to the path it names.                                                                                                     |
+| Both                             | Builds for every processor that `payload.images` names, to the paths it names. A `payload` with several processors stays one with several.                                |
 | `payload` and no `project.build` | As today: `--build` or `--image` says where the image comes from; one image alone is built from the folder's `Dockerfile`; an app of several services needs one for each. |
 
 - Existing files, their paths in `payload` and the two flags keep working unchanged.
 - A `--build` or `--image` for a service that has a build in the file is refused. The source of an image is said in one place.
-- **A common processor.** Every runnable service of an app must have an image for at least one processor that they all share. `appliance package` refuses otherwise and names the services and their processors, because such an app file could run nowhere.
+- **Where a generated image goes.** A `payload` that `appliance package` writes itself names one image, at `payload/<name>/<processor>.oci.tar`, with the `/` of the processor written as `-`: `payload/journal/linux-arm64.oci.tar`. `<name>` is the service's name, or the app's for an app of one container. If the file already names that path anywhere, `appliance package` refuses and names both places.
+- **A common processor.** Every runnable service of an app must share at least one processor. For a container that is a key of `payload.images`; for a binary, a key of `payload.targets`; for a generated `payload`, the processor of this computer. `appliance package` refuses an app whose services share none, and names the services and their processors, because such an app file could run nowhere.
 
 **What is sent to be built.**
 
 - For a Dockerfile: the files of `context`, less what a `.dockerignore` at the top of `context` leaves out; and the Dockerfile itself, also when it lies outside `context`.
 - For a framework: the files of the project folder, chosen by `includes` and `excludes` as in the first kind.
-- Never sent, in either case: the project file itself, under whatever name it has, and `appliance.v1.json`. What the build needs from the project file is handed over beside the files.
+- Never sent, in either case: the project file itself, under whatever name it has, and the backup of a converted file. What the build needs from the project file is handed over beside the files.
 - All of a build happens where images are built. Nothing is installed or run on the developer's computer for it. Where a deployment today prepares a project there first (a Python project's packages are installed before the upload), a project file of the second kind is refused with a plain sentence until that work is done in the builder.
 
 ### The main port
 
-Several rules need one port of the app: `PORT`, and what `appliance dev` and `deploy` serve.
+Two things need one port of a service: `PORT` for a framework build, and what `appliance dev` and `deploy` serve. The rules here are for those two only. **A file with `payload` and no `project.build` is left exactly as the second kind takes it today,** whatever its ports and its `env` are; a worker with `env.PORT` and no ports stays valid.
 
-- The main port is the one marked `"primary": true`. If none is marked, it is the one that `ui.port` names. This is what the second kind does today.
-- A framework build is given `PORT`, the `guest` number of the main port. An app with no ports is given no `PORT`.
-- `env.PORT` in the file is allowed only with that same number. Any other value is refused.
-- `appliance dev` and `deploy` serve one port. They need a main port with `"protocol": "tcp"` and `"expose": "host"`. They refuse a file with no ports, with a main port that is internal or UDP, or with a port marked primary that is not the one `ui.port` names. `appliance package` takes all of these.
+- Each service has its own main port. It is the one marked `"primary": true`. If none is marked, it is the one that `ui.port` names for that service. This is what the second kind does today.
+- **`PORT`.** A framework build is given `PORT`, the `guest` number of the main port of the service it builds. A service with no ports is given no `PORT`. Where Appliance sets `PORT` in this way, an `env.PORT` of that service with another number is refused. A build from a Dockerfile is given no `PORT`, and its `env.PORT` is its own.
+- **`appliance dev` and `deploy`** serve one port of one container. They need a main port with `"protocol": "tcp"` and `"expose": "host"`, and refuse a file with no ports or with a main port that is internal or UDP. If the file has a web `ui` and a port marked primary that is not the one `ui.port` names, they refuse that too, because they could serve only one of the two. Without a web `ui` there is no such conflict.
+- `appliance package` takes all of these. One thing it takes does not run yet: a UDP port with `"expose": "host"`. The runtime of 1.80.0 refuses to start such an app, and `appliance check` says so as a note.
 
 ### `project.workspace`
 
@@ -156,14 +157,18 @@ What a deployment to a server needs and an installed app does not:
 
 For `appliance dev` and a deployment, a later one of these wins over an earlier one:
 
-1. top-level `env`;
-2. `project.deploy.env`;
-3. what is set for the environment with `appliance env`;
-4. what the deployment itself is given.
+1. what is stored for the environment with `appliance env`;
+2. top-level `env`;
+3. `project.deploy.env`;
+4. what a stack gives its members;
+5. the file given with `--env-file`;
+6. the variables that Appliance itself sets for the place it deploys to.
+
+This is the order of today, with the first kind's `env` now in two places, 2 and 3. A value in the project file still wins over a stored one, and a stored one is still what a deployment gets when the file says nothing.
 
 An installed app gets the top-level `env` and nothing of the rest.
 
-The first kind's `env` was taken out of what is built and given to each deployment. So it is carried over to `project.deploy.env`, all of it. Putting a variable at the top, where it is published, is always a person's own act, one variable at a time. `appliance check` says of a top-level `env` that everyone who installs the app receives it.
+The first kind's `env` was taken out of what is built and given to each deployment. So it is carried over to `project.deploy.env`, all of it. Putting a variable at the top, where it is published, is always a person's own act, one variable at a time. `appliance check` says of a top-level `env` that everyone who installs the app receives it, and refuses a value there that looks like a key.
 
 ### Rules for the whole file
 
@@ -183,13 +188,21 @@ For such a file, `appliance package` works out **the oldest Appliance that can r
 
 ### Which file is the project file
 
-The command and the earlier desktop do not agree today: the command takes a code file before `appliance.json`, and the earlier desktop reads `appliance.json` first. One rule for both:
+The command and the earlier desktop do not agree today: the command takes a code file before `appliance.json`, and the earlier desktop reads `appliance.json` first. One rule for both, for when no file is named:
 
-1. `--file` names the file. With `--directory`, it is looked for there.
-2. Otherwise the candidates in the folder are `appliance.json` and the six code names: `appliance.ts`, `.mts`, `.cts`, `.js`, `.mjs` and `.cjs`.
-3. One candidate is the project file. With more than one, the command refuses, names them, and asks for `--file`. Nothing is preferred silently.
+1. The candidates in the folder are `appliance.json` and the six code names: `appliance.ts`, `.mts`, `.cts`, `.js`, `.mjs` and `.cjs`.
+2. One candidate is the project file.
+3. With more than one, nothing is preferred silently. The refusal names the candidates and says the two ways out: name one, or move the other out of the folder.
 
-This changes what happens in a folder that holds both a code file and `appliance.json`: it needs `--file` from then on.
+Names are compared as the disk compares them: where capitals make no difference, `Appliance.TS` beside `appliance.json` is two candidates.
+
+**Naming one.**
+
+- `--file` works exactly as today, and this RFC does not change where it looks: a name other than `appliance.json` is taken from where the command is run, also when `--directory` is given.
+- `appliance workspace package` has `--manifest` for the same.
+- A member of a stack and the earlier desktop take a folder and have no way to name a file. For them the way out is to move the extra file. A way to name the file of a stack's member is left for later.
+
+This changes what happens in a folder that holds both a code file and `appliance.json`: it is refused until one of the two ways out is taken. Before, the command took the code file and the earlier desktop the other.
 
 ### Who reads it
 
@@ -222,14 +235,14 @@ This changes what happens in a folder that holds both a code file and `appliance
 
 - **`appliance dev` runs the project as it runs one today.** It takes the app's name, port and page from the file. It does not yet hold the app to its own rules about folders (`mounts`) and connections (`network.egress`). An installed app is held to them. `appliance check` says so where the file shows a difference.
 - **`dev` and `deploy` take one container.** For an app of several services they say so and name `appliance package`.
-- **One processor, unless `payload` names more.** An app file made on Apple silicon from a file without `payload` holds an image for `linux/arm64` only. `appliance package` says so in its last line.
+- **A generated `payload` is for one processor.** An app file made on Apple silicon from a file without `payload` holds an image for `linux/arm64` only, and `appliance package` says so in its last line. A `payload` that is written in the file keeps every processor it names.
 
 ## Reading and writing in a project folder
 
 These hold for every project folder, whoever wrote what is in it.
 
 - **Reading.** `appliance check`, `appliance package`, and whatever sends a project's files to be built read only files that are inside the folder. A link that leads out of the folder is not followed.
-- **Writing.** What Appliance writes into the folder is never written through a link either. That covers the project file from `appliance configure`, `appliance.v1.json`, a `workspace.json` that is moved into the project file, and the app file from `appliance package`. Each is written under a new name in the folder and then renamed.
+- **Writing.** What Appliance writes into the folder is never written through a link either. That covers the project file from `appliance configure`, the backup of a converted file, a `workspace.json` that is moved into the project file, and the app file from `appliance package`. Each is written under a new name in the folder and then renamed, or created only where no file is.
 - **Running.** Nothing a project file of the second kind says is run on the developer's computer.
 
 ## Licence values
@@ -286,7 +299,7 @@ The order makes sure that a reader exists before a file does. It does nothing fo
 | First kind                                                      | Keeps working with `dev`, `deploy`, `build` and stacks, unchanged. No end date is set. `appliance package` says: "`appliance configure` brings this file up to date."                                 |
 | First kind written as code                                      | Stays first kind. No tool converts it.                                                                                                                                                                |
 | First kind of type `desktop` or `other`                         | Stays first kind.                                                                                                                                                                                     |
-| A folder with a code file and `appliance.json`                  | Needs `--file` from then on. See [Which file is the project file](#which-file-is-the-project-file).                                                                                                   |
+| A folder with a code file and `appliance.json`                  | Refused until one is named or the other is moved out. See [Which file is the project file](#which-file-is-the-project-file).                                                                          |
 | Second kind that names built images in `payload`                | Stays valid as it is, with its paths and the two flags. `appliance dev` says: "This file does not say how its image is built. Add `project.build`, or run the app file with `appliance runtime run`." |
 | `.appliance/workspace.json`                                     | Read as now when the project file has no `project.workspace`. Once every reader takes `project`, `appliance check` offers to move it in.                                                              |
 | App files already made                                          | Untouched.                                                                                                                                                                                            |
@@ -294,7 +307,7 @@ The order makes sure that a reader exists before a file does. It does nothing fo
 
 ### Bringing a file of the first kind up to date
 
-`appliance configure`, in a folder with a file of the first kind and `"type": "framework"` or `"container"`, offers to write the new file.
+`appliance configure`, given a file of the first kind with `"type": "framework"` or `"container"`, offers to write the new file **in its place**: the file that was found or named with `--file`, under the same name. No other file is touched. A `staging.json` that is converted stays `staging.json`, and an `appliance.json` beside it is left alone.
 
 **It asks what the first kind does not hold:**
 
@@ -305,40 +318,44 @@ The order makes sure that a reader exists before a file does. It does nothing fo
 
 **The rest is carried over:**
 
-| First kind                                             | New file                                                                                                |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `name`                                                 | `name`                                                                                                  |
-| `type: "framework"`, `framework`                       | `type: "container"`, `project.build.framework`                                                          |
-| `type: "framework"` in a folder with a `Dockerfile`    | `type: "container"`, `project.build.dockerfile: "Dockerfile"`, because that file is what is built today |
-| `type: "container"`                                    | `type: "container"`, `project.build.dockerfile: "Dockerfile"`                                           |
-| `port`                                                 | One entry in `ports`, named `web`, with `"protocol": "tcp"`, `"expose": "host"` and `"primary": true`   |
-| No `port`, for a framework                             | The same entry with `8080`, which is what the project runs on today                                     |
-| The port is the page                                   | `ui`, naming that port                                                                                  |
-| `scripts.start`, for a framework                       | `project.build.start`                                                                                   |
-| `includes`, `excludes`                                 | `project.build`, as patterns                                                                            |
-| `env`                                                  | `project.deploy.env`, all of it                                                                         |
-| `memory`, `timeout`, `storage`, `replicas`, `platform` | `project.deploy`                                                                                        |
+| First kind                                             | New file                                                                                              |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `name`                                                 | `name`                                                                                                |
+| `type: "framework"`, `framework`                       | `type: "container"`, `project.build.framework`                                                        |
+| `type: "container"`                                    | `type: "container"`, `project.build.dockerfile: "Dockerfile"`                                         |
+| `port`                                                 | One entry in `ports`, named `web`, with `"protocol": "tcp"`, `"expose": "host"` and `"primary": true` |
+| No `port`, for a framework                             | The same entry with `8080`, which is what the project runs on today                                   |
+| The port is the page                                   | `ui`, naming that port                                                                                |
+| `scripts.start`, for a framework                       | `project.build.start`                                                                                 |
+| `includes`, `excludes`                                 | `project.build`, as patterns                                                                          |
+| `env`                                                  | `project.deploy.env`, all of it                                                                       |
+| `memory`, `timeout`, `storage`, `replicas`, `platform` | `project.deploy`                                                                                      |
 
-**It leaves the project on the first kind, and says why in one sentence each,** when the new file could not hold it:
+**It leaves the project on the first kind, and says why in one sentence each,** when the new file could not hold it or would build something else:
 
 - a name longer than 63 characters;
 - a variable whose name is not letters, digits and `_`, such as `A-B`;
 - a `framework` other than `auto`, `node` and `python`;
 - a project with a Dockerfile and `scripts.start`, because there the Dockerfile says how the app starts;
-- `includes` or `excludes` that are absolute or hold `..`.
+- `includes` or `excludes` that are absolute or hold `..`;
+- **a framework project whose sent files hold a `Dockerfile`.** Today the image is then made from that file on some places a project deploys to, with the framework's choice of files. The new file cannot say both: `framework` would no longer use the Dockerfile, and `dockerfile` cannot carry `includes` and `excludes`. So the person chooses, with `--build framework` or `--build dockerfile`, and `configure` says what changes with each. Whether a `Dockerfile` is among the sent files is decided as the first kind decides it, after `includes` and `excludes`: one that is excluded is not there;
+- **a project that is deployed where the first kind prepares it on the developer's computer.** The new file is refused on that path, so a deployment that works would stop working. `configure` looks at the environments the folder is linked to. Where it cannot tell, it says so and asks.
 
 **A script is never dropped silently.** `scripts.build` runs on the developer's computer before the project is built, and what it writes may be needed. The new file has no place for it. So `configure` lists every script it cannot carry over and stops, unless the person says for each that it is no longer needed. `--yes` does not say so; each has to be named.
 
-**Nothing is replaced before the whole is known to be right:**
+**Nothing is replaced before the whole is known to be right, and the project file is there at every moment:**
 
 1. The new file is made in memory and checked as `appliance check` checks a file.
-2. If `appliance.v1.json` is already there, `configure` refuses.
-3. The old file is read again. If it has changed since the questions began, `configure` stops.
-4. The new file is written under a new name. The old file is renamed to `appliance.v1.json`. The new file is renamed to `appliance.json`.
+2. The old file is read again. If it has changed since the questions began, or is a link, `configure` stops.
+3. The backup is made as a copy of the old file, beside it, with `.v1` before the ending: `appliance.v1.json`, `staging.v1.json`. It is created only if no file of that name is there. If one is, `configure` refuses and nothing has changed.
+4. The new file is written under a new name beside the old one.
+5. It is renamed over the old file, in one step. Until that step the old file is in its place, and after it the new one is.
 
-Appliance does not delete `appliance.v1.json`, and never sends it to be built.
+**If something fails:** before step 5 the project is as it was. `configure` removes the file of step 4 and the backup of step 3, which it made itself, and says what failed. After step 5 there is nothing to undo. If it is interrupted and cannot tidy up, a backup or a file with the new name may be left beside an untouched project file; the next run says so and names them.
 
-With `--yes` and a flag for each answer, `configure` does the same without asking, so that a program can use it. Also with `--yes`, no variable is put at the top of the file unless it is named.
+Appliance does not delete a backup that a finished conversion left, and never sends one to be built.
+
+With `--yes` and a flag for each answer, `configure` does the same without asking, so that a program can use it. Also with `--yes`, no variable is put at the top of the file unless it is named, and no script is dropped unless it is named.
 
 ## A folder on this computer as a project in the desktop
 
@@ -348,7 +365,7 @@ With this RFC the desktop can open a folder of the person's computer as a projec
 
 **It is the person's own choice, and it is said plainly.** Where the folder is chosen, and on the project afterwards, the desktop says:
 
-> The agent can change everything in this folder. What it writes there can run on this computer when you use the folder yourself: with git, your editor, or your own tools.
+> The agent can change everything in this folder. What it writes there can run on this computer when you use the folder yourself: with git, your editor, or your own tools. What you set with `appliance env` is given to the project when it runs, and so to what the agent wrote.
 
 **Which folder.**
 
@@ -365,7 +382,7 @@ With this RFC the desktop can open a folder of the person's computer as a projec
 **Appliance on the person's computer treats the folder as data.**
 
 - It never runs anything from the folder on the person's computer: no script, no hook, no setting of an editor or an agent.
-- Of the project's description it reads only `appliance.json`. A project file written as code (`appliance.ts`, `appliance.js`) is refused in such a folder, and so is a file of the first kind with `scripts.build`. Every command refuses them there with a plain sentence, whoever runs it and from whichever folder inside the project, until the share is ended.
+- Of the project's description it reads only `appliance.json`. A project file written as code (`appliance.ts`, `appliance.js`) is refused in such a folder, also when `--file` names it. So is a file of the first kind with `scripts.build`, and so is every step that the first kind prepares on the person's computer, such as installing a Python project's packages before an upload. Every command refuses them there with a plain sentence, whoever runs it and from whichever folder inside the project, until the share is ended.
 - The rules of [Reading and writing in a project folder](#reading-and-writing-in-a-project-folder) hold here as everywhere.
 
 **Ending.** Deleting the project, or ending the share, takes the folder out of the machine. It never deletes the folder or anything in it.
