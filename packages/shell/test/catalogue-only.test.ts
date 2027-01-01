@@ -27,8 +27,8 @@ after(async () => {
 
 const BUILDING =
   /\b(?:projects?|workspaces?|boards?|terminals?|agents?|plugins?|cards?|code|commands?|comments?|build\w*|deploy\w*)\b/i;
-/** The one way there, at the foot of the sidebar, and what is said of pages that plugins add. */
-const DOORS = ['Build Your Own', 'From Plugins'];
+/** The one way there, at the foot of the sidebar, what is said of pages that plugins add, and the switch to comment on Appliance. */
+const DOORS = ['Build Your Own', 'From Plugins', 'Comment'];
 const building = () =>
   widgets()
     .flatMap(({ text, a11yLabel, placeholder, items = [] }) => [text, a11yLabel, placeholder, ...items])

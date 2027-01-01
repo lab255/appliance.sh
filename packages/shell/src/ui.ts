@@ -10,6 +10,7 @@ import {
   Dyn,
   effect,
   onCleanup,
+  inspectPresses,
   onContextClick,
   Row,
   run,
@@ -28,7 +29,7 @@ import {
 } from 'aluminium';
 import { appletOf, BROWSE, INSTALLED, PLUGINS, SETTINGS, type Applet } from './applets.ts';
 import type { AgentKind, AgentState } from './agents.ts';
-import { floating, floats, notesOn, pin, popover, waits } from './comments-ui.ts';
+import { floating, notesOn, pin, popover, hint } from './comments-ui.ts';
 import { cataloguePage, catalogueRows, settingsPage, switcher } from './catalogue-ui.ts';
 import { AGENTS_PAGE, Desk, NEW, type Details, type Live, type Sending } from './desk.ts';
 import { hunks, plainly, spelled, type Edit, type Run } from './diff.ts';
@@ -131,15 +132,19 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
     .minHeight(0)
     .alignSelf('stretch');
   const above = () => {
-    const parts: Child[] = desk.host.notice ? [caption(desk.host.notice).wrap().grow()] : [];
+    const { notice, remote } = desk.host;
+    if (!notice && !(drawToolbar && (!remote || desk.comments.get()))) return Column();
+    const says = notice ? [caption(notice).wrap().grow().minWidth(0)] : [];
+    if (!drawToolbar) return Row(...says).padding([12, 6]);
     // They are all for projects.
-    if (drawToolbar && !desk.host.remote) parts.push(windowButtons(desk, mac, narrow.get()));
-    if (parts.length === 0) return Column();
-    const strip = narrow.get()
-      ? Column(...parts)
-      : Row(...parts)
-          .align('center')
-          .justify('end');
+    const buttons = remote ? [] : [windowButtons(desk, mac, narrow.get())];
+    // The switch is at the end of the first line, where it stays while the others come and go.
+    const line = (...parts: Child[]) =>
+      Row(...parts, commentSwitch(desk))
+        .align('center')
+        .justify('end')
+        .gap(8);
+    const strip = narrow.get() ? Column(line(...says), ...buttons) : line(...says, ...buttons);
     return strip.padding([12, 6]).gap(8);
   };
   // Closed, it is there again in the next window, or for the next version. Settings says it, too.
@@ -189,16 +194,13 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
         .align('center')
         .padding([12, 6])
   ).shrink(0);
-  // Elsewhere the toolbar over the board says it.
-  const picks = computed(() => {
-    const live = desk.loaded.get() && !desk.problem.get() ? desk.current() : null;
-    return desk.picking.get() && !(live && floats(desk, live));
+  const press = () => (desk.showsApp() ? words.comments.pressOutside : words.comments.press);
+  let on = false;
+  tells(() => {
+    if (desk.picking.get()) on = true;
+    else return on ? words.comments.isOff : '';
+    return desk.picks.get() ? words.comments.isOn(press()) : '';
   });
-  tells(() => (picks.get() ? words.comments.press : ''));
-  const picking = Show(
-    () => picks.get(),
-    () => waits(desk).padding([12, 6])
-  ).shrink(0);
   // Where the sidebar folds away the switch is at the thumb's end instead.
   const below = Show(
     () => narrow.get(),
@@ -217,16 +219,7 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
         ).align('stretch')
       : Column();
   });
-  return Surface(
-    Dyn(above).shrink(0),
-    update,
-    how,
-    picking,
-    both,
-    strips.shrink(0),
-    below,
-    popover(desk, size, small, mac)
-  )
+  return Surface(Dyn(above).shrink(0), update, how, both, strips.shrink(0), below, popover(desk, size, small, mac))
     .align('stretch')
     .grow()
     .testId('window');
@@ -251,9 +244,18 @@ export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
       onCleanup(() => desk.close());
       commands(desk, mac, !drawToolbar);
       // In a browser there is nothing to comment on without the Workspace, and a right click is the system's own.
-      const comments = computed(() => !!desk.prefs.get() && (desk.prefs.get()!.workspace || !!desk.host.self));
-      effect(() => onContextClick(comments.get() ? (path, at) => void desk.comment(path, at) : null));
+      effect(() => onContextClick(desk.comments.get() ? (path, at) => void desk.comment(path, at) : null));
       onCleanup(() => onContextClick(null));
+      effect(() =>
+        inspectPresses(desk.picks.get() ? (path) => desk.comment(path) : null, {
+          // The way out and what is written in still work, and so does going to another page. The comments that
+          // Settings lists are a part of the page.
+          except: /^(sidebar$|window\.|newer\.|comments\.(?!resolve\.|claim\.))/,
+          about: (path) => desk.pointsTo(path),
+          color: colors.mark,
+        })
+      );
+      onCleanup(() => inspectPresses(null));
       void desk.begin();
       // Another window may have the Catalogue, whose comments go to a board in this one.
       effect(() => {
@@ -298,6 +300,32 @@ function windowButtons(desk: Desk, mac: boolean, narrow: boolean) {
     ).gap(8);
   }).shrink(0);
 }
+
+/** Comment, as it is in the toolbar and the menu of a window that has them. */
+const commentSwitch = (desk: Desk) =>
+  Show(
+    () => desk.comments.get(),
+    () =>
+      Row(
+        // A part of the switch, which says it and has the keyboard.
+        Surface(Text(words.window.comment))
+          .onClick(() => desk.commentable.peek() && desk.pick(!desk.picking.peek()))
+          .focusable(false)
+          .accessibilityHidden()
+          .testId('window.comment.word'),
+        ui.Switch({
+          on: () => desk.picking.get(),
+          enabled: () => desk.commentable.get(),
+          controlSize: 'small',
+          a11yLabel: words.window.comment,
+          tooltip: words.window.commentHelp,
+          testId: 'window.comment',
+          onToggle: (on) => desk.pick(on),
+        })
+      )
+        .gap(8)
+        .align('center')
+  ).shrink(0);
 
 function commands(desk: Desk, mac: boolean, native: boolean): void {
   const Run = { Custom: words.product };
@@ -360,7 +388,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
       id: 'comment',
       title: words.window.comment,
       group: 'View',
-      icon: 'Chat',
+      // Without an icon, as the toolbar would show that and not the word.
       key: 'a',
       shift: true,
       help: words.window.commentHelp,
@@ -401,7 +429,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     const [applet, builds] = shown.get().split(' ');
     const both = builds === 'true' ? [go('catalogue', '1'), go('workspace', '2')] : [];
     const building = applet === 'workspace';
-    const comment = workspace.filter((c) => c.id === 'comment' && (builds === 'true' || !!desk.host.self));
+    const comment = workspace.filter((c) => c.id === 'comment' && desk.comments.get());
     const file = !building && native ? [openFile] : [];
     // Who only uses apps finds them in Settings.
     const more = builds === 'true' ? [settings, plugins] : [settings];
@@ -429,7 +457,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     const known = there.get();
     shelf.cleared.get();
     setToolbar(
-      ['shell', 'customize', 'shut-down'].filter((id) => known.has(id)),
+      ['comment', 'shell', 'customize', 'shut-down'].filter((id) => known.has(id)),
       searches.get()
         ? { placeholder: words.browse.search, text: shelf.query.peek(), run: (text) => shelf.query.set(text) }
         : undefined
@@ -443,7 +471,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     const live = desk.current();
     const board = !!live && !live.problem.get();
     state('customize', board && !desk.reviewing.get(), desk.customizing.get());
-    state('comment', (board || !!desk.host.self) && !desk.reviewing.get(), desk.picking.get());
+    state('comment', desk.commentable.get(), desk.picking.get());
     state('shell', board);
     state('stop', live?.status.get().is === 'running');
     state('clear', board);
@@ -617,7 +645,7 @@ function page(desk: Desk, width: () => number, small: () => boolean, mac: boolea
       ).shrink(0)
     ).grow();
   }).grow();
-  return Column(failure(desk).shrink(0), shown).grow();
+  return Column(failure(desk).shrink(0), shown, hint(desk)).grow();
 }
 
 // ---------------------------------------------------------------------------
@@ -880,7 +908,7 @@ function blocks(desk: Desk, live: Live, width: () => number) {
       Scroll(
         Column(...rows)
           // Room at the end for what floats over it.
-          .padding({ left: 16, top: 16, right: 16, bottom: 72 })
+          .padding({ left: 16, top: 16, right: 16, bottom: 116 })
           .gap(GAP)
           .alignSelf('stretch')
           .align('stretch')
@@ -1562,7 +1590,7 @@ function editor(desk: Desk, live: Live, details: Details) {
     Row(
       Button(words.save).role('default').testId('edit.save').onClick(save),
       Button(words.cancel)
-        .role('cancel')
+        .role(desk.cancels)
         .testId('edit.cancel')
         .onClick(() => desk.details.set(null))
     ).gap(8)

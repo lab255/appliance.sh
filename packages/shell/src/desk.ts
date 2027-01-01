@@ -1,16 +1,6 @@
 /** What is open and what it has run. No views here. */
 
-import {
-  batch,
-  computed,
-  createHandle,
-  effect,
-  inspectPresses,
-  onCleanup,
-  signal,
-  type Handle,
-  type Signal,
-} from 'aluminium';
+import { batch, computed, createHandle, effect, onCleanup, signal, type Handle, type Signal } from 'aluminium';
 import { AGENTS, DEFAULTS, type AgentId, type AgentKind, type AgentSettings, type AgentState } from './agents.ts';
 import {
   ABOUT,
@@ -269,7 +259,7 @@ export class Desk {
   readonly problem = signal<Trouble | null>(null);
   private loads = 0;
   readonly customizing = signal(false);
-  /** The next press picks what to comment on. */
+  /** Comment is on: a press picks what to comment on, until the person turns it off. */
   readonly picking = signal(false);
   readonly thread = signal<Thread | null>(null);
   /** What is being written in the boxes that the person opens. See `Box`. */
@@ -481,6 +471,8 @@ export class Desk {
     }
     this.host.alone();
     this.closeComments();
+    // Nothing is left that it could be about.
+    if (!this.host.self) this.pick(false);
     batch(() => {
       this.only.set(null);
       this.applet.set('catalogue');
@@ -620,6 +612,24 @@ export class Desk {
     const live = this.inView.get();
     return !!live && !live.problem.get() && !!(live.sending.get() || live.edits.get());
   });
+  /** There are comments: on projects, or on Appliance itself. */
+  readonly comments = computed(() => !!this.prefs.get() && (this.prefs.get()!.workspace || !!this.host.self));
+  /** There is something to comment on. */
+  readonly commentable = computed(() => {
+    if (!this.prefs.get() || this.reviewing.get()) return false;
+    const live = this.inView.get();
+    return !!this.host.self || (!!live && !live.problem.get());
+  });
+  /** What a press does now. */
+  readonly picks = computed(() => this.picking.get() && this.commentable.get());
+  /** Comment is on, and waits for a press: nothing of the comments is open. */
+  readonly waits = computed(() => this.picks.get() && !this.thread.get() && !this.listing.get());
+  /** Escape is for the comments: it closes what is open of them, or ends Comment. */
+  private readonly takesEscape = computed(
+    () => this.picks.get() || (!this.reviewing.get() && (!!this.thread.get() || this.listing.get()))
+  );
+  /** For a Cancel on a page: only one button at a time is what Escape presses. */
+  readonly cancels = () => (this.takesEscape.get() ? 'normal' : 'cancel');
   private now(): Live | null {
     return this.all.peek().find((l) => `appliance:${l.name}` === this.place.peek()) ?? null;
   }
@@ -1097,6 +1107,7 @@ export class Desk {
     // Rename, of a command that was kept, can be pressed during a review. A comment is back after that.
     if (!this.reviewing.peek()) this.closeComments();
     batch(() => {
+      this.picking.set(false);
       // It may be open already, with something typed.
       if (id && this.details.peek()?.shown.id !== id) this.edits(id);
       this.customizing.set(true);
@@ -1126,7 +1137,6 @@ export class Desk {
   // Comments: point at the UI, say what should change, and have it changed.
 
   closeComments(): void {
-    this.pick(false);
     const { asks, box } = this.thread.peek() ?? {};
     if (asks) Object.assign(asks, { unused: asks.unused + 1, closed: performance.now() });
     if (box && box.draft.peek().trim() === box.keeps.peek()) box.draft.set('');
@@ -1177,35 +1187,50 @@ export class Desk {
     if (marked) this.openers.get(part)?.focus();
   }
 
-  /** Have the next press pick what to comment on, where there is no right click. */
+  /**
+   * Turn Comment on or off. It stays as it is while comments are written and pages change. Not together with
+   * Customize: a press on the board is about what others should change, or the person changes it.
+   */
   pick(on: boolean): void {
-    if (on === this.picking.peek() || (on && this.reviewing.peek())) return;
-    if (on) this.closeComments();
-    this.picking.set(on);
-    inspectPresses(
-      on
-        ? (path) => {
-            // The way out still works. A comment in Settings is a part of the page.
-            if (path.some((id) => /^(window\.|comments\.(pill|stop)$)/.test(id))) return false;
-            return this.comment(path);
-          }
-        : null
-    );
+    if (on === this.picking.peek() || (on && !this.commentable.peek())) return;
+    batch(() => {
+      if (on) this.customizing.set(false);
+      this.picking.set(on);
+    });
   }
 
-  /** Open the comments of what is at `path`. Returns whether it can have any. */
-  comment(path: string[], at?: Thread['at']): boolean {
+  /** What a comment on what is at `path` is about, if it can have any. */
+  private pointedAt(path: string[]): Pick<Thread, 'part' | 'spot' | 'about'> | null {
     // The one that is open is being written in.
-    if (this.thread.peek() && path.includes('comments.panel')) return false;
-    if (this.reviewing.peek()) return false;
+    if (this.thread.peek() && path.includes('comments.panel')) return null;
+    if (this.reviewing.peek()) return null;
     const live = this.now();
     const self = live?.name === SELF && !!this.host.self;
     const part = live && !self && !live.problem.peek() ? partAt(path) : null;
     const place = this.place.peek().replace(/^appliance:.*/, this.customizing.peek() ? 'customize' : 'board');
     const spot = this.host.self ? spotAt(path, place) : null;
-    if (!part && !spot) return false;
+    if (!part && !spot) return null;
+    return { part, spot, about: part && (part !== 'shell' || !spot) ? 'part' : 'spot' };
+  }
+
+  /** The id of what a press at `path` would comment on, to be shown before it. */
+  pointsTo(path: string[]): string | null {
+    const to = this.pointedAt(path);
+    const id = to && (to.about === 'part' ? to.part : to.spot!.element);
+    // Nothing is drawn round an app's own page, as a press there is the app's.
+    return id === 'window' && this.showsApp() ? null : id;
+  }
+  /** An installed app's own page is there. Tracked. */
+  showsApp(): boolean {
+    return this.place.get().startsWith(PLAYER) && !!this.shelf.page.get();
+  }
+
+  /** Open the comments of what is at `path`. Returns whether it can have any. */
+  comment(path: string[], at?: Thread['at']): boolean {
+    const to = this.pointedAt(path);
+    if (!to) return false;
     this.hint.set(false);
-    this.open({ part, spot, about: part && (part !== 'shell' || !spot) ? 'part' : 'spot', at });
+    this.open({ ...to, at });
     return true;
   }
 

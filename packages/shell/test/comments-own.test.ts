@@ -85,14 +85,14 @@ test('that it waits for a press is said, and shown once, also over a board', asy
   await since();
   desk.pick(true);
   const there = await since();
-  assert.deepEqual([there.said, there.has('comments.stop')], [[words.comments.press], 1]);
+  assert.deepEqual([there.said, there.has('comments.stop')], [['Comment is on. Choose what to comment on.'], 1]);
   desk.pick(false);
   desk.prefs.set({ ...PREFS, workspace: true });
   await desk.load();
   desk.go('appliance:corner-shop');
   await since();
   desk.pick(true);
-  assert.equal((await since()).has('comments.stop'), 1, 'the toolbar has it');
+  assert.equal((await since()).has('comments.stop'), 1);
   desk.pick(false);
   desk.prefs.set({ ...PREFS });
   desk.go('browse');

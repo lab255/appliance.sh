@@ -208,11 +208,20 @@ button's or card's name changes it by hand instead.
 starts a new line, and Escape closes the box and keeps what you wrote until you
 go to another page.
 
+**Comment** in the window's toolbar, at the same place on every page, is a switch
+(Cmd/Ctrl+Shift+A, and in the View menu). While it is on, what you point at gets
+an outline, and a press comments on it and runs nothing. It stays on until you
+turn it off. A line that floats over the end of the page says so, and has
+**Done**. That, like Escape, closes an open comment first, and then turns the
+switch off. The sidebar still leads to other pages. An app's own page keeps its
+presses and has nothing drawn over it, so the line is in the row above it. The
+switch is off while you use Customize, which is for changing the board by hand,
+and in each new window.
+
 A small toolbar of icons floats over the end of the board. Each has a name, shown
 when you point at it:
 
-- **Comment** (Cmd/Ctrl+Shift+A) makes the next press pick a part, for touch
-  screens and keyboards. That press runs nothing.
+- **Comment** is the same switch.
 - **All Comments** lists them, to resolve or to send to an agent. Beside it are
   their number and, once they were sent, how the agent is doing.
 - **Customize Board** changes buttons and cards by hand.

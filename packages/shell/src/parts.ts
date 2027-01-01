@@ -360,7 +360,8 @@ export const fill = (child: Child) => Column(child).grow().height(0).minHeight(0
 export const scroll = (...children: Child[]) =>
   Scroll(
     Column(...children)
-      .padding(20)
+      // At the end is room for what floats over it while Comment is on.
+      .padding({ left: 20, top: 20, right: 20, bottom: 60 })
       .gap(16)
       .alignSelf('stretch')
   );
@@ -637,7 +638,8 @@ export function setToolbar(ids: string[], search?: ToolbarSearch): void {
     const { placeholder, text } = search;
     roles.push({ Search: { id: `search-${nextId++}`, placeholder, text } });
   }
-  const items = roles.map((role) => ({ role, placement: null }));
+  // What is on every page comes first, at the start, where nothing else can move it.
+  const items = roles.map((role, n) => ({ role, placement: ids[n] === 'comment' ? 'Navigation' : null }));
   // Its row is there either way on a Mac and Windows. With nothing in it, the button for
   // the sidebar in a narrow window would be in the page, and elsewhere in the toolbar.
   if (!items.length && systemOf(navigator.platform) !== 'linux') items.push({ role: 'FlexibleSpace', placement: null });

@@ -282,3 +282,63 @@ test('all of it fits in a narrow window', async () => {
 });
 
 test('nothing went wrong unseen', () => assert.equal(ui.errors, 0));
+
+test('the switch for comments is above every page, at one place, and says whether it is on', async () => {
+  const it = () => widgets().find((w) => w.kind === 'Switch' && w.a11yLabel === 'Comment')!;
+  for (const width of [1120, 380]) {
+    await show('one installed', width);
+    const { frame } = it();
+    assert.equal(it().checked, false);
+    await click('Comment');
+    assert.equal(it().checked, true);
+    for (const place of ['installed', 'settings', 'app:openbook', 'browse']) {
+      go.postMessage(place);
+      await until(place, () => there(`page.${place.split(':')[0]}`));
+      assert.deepEqual([it().frame, it().checked], [frame, true], place);
+    }
+    // A press comments on the button, and does not open the app.
+    await click('Open');
+    await until('a place to write', () => has('What should change in Appliance?'));
+    assert.ok(there('page.browse'));
+    await click('Close');
+    assert.equal(it().checked, true);
+    await click('Done');
+    assert.equal(it().checked, false);
+    // The word is a part of it.
+    const word = widgets().find((w) => w.kind === 'Label' && w.text === 'Comment')!.parent.surface!;
+    for (const on of [true, false]) {
+      await ui.act({ cmd: 'clickId', id: word });
+      await ui.settle();
+      assert.equal(it().checked, on);
+    }
+  }
+  await wide(1120);
+});
+
+test('turning it on moves nothing on any page, an app’s own among them', async () => {
+  // By id, as one that is drawn anew would be another.
+  const places = () =>
+    new Map(widgets().map(({ id, kind, text, a11yLabel, frame }) => [id, `${kind} ${text || a11yLabel}: ${frame}`]));
+  for (const width of [1120, 700, 380]) {
+    await show('five installed', width);
+    for (const place of ['open:openbook', 'browse', 'installed', 'settings', 'app:openbook']) {
+      go.postMessage(place);
+      const own = place.startsWith('open:');
+      // The tip comes with the first app that is opened, so it is there from then on.
+      const web = () => widgets().some(({ kind }) => /web/i.test(kind));
+      await until(place, () => (own ? web() && there('comments.how.close') : there(`page.${place.split(':')[0]}`)));
+      await ui.settle();
+      const before = places();
+      await click('Comment');
+      assert.equal(has(`Choose what to comment on${own ? ', outside the app’s own page' : ''}`), true, place);
+      const after = places();
+      for (const [id, is] of before) {
+        // An app's name gives way to the line beside it.
+        if (own && is.startsWith('Label OpenBook')) continue;
+        assert.equal(after.get(id), is, `${place} ${width}`);
+      }
+      await click('Comment');
+    }
+  }
+  await wide(1120);
+});
