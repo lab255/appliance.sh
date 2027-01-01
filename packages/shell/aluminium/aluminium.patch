@@ -85,7 +85,7 @@ index 1fa4dda..1084104 100644
      }
      let mut ask = Some(ask);
 diff --git a/crates/aluminium-apple-web/tests/web_kit.rs b/crates/aluminium-apple-web/tests/web_kit.rs
-index 631ab10..aa41089 100644
+index 631ab10..35c566e 100644
 --- a/crates/aluminium-apple-web/tests/web_kit.rs
 +++ b/crates/aluminium-apple-web/tests/web_kit.rs
 @@ -35,7 +35,8 @@ mod apple {
@@ -98,7 +98,7 @@ index 631ab10..aa41089 100644
      };
      use block2::DynBlock;
      use objc2::rc::Retained;
-@@ -709,6 +710,72 @@ mod apple {
+@@ -709,6 +710,80 @@ mod apple {
          host.events.borrow_mut().clear();
      }
  
@@ -134,11 +134,17 @@ index 631ab10..aa41089 100644
 +        };
 +        let (other, reached) = serve(move |_| html("<p>Another"));
 +        let away = other.clone();
++        let port = other.rsplit(':').next().unwrap().to_string();
 +        let (own, asked) = serve(move |path| match path {
 +            "/frames" => html(&format!(
 +                "<title>frames</title><iframe src='/own'></iframe><iframe src='/hop'></iframe>\
 +                 <iframe src='http://{away}/plain'></iframe>\
-+                 <iframe srcdoc=\"<iframe src='http://{away}/deep'></iframe>\"></iframe>"
++                 <iframe srcdoc=\"<iframe src='http://{away}/deep'></iframe>\"></iframe>\
++                 <object data='http://{away}/object' type='text/html'></object>\
++                 <embed src='http://{away}/embed' type='text/html'>\
++                 <iframe src='http://2130706433:{port}/number'></iframe>\
++                 <iframe src='http://0x7f.1:{port}/hex'></iframe>\
++                 <iframe src='http://[::ffff:127.0.0.1]:{port}/mapped'></iframe>"
 +            )),
 +            "/hop" => format!(
 +                "HTTP/1.1 302 Found\r\nLocation: http://{away}/hop\r\n\
@@ -147,7 +153,7 @@ index 631ab10..aa41089 100644
 +            _ => html("<p>Its own"),
 +        });
 +        host.with(|web| web.load(&format!("http://{own}/frames")));
-+        let mut refused: Vec<_> = (0..3)
++        let mut refused: Vec<_> = (0..8)
 +            .map(|_| {
 +                host.next("a frame refused", |e| match e {
 +                    Event::WebViewLoadFailed(f) => Some((f.url.clone(), f.reason)),
@@ -156,12 +162,14 @@ index 631ab10..aa41089 100644
 +            })
 +            .collect();
 +        refused.sort_by(|a, b| a.0.cmp(&b.0));
-+        let all = ["deep", "hop", "plain"].map(|path| {
-+            (
-+                format!("http://{other}/{path}"),
-+                WebViewFailureReason::FrameRefused,
-+            )
-+        });
++        // As WebKit writes each of them, whatever the page did.
++        let port = other.rsplit(':').next().unwrap();
++        let all: Vec<_> = ["deep", "embed", "hex", "hop", "number", "object", "plain"]
++            .map(|path| format!("http://{other}/{path}"))
++            .into_iter()
++            .chain([format!("http://[::ffff:7f00:1]:{port}/mapped")])
++            .map(|url| (url, WebViewFailureReason::FrameRefused))
++            .collect();
 +        assert_eq!(refused, all);
 +        host.turn(0.5);
 +        assert!(asked.lock().unwrap().contains(&"/own".to_string()));
@@ -171,7 +179,7 @@ index 631ab10..aa41089 100644
      pub fn run() {
          let mtm = MainThreadMarker::new().expect("the main thread");
          let dir = std::env::temp_dir().join(format!("alu-apple-web-{}", std::process::id()));
-@@ -807,6 +874,8 @@ mod apple {
+@@ -807,6 +882,8 @@ mod apple {
          a_process_that_ends_during_a_look(&host, &url("one"), &url("two"));
          a_look_is_no_user(mtm, &host, &dir);
  
