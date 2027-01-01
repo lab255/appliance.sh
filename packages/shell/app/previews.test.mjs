@@ -11,7 +11,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -72,7 +72,7 @@ test('no installed app gets a cookie of a project, nor a project one of an app',
   const [project, app, named] = [
     `http://[::1]:${port('::1')}`,
     `http://127.0.0.1:${port('127.0.0.1')}`,
-    // Not every macOS knows this name. The one that does not never gets to the server.
+    // macOS 26 is the first to know this name. An older one never gets to the server.
     `http://notes.appliance.localhost:${port('127.0.0.1')}`,
   ];
   const got = (url) => heard.filter(({ host, path }) => `http://${host}${path}` === url).map(({ cookie }) => cookie);
@@ -81,7 +81,8 @@ test('no installed app gets a cookie of a project, nor a project one of an app',
   assert.equal(got(`${app}/one`).length, 1);
   assert.match(got(`${project}/one`)[0], /server0=1.*|script0=1/, 'it did set some');
 
-  await load(`${app}/sets`, `${named}/sets`, `${project}/two`, `${app}/two`);
+  await load(`${app}/sets`, `${named}/sets`, `${project}/two`, `${app}/two`, `${named}/two`);
   assert.deepEqual(got(`${project}/two`), ['']);
   assert.match(got(`${app}/two`)[0], /server0=1/, 'it did set some');
+  if (parseInt(release()) >= 25) assert.match(got(`${named}/two`)[0] ?? 'never there', /server0=1/, 'and so did this');
 });

@@ -13,7 +13,7 @@ import {
   writer,
   type Note,
 } from '../src/model.ts';
-import { button, click, finish, focused, has, input, start, ui, until, widgets } from './driver.ts';
+import { button, click, finish, focused, has, input, says, start, ui, until, widgets } from './driver.ts';
 
 const page = new BroadcastChannel('shell-page');
 interface Said {
@@ -61,6 +61,22 @@ test('the page points, and the person writes in Appliance’s box', async () => 
   await click('Load Journal');
   await click('Load Site');
   await until('both pages', () => widgets().filter((w) => w.kind === 'WebView').length === 2);
+  // Larger is the page itself, not only the card around it.
+  const tall = () => widgets().flatMap((w) => (w.kind === 'WebView' ? [w.frame[3]] : []));
+  assert.deepEqual(tall(), [264, 264]);
+  assert.ok(
+    has('Previews of different projects share their cookies. An agent in one project can read and change another’s.')
+  );
+  await click('Hide Terminal');
+  for (const card of [0, 1]) {
+    await ui.act({ cmd: 'clickId', id: widgets().filter((w) => says(w.text, 'Enlarge'))[card].id });
+    await until('one page, larger', () => tall().length === 1);
+    assert.ok(tall()[0] > 400, `it is ${tall()[0]} high`);
+    await click('Shrink');
+    await until('both pages again', () => tall().length === 2);
+    assert.deepEqual(tall(), [264, 264]);
+  }
+  await click('Show Terminal');
   const { can } = await does({});
   assert.deepEqual(can, [
     ['journal', 'point', 'watch'],

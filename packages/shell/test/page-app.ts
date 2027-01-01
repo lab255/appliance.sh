@@ -12,7 +12,8 @@ class Host extends DemoHost {
   override async page(...[, block, address, comments]: Parameters<DemoHost['page']>): Promise<string> {
     pages.set(block, comments!);
     comments!.watch((notes) => (told[block] = notes));
-    return address;
+    // Where a project's server is on a Mac, which has a line below it.
+    return address.replace('//localhost:', '//[::1]:');
   }
 }
 const host = new Host();

@@ -67,5 +67,6 @@ export function webPage(
     })
   )
     .align('stretch')
-    .alignSelf('stretch');
+    .alignSelf('stretch')
+    .grow(size.grow ? 1 : 0);
 }

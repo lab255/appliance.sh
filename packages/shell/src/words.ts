@@ -648,7 +648,8 @@ export function wordsFor(system: System) {
       ask: 'Ask before running',
       addressHelp:
         'http://localhost:5173 is a server inside this project. app:journal is an app installed on this computer.',
-      cookiesHelp: 'A script in a preview can’t read a cookie that its server sets. The server gets it back as usual.',
+      cookiesHelp:
+        'In the page of a project’s own server, a script can’t read a cookie that the server sets. The server gets it back as usual.',
       needsTitle: 'Give it a title.',
       needsCommand: 'Enter the command to run.',
       needsAddress: 'Enter an address starting with http:// or https://, or app: and an installed app’s name.',
