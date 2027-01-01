@@ -234,6 +234,8 @@ function runtime([command, id, ...rest]) {
   }
   if (command === 'stop') return keep({ ...all, [id]: { ...all[id], state: 'stopped' } });
   if (command === 'uninstall') {
+    // The command asks about several workspaces, which the desktop has done already.
+    if (!rest.includes('--all-targets')) refuse('Nothing was uninstalled.');
     delete all[id];
     return keep(all);
   }

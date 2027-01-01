@@ -95,9 +95,16 @@ appliance runtime list
 appliance runtime uninstall my-app
 ```
 
-These are the apps of this computer, whichever machine is the active one. Each belongs to one workspace, and an update stays in
-it. To look at one workspace only, add `--target <workspace>`. If two apps have the same name, use the id of the one that you
-mean. `uninstall` without `--target` removes the app, and its data, from every workspace that has it.
+These are the apps of this computer, whichever machine is the active one:
+
+- The first time, `install` records an app in the workspace that is active then. After that, it updates the app in the workspace that
+  has it, also when another one is active. If several have it, it updates the one that was installed last.
+- `list`, `open` and `run` use the app as it was installed last. `list --all-targets` shows it once for each workspace.
+- `uninstall` removes the app from every workspace, and deletes what it has saved. If several workspaces have the app and it has saved
+  something, it asks first. Without a terminal, it does this only with `--all-targets`. `--keep-data` keeps what is saved.
+- With `--target <workspace>`, each of them is about that workspace only. The data of an app stays while another workspace has it.
+
+If two apps have the same name, use the id of the one that you mean.
 
 An app takes the place of an installed one with the same name only if it is from the same publisher: both are signed with the
 same key, or neither is signed. This holds for all workspaces of the computer, for `runtime run` with a file too, and no option
@@ -106,8 +113,7 @@ changes it. To use the other app, uninstall the installed one first. That also d
 What you allowed the installed app holds for the new one only if both are signed with the same key, and the CLI could check that. For
 any other app you are asked for all permissions again, and the question about an unknown publisher names the app whose data it gets.
 
-Installation records the app in the current workspace target. Use `--target` for another one. The CLI shows publisher and requested
-control prompts before accepting grants when confirmation is required.
+The CLI shows publisher and requested control prompts before accepting grants when confirmation is required.
 
 To install exactly the app that you looked at, add its digest, before the app:
 

@@ -172,7 +172,7 @@ const SUBCOMMANDS: Record<string, SubcommandDef> = {
     load: async () => (await import('./appliance-runtime.js')).runRuntimeCommand('run', process.argv.slice(2)),
   },
   uninstall: {
-    description: 'uninstall a packaged app from the current workspace target',
+    description: 'uninstall a packaged app from this computer',
     load: async () => (await import('./appliance-runtime.js')).runRuntimeCommand('uninstall', process.argv.slice(2)),
   },
   ps: {

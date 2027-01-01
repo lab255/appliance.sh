@@ -17,7 +17,9 @@ import {
   runtimeUiPortName,
   waitForTcpPort,
   type RuntimeOpenDescriptor,
+  PUBLISHER_OPTIONS,
 } from './appliance-runtime-open.js';
+import { appIn } from './utils/runtime-arguments.js';
 import { runVm, vmBinary, vmDir } from './utils/microvm-up.js';
 import { runVmCapture } from './utils/sandbox.js';
 import { computeBundleDigest } from './utils/bundle-digest.js';
@@ -816,7 +818,9 @@ export async function openInstalledRuntimeApp(
 
 /** `opening`: its page is to be shown, and it may run already. */
 async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntimeApp | null> {
-  const input = firstPositional(args, ['--target']);
+  const input = clearly(() =>
+    appIn(args, { flags: [...PUBLISHER_OPTIONS, '--detach', '--json'], values: ['--target'] })
+  );
   if (!input) fail('Usage: appliance runtime run <path-to-app.appliance.zip>', 2);
   if (/^https?:\/\//.test(input))
     fail(
@@ -896,8 +900,13 @@ async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntim
 /** Without a workspace, an installed app is the same one whichever machine is active. A file runs in the current one. */
 function workspaceToRunIn(input: string, explicit?: string): string {
   const isFile = fs.statSync(path.resolve(input), { throwIfNoEntry: false })?.isFile();
+  return clearly(() => (!explicit && !isFile && findInstalledApp(input)?.target) || currentWorkspaceTarget(explicit));
+}
+
+/** Ends here, before anything is started, for a command that does not say clearly what it is about. */
+function clearly<T>(read: () => T): T {
   try {
-    return (!explicit?.trim() && !isFile && findInstalledApp(input)?.target) || currentWorkspaceTarget(explicit);
+    return read();
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error), 2);
   }
@@ -1326,17 +1335,6 @@ export function stageAndVerifyRuntimeOpenCopy(
     removeImmutableFile(destination);
     throw cause;
   }
-}
-
-function firstPositional(args: string[], valueOptions: string[]): string | undefined {
-  for (let index = 0; index < args.length; index += 1) {
-    if (valueOptions.includes(args[index]!)) {
-      index += 1;
-      continue;
-    }
-    if (!args[index]!.startsWith('-')) return args[index];
-  }
-  return undefined;
 }
 
 async function runtimeLogs(args: string[]): Promise<void> {

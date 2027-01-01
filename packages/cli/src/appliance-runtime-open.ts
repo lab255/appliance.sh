@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { applianceV2Input, type ApplianceV2, type InstalledApp } from '@appliance.sh/sdk';
 import { findInstalledApp, resolveInstalledApp, type InstalledCopy } from './utils/installed-apps.js';
 import { readBundleManifest } from './utils/bundle-read.js';
+import { appIn } from './utils/runtime-arguments.js';
 import { readRuntimeRegistry, type RuntimeRecord } from './utils/runtime-registry.js';
 import { resolveVmBinary } from './utils/microvm-up.js';
 import { openExternalUrl } from './utils/open-external-url.js';
@@ -173,7 +174,10 @@ export async function runRuntimeOpen(args: string[]): Promise<void> {
     console.log('For other programs: --json-question and --answer-stdin, as in `appliance runtime run --help`.');
     return;
   }
-  const selector = firstPositional(args, ['--target']);
+  const selector = appIn(args, {
+    flags: [...PUBLISHER_OPTIONS, '--describe', '--print', '--json'],
+    values: ['--target'],
+  });
   if (!selector) throw new Error('Usage: appliance runtime open <app>');
   const { app, target } = installedOrError(selector, optionValue(args, '--target')?.trim());
   const startedAtMs = Date.now();
@@ -209,7 +213,7 @@ export function runtimeManifestRequestsEgress(manifest: ApplianceV2): boolean {
 }
 
 /** Asking about an unknown publisher is up to `runtime run`. These options are for that. */
-const PUBLISHER_OPTIONS = [
+export const PUBLISHER_OPTIONS = [
   '--accept-unknown-publisher',
   '--remember-unknown-publisher',
   '--json-question',
@@ -285,12 +289,4 @@ function effectiveEgressHostCount(installed: InstalledApp): number {
 function optionValue(args: string[], option: string): string | undefined {
   const index = args.indexOf(option);
   return index >= 0 ? args[index + 1] : undefined;
-}
-
-function firstPositional(args: string[], valueOptions: string[]): string | undefined {
-  const consumed = new Set<number>();
-  for (let index = 0; index < args.length; index += 1) {
-    if (valueOptions.includes(args[index] ?? '')) consumed.add(index + 1);
-  }
-  return args.find((arg, index) => !arg.startsWith('-') && !consumed.has(index));
 }

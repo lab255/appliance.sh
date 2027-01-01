@@ -92,6 +92,7 @@ import {
   loadBlacklist,
   runRuntimeListCommand,
   runRuntimeUninstallCommand,
+  uninstallInstalledApp,
 } from './appliance-runtime-install';
 import { runRuntimeOpen } from './appliance-runtime-open';
 import { tinyOciTar } from './utils/bundle-oci-fixture';
@@ -379,7 +380,9 @@ async function open(
     told,
   };
 }
-const run = (args: string[]) => runRuntimeCommand('run', [...args, '--detach']);
+/** `--print` is for `open` only. */
+const withoutPrint = (args: string[]) => args.filter((argument) => argument !== '--print');
+const run = (args: string[]) => runRuntimeCommand('run', [...withoutPrint(args), '--detach']);
 const runFile = (file: string) => open({ accept: true, with: ([, ...args]) => run([file, ...args]) });
 /** What an earlier version left in the registry. */
 const forgetOrigin = () =>
@@ -664,7 +667,7 @@ describe('opening an app that runs', () => {
     ['does not stop one that was started since', true],
   ])('%s with Ctrl-C in the terminal that started it', async (_, isReplaced) => {
     running.clear();
-    const attached = open({ accept: true, with: (args) => runRuntimeCommand('run', args) });
+    const attached = open({ accept: true, with: (args) => runRuntimeCommand('run', withoutPrint(args)) });
     // It follows the logs by then.
     await vi.waitFor(() => expect(told).toContain('start 1.0.0'));
     await vi.waitFor(() => expect(process.stdout.write).toHaveBeenCalledWith('ready\n'));
@@ -1208,9 +1211,18 @@ describe('an installed app after another machine became the active one', () => {
   };
   const deleted: string[] = [];
   const revoked: string[] = [];
+  const told: string[] = [];
+  /** What the person at the terminal is asked and answers. Without one there is no terminal. */
+  let person: (() => Promise<string>) | null;
+  beforeEach(() => void (person = null));
   const uninstall = (...args: string[]) => {
-    deleted.length = revoked.length = 0;
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    deleted.length = revoked.length = told.length = 0;
+    for (const method of ['log', 'error'] as const) {
+      vi.spyOn(console, method).mockImplementation((line) => void told.push(stripVTControlCharacters(`${line}`)));
+    }
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(Object.assign(Readable.from([]), { isTTY: !!person }) as never);
+    process.stdout.isTTY = Boolean(person);
+    if (person) pin.question = person;
     return runRuntimeUninstallCommand(
       args,
       () => undefined,
@@ -1219,8 +1231,8 @@ describe('an installed app after another machine became the active one', () => {
     );
   };
   /** Another app, as if it had been installed. */
-  const other = (appId: string, name: string, target = TARGET) =>
-    upsertInstalledApp(target, { ...row(), appId, name }, root());
+  const other = (appId: string, name: string, target = TARGET, like = row()) =>
+    upsertInstalledApp(target, { ...like, appId, name }, root());
 
   it('is listed, and opens', async () => {
     expect(list().rows).toEqual(['journal 1.0.0 in local']);
@@ -1259,21 +1271,130 @@ describe('an installed app after another machine became the active one', () => {
     expect((await open({ accept: true, target: null })).told).toEqual(['stop 2.0.0', 'prepare 3.0.0', 'start 3.0.0']);
   });
 
-  it('is uninstalled from every workspace, and no other app is', async () => {
-    const mounts = [{ name: 'data', source: 'volume' as const, guest: '/data', readOnly: false }];
-    const first = row();
-    vi.setSystemTime(NOW.getTime() + 1000);
+  describe('in two workspaces, with something saved', () => {
+    const both = ['journal 1.0.0 in local', 'journal 2.0.0 in second', 'journal-two 1.0.0 in local'];
+    let bundle: string;
+    beforeEach(async () => {
+      const mounts = [{ name: 'data', source: 'volume' as const, guest: '/data', readOnly: false }];
+      const first = row();
+      bundle = first.bundlePath;
+      vi.setSystemTime(NOW.getTime() + 1000);
+      await install('2.0.0', { target: 'second' });
+      // Only the earlier one saved something.
+      writeInstalledApps(TARGET, [{ ...first, controlsSummary: { ...first.controlsSummary, mounts } }], root());
+      other('journal-two', 'Journal Two');
+    });
+    const all = () => list('--all-targets').rows.sort();
+    const isUntouched = () => {
+      expect(all()).toEqual(both);
+      expect([...deleted, ...revoked]).toEqual([]);
+    };
+    const isGone = () => {
+      expect(all()).toEqual(['journal-two 1.0.0 in local']);
+      expect(revoked).toEqual(['journal']);
+      // The other one has the same file here.
+      expect(fs.existsSync(bundle)).toBe(true);
+    };
+
+    it('stays without a terminal, and is told how to go', async () => {
+      const { message } = await uninstall('journal').then(
+        () => new Error('uninstalled'),
+        (error: Error) => error
+      );
+      expect(message).toContain("Nothing was uninstalled. 'journal' is installed in 2 workspaces: local, second.");
+      for (const way of ['--all-targets', '--keep-data', '--target local'])
+        expect(message).toContain(`appliance runtime uninstall journal ${way}`);
+      isUntouched();
+    });
+
+    it('stays when another part of Appliance names a workspace without a name', async () => {
+      await expect(uninstallInstalledApp('journal', { root: root(), target: ' ', allTargets: true })).rejects.toThrow(
+        'must not be empty'
+      );
+      isUntouched();
+    });
+
+    it('goes with --all-targets, which is a yes', async () => {
+      await uninstall('journal', '--all-targets');
+      expect(deleted).toEqual(['journal']);
+      expect(told.join('\n')).toContain('uninstalled journal from 2 workspaces: local, second');
+      isGone();
+      await expect(uninstall('journal')).rejects.toThrow("Installed app 'journal' was not found.");
+    });
+
+    it('goes without a question with --keep-data', async () => {
+      await uninstall('journal', '--keep-data');
+      expect(deleted).toEqual([]);
+      expect(told.join('\n')).toContain('from 2 workspaces: local, second; app data kept');
+      isGone();
+    });
+
+    it.each(['', 'n'])('stays if the person says %j', async (answer) => {
+      person = async () => answer;
+      await expect(uninstall('journal')).rejects.toThrow(/^Nothing was uninstalled\.$/);
+      expect(told.join('\n')).toContain('in 2 workspaces: local, second. If you uninstall it, what it has saved');
+      isUntouched();
+    });
+
+    it('goes if the person says yes', async () => {
+      person = async () => 'y';
+      await uninstall('journal');
+      expect(deleted).toEqual(['journal']);
+      isGone();
+    });
+
+    it('is asked about again if another workspace got it during the question', async () => {
+      const answers = ['y', 'n'];
+      person = async () => {
+        if (answers.length === 2) await install('3.0.0', { target: 'third' });
+        return answers.shift()!;
+      };
+      await expect(uninstall('journal')).rejects.toThrow('Nothing was uninstalled.');
+      expect(told.at(-1)).toContain('in 3 workspaces: local, second, third');
+      expect([...deleted, ...revoked]).toEqual([]);
+    });
+
+    it.each([
+      [['--target=second'], 'Unknown option: --target=second'],
+      [['--targt', 'second'], 'Unknown option: --targt'],
+      [['--target'], '--target needs a value'],
+      [['--target', ' '], '--target needs a value'],
+      [['--target', '--keep-data'], '--target needs a value'],
+      [['--target', 'local', '--target', 'second'], '--target is there more than once'],
+      [['--target', 'second', '--all-targets'], 'not both'],
+      [['journal-two'], 'One app at a time'],
+    ])('stays if it is not clear what is meant: %j', async (args, why) => {
+      person = async () => 'y';
+      await expect(uninstall('journal', ...args)).rejects.toThrow(why);
+      await expect(uninstall(...args, 'journal')).rejects.toThrow();
+      isUntouched();
+      if (args[0] === '--keep-data' || args.includes('--all-targets')) return;
+      // Nor is another copy opened or started.
+      for (const command of [undefined, run]) {
+        const opened = await open({
+          accept: true,
+          target: null,
+          with: (given) => (command ?? runRuntimeOpen)([...withoutPrint(given), ...args]),
+        });
+        expect(opened).toEqual({ said: expect.stringContaining(why), told: [] });
+      }
+      if (args[0] !== 'journal-two') expect(() => list(...args)).toThrow(why);
+    });
+  });
+
+  it('is uninstalled from two workspaces without a question if it saved nothing', async () => {
     await install('2.0.0', { target: 'second' });
-    // Only the earlier one stored something.
-    writeInstalledApps(TARGET, [{ ...first, controlsSummary: { ...first.controlsSummary, mounts } }], root());
-    other('journal-two', 'Journal Two');
+    await uninstall('journal');
+    expect(list('--all-targets').rows).toEqual([]);
+    expect(deleted).toEqual([]);
+  });
+
+  it('is uninstalled from the one workspace that has it without a question, with its data', async () => {
+    const mounts = [{ name: 'data', source: 'volume' as const, guest: '/data', readOnly: false }];
+    writeInstalledApps(TARGET, [{ ...row(), controlsSummary: { ...row().controlsSummary, mounts } }], root());
     await uninstall('journal');
     expect(deleted).toEqual(['journal']);
-    expect(revoked).toEqual(['journal']);
-    expect(list('--all-targets').rows).toEqual(['journal-two 1.0.0 in local']);
-    // The other one has the same file here.
-    expect(fs.existsSync(first.bundlePath)).toBe(true);
-    await expect(uninstall('journal')).rejects.toThrow("Installed app 'journal' was not found.");
+    expect(told.join('\n')).toMatch(/uninstalled journal$/);
   });
 
   it('is uninstalled only where --target says, and its data stays for the others', async () => {
@@ -1301,6 +1422,35 @@ describe('an installed app after another machine became the active one', () => {
     other('y', 'journal', 'third');
     await install('2.0.0', { target: null });
     expect(list('--all-targets').rows).toContain('journal 2.0.0 in local');
+  });
+
+  it('never goes to the workspace of another one that has its id for a name', async () => {
+    const like = row();
+    writeInstalledApps(TARGET, [], root());
+    other('x', 'journal', 'third', like);
+    await install('2.0.0', { target: null });
+    expect(list('--all-targets').rows.sort()).toEqual(['journal 2.0.0 in second', 'x 1.0.0 in third']);
+  });
+
+  it('is the one whose install ended last, and not the one whose install began last', async () => {
+    writeInstalledApps(TARGET, [], root());
+    const file = (version: string) => path.join(pin.home, `journal-${version}.appliance.zip`);
+    await install('2.0.0', { target: 'elsewhere' });
+    writeInstalledApps('elsewhere', [], root());
+    const options = { root: root(), verifiedBlacklist: null, grantAll: true };
+    await installBundle(file('1.0.0'), {
+      ...options,
+      target: 'third',
+      confirmUnknownPublisher: async () => {
+        vi.setSystemTime(NOW.getTime() + 60_000);
+        if (readInstalledApps('second', root()).length === 0)
+          await installBundle(file('2.0.0'), { ...options, target: 'second', acceptUnknownPublisher: true });
+        vi.setSystemTime(NOW.getTime() + 120_000);
+        return true;
+      },
+    });
+    expect(list('--all-targets').rows).toHaveLength(2);
+    expect(list().rows).toEqual(['journal 1.0.0 in third']);
   });
 
   it('is listed also if the records of another workspace are damaged', async () => {
