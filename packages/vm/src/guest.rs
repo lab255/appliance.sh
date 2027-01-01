@@ -2102,6 +2102,8 @@ const SHELL_AGENT: &str = r#"#!/bin/sh
 # appliance-vm shell agent — one login shell per vsock connection.
 # Runs as root (socat EXEC), sizes the PTY, then drops to `appliance`
 # unless the caller appended a `root` token to the size line.
+# Only for the computer that this VM runs on, which always has the address 2.
+[ "${SOCAT_PEERADDR:-}" = 2 ] || { echo "no"; exit 1; }
 stty -echo 2>/dev/null
 IFS= read -r __SZ
 # Protocol v2 (new hosts only): a `v2` prefix and key=value tokens ahead of
@@ -3813,6 +3815,9 @@ fn build_apkovl_for_readiness(
     // The vsock shell agent (socat EXEC target). Always present — every
     // VM gets a k3s-independent host shell.
     file("usr/local/bin/appliance-shell-agent", 0o755, SHELL_AGENT.as_bytes())?;
+    // Nothing inside talks to the agents, so vsock within the VM stays off.
+    // BusyBox's modprobe reads `blacklist`, and no `install`.
+    file("etc/modprobe.d/appliance.conf", 0o644, b"blacklist vsock_loopback\n")?;
     if reached_by_port {
         file("usr/local/bin/appliance-port-agent", 0o755, PORT_AGENT.as_bytes())?;
     }
@@ -4569,19 +4574,35 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_port_agent_answers_only_this_computer() {
-        let ask = |caller: Option<&str>| {
-            let mut agent = std::process::Command::new("sh");
-            agent.args(["-c", &format!("printf 'list\\n' | (\n{PORT_AGENT}\n)")]).env_remove("SOCAT_PEERADDR");
-            if let Some(caller) = caller {
-                agent.env("SOCAT_PEERADDR", caller);
+    fn the_agents_answer_only_this_computer() {
+        let artifact_agent = crate::backend::runtime_guest::control_plane_artifact_agent();
+        // Each gets a request that ends it before it does anything.
+        for (agent, request, answer) in [
+            (PORT_AGENT, "tcp x", "no\n"),
+            (SHELL_AGENT, "v2 winch=! rows 1 cols 1", "invalid session key"),
+            (artifact_agent.as_str(), "x 1 y", "invalid artifact slot"),
+        ] {
+            let ask = |caller: Option<&str>| {
+                let mut shell = std::process::Command::new("sh");
+                shell.args(["-c", &format!("printf '{request}\\n' | (\nset -x\n{agent}\n) 2>&1")]).env_remove("SOCAT_PEERADDR");
+                if let Some(caller) = caller {
+                    shell.env("SOCAT_PEERADDR", caller);
+                }
+                String::from_utf8(shell.output().unwrap().stdout).unwrap()
+            };
+            for caller in [None, Some("1"), Some("3"), Some("22")] {
+                let said = ask(caller);
+                // Not even the request is read.
+                assert!(said.contains("\nno\n") && !said.contains("read"), "{caller:?}: {said}");
             }
-            String::from_utf8(agent.output().unwrap().stdout).unwrap()
-        };
-        for caller in [None, Some("1"), Some("3"), Some("22")] {
-            assert_eq!(ask(caller), "no\n", "{caller:?}");
+            let said = ask(Some("2"));
+            assert!(said.contains("read") && said.contains(answer), "{said}");
         }
-        assert_ne!(ask(Some("2")), "no\n");
+        for readiness in [HostReadiness::Core, HostReadiness::K3s, HostReadiness::Agent, HostReadiness::Runtime] {
+            let ovl = build_apkovl_for_readiness(5052, None, false, false, false, 5053, readiness, "", 8081, "", None).unwrap();
+            let modules = apkovl_file(&ovl, "etc/modprobe.d/appliance.conf").unwrap();
+            assert_eq!(modules, "blacklist vsock_loopback\n");
+        }
     }
 
     #[test]
@@ -4797,6 +4818,7 @@ mod tests {
         let mut child = std::process::Command::new("sh")
             .arg(&script)
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("SOCAT_PEERADDR", "2")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
