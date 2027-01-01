@@ -17,7 +17,9 @@ import {
   runtimeUiPortName,
   waitForTcpPort,
   type RuntimeOpenDescriptor,
+  PUBLISHER_OPTIONS,
 } from './appliance-runtime-open.js';
+import { appIn } from './utils/runtime-arguments.js';
 import { runVm, vmBinary, vmDir } from './utils/microvm-up.js';
 import { runVmCapture } from './utils/sandbox.js';
 import { computeBundleDigest } from './utils/bundle-digest.js';
@@ -26,6 +28,7 @@ import { readBundleManifest, unpackBundle, verifyBundle, type VerifyBundleResult
 import {
   controlsSummaryForManifest,
   currentWorkspaceTarget,
+  findInstalledApp,
   installedTargetDirectory,
   listInstalledTargets,
   readInstalledApps,
@@ -728,10 +731,14 @@ function nameOf({ installed, appId }: Copies): string {
   return installed?.name ?? appId;
 }
 
+/** One with a name that can't be that of a folder goes by both names. */
+const isSameWorkspace = (one: string, other: string) =>
+  installedTargetDirectory(one) === installedTargetDirectory(other);
+
 /** What was noted when it was started counts. Only an earlier version did not note it. */
 function describeRunning(record: RuntimeRecord, target: string): Omit<RunningCopy, 'isUnsure'> {
   const { startedFrom, installDir, signatureKeyId } = record;
-  if (startedFrom) return { record, isHere: startedFrom.target === target, ...startedFrom };
+  if (startedFrom) return { record, isHere: isSameWorkspace(startedFrom.target, target), ...startedFrom };
   const read = (name: string) => {
     try {
       return fs.readFileSync(path.join(installDir, name), 'utf8').trim();
@@ -811,7 +818,9 @@ export async function openInstalledRuntimeApp(
 
 /** `opening`: its page is to be shown, and it may run already. */
 async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntimeApp | null> {
-  const input = firstPositional(args, ['--target']);
+  const input = clearly(() =>
+    appIn(args, { flags: [...PUBLISHER_OPTIONS, '--detach', '--json'], values: ['--target'] })
+  );
   if (!input) fail('Usage: appliance runtime run <path-to-app.appliance.zip>', 2);
   if (/^https?:\/\//.test(input))
     fail(
@@ -819,7 +828,7 @@ async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntim
         `Next: appliance runtime install ${input}\nThen start it with \`appliance runtime open\` and its name.`,
       2
     );
-  const target = currentWorkspaceTarget(optionValue(args, '--target'));
+  const target = workspaceToRunIn(input, optionValue(args, '--target'));
   let outcome: Awaited<ReturnType<typeof startInLock>>;
   showsProgress = !args.includes('--json-question');
   try {
@@ -886,6 +895,21 @@ async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntim
   if (descriptor) return { kind, descriptor };
   await followRun(args, record);
   return null;
+}
+
+/** Without a workspace, an installed app is the same one whichever machine is active. A file runs in the current one. */
+function workspaceToRunIn(input: string, explicit?: string): string {
+  const isFile = fs.statSync(path.resolve(input), { throwIfNoEntry: false })?.isFile();
+  return clearly(() => (!explicit && !isFile && findInstalledApp(input)?.target) || currentWorkspaceTarget(explicit));
+}
+
+/** Ends here, before anything is started, for a command that does not say clearly what it is about. */
+function clearly<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error), 2);
+  }
 }
 
 /** It could not be started, or what runs could not be stopped for it. */
@@ -1311,17 +1335,6 @@ export function stageAndVerifyRuntimeOpenCopy(
     removeImmutableFile(destination);
     throw cause;
   }
-}
-
-function firstPositional(args: string[], valueOptions: string[]): string | undefined {
-  for (let index = 0; index < args.length; index += 1) {
-    if (valueOptions.includes(args[index]!)) {
-      index += 1;
-      continue;
-    }
-    if (!args[index]!.startsWith('-')) return args[index];
-  }
-  return undefined;
 }
 
 async function runtimeLogs(args: string[]): Promise<void> {

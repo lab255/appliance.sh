@@ -417,7 +417,7 @@ seconds; R28 requires HTTP 200 through `*.appliance.localhost:8081`; R29 prints
 "$AP" runtime stop notes-suite 2>/dev/null || true
 "$AP" runtime stop egress-probe 2>/dev/null || true
 "$AP" runtime stop egress-probe-b 2>/dev/null || true
-"$AP" runtime uninstall journal dashboard notes-suite || true
+for app in journal dashboard notes-suite; do "$AP" runtime uninstall "$app" --all-targets || true; done
 "$AP" runtime uninstall egress-probe 2>/dev/null || true
 "$AP" runtime uninstall egress-probe-b 2>/dev/null || true
 "$AP" vm stop --name appliance-runtime 2>/dev/null || true
@@ -772,7 +772,7 @@ setting), and tells them to run `wsl --shutdown`. It must not approach the old
 "$AP" runtime stop notes-suite 2>/dev/null || true
 "$AP" runtime stop egress-probe 2>/dev/null || true
 "$AP" runtime stop egress-probe-b 2>/dev/null || true
-"$AP" runtime uninstall journal dashboard notes-suite 2>/dev/null || true
+for app in journal dashboard notes-suite; do "$AP" runtime uninstall "$app" --all-targets 2>/dev/null || true; done
 "$AP" runtime uninstall egress-probe 2>/dev/null || true
 "$AP" runtime uninstall egress-probe-b 2>/dev/null || true
 "$AP" vm egress wsl-mode strict

@@ -241,6 +241,8 @@ function runtime([command, id, ...rest]) {
   }
   if (command === 'stop') return keep({ ...all, [id]: { ...all[id], state: 'stopped' } });
   if (command === 'uninstall') {
+    // The desktop has asked already, and about this app only.
+    if (!rest.includes('--all-targets') || !rest.includes('--by-id')) refuse('Nothing was uninstalled.');
     delete all[id];
     return keep(all);
   }

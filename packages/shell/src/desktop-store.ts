@@ -473,6 +473,7 @@ export class DesktopStore implements Store {
     await this.run('entitlements', 'revoke', id, permission, '--yes', '--json');
   }
   async uninstall(id: string): Promise<void> {
-    await this.run('uninstall', id);
+    // The question here was about this app, and all that it has saved on this computer.
+    await this.run('uninstall', id, '--by-id', '--all-targets');
   }
 }
