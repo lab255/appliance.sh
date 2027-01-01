@@ -626,6 +626,8 @@ fi
 /// rewrites what passes. Lengths are stated so a cut connection is
 /// never mistaken for a short file.
 const PORT_AGENT: &str = r#"#!/bin/sh
+# Only for the computer that this VM runs on, which always has the address 2.
+[ "${SOCAT_PEERADDR:-}" = 2 ] || { echo "no"; exit 1; }
 IFS= read -r REQUEST
 FILES=/persist/transfer
 case "$REQUEST" in
@@ -4563,6 +4565,23 @@ mod tests {
         assert!(start.contains("bash bash-completion git"));
         assert!(start.contains("apk add --wait 300 --no-progress \\\n      bash "), "waits its turn behind docker's install");
         assert!(start.contains("/persist/.dev-ready"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_port_agent_answers_only_this_computer() {
+        let ask = |caller: Option<&str>| {
+            let mut agent = std::process::Command::new("sh");
+            agent.args(["-c", &format!("printf 'list\\n' | (\n{PORT_AGENT}\n)")]).env_remove("SOCAT_PEERADDR");
+            if let Some(caller) = caller {
+                agent.env("SOCAT_PEERADDR", caller);
+            }
+            String::from_utf8(agent.output().unwrap().stdout).unwrap()
+        };
+        for caller in [None, Some("1"), Some("3"), Some("22")] {
+            assert_eq!(ask(caller), "no\n", "{caller:?}");
+        }
+        assert_ne!(ask(Some("2")), "no\n");
     }
 
     #[test]

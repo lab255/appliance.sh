@@ -176,6 +176,10 @@ pub fn keep_trying<T, E>(patience: Duration, again: impl Fn(&E) -> bool, mut att
     }
 }
 
+/// How long a connection waits for a place, here and in the relay: one that
+/// waited longer there would be for a caller that is gone.
+pub const WAIT_FOR_SLOT: Duration = Duration::from_secs(30);
+
 /// A fixed number of places; `take` waits for one to come free.
 #[derive(Clone)]
 pub struct Slots(Arc<(Mutex<usize>, Condvar)>);
@@ -188,11 +192,14 @@ impl Slots {
         Slots(Arc::new((Mutex::new(most), Condvar::new())))
     }
 
-    pub fn take(&self) -> Slot {
+    pub fn take(&self, patience: Duration) -> Option<Slot> {
         let (free, freed) = &*self.0;
-        let mut free = freed.wait_while(free.lock().unwrap(), |free| *free == 0).unwrap();
+        let (mut free, waited) = freed.wait_timeout_while(free.lock().unwrap(), patience, |free| *free == 0).unwrap();
+        if waited.timed_out() {
+            return None;
+        }
         *free -= 1;
-        Slot(self.clone())
+        Some(Slot(self.clone()))
     }
 }
 
@@ -311,9 +318,13 @@ mod mirror {
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
 
     const POLL: Duration = Duration::from_secs(1);
+    /// How long a browser may be silent after the VM's side is done. The guest's
+    /// socat waits as long (`-t 30`).
+    const LAST_WORDS: Duration = Duration::from_secs(30);
 
     struct Open {
         local: u16,
@@ -491,6 +502,75 @@ mod mirror {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A connection through `splice_until`, and both of its ends.
+    #[cfg(test)]
+    fn spliced(quiet: Duration) -> (TcpStream, UnixStream, std::sync::mpsc::Receiver<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (browser, (server, guest)) = (listener.accept().unwrap().0, UnixStream::pair().unwrap());
+        client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        server.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let (tx, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = splice_until(browser, guest, quiet);
+            let _ = tx.send(());
+        });
+        (client, server, ended)
+    }
+
+    #[test]
+    fn a_side_that_is_done_sending_still_hears_the_other() {
+        let (mut client, mut server, ended) = spliced(Duration::from_millis(600));
+        let mut text = String::new();
+        server.write_all(b"ready").unwrap();
+        server.shutdown(Shutdown::Write).unwrap();
+        client.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "ready");
+        // Longer in all than the time for silence, which starts again each time.
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(200));
+            client.write_all(b"payload ").unwrap();
+        }
+        client.shutdown(Shutdown::Write).unwrap();
+        text.clear();
+        server.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "payload ".repeat(5));
+        ended.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        let (mut client, mut server, ended) = spliced(Duration::from_millis(100));
+        client.write_all(b"question").unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        text.clear();
+        server.read_to_string(&mut text).unwrap();
+        // The time for silence is not for a server that thinks.
+        std::thread::sleep(Duration::from_millis(500));
+        server.write_all(b"answer").unwrap();
+        drop(server);
+        client.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "questionanswer");
+        ended.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    #[test]
+    fn a_connection_ends_without_the_other_side() {
+        // The VM's side is gone, and the browser neither sends nor hangs up.
+        let (_client, server, ended) = spliced(Duration::from_millis(100));
+        drop(server);
+        ended.recv_timeout(Duration::from_secs(10)).unwrap();
+        // The browser is gone, and the server goes on sending.
+        let (client, mut server, ended) = spliced(Duration::from_secs(60));
+        drop(client);
+        while server.write_all(&[0; 1024]).is_ok() {}
+        ended.recv_timeout(Duration::from_secs(10)).unwrap();
+        // The browser resets, and the server is silent.
+        let (client, _server, ended) = spliced(Duration::from_secs(60));
+        let reset = libc::linger { l_onoff: 1, l_linger: 0 };
+        let size = std::mem::size_of::<libc::linger>() as libc::socklen_t;
+        unsafe { libc::setsockopt(client.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, (&raw const reset).cast(), size) };
+        drop(client);
+        ended.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
     pub fn is_answered(port: u16) -> bool {
         let answers = |ip: std::net::IpAddr| {
             TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(200)).is_ok()
@@ -634,7 +714,7 @@ mod mirror {
         let full = |e: &std::io::Error| e.kind() == ErrorKind::ConnectionRefused;
         let mut stream = keep_trying(Duration::from_secs(2), full, || UnixStream::connect(agent))?;
         // Long enough to wait for a place when a page opens very many.
-        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        stream.set_read_timeout(Some(WAIT_FOR_SLOT))?;
         // In one write: the agent reads a line, and the rest is the server's.
         stream.write_all(format!("{request}\n").as_bytes())?;
         let mut answer = [0u8; 3];
@@ -647,17 +727,66 @@ mod mirror {
     }
 
     fn splice(browser: TcpStream, guest: UnixStream) -> std::io::Result<()> {
+        splice_until(browser, guest, LAST_WORDS)
+    }
+
+    /// Both ways at once. A side that is done sending may still listen, so a
+    /// clean end closes that one direction only; an error ends both. Once the
+    /// VM's side is done, silence for `quiet` ends the rest: a browser that
+    /// never hangs up must not keep its slot.
+    fn splice_until(browser: TcpStream, guest: UnixStream, quiet: Duration) -> std::io::Result<()> {
         let _ = browser.set_nodelay(true);
+        let hang_up = {
+            let (browser, guest) = (browser.try_clone()?, guest.try_clone()?);
+            Arc::new(move || {
+                let _ = browser.shutdown(Shutdown::Both);
+                let _ = guest.shutdown(Shutdown::Both);
+            })
+        };
         let (mut browser_in, mut guest_out) = (browser.try_clone()?, guest.try_clone()?);
-        let up = std::thread::spawn(move || {
-            let _ = std::io::copy(&mut browser_in, &mut guest_out);
-            let _ = guest_out.shutdown(Shutdown::Write);
+        let moved = Arc::new(AtomicU64::new(0));
+        let (sent, hang_up_too) = (moved.clone(), hang_up.clone());
+        let (done, up) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let _done = done;
+            match copy(&mut browser_in, &mut guest_out, &sent) {
+                Ok(()) => drop(guest_out.shutdown(Shutdown::Write)),
+                Err(_) => hang_up_too(),
+            }
         });
         let (mut guest_in, mut browser_out) = (guest, browser);
-        let _ = std::io::copy(&mut guest_in, &mut browser_out);
-        let _ = browser_out.shutdown(Shutdown::Both);
-        let _ = up.join();
-        Ok(())
+        if copy(&mut guest_in, &mut browser_out, &AtomicU64::new(0)).is_err() {
+            hang_up();
+            return Ok(());
+        }
+        let _ = browser_out.shutdown(Shutdown::Write);
+        loop {
+            let before = moved.load(Ordering::Relaxed);
+            match up.recv_timeout(quiet) {
+                Err(RecvTimeoutError::Timeout) if moved.load(Ordering::Relaxed) != before => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    hang_up();
+                    return Ok(());
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    /// Until `from` ends. Counts what `to` has taken.
+    fn copy(from: &mut impl Read, to: &mut impl Write, moved: &AtomicU64) -> std::io::Result<()> {
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            match from.read(&mut buffer) {
+                Ok(0) => return Ok(()),
+                Ok(count) => {
+                    to.write_all(&buffer[..count])?;
+                    moved.fetch_add(count as u64, Ordering::Relaxed);
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
     }
 }
 
@@ -771,13 +900,16 @@ mod tests {
     #[test]
     fn a_taken_slot_frees_up_when_dropped() {
         let slots = Slots::new(2);
-        let (first, _second) = (slots.take(), slots.take());
+        let soon = Duration::from_millis(20);
+        let (first, _second) = (slots.take(soon).unwrap(), slots.take(soon).unwrap());
+        // With all of them held, nobody waits for ever.
+        assert!(slots.take(soon).is_none());
         let (tx, rx) = std::sync::mpsc::channel();
         let waiting = slots.clone();
-        std::thread::spawn(move || tx.send(waiting.take()));
+        std::thread::spawn(move || tx.send(waiting.take(Duration::from_secs(20)).is_some()));
         assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
         drop(first);
-        assert!(rx.recv_timeout(Duration::from_secs(10)).is_ok());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
     }
 
     #[test]

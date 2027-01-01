@@ -90,7 +90,10 @@ fn spawn_port_relay(
             let slots = slots.clone();
             std::thread::spawn(move || {
                 let vm = vm;
-                let slot = slots.map(|slots| slots.take());
+                let slot = match slots.map(|slots| slots.take(crate::ports::WAIT_FOR_SLOT)) {
+                    Some(None) => return,
+                    slot => slot.flatten(),
+                };
                 match crate::ports::keep_trying(patience, |_| true, || connect_vsock(&queue, &vm, port)) {
                     Ok(fd) => spawn_session(stream, fd, slot),
                     Err(e) => {
