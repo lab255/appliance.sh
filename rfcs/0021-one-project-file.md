@@ -18,7 +18,7 @@ Today a project needs up to three files, and none can be turned into another:
 
 So a project that runs with `appliance dev` cannot be packaged, and a project that can be packaged cannot be run with `appliance dev`.
 
-This RFC makes the second kind the one project file. It gains one part, `project`, which says how to build, how to develop and how to deploy. `appliance package` leaves that part out and writes the same manifest into the app file as it does today, so an Appliance that is already installed reads app files exactly as before.
+This RFC makes the second kind the one project file. It gains one part, `project`, which says how to build, how to develop and how to deploy. `appliance package` leaves that part out and writes the same manifest into the app file as it does today. An app file made from a project that uses nothing new is read by an Appliance that is already installed exactly as before; where a file needs a newer Appliance, that is said before the file is written.
 
 It also settles three things that belong to the same file:
 
@@ -55,7 +55,7 @@ A project file of the second kind, for a Node app with one page:
   "project": {
     "build": { "framework": "auto" },
     "workspace": { "run": { "web": "npm run dev" }, "open": "http://localhost:5173" },
-    "deploy": { "memory": 512 }
+    "deploy": { "memory": 512, "env": { "LOG_LEVEL": "debug" } }
   }
 }
 ```
@@ -73,12 +73,12 @@ How the app's image is made. It is one of two shapes.
 
 From a framework, with no Dockerfile:
 
-| Field       | Required | Meaning                                                                                     |
-| ----------- | -------- | ------------------------------------------------------------------------------------------- |
-| `framework` | Yes      | `"auto"`, `"node"` or `"python"`. The same values and the same detection as the first kind. |
-| `start`     | No       | The command that starts the app. It replaces `scripts.start` of the first kind.             |
-| `includes`  | No       | As in the first kind.                                                                       |
-| `excludes`  | No       | As in the first kind.                                                                       |
+| Field       | Required | Meaning                                                                         |
+| ----------- | -------- | ------------------------------------------------------------------------------- |
+| `framework` | Yes      | `"auto"`, `"node"` or `"python"`. The same detection as the first kind.         |
+| `start`     | No       | The command that starts the app. It replaces `scripts.start` of the first kind. |
+| `includes`  | No       | Patterns for the files that are sent to be built, as in the first kind.         |
+| `excludes`  | No       | Patterns for the files that are not, as in the first kind.                      |
 
 From a Dockerfile:
 
@@ -89,60 +89,140 @@ From a Dockerfile:
 
 Rules:
 
-- `dockerfile`, `context`, `includes` and `excludes` are paths relative to the project folder. They stay inside it: nothing absolute, no `..`, and no link that leads out.
-- A file has `payload` or `project.build`, never both. With `project.build` the file names no image files; `appliance package` builds them and fills `payload` in, in the app file only.
-- The built app is given `PORT`, the `guest` number of its main port. The main port is the one `ui.port` names, or the one marked `"primary": true`.
-- An app of several services (`"type": "compound"`) gives one build for each service that is built, under `project.services.<name>.build`, where `<name>` is the service's name. A service with its own `payload` needs none.
+- `dockerfile` and `context` are paths relative to the project folder. `includes` and `excludes` are patterns relative to it. None is absolute, none holds `..`, and none reaches a file through a link that leads out of the folder.
+- **`framework` and a Dockerfile in the folder.** With `framework`, the image is made from the Dockerfile that Appliance generates, and a `Dockerfile` in the folder is not used. `appliance check` notes it. To build from it, name it in `dockerfile`.
+- **An app of several services** (`"type": "compound"`) gives one build for each runnable service that is built, under `project.services.<name>.build`. `<name>` is the service's own name, at whatever depth it lies; those names are already unique in an app.
 - `"type": "binary"` has no build in this RFC. Such a file names its built programs in `payload`, as today.
-- The image is built for the processor of the computer that packages. Building for several in one run is left for later.
+
+**`payload` and `project.build`.** `payload` says where an image lies in the app file and for which processor. `project.build` says how it is made. They go together in three ways:
+
+| The file has                     | `appliance package`                                                                                                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project.build` and no `payload` | Builds for the processor of this computer and writes `payload` itself, in the app file only.                                                                              |
+| Both                             | Builds for each processor that `payload` names, to the path it names.                                                                                                     |
+| `payload` and no `project.build` | As today: `--build` or `--image` says where the image comes from; one image alone is built from the folder's `Dockerfile`; an app of several services needs one for each. |
+
+- Existing files, their paths in `payload` and the two flags keep working unchanged.
+- A `--build` or `--image` for a service that has a build in the file is refused. The source of an image is said in one place.
+- **A common processor.** Every runnable service of an app must have an image for at least one processor that they all share. `appliance package` refuses otherwise and names the services and their processors, because such an app file could run nowhere.
+
+**What is sent to be built.**
+
+- For a Dockerfile: the files of `context`, less what a `.dockerignore` at the top of `context` leaves out; and the Dockerfile itself, also when it lies outside `context`.
+- For a framework: the files of the project folder, chosen by `includes` and `excludes` as in the first kind.
+- Never sent, in either case: the project file itself, under whatever name it has, and `appliance.v1.json`. What the build needs from the project file is handed over beside the files.
+- All of a build happens where images are built. Nothing is installed or run on the developer's computer for it. Where a deployment today prepares a project there first (a Python project's packages are installed before the upload), a project file of the second kind is refused with a plain sentence until that work is done in the builder.
+
+### The main port
+
+Several rules need one port of the app: `PORT`, and what `appliance dev` and `deploy` serve.
+
+- The main port is the one marked `"primary": true`. If none is marked, it is the one that `ui.port` names. This is what the second kind does today.
+- A framework build is given `PORT`, the `guest` number of the main port. An app with no ports is given no `PORT`.
+- `env.PORT` in the file is allowed only with that same number. Any other value is refused.
+- `appliance dev` and `deploy` serve one port. They need a main port with `"protocol": "tcp"` and `"expose": "host"`. They refuse a file with no ports, with a main port that is internal or UDP, or with a port marked primary that is not the one `ui.port` names. `appliance package` takes all of these.
 
 ### `project.workspace`
 
 How the project is set up and run while it is developed, in a machine. It holds what `.appliance/workspace.json` holds today, field for field: `packages`, `setup`, `run`, `open` and `ready`, with the same rules.
 
+`appliance workspace open` takes the first of these that is there:
+
+1. the file given with `--recipe`;
+2. `project.workspace`;
+3. `.appliance/workspace.json`;
+4. what it works out from the project's own files.
+
+If the one that is taken is not valid, that is an error. It does not fall through to the next.
+
 ### `project.deploy`
 
-What a deployment to a server needs and an installed app does not. It holds these fields of the first kind, with the same meaning and the same limits: `memory`, `timeout`, `storage`, `replicas` and `platform`.
+What a deployment to a server needs and an installed app does not:
 
-`resources` at the top of the file stays what the app asks of the computer it is installed on. `env` at the top is the app's environment in both cases.
+| Field                                                  | Meaning                                                        |
+| ------------------------------------------------------ | -------------------------------------------------------------- |
+| `memory`, `timeout`, `storage`, `replicas`, `platform` | As in the first kind, with the same limits.                    |
+| `env`                                                  | Variables for deployments only. They are never in an app file. |
+
+`resources` at the top of the file stays what the app asks of the computer it is installed on.
+
+### The two places for variables
+
+|                   | Top-level `env`                                     | `project.deploy.env`                 |
+| ----------------- | --------------------------------------------------- | ------------------------------------ |
+| In the app file   | Yes. **Everyone who installs the app receives it.** | Never                                |
+| For a deployment  | Yes, as the defaults                                | Yes                                  |
+| A place for a key | No                                                  | As much as the first kind's `env` is |
+
+For `appliance dev` and a deployment, a later one of these wins over an earlier one:
+
+1. top-level `env`;
+2. `project.deploy.env`;
+3. what is set for the environment with `appliance env`;
+4. what the deployment itself is given.
+
+An installed app gets the top-level `env` and nothing of the rest.
+
+The first kind's `env` was taken out of what is built and given to each deployment. So it is carried over to `project.deploy.env`, all of it. Putting a variable at the top, where it is published, is always a person's own act, one variable at a time. `appliance check` says of a top-level `env` that everyone who installs the app receives it.
 
 ### Rules for the whole file
 
-1. **It is JSON.** A project file of the second kind cannot be written as code. The first kind keeps its code form (`appliance.ts`, `appliance.js`).
+1. **It is JSON.** A project file of the second kind cannot be written as code. The first kind keeps its code form.
 2. **It is data.** No field of it is a command that runs on the developer's computer, now or later. What `project.build` describes runs only where images are built. What `project.workspace` describes runs only in the project's machine. The first kind's `scripts.build`, which runs on the developer's computer, has no counterpart here.
-3. **It is small.** A project file larger than 256 KB is refused.
+3. **It is small.** A project file larger than 256 KiB is refused.
 4. **`$schema` is never fetched.** It is a hint for editors. No command of Appliance, and nothing else of it, opens that address.
-5. **`project` never leaves the folder.** `appliance package` writes into the app file the second kind exactly as it is today: without `project`, without `$schema`, and with `payload` filled in. The manifest inside an app file stays closed, and reading an app file does not tolerate either field.
+5. **`project` never leaves the folder.** `appliance package` writes into the app file the second kind exactly as it is today: without `project`, without `$schema`, and with `payload`. The manifest inside an app file stays closed, and reading an app file does not tolerate either field.
 
-Rule 5 is what keeps every installed Appliance working. A test keeps the model of the last release before this change as a fixture, and reads every packaged sample with it.
+### What an installed Appliance can read
+
+Release 1.80.0 is the last before this RFC. Its reader of app files is kept as a fixture, with its limits, and a test reads every packaged sample with it. Among the limits: the manifest inside an app file is 256 KiB at most, so `appliance package` checks the manifest it has written, with `payload` and the defaults in it, and not only the project file.
+
+An app file made from a project that uses nothing new is read by 1.80.0 exactly as before. One thing in this RFC is new in the app file itself, and 1.80.0 refuses it: a licence value other than one id of its own list (see [Licence values](#licence-values)).
+
+For such a file, `appliance package` works out **the oldest Appliance that can read the app file**. `appliance check` says it as a note, and `appliance package` says it before it writes: "This app file needs Appliance <version> or newer, because of its licence." An older Appliance refuses such a file in its own words. That cannot be mended afterwards, which is why it is said before the file is given to anybody.
+
+### Which file is the project file
+
+The command and the earlier desktop do not agree today: the command takes a code file before `appliance.json`, and the earlier desktop reads `appliance.json` first. One rule for both:
+
+1. `--file` names the file. With `--directory`, it is looked for there.
+2. Otherwise the candidates in the folder are `appliance.json` and the six code names: `appliance.ts`, `.mts`, `.cts`, `.js`, `.mjs` and `.cjs`.
+3. One candidate is the project file. With more than one, the command refuses, names them, and asks for `--file`. Nothing is preferred silently.
+
+This changes what happens in a folder that holds both a code file and `appliance.json`: it needs `--file` from then on.
 
 ### Who reads it
 
-| Command                            | Today                                     | With this RFC                                                                                                    |
-| ---------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `appliance package`                | Needs `payload`, or `--build` / `--image` | Also builds from `project.build`, with the builder that `appliance dev` uses. Docker is no longer needed for it. |
-| `appliance dev`, `deploy`, `build` | Refuse the second kind                    | Take a project file with `project.build` and `"type": "container"`                                               |
-| `appliance workspace open`         | Reads `.appliance/workspace.json`         | Reads `project.workspace` first                                                                                  |
-| `appliance check` (new)            |                                           | Checks both kinds and says what is wrong in plain words                                                          |
-| `appliance configure`              | Writes the first kind                     | Writes the second kind with `project`, and brings a file of the first kind up to date                            |
+| Reader                                         | Today                                       | With this RFC                                                                                |
+| ---------------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `appliance package`                            | Needs `payload`, and `--build` or `--image` | Also builds from `project.build`, where `appliance dev` builds. Docker is not needed for it. |
+| `appliance workspace package`, `manifest read` | Take the closed second kind                 | Take a project file with `project`                                                           |
+| The earlier desktop                            | Reads `appliance.json`                      | Takes a project file with `project`, and follows the rule above                              |
+| `appliance dev`, `deploy`, `build`             | Refuse the second kind                      | Take a project file with `project.build` and `"type": "container"`                           |
+| `appliance workspace open`                     | Reads `.appliance/workspace.json`           | Reads `project.workspace`, in the order above                                                |
+| `appliance check` (new)                        |                                             | Checks both kinds and says what is wrong in plain words                                      |
+| `appliance configure`                          | Writes the first kind                       | Writes the second kind with `project`, and brings a file of the first kind up to date        |
+
+**Readers before writers.** Every reader in this table takes a file with `project` before anything writes one: before `appliance configure` writes the new file, and before a `workspace.json` is moved into it.
 
 `dev`, `deploy`, `build` and stacks load the file through one function. They learn the new file there, by this mapping:
 
-| They need                                              | Taken from                                                                     |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| `name`                                                 | `name`                                                                         |
-| `type`, `framework`                                    | `"framework"` and `project.build.framework`, or `"container"` for a Dockerfile |
-| `port`                                                 | The `guest` number of the main port                                            |
-| The start command                                      | `project.build.start`                                                          |
-| `includes`, `excludes`                                 | `project.build`                                                                |
-| `env`                                                  | `env`                                                                          |
-| `memory`, `timeout`, `storage`, `replicas`, `platform` | `project.deploy`                                                               |
+| They need                                              | Taken from                                                                                   |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `name`                                                 | `name`                                                                                       |
+| `type`, `framework`                                    | `"framework"` and `project.build.framework`, or `"container"` for `project.build.dockerfile` |
+| The Dockerfile and what it is built from               | `project.build.dockerfile` and `context`, sent as [above](#projectbuild)                     |
+| `port`                                                 | The `guest` number of [the main port](#the-main-port)                                        |
+| The start command                                      | `project.build.start`                                                                        |
+| `includes`, `excludes`                                 | `project.build`                                                                              |
+| `env`                                                  | Top-level `env`, then `project.deploy.env`, as [above](#the-two-places-for-variables)        |
+| `memory`, `timeout`, `storage`, `replicas`, `platform` | `project.deploy`                                                                             |
 
 ### What the first step does not do
 
 - **`appliance dev` runs the project as it runs one today.** It takes the app's name, port and page from the file. It does not yet hold the app to its own rules about folders (`mounts`) and connections (`network.egress`). An installed app is held to them. `appliance check` says so where the file shows a difference.
 - **`dev` and `deploy` take one container.** For an app of several services they say so and name `appliance package`.
-- **One processor.** An app file made on Apple silicon holds an image for `linux/arm64` only. `appliance package` says so in its last line.
+- **One processor, unless `payload` names more.** An app file made on Apple silicon from a file without `payload` holds an image for `linux/arm64` only. `appliance package` says so in its last line.
 
 ## Reading and writing in a project folder
 
@@ -162,66 +242,103 @@ Today `license` takes exactly one current SPDX licence id. Three things follow f
 
 With this RFC `license` is one of:
 
-| Value                                                                         | Example                  | Shown to people as        |
-| ----------------------------------------------------------------------------- | ------------------------ | ------------------------- |
-| A current SPDX licence id                                                     | `MIT`                    | The id                    |
-| An SPDX licence expression of such ids, with `AND`, `OR`, `WITH` and brackets | `MIT OR Apache-2.0`      | The expression as written |
-| `LicenseRef-Proprietary`                                                      | `LicenseRef-Proprietary` | **All rights reserved**   |
+| Value                     | Example                  | Shown to people as        |
+| ------------------------- | ------------------------ | ------------------------- |
+| A current SPDX licence id | `MIT`                    | The id                    |
+| An expression of such ids | `MIT OR Apache-2.0`      | The expression as written |
+| `LicenseRef-Proprietary`  | `LicenseRef-Proprietary` | **All rights reserved**   |
+
+The whole of what is taken:
+
+```
+value      = "LicenseRef-Proprietary" / or-expr
+or-expr    = and-expr *( " OR " and-expr )
+and-expr   = with-expr *( " AND " with-expr )
+with-expr  = licence-id [ " WITH " exception-id ]
+           / "(" or-expr ")"
+```
 
 Rules:
 
-- The ids come from the SPDX list of one fixed version, which ships with whatever reads the file. The list is never fetched. An id must match it letter for letter, capitals included.
-- `WITH` is followed only by an id from the SPDX list of exceptions, as in `GPL-2.0-only WITH Classpath-exception-2.0`.
+- `licence-id` is an id of the SPDX licence list, and `exception-id` one of the SPDX list of exceptions, as in `GPL-2.0-only WITH Classpath-exception-2.0`. Both lists are of one fixed version, which ships with whatever reads the file. They are never fetched. An id must match letter for letter, capitals included.
+- The three words are written in capitals, with exactly one space on each side. There is no `+` after an id.
 - `LicenseRef-Proprietary` is exact, capitals included, and stands alone. It cannot be part of an expression. No other `LicenseRef-` value is taken, and no `DocumentRef-`.
 - The value is 100 characters at most, which is what the Catalogue's list takes, and plain ASCII.
 - The value is checked against these rules before it is shown anywhere. What is shown can then hold only ids, spaces, brackets and the three words.
-- Whatever reads an app file also takes an id that a later SPDX list has retired, such as `GPL-3.0`, so that a newer Appliance does not refuse an older app file. `appliance check` notes such an id in a project file and names the current one.
+- **It is kept letter for letter.** `appliance package` writes the value into the app file exactly as the project file has it. Nothing rewrites it, so that a list of apps can be matched against it as text.
+- **Retired ids.** Whatever reads an app file also takes an id that the SPDX list has retired, such as `GPL-3.0`, so that a newer Appliance never refuses an older app file. In a project file `appliance check` notes such an id and names the current one, and `appliance package` writes it as it is.
 - `appliance check` asks back, as a note and not as a refusal, when the value gives the app away without conditions (`Unlicense`, `CC0-1.0`, `0BSD`): "This gives the app to everybody, to use and change without conditions. If that is not meant, write the licence you mean."
 - Where a person is asked about an app, the licence is shown as in the table. Nothing else about the question changes.
 
-**Order.** An Appliance released before this change refuses an app file with an expression or with `LicenseRef-Proprietary`. So the two halves ship one release apart:
+**What 1.80.0 does with them.** It takes one id of its own list and nothing else. It refuses an expression, `LicenseRef-Proprietary`, and an id that its list has retired. An app file with one current id stays readable by it. For every other value the rule of [What an installed Appliance can read](#what-an-installed-appliance-can-read) applies: the oldest Appliance that reads the file is said before the file is written.
+
+**Order.** The two halves ship one release apart:
 
 1. A release in which every reader of an app file takes the new values.
 2. The next release, in which a project file may use them. Until then `appliance check` and `appliance package` refuse them in a project file and say from which version they can be used.
 
+The order makes sure that a reader exists before a file does. It does nothing for an Appliance that is not updated, which is what the sentence before writing is for.
+
 ## Files that exist
 
-| File                                                            | What happens                                                                                                                                                                                                   |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| First kind                                                      | Keeps working with `dev`, `deploy`, `build` and stacks, unchanged. No end date is set. `appliance package` says: "`appliance configure` brings this file up to date. It asks four things."                     |
-| First kind written as code                                      | Stays first kind. No tool converts it.                                                                                                                                                                         |
-| First kind of type `desktop` or `other`                         | Stays first kind.                                                                                                                                                                                              |
-| Second kind that names built images in `payload`                | Stays valid as it is. `appliance package` takes it as now. `appliance dev` says: "This file names built images, not how to build them. Add `project.build`, or run the app file with `appliance runtime run`." |
-| `.appliance/workspace.json`                                     | Read as now when the project file has no `project.workspace`. `appliance check` offers to move it in.                                                                                                          |
-| App files already made                                          | Untouched.                                                                                                                                                                                                     |
-| A command released before this change, given a new project file | Refuses it, in its own words. That cannot be mended afterwards, so `appliance configure` prints the version a new file needs.                                                                                  |
+| File                                                            | What happens                                                                                                                                                                                          |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| First kind                                                      | Keeps working with `dev`, `deploy`, `build` and stacks, unchanged. No end date is set. `appliance package` says: "`appliance configure` brings this file up to date."                                 |
+| First kind written as code                                      | Stays first kind. No tool converts it.                                                                                                                                                                |
+| First kind of type `desktop` or `other`                         | Stays first kind.                                                                                                                                                                                     |
+| A folder with a code file and `appliance.json`                  | Needs `--file` from then on. See [Which file is the project file](#which-file-is-the-project-file).                                                                                                   |
+| Second kind that names built images in `payload`                | Stays valid as it is, with its paths and the two flags. `appliance dev` says: "This file does not say how its image is built. Add `project.build`, or run the app file with `appliance runtime run`." |
+| `.appliance/workspace.json`                                     | Read as now when the project file has no `project.workspace`. Once every reader takes `project`, `appliance check` offers to move it in.                                                              |
+| App files already made                                          | Untouched.                                                                                                                                                                                            |
+| A command released before this change, given a new project file | Refuses it, in its own words. That cannot be mended afterwards, so `appliance configure` prints the version a new file needs.                                                                         |
 
 ### Bringing a file of the first kind up to date
 
-`appliance configure`, in a folder with a file of the first kind and `"type": "framework"` or `"container"`, offers to write the new file. It asks four things, because the first kind does not hold them:
+`appliance configure`, in a folder with a file of the first kind and `"type": "framework"` or `"container"`, offers to write the new file.
 
-1. the version, if there is none or it is not three numbers;
+**It asks what the first kind does not hold:**
+
+1. the version, if there is none or it is not a valid version by the rule the second kind uses;
 2. the licence;
 3. who made the app;
 4. whether the project's port is the app's page.
 
-The rest is carried over:
+**The rest is carried over:**
 
-| First kind                                             | New file                                                                                                       |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `name`                                                 | `name`                                                                                                         |
-| `type: "framework"`, `framework`                       | `type: "container"`, `project.build.framework`                                                                 |
-| `type: "container"`                                    | `type: "container"`, `project.build.dockerfile: "Dockerfile"`                                                  |
-| `port`                                                 | One entry in `ports`, named `web`, with `"protocol": "tcp"` and `"expose": "host"`; and `ui` if it is the page |
-| `scripts.start`                                        | `project.build.start`                                                                                          |
-| `includes`, `excludes`                                 | `project.build`                                                                                                |
-| `env`                                                  | `env`                                                                                                          |
-| `memory`, `timeout`, `storage`, `replicas`, `platform` | `project.deploy`                                                                                               |
-| `scripts.build`, other `scripts`                       | Not carried over, and listed for the person. The step belongs in the Dockerfile or the project's own build.    |
+| First kind                                             | New file                                                                                                |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `name`                                                 | `name`                                                                                                  |
+| `type: "framework"`, `framework`                       | `type: "container"`, `project.build.framework`                                                          |
+| `type: "framework"` in a folder with a `Dockerfile`    | `type: "container"`, `project.build.dockerfile: "Dockerfile"`, because that file is what is built today |
+| `type: "container"`                                    | `type: "container"`, `project.build.dockerfile: "Dockerfile"`                                           |
+| `port`                                                 | One entry in `ports`, named `web`, with `"protocol": "tcp"`, `"expose": "host"` and `"primary": true`   |
+| No `port`, for a framework                             | The same entry with `8080`, which is what the project runs on today                                     |
+| The port is the page                                   | `ui`, naming that port                                                                                  |
+| `scripts.start`, for a framework                       | `project.build.start`                                                                                   |
+| `includes`, `excludes`                                 | `project.build`, as patterns                                                                            |
+| `env`                                                  | `project.deploy.env`, all of it                                                                         |
+| `memory`, `timeout`, `storage`, `replicas`, `platform` | `project.deploy`                                                                                        |
 
-The old file is kept beside the new one as `appliance.v1.json`. Appliance does not delete it.
+**It leaves the project on the first kind, and says why in one sentence each,** when the new file could not hold it:
 
-With `--yes` and a flag for each of the four, `configure` does the same without asking, so that a program can use it.
+- a name longer than 63 characters;
+- a variable whose name is not letters, digits and `_`, such as `A-B`;
+- a `framework` other than `auto`, `node` and `python`;
+- a project with a Dockerfile and `scripts.start`, because there the Dockerfile says how the app starts;
+- `includes` or `excludes` that are absolute or hold `..`.
+
+**A script is never dropped silently.** `scripts.build` runs on the developer's computer before the project is built, and what it writes may be needed. The new file has no place for it. So `configure` lists every script it cannot carry over and stops, unless the person says for each that it is no longer needed. `--yes` does not say so; each has to be named.
+
+**Nothing is replaced before the whole is known to be right:**
+
+1. The new file is made in memory and checked as `appliance check` checks a file.
+2. If `appliance.v1.json` is already there, `configure` refuses.
+3. The old file is read again. If it has changed since the questions began, `configure` stops.
+4. The new file is written under a new name. The old file is renamed to `appliance.v1.json`. The new file is renamed to `appliance.json`.
+
+Appliance does not delete `appliance.v1.json`, and never sends it to be built.
+
+With `--yes` and a flag for each answer, `configure` does the same without asking, so that a program can use it. Also with `--yes`, no variable is put at the top of the file unless it is named.
 
 ## A folder on this computer as a project in the desktop
 
@@ -268,10 +385,10 @@ They stay as they are for now. `publisher` keeps its two fields, and `appliance 
 Each step is a pull request or two.
 
 1. `appliance check` and the JSON Schema, for both kinds as they are. Every command that refuses a file uses the same sentences.
-2. Readers of an app file take the new licence values.
-3. `project.build` in `appliance package`, built without Docker.
+2. Readers. Every reader of a project file takes `project`, and follows the one rule for which file is the project file. Readers of an app file take the new licence values. The reader of 1.80.0 becomes a fixture.
+3. `project.build` in `appliance package`, built where `appliance dev` builds. It says the oldest Appliance that reads the file.
 4. `dev`, `deploy` and `build` read the new file. `configure` writes it and brings the first kind up to date.
-5. `project.workspace` in `appliance workspace open`.
+5. `project.workspace` in `appliance workspace open`, and the offer to move a `workspace.json` in.
 6. A folder of the computer as a project in the desktop.
 
 ## Not in this RFC
