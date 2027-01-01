@@ -6,7 +6,7 @@ import { PINNED_RELEASE_TRUST } from '@appliance.sh/sdk';
 // A VM with a cluster from a release that did not yet keep the release key
 // with the VM. Its folder and the api-server beside it are as they were left.
 
-const { home, calls, staging } = await vi.hoisted(async () => {
+const { home, calls, staging, engine } = await vi.hoisted(async () => {
   const { mkdtempSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -14,21 +14,26 @@ const { home, calls, staging } = await vi.hoisted(async () => {
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   process.env.APPLIANCE_VM = 'engine';
-  return { home, calls: [] as string[][], staging: { run: () => {} } };
+  return { home, calls: [] as string[][], staging: { run: () => {} }, engine: { up: 0 } };
 });
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   spawnSync: (program: string, args: string[]) => {
     if (program !== 'engine') return { status: 1, stdout: '', stderr: '' };
     calls.push(args);
-    return { status: 0, stdout: '{}', stderr: '' };
+    return { status: args[0] === 'up' ? engine.up : 0, stdout: '{}', stderr: '' };
   },
 }));
 vi.mock('./api-server-artifact.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ensureApiServerArtifacts: async () => staging.run(),
 }));
-const { runUp } = await import('./microvm-up.js');
+vi.mock('./preflight.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  runPreflight: async () => ({ ok: true, results: [] }),
+  runFixes: async () => [],
+}));
+const { ensureLocalRuntime, runUp } = await import('./microvm-up.js');
 const { ensureSandboxVm } = await import('./sandbox.js');
 
 const KEY = Object.keys(PINNED_RELEASE_TRUST.keys)[0]!;
@@ -52,6 +57,7 @@ const devUp = async () => {
 const renewed = vi.fn(() => stage('new'));
 
 beforeEach(() => {
+  engine.up = 0;
   calls.length = 0;
   renewed.mockClear();
   staging.run = renewed;
@@ -67,6 +73,43 @@ afterAll(() => fs.rmSync(home, { recursive: true, force: true }));
 describe('a VM with a cluster from before the release key was kept with it', () => {
   it('gets the api-server of this release, and the key for it', async () => {
     expect(await devUp()).toEqual(['up', 'appliance', '--timeout', '900', '--release-key-id', KEY, '--dev']);
+    expect(staged()).toBe('new');
+  });
+
+  // The engine refuses, so that each command ends right after its start.
+  it.each<[string, () => Promise<unknown>, string[]]>([
+    ['init', () => import('../appliance-init.js'), ['--yes', '--no-deploy']],
+    ['vm up', () => import('../appliance-vm.js'), ['up']],
+    ['vm dev up', () => import('../appliance-vm.js'), ['dev', 'up']],
+  ])('gets them with `appliance %s`', async (_command, load, args) => {
+    engine.up = 1;
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    const argv = process.argv;
+    vi.resetModules();
+    try {
+      process.argv = ['node', 'appliance', ...args];
+      await load();
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1));
+    } finally {
+      process.argv = argv;
+      exit.mockRestore();
+    }
+    const up = calls.find(([command]) => command === 'up')!;
+    expect(up.slice(0, 2)).toEqual(['up', 'appliance']);
+    expect(up[up.indexOf('--release-key-id') + 1]).toBe(KEY);
+    expect(staged()).toBe('new');
+  });
+
+  it('gets them with what `dev`, `deploy` and `server start` use', async () => {
+    engine.up = 1;
+    const exit = vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit ${code}`);
+    });
+    await expect(ensureLocalRuntime()).rejects.toThrow('exit 1');
+    exit.mockRestore();
+    const up = calls.find(([command]) => command === 'up')!;
+    expect(up).toContain('--cluster');
+    expect(up[up.indexOf('--release-key-id') + 1]).toBe(KEY);
     expect(staged()).toBe('new');
   });
 
