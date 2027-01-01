@@ -37,8 +37,8 @@ after(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-/** A window that shows these, one after the other, and then removes those. */
-async function shows(stores, remove = []) {
+/** A window that shows these, one after the other, and then removes those. `stays`: for how long before that. */
+async function shows(stores, { remove = [], stays = 0 } = {}) {
   const inside = (path) => join(app, 'Contents', path);
   const shown = fileURLToPath(new URL('stores-app.mjs', import.meta.url));
   const child = spawn(inside(`MacOS/${node}`), [inside('Resources/shell/bin/window.mjs'), shown], {
@@ -48,6 +48,7 @@ async function shows(stores, remove = []) {
       SITE: `http://127.0.0.1:${server.address().port}/`,
       STORES: stores.join(' '),
       REMOVE: remove.join(' '),
+      STAYS: String(stays),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 60_000,
@@ -65,7 +66,8 @@ async function shows(stores, remove = []) {
 test('a page finds what its own store has, and nothing of another’s', async (t) => {
   t.diagnostic(`on macOS ${read('sw_vers', '-productVersion')}`);
   const both = 'kept=1 too';
-  assert.deepEqual(await shows(['shared', A, B, A, 'shared']), [
+  // WebKit writes a cookie some seconds after it was set.
+  assert.deepEqual(await shows(['shared', A, B, A, 'shared'], { stays: 10_000 }), [
     'found shared nothing',
     `found ${A} nothing`,
     `found ${B} nothing`,
@@ -74,7 +76,7 @@ test('a page finds what its own store has, and nothing of another’s', async (t
   ]);
   // The next time that it is opened.
   assert.deepEqual(await shows([B]), [`found ${B} ${both}`]);
-  assert.deepEqual(await shows([], [A, 'shared']), [`removed ${A}`, 'removed shared']);
+  assert.deepEqual(await shows([], { remove: [A, 'shared'] }), [`removed ${A}`, 'removed shared']);
   assert.deepEqual(await shows([A, B, 'shared']), [`found ${A} nothing`, `found ${B} ${both}`, 'found shared nothing']);
 });
 

@@ -1,15 +1,16 @@
 // The window of stores.test.mjs. It shows the page at SITE in each of STORES, one after the other, and then removes
-// those in REMOVE. It writes what each page found, and how each removal went.
+// those in REMOVE, and ends after STAYS milliseconds. It writes what each page found, and how each removal went.
 
 import { capabilities, Column, Dyn, removeWebStore, run, signal, ui } from 'aluminium';
 
-const { SITE, STORES, REMOVE } = process.env;
+const { SITE, STORES, REMOVE, STAYS } = process.env;
 const [stores, remove] = [STORES, REMOVE].map((list) => (list ? list.split(' ') : []));
 // Aluminium writes this at once. Anything else waits until the window is closed.
 const say = (...what) => console.log(what.join(' '));
 const name = (store) => (store === 'shared' ? undefined : store);
 
 async function end() {
+  await new Promise((done) => setTimeout(done, Number(STAYS)));
   for (const store of remove) {
     await removeWebStore(name(store)).then(
       () => say('removed', store),
