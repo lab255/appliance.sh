@@ -144,7 +144,17 @@ function content(desk: Desk, mac: boolean, drawToolbar: boolean): Child {
   };
   // Closed, it is there again in the next window, or for the next version. Settings says it, too.
   const newer = computed(() => (desk.newer.get() === desk.newerClosed.get() ? null : desk.newer.get()));
-  tells(() => (newer.get() ? words.settings.newer(newer.get()!) : ''));
+  let heard = desk.looked.peek();
+  tells(() => {
+    const [is, looked, shown] = [desk.newer.get(), desk.looked.get(), newer.get()];
+    const asked = looked !== heard && looked;
+    heard = looked;
+    if (!asked) return shown ? words.settings.newer(shown) : '';
+    // What a person asked for is answered, also with what was known.
+    if (asked === 'on') return words.settings.looking;
+    if (asked.found === 'unknown') return words.settings.notLooked;
+    return is ? words.settings.newer(is) : words.settings.newest(desk.host.release!.version);
+  });
   const update = Show(
     () => desk.newerShown.get(),
     () =>
@@ -306,6 +316,19 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     key: ',',
     run: () => desk.go(SETTINGS),
   };
+  // Where a Mac app has it. Only the app for a Mac can be looked for.
+  const look: Command = {
+    id: 'look',
+    title: words.settings.lookMenu,
+    group: 'App',
+    run: () => {
+      batch(() => {
+        desk.lookedFor.set(desk.lookedFor.peek() + 1);
+        desk.go(SETTINGS);
+      });
+      void desk.lookForNewer();
+    },
+  };
   const plugins: Command = {
     id: 'plugins',
     title: words.window.pluginsMenu,
@@ -385,7 +408,7 @@ function commands(desk: Desk, mac: boolean, native: boolean): void {
     // Says what it does, as in the web version, so it is not a command that is on or off.
     const hides = desk.shellShown.get();
     const now = workspace.map((c) => (c.id === 'shell' && hides ? { ...c, title: words.window.hideTerminal } : c));
-    const own = [...(building ? now : comment), ...file, ...both, ...more];
+    const own = [...(desk.host.newer ? [look] : []), ...(building ? now : comment), ...file, ...both, ...more];
     // Appliance's own shortcuts stay as they are, whatever a plugin asks for.
     const taken = new Set(own.map((c) => `${c.key}${!!c.shift}`));
     const added = (building ? desk.extensions.commands.get() : []).map((command) => {

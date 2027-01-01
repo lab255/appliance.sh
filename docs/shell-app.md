@@ -153,6 +153,22 @@ again that day. `src/newer.ts` tells the window (`newerVersion()`, `onNewerVersi
 closed, and in Settings. Nothing is downloaded or installed. Appliance Classic does the same, with the same file, so the
 two together ask once a day. A checkout and Appliance Preview do not ask.
 
+A person can also ask for it: “Check for Updates” in Settings, or in the Appliance menu, which leads there. That looks
+at once and sends the same request (`lookNow()`). An answer is written down like that of the day's look, and counts as
+it. A look without one leaves nothing behind. How it ended is only in the window that asked, until that closes: “up to
+date”, and when it was checked, or that there was no answer. So a look without an answer is never said to be “up to
+date”, and neither is one once a newer version is known.
+
+The answer to the later look counts, higher or lower, so that a wrong number or a release that is taken back is gone
+within a day. An answer counts only if its look began no earlier than the time in the file, which is read again right
+before it is written. That goes for the file and for what the program knows while it runs (`later()`). A time that is
+still to come is from a clock that was wrong. A file that can’t be read is not written over. There is no lock: each
+program makes one look at a time, and two programs can each make one at the same moment.
+
+An answer that can’t be written down is still known in the program that got it, until a later look is in the file or the
+program ends. Appliance Classic does all this the same (`look_for_newer` in `newer.rs`), and has the button in its
+Settings.
+
 ## Rights
 
 Everything has the hardened runtime. Node is signed as `<identifier>.node`, not as the app, because it runs any script it

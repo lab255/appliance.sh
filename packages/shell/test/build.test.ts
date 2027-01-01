@@ -101,6 +101,12 @@ test('only a packaged app says that what is missing comes back by installing it 
   assert.equal(new DesktopHost({ home: folder }).packaged, false);
 });
 
+test('only the app that is on the download page looks for a newer one', () => {
+  const release = { name: 'Some App', version: '1.2.3' };
+  const looks = (its: object) => !!new DesktopHost({ home: folder, packaged: true, changeable: 'never', ...its }).newer;
+  assert.deepEqual([{ both: true, release }, { release }, { both: true }, {}].map(looks), [true, false, false, false]);
+});
+
 test('its window has Appliance’s source to comment on, and nothing that runs what others wrote', async () => {
   await start(undefined, null, './fixed-app.ts');
   const go = new BroadcastChannel('shell-go');

@@ -579,7 +579,8 @@ export function tells(what: () => string): void {
 export interface Command {
   id: string;
   title: string;
-  group: 'File' | 'View' | { Custom: string };
+  /** `App`: in the app's own menu, after About. Only for a Mac, as elsewhere there is none. */
+  group: 'App' | 'File' | 'View' | { Custom: string };
   icon?: string;
   /** A character pressed with ⌘, or Ctrl elsewhere. */
   key?: string;

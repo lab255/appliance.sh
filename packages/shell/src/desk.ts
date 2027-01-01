@@ -313,6 +313,10 @@ export class Desk {
   readonly newerShown = computed(
     () => this.newer.get() !== null && this.newer.get() !== this.newerClosed.get() && this.place.get() !== SETTINGS
   );
+  /** The look that a person asked for in this window: it goes on, or when the last one ended and what it found. */
+  readonly looked = signal<'on' | { at: Date; found: 'newer' | 'nothing' | 'unknown' } | null>(null);
+  /** Counts how often the menu led to Settings for it, which is then at its top. */
+  readonly lookedFor = signal(0);
   private stopNewer = () => {};
 
   constructor(host: Host) {
@@ -329,6 +333,18 @@ export class Desk {
     if (!newer) return;
     this.newer.set(newer.version());
     this.stopNewer = newer.onChange(() => this.newer.set(newer.version()));
+  }
+
+  /** Look for a newer version now. One look at a time. */
+  async lookForNewer(): Promise<void> {
+    const { newer } = this.host;
+    if (!newer || this.looked.peek() === 'on') return;
+    this.looked.set('on');
+    const answered = await newer.look().catch(() => false);
+    batch(() => {
+      this.newer.set(newer.version());
+      this.looked.set({ at: new Date(), found: !answered ? 'unknown' : this.newer.peek() ? 'newer' : 'nothing' });
+    });
   }
 
   async begin(): Promise<void> {

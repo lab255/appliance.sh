@@ -148,7 +148,9 @@ export interface Plugins {
 export interface Newer {
   /** The version that can be downloaded, or null. */
   version(): string | null;
-  /** Hear when that changes. Returns how to stop. */
+  /** Look now. Returns whether there was an answer: without one, nobody knows whether there is a newer version. */
+  look(): Promise<boolean>;
+  /** Hear when the version changes. Returns how to stop. */
   onChange(callback: () => void): () => void;
   /** Open the page to download it from, in the person's browser. */
   openPage(): void;
@@ -180,7 +182,7 @@ export interface Host {
   readonly remote?: Connection;
   /** For Settings to say. There is none for a checkout, or sample data. */
   readonly release?: Release;
-  /** Whether there is a newer version, where one is looked for. Nothing is said of a look that failed. */
+  /** Whether there is a newer version. Only for an app that is on the page it is downloaded from. */
   readonly newer?: Newer;
   /** This window is for one applet only. */
   readonly only: Applet | null;

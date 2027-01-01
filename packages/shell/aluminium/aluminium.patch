@@ -1444,6 +1444,216 @@ index 1c4a0d2..a1a23a3 100644
      )
  }
  
+diff --git a/crates/aluminium-macos/src/appkit/menu.rs b/crates/aluminium-macos/src/appkit/menu.rs
+index a256154..c96003f 100644
+--- a/crates/aluminium-macos/src/appkit/menu.rs
++++ b/crates/aluminium-macos/src/appkit/menu.rs
+@@ -20,7 +20,7 @@
+ //! `NativeMenu` model. Its first menu is the app menu, assembled from the
+ //! app's About, Settings and Quit items (moved there from wherever they
+ //! are) and AppKit's own Services, Hide, Hide Others and Show All, in the
+-//! platform's order. An item that reports actions sends `aluMenuItem:` to
++//! platform's order. What else the app's own app menu holds follows About. An item that reports actions sends `aluMenuItem:` to
+ //! the delegate, which reports `MenuAction`; a role item the platform
+ //! performs sends its standard selector to a nil target, as in the standard
+ //! bar. Items are validated by AppKit (`autoenablesItems`): the delegate
+@@ -208,26 +208,22 @@ fn app_name() -> String {
+ }
+ 
+ /// The name an app bar's app menu and its About, Hide and Quit items use:
+-/// the title of the app's first menu when that menu holds only app-menu
+-/// items (About, Settings, Services, Hide, Quit; it is the app's own app
+-/// menu, which the assembly empties) and at least one only an app menu
+-/// has (About, Services, Hide, Hide Others), else the process name. A
+-/// cross-platform File menu holding just Quit (or a Tools menu holding
+-/// Settings) is not an app menu. The bold
++/// the title of the app's own app menu, else the process name. The bold
+ /// title AppKit draws in the menu bar is the bundle's name and is not
+ /// ours to change; the menu's title is what assistive technology reads.
+ fn app_menu_name(menus: &[NativeMenu]) -> String {
+-    let own_app_menu = menus.first().filter(|menu| {
++    match own_app_menu(menus) {
++        Some(menu) => menu.title.clone(),
++        None => app_name(),
++    }
++}
++
++/// The app's own app menu: its first, when that has an item only an app menu
++/// has (About, Services, Hide, Hide Others). A cross-platform File menu
++/// holding just Quit (or a Tools menu holding Settings) is not one.
++fn own_app_menu(menus: &[NativeMenu]) -> Option<&NativeMenu> {
++    menus.first().filter(|menu| {
+         !menu.title.trim().is_empty()
+-            && menu
+-                .entries
+-                .iter()
+-                .any(|e| matches!(e, NativeMenuEntry::Item(_)))
+-            && menu.entries.iter().all(|entry| match entry {
+-                NativeMenuEntry::Item(item) => is_app_menu_role(item.role),
+-                NativeMenuEntry::Separator => true,
+-                _ => false,
+-            })
+             && menu.entries.iter().any(|entry| {
+                 matches!(
+                     entry,
+@@ -237,11 +233,29 @@ fn app_menu_name(menus: &[NativeMenu]) -> String {
+                     )
+                 )
+             })
+-    });
+-    match own_app_menu {
+-        Some(menu) => menu.title.clone(),
+-        None => app_name(),
++    })
++}
++
++/// Sort the app's `menus` into the items the app menu has by role, what else
++/// the app's own app menu holds, and the menus that go beside it.
++fn sort_menus(
++    menus: &[NativeMenu],
++) -> (Vec<NativeMenuItem>, Vec<NativeMenuEntry>, Vec<NativeMenu>) {
++    let own = own_app_menu(menus).is_some();
++    let (mut moved, mut more) = (Vec::new(), Vec::new());
++    let mut rest = Vec::with_capacity(menus.len());
++    for (i, menu) in menus.iter().enumerate() {
++        let mut menu = menu.clone();
++        let sent_empty = menu.entries.is_empty();
++        take_app_menu_items(&mut menu.entries, &mut moved);
++        if own && i == 0 {
++            more = menu.entries;
++        } else if sent_empty || !menu.entries.is_empty() {
++            // A menu the move emptied goes; one sent empty stays.
++            rest.push(menu);
++        }
+     }
++    (moved, more, rest)
+ }
+ 
+ /// The standard Quit item: `aluQuit:` to the delegate, Command-Q.
+@@ -368,20 +382,26 @@ impl MenuBuilder<'_> {
+ 
+     fn fill(&mut self, menu: &NSMenu, entries: &[NativeMenuEntry]) {
+         for entry in entries {
+-            match entry {
+-                NativeMenuEntry::Item(item) => {
+-                    let native = self.item(item);
+-                    menu.addItem(&native);
+-                }
+-                NativeMenuEntry::Submenu(sub) => {
+-                    let submenu = self.menu(sub);
+-                    let item = NSMenuItem::new(self.mtm);
+-                    item.setTitle(&NSString::from_str(&sub.title));
+-                    item.setSubmenu(Some(&submenu));
+-                    menu.addItem(&item);
+-                }
+-                NativeMenuEntry::Separator => menu.addItem(&NSMenuItem::separatorItem(self.mtm)),
+-                other => aluminium_core::unhandled!("appkit", "NativeMenuEntry", other),
++            if let Some(item) = self.entry(entry) {
++                menu.addItem(&item);
++            }
++        }
++    }
++
++    fn entry(&mut self, entry: &NativeMenuEntry) -> Option<Retained<NSMenuItem>> {
++        match entry {
++            NativeMenuEntry::Item(item) => Some(self.item(item)),
++            NativeMenuEntry::Submenu(sub) => {
++                let submenu = self.menu(sub);
++                let item = NSMenuItem::new(self.mtm);
++                item.setTitle(&NSString::from_str(&sub.title));
++                item.setSubmenu(Some(&submenu));
++                Some(item)
++            }
++            NativeMenuEntry::Separator => Some(NSMenuItem::separatorItem(self.mtm)),
++            other => {
++                aluminium_core::unhandled!("appkit", "NativeMenuEntry", other);
++                None
+             }
+         }
+     }
+@@ -541,17 +561,7 @@ impl Shared {
+             return;
+         };
+         let name = app_menu_name(&menus);
+-        let mut rest = Vec::with_capacity(menus.len());
+-        let mut moved = Vec::new();
+-        for menu in &menus {
+-            let mut menu = menu.clone();
+-            let sent_empty = menu.entries.is_empty();
+-            take_app_menu_items(&mut menu.entries, &mut moved);
+-            // A top-level menu the move emptied goes; one sent empty stays.
+-            if sent_empty || !menu.entries.is_empty() {
+-                rest.push(menu);
+-            }
+-        }
++        let (moved, more, rest) = sort_menus(&menus);
+ 
+         let mut builder = MenuBuilder {
+             mtm,
+@@ -562,8 +572,8 @@ impl Shared {
+         let menubar = NSMenu::new(mtm);
+         let app_menu = add_submenu(mtm, &menubar, &name);
+         let find = |role: MenuRole| moved.iter().find(|item| item.role == Some(role));
+-        // The platform's order: About, Settings, Services, Hide group, Quit,
+-        // in sections. Sections the app gave nothing for are left out.
++        // The platform's order: About and the app's own, Settings, Services,
++        // Hide group, Quit, in sections. Sections the app gave nothing for are left out.
+         let mut sections: Vec<Vec<Retained<NSMenuItem>>> = Vec::new();
+         let titled = |item: &NativeMenuItem, role: MenuRole| -> String {
+             // The core fills in the role's English title; AppKit's own
+@@ -576,10 +586,13 @@ impl Shared {
+                 item.title.clone()
+             }
+         };
+-        if let Some(about) = find(MenuRole::About) {
+-            sections.push(vec![
+-                builder.item_titled(about, &titled(about, MenuRole::About))
+-            ]);
++        let mut first: Vec<_> = find(MenuRole::About)
++            .map(|about| builder.item_titled(about, &titled(about, MenuRole::About)))
++            .into_iter()
++            .collect();
++        first.extend(more.iter().filter_map(|entry| builder.entry(entry)));
++        if !first.is_empty() {
++            sections.push(first);
+         }
+         if let Some(settings) = find(MenuRole::Settings) {
+             sections.push(vec![builder.item(settings)]);
+@@ -905,6 +918,34 @@ mod tests {
+         assert_eq!(found.len(), 1);
+     }
+ 
++    #[test]
++    fn what_else_the_app_menu_holds_stays_in_it() {
++        let menu = |title: &str, entries: Vec<NativeMenuEntry>| {
++            let mut menu = NativeMenu::new(title);
++            menu.entries = entries;
++            menu
++        };
++        let quit = || item(9, Some(MenuRole::Quit));
++        let about = || item(1, Some(MenuRole::About));
++        let file = || menu("File", vec![item(3, None)]);
++
++        let own = [menu("Notes", vec![about(), item(2, None), quit()]), file()];
++        let (moved, more, rest) = sort_menus(&own);
++        assert_eq!(moved.len(), 2);
++        assert_eq!(more, [item(2, None)]);
++        assert_eq!(rest, [file()], "no second menu of the app's name");
++        assert_eq!(app_menu_name(&own), "Notes");
++
++        // A File menu that holds Quit is no app menu, and neither is a later one.
++        let none = [
++            menu("File", vec![item(3, None), quit()]),
++            menu("Help", vec![about(), item(4, None)]),
++        ];
++        let (moved, more, rest) = sort_menus(&none);
++        assert_eq!((moved.len(), more.len()), (2, 0));
++        assert_eq!(rest, [file(), menu("Help", vec![item(4, None)])]);
++    }
++
+     #[test]
+     fn shortcuts_map_to_key_equivalents() {
+         let (key, mask) = key_equivalent(Shortcut::new(
 diff --git a/crates/aluminium-macos/src/appkit/toolbar.rs b/crates/aluminium-macos/src/appkit/toolbar.rs
 index 0cfdd28..977f90b 100644
 --- a/crates/aluminium-macos/src/appkit/toolbar.rs
