@@ -111,6 +111,14 @@ describe('the VM that a profile is named after', () => {
     expect(started()).toEqual([['shop', WITH_CLUSTER]]);
   });
 
+  it('is not started when nothing says whether it runs, and the command to start it is named', async () => {
+    vm('shop');
+    save({ 'microvm-shop': login(OWN) });
+    await startVmOfProfile('microvm-shop');
+    expect(started()).toEqual([]);
+    expect(vi.mocked(console.error).mock.calls.join()).toContain('appliance vm up --name shop --cluster');
+  });
+
   it('is started to put the address of its login right', async () => {
     vm('shop');
     save({ 'microvm-shop': login('http://api.appliance.localhost:8111') });

@@ -100,10 +100,10 @@ export function selectDeployCluster(opts: SelectDeployClusterOptions): string | 
 export function localVmStates(timeout = 10_000): Map<string, boolean> {
   const states = new Map<string, boolean>();
   const end = Date.now() + timeout;
-  const timeLeft = () => end - Date.now();
-  const bin = resolveVmBinary(timeLeft);
-  if (!bin || timeLeft() <= 0) return states;
-  const r = spawnSync(bin, ['list'], { encoding: 'utf8', timeout: timeLeft(), killSignal: 'SIGKILL' });
+  const bin = resolveVmBinary(() => end - Date.now());
+  const timeLeft = end - Date.now();
+  if (!bin || timeLeft <= 0) return states;
+  const r = spawnSync(bin, ['list'], { encoding: 'utf8', timeout: timeLeft, killSignal: 'SIGKILL' });
   if (r.status !== 0) return states;
   try {
     const entries = JSON.parse(r.stdout) as { name: string; running: boolean }[];

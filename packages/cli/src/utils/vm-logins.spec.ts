@@ -500,6 +500,36 @@ describe.each(['darwin', 'win32', 'linux'])('a deploy to a VM with a name on %s'
     expect(after.saved).toMatchObject({ apiUrl: DEV_URL, keyId: 'k' });
     expect(after.active).toBe('prod');
   });
+
+  it.runIf(os_ !== 'linux').each([
+    ['a deploy', deploy, 'k', OLD_URL],
+    ['a deploy', deploy, 'refused', OLD_URL],
+    ['`vm up --cluster`', vmUp, 'k', OLD_URL],
+    ['`vm up --cluster`', vmUp, 'k', DEV_URL],
+    ['`vm up --cluster`', vmUp, 'refused', DEV_URL],
+    ['doctor --fix', () => runRuntimeDoctor({ fix: true }), 'k', OLD_URL],
+  ])('%s leaves a login of the desktop in the credential store ($2 at $3)', async (_what, start, keyId, apiUrl) => {
+    known = ['k', 'new'];
+    const run = async () => void (await start());
+    const after = await resultOf(run, () => {
+      const prod = login(REMOTE, 'p', { managed: 'cli' });
+      save({ prod, 'microvm-dev': login(apiUrl, keyId, { secret: '' }) }, 'prod');
+      os.store.set('microvm-dev', payload(keyId));
+    });
+    const expected = keyId === 'k' ? 'k' : 'new';
+    expect(after.saved).toMatchObject({ apiUrl: DEV_URL, keyId: expected, secret: '', managed: 'desktop' });
+    expect(os.store.get('microvm-dev')).toBe(payload(expected));
+    const [files] = everything();
+    for (const id of ['k', 'refused', 'new']) expect(JSON.stringify(files)).not.toContain(`secret-of-${id}`);
+  });
+
+  it.runIf(os_ !== 'linux')('a new key from doctor --fix goes to the credential store too', async () => {
+    save({ local: login(VM_URL, 'refused', { secret: '' }) }, 'local');
+    os.store.set('local', payload('refused'));
+    await fix();
+    expect(profiles().local).toMatchObject({ keyId: 'new', secret: '', managed: 'desktop' });
+    expect(os.store.get('local')).toBe(payload('new'));
+  });
 });
 
 describe.each(['darwin', 'win32'])('two different keys of one login on %s', (os_) => {
@@ -643,16 +673,16 @@ describe('a save that does not reach the end', () => {
   // A computer that stops has on its disk what was there after one of the writes.
   it.each(['win32', 'darwin', 'linux'])('is ended by the next `vm up` or doctor --fix on %s', async (os_) => {
     setPlatform(os_);
-    for (const [start, writes, managed] of [
-      [before, { win32: 4, darwin: 4, linux: 2 }, undefined],
-      [() => save({ prod: login(REMOTE, 'p') }, 'prod'), { win32: 4, darwin: 2, linux: 2 }, 'cli'],
+    for (const [start, writes] of [
+      [before, { win32: 4, darwin: 4, linux: 2 }],
+      [() => save({ prod: login(REMOTE, 'p') }, 'prod'), { win32: 4, darwin: 2, linux: 2 }],
     ] as const) {
       os.store.clear();
       fs.rmSync(LEGACY_CREDENTIALS_FILE, { force: true });
       start();
       const states: ReturnType<typeof everything>[] = [];
       os.onWrite = () => states.push(everything());
-      saveVmLogins('appliance', VM_URL, both, readVmLogins('appliance'), { outcome, managed, makeActive: true });
+      saveVmLogins('appliance', VM_URL, both, readVmLogins('appliance'), { outcome, makeActive: true });
       os.onWrite = () => {};
       expect(states).toHaveLength(writes[os_ as keyof typeof writes]);
 

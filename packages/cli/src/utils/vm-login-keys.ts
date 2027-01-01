@@ -129,7 +129,7 @@ export async function renewVmLogins(
       else if (key.state === 'none' || key.state === 'refused') toSave.set(name, working);
     }
     if (toSave.size === 0) return [];
-    saveVmLogins(vm, apiUrl, toSave, seen, { outcome, managed: 'cli', makeActive: options.makeActive });
+    saveVmLogins(vm, apiUrl, toSave, seen, { outcome, makeActive: options.makeActive });
     return [...toSave.keys()];
   };
   const working = logins.flatMap(([, key]) => (key.state === 'works' ? [key.key] : []))[0];

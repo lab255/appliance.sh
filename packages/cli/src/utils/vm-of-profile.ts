@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { apiServerUrlForHostPort } from '@appliance.sh/helper';
+import chalk from 'chalk';
 import { localVmStates } from './cluster-registry.js';
 import { profileForVm, readVmPorts, runUp, vmDir } from './microvm-up.js';
 import { readProfiles } from './profile-store.js';
@@ -22,7 +23,12 @@ export async function startVmOfProfile(profile: string): Promise<void> {
   if (login) {
     if (!isOwnLogin(login.apiUrl, vm)) return;
     const isRight = isVmLogin(login.apiUrl, apiServerUrlForHostPort(readVmPorts(vm).hostPort));
-    if (isRight && localVmStates().get(vm) !== false) return;
+    const isRunning = isRight && localVmStates().get(vm);
+    if (isRight && isRunning === undefined) {
+      const start = `appliance vm up --name ${vm} --cluster`;
+      console.error(chalk.yellow(`Nothing says whether the VM '${vm}' is running. If it is not, start it: ${start}`));
+    }
+    if (isRight && isRunning !== false) return;
   }
   await runUp(vm, undefined, 900, {}, { showDeployHint: false, cluster: true, keepActive: true });
 }
