@@ -14,22 +14,21 @@ const LONGEST = 2000;
 export const sharesCookies = (url: string) => /^http:\/\/(\[::1\]|127\.0\.0\.1):/.test(url);
 
 /**
- * Where the links and scripts of a page may lead it: what is on this computer stays at its own host and
- * port, and so never gets to another project or app. A page of the web may go on to others, which are all
- * at https. On Linux what is on this computer may, too: the web view there asks about a video in a page as
- * it does about a link, and doesn't say which it is.
+ * Where the links and scripts of a page in a card may lead it: what is on this computer stays at its own host
+ * and port. A page of the web may go on to others at https, and to none on this computer. On Linux what is on
+ * this computer may, too: the web view there asks about a video in a page as it does about a link, and doesn't
+ * say which it is.
  */
 export const opens = (url: string, system = systemOf(navigator.platform)) =>
   system !== 'linux' && /^http:\/\/(\[::1\]|127\.0\.0\.1|([^/?#@]+\.)?localhost)(:\d+)?([/?#]|$)/i.test(url)
     ? 'sameOrigin'
-    : /^https?:/i.test(url)
-      ? 'https'
-      : 'anything';
+    : 'https';
 
 /**
  * It says why a page did not load, in its place. One that was there stays, below the
  * reason: what failed is where a link of it led. `id`: for tests. `margin`: around the reason.
- * `stays`: its links open only where `opens` says. `came`: hears where it is, each time there is another.
+ * `leads`: where its links may lead, if not to the web. `came`: hears where it is, each time there is another.
+ * `framed`: what else is known to be missing from it, and what the person closes.
  */
 export function webPage(
   url: string,
@@ -37,21 +36,25 @@ export function webPage(
     id,
     name,
     margin = 0,
-    stays = false,
+    leads = 'https',
     came,
+    framed,
     ...size
   }: {
     id: string;
     name: string;
     margin?: number;
-    stays?: boolean;
+    leads?: ReturnType<typeof opens>;
     came?: (url: string) => void;
+    framed?: { server: () => string | null; close: () => void };
     grow?: boolean;
     height?: number;
   }
 ) {
-  const missed = signal<LoadFailure | null>(null);
+  const missed = signal<(LoadFailure & { reason: keyof typeof words.web.why }) | null>(null);
   const there = signal(false);
+  /** The server of this computer that a frame of it is from, which is not shown. */
+  const part = signal<string | null>(null);
   const page = ui.WebView.handle();
   const again = () =>
     batch(() => {
@@ -84,30 +87,49 @@ export function webPage(
     ui.WebView({
       url,
       handle: page,
-      opens: stays ? opens(url) : 'anything',
+      opens: leads,
       hidden: () => !!missed.get() && !there.get(),
       onDownload: () => 'refuse',
       onNavigate: (at) =>
         batch(() => {
           came?.(at);
           missed.set(null);
+          part.set(null);
           there.set(true);
         }),
       onLoadFailed: (failure) => {
-        const away = failure.reason === 'refused';
+        // The page is there, without it.
+        const { reason } = failure;
+        if (reason === 'frameRefused') return part.set(new URL(failure.url).host);
+        const away = reason === 'refused';
         // A script can lead away again and again. It is said once.
         const known = away && missed.peek()?.reason === 'refused';
         batch(() => {
           // The one that was there is gone too, and what is left is blank.
-          if (failure.reason === 'processEnded') there.set(false);
-          missed.set(failure);
+          if (reason === 'processEnded') there.set(false);
+          missed.set({ ...failure, reason });
         });
         const what = away ? words.web.awayIn(name) : words.web.failedIn(name);
-        if (!known) tell(withWhy(what, words.web.why[failure.reason]));
+        if (!known) tell(withWhy(what, words.web.why[reason]));
       },
       alignSelf: 'stretch',
       ...size,
-    })
+    }),
+    Dyn(() => {
+      const other = framed?.server();
+      const here = part.get();
+      if (!other && !here) return Column();
+      const message = other ? words.web.framed(other) : words.web.framedHere(here!);
+      const close = () =>
+        batch(() => {
+          framed?.close();
+          part.set(null);
+        });
+      return Column(banner('note', { id: `${id}.framed`, message, close }))
+        .padding(margin)
+        .margin({ top: margin ? 0 : 8 })
+        .align('stretch');
+    }).shrink(0)
   )
     .align('stretch')
     .alignSelf('stretch')

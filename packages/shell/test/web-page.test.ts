@@ -147,8 +147,13 @@ test('a page of this computer stays at its own address, and one of the web on th
       'http://LOCALHOST/',
       'http://localhost?http://example.com/',
     ],
-    https: ['https://example.com/', 'http://example.com/', 'http://localhost.example.com/', 'http://a@localhost/'],
-    anything: ['./shop.html'],
+    https: [
+      'https://example.com/',
+      'http://example.com/',
+      'http://localhost.example.com/',
+      'http://a@localhost/',
+      './shop.html',
+    ],
   };
   for (const [what, urls] of Object.entries(all))
     for (const url of urls) {
@@ -172,11 +177,25 @@ test('a page that leads elsewhere stays, and says so once', async () => {
   }
   const said = ops.flatMap((op) => (op.Announce ? [op.Announce.message as string] : []));
   assert.deepEqual(said.length, 1);
-  assert.match(said[0], /^A page in “Shop” leads to another address. A card shows only its own page./);
+  assert.match(said[0], /^A page in “Shop” leads to another address. Only its own pages open here./);
   await press(`${card}.problem.details`);
   assert.ok(shows('http://[::1]:4101/?token=x'), 'whole, for the person’s browser');
   await press(`${card}.problem.close`);
   assert.ok(!named(`${card}.problem`));
+});
+
+test('a frame of another server of this computer is said, until there is another page', async () => {
+  const empty = 'A part of this page is empty. It comes from localhost:4101, another server on this computer.';
+  const frame = () =>
+    send(view()[0], { LoadFailed: { url: 'https://localhost:4101/a?token=x', reason: 'FrameRefused', detail: '' } });
+  for (const gone of [() => press(`${card}.framed.close`), () => send(view()[0], { Navigated: ADDRESS })]) {
+    frame();
+    await settle();
+    assert.ok(shows(empty) && !view()[1].Hidden && !named(`${card}.problem`), 'the page is there');
+    await gone();
+    await settle();
+    assert.ok(!named(`${card}.framed`));
+  }
 });
 
 test('what is said of a document is not said of another one, nor of one at the same path elsewhere', async () => {

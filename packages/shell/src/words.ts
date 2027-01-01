@@ -512,6 +512,9 @@ export function wordsFor(system: System) {
       /** Below a page that has another server of this computer in a part of it. */
       framed: (server: string) =>
         `A part of this page is empty. It comes from ${server}, and a card shows only its own server.`,
+      /** The same of a frame that a page of the web has, or an app's own page. */
+      framedHere: (server: string) =>
+        `A part of this page is empty. It comes from ${server}, another server on this computer.`,
       failed: 'This page didn’t load',
       /** For assistive technology, wherever the person is by then. */
       failedIn: (name: string) => `A page in “${name}” didn’t load`,
@@ -523,7 +526,7 @@ export function wordsFor(system: System) {
         processEnded: 'It stopped working several times.',
         engineUnavailable: 'The part of this computer that shows web pages is missing, or didn’t start.',
         other: 'The details say why.',
-        refused: 'A card shows only its own page. The details have the address, to open in a browser.',
+        refused: 'Only its own pages open here. The details have the address, to open in a browser.',
       },
       /** A link or a script of the page led to another one. */
       away: 'This page leads to another address',
