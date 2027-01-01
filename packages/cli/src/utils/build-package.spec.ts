@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import realFs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
@@ -323,6 +325,91 @@ describe('the zip of a project with a Dockerfile', () => {
     expect(checkFolder({ manifest: 'v1', ...container }, projectFolder(dir), [])).toMatchObject([
       { code: 'folder.key', message: expect.stringMatching(/^dev\.key /) },
     ]);
+  });
+
+  describe('while somebody saves .dockerignore', () => {
+    /** Does something between the look at the size of the list and the reading of it, this many times. */
+    function beforeRead(times: number, save: (time: number) => void) {
+      const { openSync, fstatSync } = realFs;
+      let list: number | undefined;
+      let [looks, time] = [0, 0];
+      vi.spyOn(realFs, 'openSync').mockImplementation((...args) => {
+        const descriptor = openSync(...args);
+        if (args[0] === '.dockerignore' && args[1] !== 'w') list = descriptor;
+        return descriptor;
+      });
+      vi.spyOn(realFs, 'fstatSync').mockImplementation(((descriptor: number, options?: fs.StatOptions) => {
+        const stat = fstatSync(descriptor, options);
+        // The first of each two such looks is the one before the reading.
+        if (descriptor === list && options?.bigint && (looks += 1) % 2 && time < times) save((time += 1));
+        return stat;
+      }) as typeof fstatSync);
+      syncBuiltinESMExports();
+    }
+    afterEach(() => {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    });
+    const names = async () => (await build(container)).map(([name]) => name).sort();
+
+    it.each([
+      ['longer', '#\nprivate.txt\n', '# a comment that explains it\nprivate.txt\n'],
+      ['shorter', `# ${'x'.repeat(100)}\n`, 'private.txt\n'],
+      ['no longer empty', '', 'private.txt\n'],
+    ])('goes by the new list when it is %s', async (_, old, saved) => {
+      write('Dockerfile', 'FROM scratch');
+      write('private.txt', '');
+      write('.dockerignore', old);
+      beforeRead(1, () => fs.writeFileSync('.dockerignore', saved));
+      expect(await names()).toEqual(['Dockerfile', 'appliance.json']);
+    });
+
+    it.each<[string, (read: () => number) => number]>([
+      // Half of the one list and half of the other, of the same length, have the name in neither half.
+      [
+        'is saved in the middle of the reading',
+        (read) => {
+          const got = read();
+          fs.writeFileSync('.dockerignore', 'x.txt\nprivate.txt\n');
+          return got;
+        },
+      ],
+      ['seems to end too early', () => 0],
+    ])('reads the list again when it %s', async (_, first) => {
+      write('Dockerfile', 'FROM scratch');
+      write('private.txt', '');
+      write('.dockerignore', 'private.txt\nx.txt\n');
+      // Not every drive tells two moments close to each other apart.
+      fs.utimesSync('.dockerignore', 1, 1);
+      const { readSync } = realFs;
+      let isFirst = true;
+      vi.spyOn(realFs, 'readSync').mockImplementation(((
+        fd: number,
+        to: Buffer,
+        at: number,
+        most: number,
+        from: number
+      ) => {
+        const read = () => readSync(fd, to, at, Math.min(most, 9), from);
+        if (!isFirst || most !== 18) return read();
+        isFirst = false;
+        return first(read);
+      }) as typeof readSync);
+      syncBuiltinESMExports();
+      expect(await names()).toEqual(['Dockerfile', 'appliance.json']);
+      expect(isFirst).toBe(false);
+    });
+
+    it('stops when the list does not come to rest, and when it becomes too large', async () => {
+      write('Dockerfile', 'FROM scratch');
+      write('.dockerignore', 'x\n');
+      beforeRead(Infinity, (time) => fs.writeFileSync('.dockerignore', 'x\n'.repeat(time + 1)));
+      await expect(names()).rejects.toThrow('.dockerignore was changed while it was read. Try again.');
+      vi.restoreAllMocks();
+      beforeRead(1, () => fs.writeFileSync('.dockerignore', 'x'.repeat(8 * 1024 * 1024 + 1)));
+      await expect(names()).rejects.toThrow('.dockerignore is larger than 8 MB');
+      expect(fs.readdirSync(out)).toEqual([]);
+    });
   });
 
   it('is not made with a list that is too large, and neither is an image', async () => {

@@ -122,7 +122,7 @@ export function projectFolder(root: string, { isStrict = false } = {}): ProjectF
     if (itself.isSymbolicLink()) return fs.existsSync(at(file)) ? 'link' : undefined;
     return kindOf(itself) as 'file' | 'folder' | 'other';
   };
-  const withFile = <T>(file: string, use: (descriptor: number, size: number) => T): T | undefined => {
+  const withFile = <T>(file: string, use: (descriptor: number) => T): T | undefined => {
     const kind = look(file);
     if (kind !== 'file' && kind !== 'link') {
       if (isStrict && kind) throw noFile(at(file));
@@ -132,9 +132,8 @@ export function projectFolder(root: string, { isStrict = false } = {}): ProjectF
       // What is there by now can be a pipe: opening it must not wait, and it is told from a file only when it is open.
       const descriptor = fs.openSync(at(file), fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
       try {
-        const stat = fs.fstatSync(descriptor);
-        if (!stat.isFile()) throw noFile(at(file));
-        return use(descriptor, stat.size);
+        if (!fs.fstatSync(descriptor).isFile()) throw noFile(at(file));
+        return use(descriptor);
       } finally {
         fs.closeSync(descriptor);
       }
@@ -154,17 +153,34 @@ export function projectFolder(root: string, { isStrict = false } = {}): ProjectF
         return { name: entry.name, kind, size };
       });
     },
-    text: (file, bytes) => withFile(file, (descriptor, size) => beginningOf(descriptor, Math.min(bytes, size))),
-    whole: (file, most) => withFile(file, (descriptor, size) => (size > most ? null : beginningOf(descriptor, size))),
+    text: (file, bytes) =>
+      withFile(file, (descriptor) =>
+        beginningOf(descriptor, Math.min(bytes, fs.fstatSync(descriptor).size)).toString('utf8')
+      ),
+    whole: (file, most) => withFile(file, (descriptor) => wholeOf(descriptor, most, at(file))),
   };
 }
 
-function beginningOf(descriptor: number, bytes: number): string {
+/** One state of a file, and never a part of it: somebody can save it while it is read. */
+function wholeOf(descriptor: number, most: number, file: string): string | null {
+  const now = () => fs.fstatSync(descriptor, { bigint: true });
+  for (let tries = 0; tries < 5; tries += 1) {
+    const before = now();
+    if (before.size > most) return null;
+    const read = beginningOf(descriptor, Number(before.size));
+    const after = now();
+    const isSame = before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
+    if (isSame && read.length === Number(before.size)) return read.toString('utf8');
+  }
+  throw new Error(`${file} was changed while it was read. Try again.`);
+}
+
+function beginningOf(descriptor: number, bytes: number): Buffer {
   const buffer = Buffer.alloc(bytes);
   let end = 0;
   // One read can give less than was asked for.
   for (let got = -1; got !== 0 && end < bytes; end += got) got = fs.readSync(descriptor, buffer, end, bytes - end, end);
-  return buffer.toString('utf8', 0, end);
+  return buffer.subarray(0, end);
 }
 
 function kindOf(entry: fs.Dirent | fs.Stats): FolderEntry['kind'] {
