@@ -1,5 +1,5 @@
 diff --git a/crates/aluminium-capi/src/driver.rs b/crates/aluminium-capi/src/driver.rs
-index c35cfef..91f30e3 100644
+index c35cfef..2c01216 100644
 --- a/crates/aluminium-capi/src/driver.rs
 +++ b/crates/aluminium-capi/src/driver.rs
 @@ -43,7 +43,7 @@
@@ -11,7 +11,15 @@ index c35cfef..91f30e3 100644
  //! | `alert` | `title`, `button` (an index, a title, or `null`) | answers the alert with this title | `null` |
  //! | `alertKey` | `title`, `key` (`Enter` or `Escape`) | presses a key in the alert | whether it ended it |
  //! | `alertSuppress` | `title` | flips the alert's "Don't ask again" checkbox | `null` |
-@@ -166,6 +166,7 @@ fn alerts(ui: &HeadlessUi) -> Value {
+@@ -68,6 +68,7 @@
+ //! | `scrollCells` | as for `cells`, `line` | scrolls a cell grid to a line | `null` |
+ //! | `scroll` | `label` or `id`, `y` (optional) | scrolls a scroll view to `y` | how far it is scrolled |
+ //! | `typeCells` | as for `cells`, `text` | focuses a cell grid and types in it | `null` |
++//! | `follow` | `of` or `id`, `url`, `newWindow` | follows a link in a web view | whether the page went there |
+ //! | `pointer` | `label` or `id`, `phase` (`down`, `move`, `up`), `dx`, `dy` | the primary button at a widget's centre, moved by that | `null` |
+ //! | `focus` | `label` or `id` | gives the widget the keyboard | `null` |
+ //! | `focused` | | | the focused widget, or `null` |
+@@ -166,6 +167,7 @@ fn alerts(ui: &HeadlessUi) -> Value {
                  "window": a.window.map(|w| w.0),
                  "behavior": format!("{:?}", a.behavior),
                  "buttons": a.buttons.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(),
@@ -19,6 +27,44 @@ index c35cfef..91f30e3 100644
              })
          })
          .collect()
+diff --git a/crates/aluminium-capi/src/driver/parts.rs b/crates/aluminium-capi/src/driver/parts.rs
+index 5da7163..2ced8b3 100644
+--- a/crates/aluminium-capi/src/driver/parts.rs
++++ b/crates/aluminium-capi/src/driver/parts.rs
+@@ -3,7 +3,7 @@
+ 
+ use super::{field, number, reachable, text, unblocked, widget, window};
+ use aluminium_core::headless::{FakeWidget, HeadlessUi};
+-use aluminium_core::protocol::{NativeMenu, NativeMenuEntry, ToolbarItemKind};
++use aluminium_core::protocol::{NativeMenu, NativeMenuEntry, NavigationKind, ToolbarItemKind};
+ use aluminium_core::{Modifiers, PointerButton, WidgetId, WidgetKind};
+ use serde::de::DeserializeOwned;
+ use serde_json::{json, Value};
+@@ -41,6 +41,10 @@ const TABLE: Takes = Takes {
+     what: "table",
+     test: |w| w.kind == WidgetKind::Table,
+ };
++const WEB_VIEW: Takes = Takes {
++    what: "web view",
++    test: |w| w.kind == WidgetKind::WebView,
++};
+ const CELL_GRID: Takes = Takes {
+     what: "cell grid",
+     test: |w| w.kind == WidgetKind::CellGrid,
+@@ -332,6 +336,13 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
+             let id = named(ui, command, CONTROL)?;
+             ui.focus(id);
+         }
++        // A link in a web view. Answers whether the page went there.
++        "follow" => {
++            let id = only(ui, command, WEB_VIEW)?;
++            let window = command.get("newWindow").and_then(Value::as_bool);
++            let (to, kind) = (text(command, "url")?, NavigationKind::LinkActivated);
++            return Ok(json!(ui.navigate(id, to, kind, window.unwrap_or(false))));
++        }
+         "focused" => return Ok(json!(ui.focused().map(|id| id.0))),
+         "editing" => {
+             let editing = |id: WidgetId| {
 diff --git a/crates/aluminium-capi/src/platform.rs b/crates/aluminium-capi/src/platform.rs
 index 5ee59df..51151dd 100644
 --- a/crates/aluminium-capi/src/platform.rs
@@ -705,6 +751,21 @@ index 3e7e260..fcb3284 100644
  #[test]
  fn a_themed_switch_reports_its_state() {
      let on = signal(true);
+diff --git a/crates/aluminium-core/src/protocol.rs b/crates/aluminium-core/src/protocol.rs
+index 751d0bb..d7da4ad 100644
+--- a/crates/aluminium-core/src/protocol.rs
++++ b/crates/aluminium-core/src/protocol.rs
+@@ -5083,6 +5083,10 @@ pub enum WebViewFailureReason {
+     /// cannot read): see [`WebViewFailure::detail`].
+     #[default]
+     Other,
++    /// The page led to an address that the app does not open here. The
++    /// page that was there stays. Only the core says this, for a client
++    /// that chose what a web view opens.
++    Refused,
+ }
+ 
+ /// A page a web view could not load, or lost
 diff --git a/crates/aluminium-core/src/runtime/client.rs b/crates/aluminium-core/src/runtime/client.rs
 index 74c7d2f..47bcf13 100644
 --- a/crates/aluminium-core/src/runtime/client.rs
@@ -972,8 +1033,79 @@ index 4446711..73fe8c8 100644
      .takes_context_menu();
  
  // --- Tabs -----------------------------------------------------------------------
+diff --git a/crates/aluminium-core/src/tree/composite/kinds/views.rs b/crates/aluminium-core/src/tree/composite/kinds/views.rs
+index 744b574..00f4229 100644
+--- a/crates/aluminium-core/src/tree/composite/kinds/views.rs
++++ b/crates/aluminium-core/src/tree/composite/kinds/views.rs
+@@ -181,6 +181,21 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
+     if let Value::Int(restarts) = c.value("maxRestarts") {
+         web = web.max_restarts(restarts.clamp(0, u32::MAX as i64) as u32);
+     }
++    if c.choice("opens") != "Anything" {
++        let (own, secure) = (c.text("url"), c.choice("opens") == "Https");
++        let refused = c.emitter_with(|url| NodeEventKind::LoadFailed {
++            url,
++            reason: crate::protocol::WebViewFailureReason::Refused,
++            detail: String::new(),
++        });
++        web = web.on_navigation(move |to| {
++            let may = may_open(&own, &to.url, secure);
++            if !may {
++                refused(to.url.clone());
++            }
++            may && !to.new_window
++        });
++    }
+     web.handle(&handle)
+         .on_navigated(c.emitter_with(NodeEventKind::Navigated))
+         .on_title_changed(c.emitter_with(NodeEventKind::TitleChanged))
+@@ -213,6 +228,16 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
+         "Each write of `true` loads the page again, in order with `postMessage`.",
+     )
+     .stream(),
++    PropSpec::choice(
++        "opens",
++        &["Anything", "SameOrigin", "Https"],
++        "Anything",
++        "Where a link, a form, a script or a redirect may lead the page: to the scheme, host \
++         and port of `url` only, or to those, any `https` address and what it makes itself \
++         (`about:`, `data:`, `blob:`). Anything else does not load, and is a `LoadFailed` with \
++         the reason `Refused`. WebKitGTK does not tell a frame in the page from the page, so \
++         there `SameOrigin` is for its frames, too; elsewhere they are not asked about.",
++    ),
+     PropSpec::new(
+         "maxRestarts",
+         PropType::Int,
+@@ -265,6 +290,27 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
+     "DownloadChanged",
+ ]);
+ 
++/// Whether a page at `own` may lead to `to`, both as an engine writes them.
++fn may_open(own: &str, to: &str, secure: bool) -> bool {
++    /// The scheme, host and port. Whoever is named before an `@` makes it another.
++    fn origin(url: &str) -> Option<String> {
++        let (scheme, rest) = url.split_once("://")?;
++        let host = rest.split(['/', '?', '#', '\\']).next()?;
++        let port = match &scheme.to_ascii_lowercase()[..] {
++            "http" => ":80",
++            "https" => ":443",
++            _ => return None,
++        };
++        let all = format!("{scheme}://{}", host.strip_suffix(port).unwrap_or(host));
++        (!host.is_empty()).then(|| all.to_ascii_lowercase())
++    }
++    let Some(there) = origin(to) else {
++        let made = |scheme: &str| to.to_ascii_lowercase().starts_with(scheme);
++        return secure && ["about:", "data:", "blob:"].iter().any(|s| made(s));
++    };
++    (secure && there.starts_with("https://")) || origin(own) == Some(there)
++}
++
+ pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view::LogView", |c| {
+     // Kept across renders: it holds what was appended before the log was
+     // shown, and re-renders keep its widget and lines.
 diff --git a/crates/aluminium-core/src/tree/composite/tests.rs b/crates/aluminium-core/src/tree/composite/tests.rs
-index 05dfbe3..618520f 100644
+index 05dfbe3..43956ec 100644
 --- a/crates/aluminium-core/src/tree/composite/tests.rs
 +++ b/crates/aluminium-core/src/tree/composite/tests.rs
 @@ -3143,6 +3143,87 @@ fn a_sidebar_reports_the_users_choice_not_the_clients() {
@@ -1064,6 +1196,95 @@ index 05dfbe3..618520f 100644
  /// Tabs show the selected tab's content, keep the others, and report the
  /// user's switch.
  #[test]
+@@ -4327,6 +4408,88 @@ fn a_web_view_reloads_once_per_write() {
+     assert_eq!(ui.widget(web(&ui)).chrome.reloads, 0, "the new one");
+ }
+ 
++/// Where a page may lead is `opens`'s to say. What may not load is reported,
++/// and what the page showed stays.
++#[test]
++fn a_web_view_opens_only_what_it_may() {
++    use crate::protocol::{NavigationKind, WebViewFailureReason};
++    let own = "http://[::1]:4100/basket?a=b";
++    let same = [
++        "http://[::1]:4100/",
++        "HTTP://[::1]:4100?x",
++        "http://[::1]:4100/a#b",
++    ];
++    let other = [
++        "http://[::1]:4101/",
++        "http://[::1]:41000/",
++        "http://[::1]/",
++        "http://127.0.0.1:4100/",
++        "http://localhost:4100/",
++        "http://[::1]:4100@example.com/",
++        "http://[::1]:4100.example.com/",
++        "http://example.com/?http://[::1]:4100/",
++        "file:///etc/hosts",
++        "http://",
++        "",
++    ];
++    let secure = [
++        "https://example.com/",
++        "https://example.com:8443/a",
++        "https://[::1]:4100/",
++        "about:blank",
++        "data:text/html,x",
++        "blob:http://[::1]:4100/x",
++    ];
++    for opens in ["Anything", "SameOrigin", "Https"] {
++        let mut ui = client(&[
++            create(1, "WebView"),
++            prop(1, "url", text(own)),
++            prop(1, "opens", text(opens)),
++            Op::Listen {
++                id: NodeId(1),
++                events: EventMask::CONTENT,
++            },
++            open(1),
++        ]);
++        let web = ui.only(WidgetKind::WebView);
++        let all = same
++            .iter()
++            .map(|url| (url, true))
++            .chain(other.iter().map(|url| (url, opens == "Anything")))
++            .chain(secure.iter().map(|url| (url, opens != "SameOrigin")));
++        for (url, may) in all {
++            for kind in [NavigationKind::LinkActivated, NavigationKind::Redirect] {
++                ui.core().take_app_events();
++                let before = ui.widget(web).chrome.current_url.clone();
++                assert_eq!(ui.navigate(web, url, kind, false), may, "{opens}: {url}");
++                let said: Vec<_> = ui.core().take_app_events();
++                let [AppEvent::Node { kind, .. }] = &said[..] else {
++                    panic!("{opens}: {url}: {said:?}");
++                };
++                if may {
++                    assert_eq!(kind, &NodeEventKind::Navigated(url.to_string()));
++                    continue;
++                }
++                assert_eq!(
++                    kind,
++                    &NodeEventKind::LoadFailed {
++                        url: url.to_string(),
++                        reason: WebViewFailureReason::Refused,
++                        detail: String::new(),
++                    }
++                );
++                assert_eq!(ui.widget(web).chrome.current_url, before);
++            }
++        }
++        // No page opens a window. The client hears of one that led elsewhere.
++        for (url, told) in [(same[0], 0), (other[0], usize::from(opens != "Anything"))] {
++            ui.core().take_app_events();
++            assert!(!ui.navigate(web, url, NavigationKind::LinkActivated, true));
++            assert_eq!(ui.core().take_app_events().len(), told, "{opens}: {url}");
++        }
++    }
++}
++
+ /// A split view's detail, its widths and what they build match the Rust
+ /// builder; stacked, `detailShown` chooses the pane and the Back button
+ /// writes it back and reports it.
 diff --git a/crates/aluminium-core/src/tree/mod.rs b/crates/aluminium-core/src/tree/mod.rs
 index a4f7ddc..8c6a1c6 100644
 --- a/crates/aluminium-core/src/tree/mod.rs
@@ -1148,7 +1369,7 @@ index 98fc463..919c617 100644
          self.attach(root, NativeParent::Window(window), window);
          self.layout_dirty = true;
 diff --git a/crates/aluminium-core/src/tree/wire/tags.rs b/crates/aluminium-core/src/tree/wire/tags.rs
-index 620de98..01ce63a 100644
+index 620de98..fcd702f 100644
 --- a/crates/aluminium-core/src/tree/wire/tags.rs
 +++ b/crates/aluminium-core/src/tree/wire/tags.rs
 @@ -50,6 +50,7 @@ pub(super) fn index_op(value: &Op) -> u8 {
@@ -1167,7 +1388,15 @@ index 620de98..01ce63a 100644
      }
  }
  
-@@ -1031,8 +1033,12 @@ fn every_variant_encodes_as_its_declaration_index() {
+@@ -847,6 +849,7 @@ fn index_web_view_failure_reason(value: &WebViewFailureReason) -> u8 {
+         WebViewFailureReason::ProcessEnded => 4,
+         WebViewFailureReason::EngineUnavailable => 5,
+         WebViewFailureReason::Other => 6,
++        WebViewFailureReason::Refused => 7,
+     }
+ }
+ 
+@@ -1031,8 +1034,12 @@ fn every_variant_encodes_as_its_declaration_index() {
              message: String::new(),
              priority: AnnouncementPriority::Polite,
          },
@@ -1181,7 +1410,7 @@ index 620de98..01ce63a 100644
      for (i, value) in samples.iter().enumerate() {
          assert_eq!(
              index_op(value) as usize,
-@@ -1175,8 +1181,9 @@ fn every_variant_encodes_as_its_declaration_index() {
+@@ -1175,8 +1182,9 @@ fn every_variant_encodes_as_its_declaration_index() {
              download: 1,
              state: WebDownloadState::Cancelled,
          },
@@ -1192,7 +1421,20 @@ index 620de98..01ce63a 100644
      for (i, value) in samples.iter().enumerate() {
          assert_eq!(
              index_node_event_kind(value) as usize,
-@@ -3852,6 +3859,12 @@ fn download_payloads() {
+@@ -2751,10 +2759,11 @@ fn every_variant_encodes_as_its_declaration_index() {
+         WebViewFailureReason::ProcessEnded,
+         WebViewFailureReason::EngineUnavailable,
+         WebViewFailureReason::Other,
++        WebViewFailureReason::Refused,
+     ];
+     assert_eq!(
+         samples.len(),
+-        7,
++        8,
+         "one sample per variant of WebViewFailureReason"
+     );
+     for (i, value) in samples.iter().enumerate() {
+@@ -3852,6 +3861,12 @@ fn download_payloads() {
          },
          &[24, 33, 1, 2, 1, b'm', 1],
      );
@@ -3682,10 +3924,33 @@ index f15c716..36f1d71 100644
          refused();
          rejectedRequests(event.Rejected.error);
 diff --git a/packages/aluminium-ts/schema.js b/packages/aluminium-ts/schema.js
-index 149ad9b..2396f87 100644
+index 149ad9b..62ad701 100644
 --- a/packages/aluminium-ts/schema.js
 +++ b/packages/aluminium-ts/schema.js
-@@ -6260,9 +6260,10 @@ export const schema = {
+@@ -5055,6 +5055,22 @@ export const schema = {
+           "stream": true,
+           "type": "Bool"
+         },
++        {
++          "bound": false,
++          "default": "Anything",
++          "doc": "Where a link, a form, a script or a redirect may lead the page: to the scheme, host and port of `url` only, or to those, any `https` address and what it makes itself (`about:`, `data:`, `blob:`). Anything else does not load, and is a `LoadFailed` with the reason `Refused`. WebKitGTK does not tell a frame in the page from the page, so there `SameOrigin` is for its frames, too; elsewhere they are not asked about.",
++          "fields": [],
++          "name": "opens",
++          "names": [
++            "Anything",
++            "SameOrigin",
++            "Https"
++          ],
++          "reportedBy": null,
++          "required": false,
++          "stream": false,
++          "type": "Enum"
++        },
+         {
+           "bound": false,
+           "default": null,
+@@ -6260,9 +6276,10 @@ export const schema = {
          "Hidden"
        ],
        "contextMenu": true,
@@ -3698,7 +3963,7 @@ index 149ad9b..2396f87 100644
        ],
        "name": "Sidebar",
        "outerLayout": true,
-@@ -6994,7 +6995,8 @@ export const schema = {
+@@ -6994,7 +7011,8 @@ export const schema = {
      "AccessibilityAdjusted",
      "RowMenuShown",
      "DownloadRequested",
@@ -3708,7 +3973,7 @@ index 149ad9b..2396f87 100644
    ],
    "nodeIdReserved": "9223372036854775808",
    "nodeKinds": [
-@@ -9490,6 +9492,18 @@ export const schema = {
+@@ -9490,6 +9508,18 @@ export const schema = {
              ]
            }
          },
@@ -3727,7 +3992,7 @@ index 149ad9b..2396f87 100644
          "4": {
            "ValueChanged": {
              "NEWTYPE": "F64"
-@@ -10102,6 +10116,24 @@ export const schema = {
+@@ -10102,6 +10132,24 @@ export const schema = {
              ]
            }
          },
@@ -3752,11 +4017,30 @@ index 149ad9b..2396f87 100644
          "4": {
            "RemoveNode": {
              "STRUCT": [
+@@ -12090,6 +12138,9 @@ export const schema = {
+         },
+         "6": {
+           "Other": "UNIT"
++        },
++        "7": {
++          "Refused": "UNIT"
+         }
+       }
+     },
 diff --git a/packages/aluminium-ts/ui.d.ts b/packages/aluminium-ts/ui.d.ts
-index 502a51c..7ff99e9 100644
+index 502a51c..1c275a9 100644
 --- a/packages/aluminium-ts/ui.d.ts
 +++ b/packages/aluminium-ts/ui.d.ts
-@@ -1518,11 +1518,13 @@ export interface SidebarProps extends CommonProps, LayoutProps {
+@@ -1206,6 +1206,8 @@ export interface WebViewProps extends CommonProps, LayoutProps {
+   onDownload?: import('./index.js').DownloadHandler;
+   /** The page's address. */
+   url: Dynamic<string>;
++  /** Where a link, a form, a script or a redirect may lead the page: to the scheme, host and port of `url` only, or to those, any `https` address and what it makes itself (`about:`, `data:`, `blob:`). Anything else does not load, and is a `LoadFailed` with the reason `Refused`. WebKitGTK does not tell a frame in the page from the page, so there `SameOrigin` is for its frames, too; elsewhere they are not asked about. Default: `'anything'`. */
++  opens?: Dynamic<'anything' | 'sameOrigin' | 'https'>;
+   /** How many times in a row the page starts again after its process ended (the platform view's default, 3, when unset). */
+   maxRestarts?: Dynamic<number>;
+   /** Download policy. */
+@@ -1518,11 +1520,13 @@ export interface SidebarProps extends CommonProps, LayoutProps {
    footerAction?: SlotChild;
    /** The user changed the selection. */
    onSelect?: (key: string | null) => void;
@@ -3772,7 +4056,7 @@ index 502a51c..7ff99e9 100644
  
  /** Props of {@link Tabs}. */
 diff --git a/packages/aluminium-ts/wire.d.ts b/packages/aluminium-ts/wire.d.ts
-index 65c4784..e17a220 100644
+index 65c4784..b16e96e 100644
 --- a/packages/aluminium-ts/wire.d.ts
 +++ b/packages/aluminium-ts/wire.d.ts
 @@ -766,6 +766,10 @@ export type NodeEventKind =
@@ -3797,3 +4081,13 @@ index 65c4784..e17a220 100644
    } };
  
  export type OpError =
+@@ -1456,7 +1464,8 @@ export type WebViewFailureReason =
+   | 'Certificate'
+   | 'ProcessEnded'
+   | 'EngineUnavailable'
+-  | 'Other';
++  | 'Other'
++  | 'Refused';
+ 
+ export type WidgetId = number;
+ 

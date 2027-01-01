@@ -14,8 +14,10 @@ import { createServer } from 'node:http';
 import { release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { Page } from '../src/desktop-pages.ts';
 
 const { APP: app } = process.env;
 if (!app) throw new Error('Which app? APP=<Appliance.app>');
@@ -35,6 +37,12 @@ const servers = ['::1', '127.0.0.1'].map((address) => ({
         'set-cookie',
         cookies.map((cookie) => `server${cookie}`)
       );
+    if (from.url === '/reads') {
+      // The page tells what its script is given.
+      to.setHeader('set-cookie', 'server=1; path=/').setHeader('content-type', 'text/html');
+      const saw = 'document.cookie; document.cookie = "own=1"; new Image().src = `/saw?${document.cookie}`';
+      return void to.end(`<script>${saw}</script>`);
+    }
     const script = cookies.map((cookie) => `document.cookie = ${JSON.stringify(`script${cookie}`)}`).join(';');
     to.setHeader('content-type', 'text/html').end(from.url === '/sets' ? `<script>${script}</script>` : '<p>Here');
   }),
@@ -85,4 +93,89 @@ test('no installed app gets a cookie of a project, nor a project one of an app',
   assert.deepEqual(got(`${project}/two`), ['']);
   assert.match(got(`${app}/two`)[0], /server0=1/, 'it did set some');
   if (parseInt(release()) >= 25) assert.match(got(`${named}/two`)[0] ?? 'never there', /server0=1/, 'and so did this');
+});
+
+test('a script at [::1] does not see the cookies that the server set', async () => {
+  const project = `http://[::1]:${port('::1')}`;
+  heard.length = 0;
+  await load(`${project}/reads`, `${project}/reads`, `${project}/one`);
+  // So says the card's settings: see cookiesHelp in src/words.ts.
+  const saw = heard.filter(({ path }) => path.startsWith('/saw')).map(({ path }) => path);
+  assert.deepEqual(saw, ['/saw?own=1', '/saw?own=1']);
+  assert.equal(heard.at(-1).cookie, 'own=1; server=1', 'the server gets both');
+});
+
+test('the page of a project has no other server of this computer in it, whatever it tries', async (t) => {
+  const other = createServer((from, to) => {
+    reached.add(from.url.slice(1));
+    to.setHeader('content-type', 'text/html').end('<p>Another');
+  });
+  await once(other.listen(0, '127.0.0.1'), 'listening');
+  const away = (way) => `http://127.0.0.1:${other.address().port}/${way}`;
+  const reached = new Set();
+  const own = [];
+  const framing = (way) => `<iframe src="${away(way)}"></iframe>`;
+  /** What the page does, each in its own way. */
+  const pages = {
+    '/frames': `<iframe src="/own"></iframe>${framing('frame')}<iframe src="/hop"></iframe>
+      <iframe src="data:text/html,${encodeURIComponent(framing('data'))}"></iframe>
+      <iframe srcdoc="${framing('srcdoc').replaceAll('"', '&quot;')}"></iframe>
+      <object data="${away('object')}" type="text/html"></object><embed src="${away('embed')}" type="text/html">
+      <script>
+        const made = document.body.appendChild(document.createElement('iframe'));
+        made.src = URL.createObjectURL(new Blob([${JSON.stringify(framing('blob'))}], { type: 'text/html' }));
+        const blank = document.body.appendChild(document.createElement('iframe'));
+        blank.contentDocument.write(${JSON.stringify(framing('written'))});
+        blank.contentDocument.close();
+      </script>`,
+    '/own': '<p>Its own',
+    // A worker that is there answers for the server from the next page on.
+    '/begins': `<img src="/waits"><script>
+      const say = (how) => fetch('/worker-' + how);
+      if (!navigator.serviceWorker) say('unknown');
+      else navigator.serviceWorker.register('/worker.js').then(() => navigator.serviceWorker.ready)
+        .then(() => say('there'), () => say('refused'));</script><p>Goes on`,
+    '/later': '<p>From the server',
+  };
+  const worker = `onactivate = (e) => e.waitUntil(clients.claim());
+    onfetch = (e) => { if (e.request.mode === 'navigate') e.respondWith(
+      new Response(${JSON.stringify(framing('worker'))}, { headers: { 'content-type': 'text/html' } })); };`;
+  let waits;
+  const server = createServer((from, to) => {
+    own.push(from.url);
+    if (from.url === '/hop') return void to.writeHead(302, { location: away('hop') }).end();
+    if (from.url === '/worker.js') return void to.setHeader('content-type', 'text/javascript').end(worker);
+    if (from.url === '/waits') return void (waits = to);
+    if (from.url.startsWith('/worker-')) waits?.end();
+    to.setHeader('content-type', 'text/html').end(pages[from.url] ?? '');
+  });
+  await once(server.listen(0, '::1'), 'listening');
+  const upstream = server.address().port;
+  const told = new Set();
+  const page = new Page(
+    { host: `localhost:${upstream}`, connect: async () => connect(upstream, '::1') },
+    undefined,
+    undefined,
+    (document, server) => server && told.add(`${document} http://${server}/`)
+  );
+  t.after(() => {
+    page.close();
+    for (const each of [server, other]) each.close(() => undefined).closeAllConnections();
+  });
+  const all = ['/frames', '/begins', '/later'];
+
+  // Without the page server of Appliance each of them gets there, so the ways are real ones.
+  await load(...all.map((path) => `http://[::1]:${upstream}${path}`));
+  const ways = ['blob', 'data', 'embed', 'frame', 'hop', 'object', 'srcdoc', 'worker', 'written'];
+  assert.deepEqual([...reached].sort(), ways);
+  assert.ok(own.includes('/worker-there') && !own.includes('/later'), 'the worker answered');
+  own.length = 0;
+  reached.clear();
+
+  const { origin } = new URL(await page.start('/', 'shop', 'mac'));
+  await load(...all.map((path) => origin + path));
+  assert.deepEqual([...reached], []);
+  assert.deepEqual([...told], [`/frames ${away('')}`], 'the card can say which it was');
+  assert.ok(own.includes('/own'), 'its own frame is there');
+  assert.ok(own.includes('/worker-refused') && own.includes('/later'), 'and a page without its worker goes on');
 });

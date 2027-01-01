@@ -21,7 +21,6 @@ import {
   type Converts,
   type Host,
   type Newer,
-  type PageComments,
   type Release,
   type Sink,
   type Status,
@@ -328,7 +327,7 @@ export class DesktopHost implements Host {
     session.run(command, sink, true);
   }
 
-  async page(name: string, block: string, address: string, comments?: PageComments): Promise<string> {
+  async page(...[name, block, address, comments, framed]: Parameters<Host['page']>): Promise<string> {
     const app = installedApp(address);
     if (!app && !isLocal(address)) return address;
     const url = new URL(app ? await this.installed(app) : address);
@@ -338,7 +337,7 @@ export class DesktopHost implements Host {
     const upstream: Upstream = app ? published(port) : { host: url.host, connect: () => this.reachPort(machine, port) };
     const key = `${name}/${block}`;
     this.closePage(key);
-    const page = new Page(upstream, comments, this.marks);
+    const page = new Page(upstream, comments, this.marks, framed);
     this.pages.set(key, page);
     return page.start(url.pathname + url.search + url.hash, app ? undefined : name);
   }

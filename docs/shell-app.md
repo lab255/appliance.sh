@@ -30,6 +30,22 @@ request and each release does this.
 Installed apps are at `http://127.0.0.1:<port>`. The two share no cookies, and neither needs a name to be looked up.
 Projects do share cookies with each other, which their cards say.
 
+**Where a page in a card can lead.** A link, a script or a redirect of a page from this computer opens only what is at
+the page's own host and port. Another address is not loaded, and the card shows it instead. A page of the web may go on
+to others at `https`. Aluminium asks before each one (`opens` of its `WebView`). On Linux a page from this computer may
+go on to `https` too: WebKitGTK asks about a video in a page as it does about a link, and does not say which it is.
+
+The pages of projects, and of installed apps in a card, go through the page server in `src/desktop-pages.ts`. Two more
+things are so for them, and not for a card with a page of the web, which is loaded as it is:
+
+- The server adds a `Content-Security-Policy` of its own, beside the one that comes with the page. A frame can have the
+  page's own server and pages of the web, and no other server of this computer. The card says when a part of the page
+  is empty for that reason.
+- There is no service worker. Its registration fails as it does where a browser has
+  none, and the page goes on. What works offline can only be tried in a browser.
+
+An installed app that is opened on its own page has none of these limits.
+
 What it is called is in `app/preview.json`. A later app is made in the same way from another such file, chosen with
 `--build`:
 

@@ -51,6 +51,9 @@ before(async () => {
   app = createServer((from, to) => {
     heard = from.headers;
     if (from.url === '/moved') return void to.writeHead(302, { location: `http://${from.headers.host}/there` }).end();
+    if (from.url === '/empty') return void to.writeHead(204).end();
+    if (from.url === '/saved')
+      return void to.writeHead(200, { 'content-disposition': 'attachment; filename="x.html"' }).end('x');
     if (from.url === '/big') return void to.writeHead(200, { 'content-type': 'text/plain' }).end(BIG);
     if (from.url === '/echo') return void from.pipe(to);
     to.writeHead(200, { 'content-type': 'text/html', 'content-security-policy': "script-src 'nonce-abc'" });
@@ -96,6 +99,70 @@ test('a page comes from inside the appliance, with our script first in its head'
   const script = await (await fetch(new URL('/.appliance/comments.js', page))).text();
   // It stands alone: what it needs is in it.
   assert.doesNotThrow(() => new Function(script));
+});
+
+test('a page has no other server of this computer in a frame, and its own policy still counts', async () => {
+  const any = (policy: string | null) => policy!.replace(/\?\d+$/, '');
+  const policy = async (path: string) => any((await fetch(new URL(path, page))).headers.get('content-security-policy'));
+  const frames = "frame-src 'self' https: data: blob:; object-src 'self'; report-uri /.appliance/framed";
+  // Each in a line of its own, and the server's as it was.
+  assert.equal(await policy('/start'), `script-src 'nonce-abc', ${frames}`);
+  const lines = await new Promise<string[]>((resolve, reject) =>
+    request(page, (from) => resolve(from.resume().rawHeaders))
+      .on('error', reject)
+      .end()
+  );
+  assert.deepEqual(lines.filter((_, n) => lines[n - 1]?.toLowerCase() === 'content-security-policy').map(any), [
+    "script-src 'nonce-abc'",
+    frames,
+  ]);
+  assert.equal(await policy('/big'), frames);
+});
+
+test('the card hears which server a document wanted in a frame, and no more than that', async () => {
+  const said: [string, string | null][] = [];
+  const own = await host.page('shop', 'framing', `${at}/start`, undefined, (...its) => said.push(its));
+  const news = () => said.splice(0);
+  /** Where a browser tells what it did not show. */
+  const load = async (path: string, headers: Record<string, string> = {}) => {
+    const heads = await new Promise<IncomingMessage['headers']>((resolve, reject) =>
+      request(new URL(path, own), { headers }, (from) => resolve(from.resume().headers))
+        .on('error', reject)
+        .end()
+    );
+    return /report-uri (\S+)$/.exec(heads['content-security-policy'] as string)![1];
+  };
+  const say = (to: string, report: unknown) =>
+    fetch(new URL(to, own), { method: 'POST', body: JSON.stringify(report) }).then((r) => r.status);
+  const blocked = (to: string, uri: unknown) => say(to, { 'csp-report': { 'blocked-uri': uri } });
+  const document = { 'sec-fetch-dest': 'document' };
+  const first = await load('/start?a=1', document);
+  assert.deepEqual(news(), [['/start?a=1', null]]);
+  assert.equal(await blocked(first, 'http://localhost:5174/admin?token=x'), 204);
+  assert.deepEqual(news(), [['/start?a=1', 'localhost:5174']]);
+
+  // What is in the page is of the same document, and so is what does not take its place.
+  const frame = { 'sec-fetch-dest': 'iframe', referer: new URL('/start?a=1', own).href };
+  assert.equal(await load('/own', frame), first);
+  for (const path of ['/moved', '/saved', '/empty']) await load(path, document);
+  assert.deepEqual(news(), []);
+
+  // A late word of a document that was loaded again is over.
+  const again = await load('/start?a=1', document);
+  assert.deepEqual(news(), [['/start?a=1', null]]);
+  for (const to of [first, '/.appliance/framed', '/.appliance/framed?99']) await blocked(to, 'http://localhost:5174/');
+  for (const uri of ['javascript:alert(1)', 'data', `http://${'a'.repeat(200)}/`, 7]) await blocked(again, uri);
+  for (const report of [null, 'x', {}, { 'csp-report': null }]) assert.equal(await say(again, report), 400);
+  assert.equal(await blocked(again, `http://a/${'b'.repeat(20_000)}`), 400);
+  assert.deepEqual(news(), []);
+  await blocked(again, 'http://localhost:5174/');
+  assert.deepEqual(news(), [['/start?a=1', 'localhost:5174']]);
+});
+
+test('a page has no service worker', async () => {
+  const ask = (headers = {}) => fetch(new URL('/big', page), { headers }).then((r) => r.status);
+  assert.equal(await ask(), 200);
+  assert.equal(await ask({ 'service-worker': 'script' }), 403);
 });
 
 test('the marks in a page are as blue as the ones on its card, also after another accent is chosen', async () => {
@@ -301,7 +368,10 @@ test('a page of a project is where no installed app is, and on a Mac at an addre
 });
 
 test('the network does not reach a page of a project, nor does another address of this computer', async (t) => {
-  const own = Object.values(networkInterfaces()).flatMap((all) => all ?? []);
+  // All at once: one can go away meanwhile.
+  const own = Object.entries(networkInterfaces()).flatMap(([name, all]) =>
+    (all ?? []).map((its) => ({ ...its, name }))
+  );
   if (!own.some(({ address }) => address === '::1')) return t.skip('this computer has no ::1');
   const one = new Page(published(Number(new URL(at).port)), undefined);
   const url = new URL(await one.start('/', 'shop', 'mac'));
@@ -316,12 +386,9 @@ test('the network does not reach a page of a project, nor does another address o
     });
   try {
     assert.ok(await answers('::1'));
-    for (const { address, scopeid, family } of own) {
+    for (const { address, scopeid, family, name } of own) {
       if (address === '::1') continue;
-      const zone =
-        process.platform === 'win32'
-          ? scopeid
-          : Object.entries(networkInterfaces()).find(([, all]) => all?.some((its) => its.address === address))![0];
+      const zone = process.platform === 'win32' ? scopeid : name;
       const host = family === 'IPv6' && scopeid ? `${address}%${zone}` : address;
       assert.equal(await answers(host), false, `it answers at ${host}`);
     }
