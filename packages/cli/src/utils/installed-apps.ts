@@ -141,13 +141,26 @@ export function removeInstalledApp(target: string, appId: string, root = runtime
   return removed;
 }
 
-export function listInstalledTargets(root = runtimeRoot()): Array<{ target: string; apps: InstalledApp[] }> {
+/** `onDamaged` is told of a store that can't be read, which is then left out. Without it, that is an error. */
+export function listInstalledTargets(
+  root = runtimeRoot(),
+  onDamaged?: (why: Error) => void
+): Array<{ target: string; apps: InstalledApp[] }> {
+  const read = (target: string) => {
+    try {
+      return readInstalledApps(target, root);
+    } catch (cause) {
+      if (!onDamaged) throw cause;
+      onDamaged(cause as Error);
+      return [];
+    }
+  };
   const directory = path.join(root, 'installed');
   if (!fs.existsSync(directory)) return [];
   return fs
     .readdirSync(directory, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(directory, entry.name, 'apps.json')))
-    .map((entry) => ({ target: entry.name, apps: readInstalledApps(entry.name, root) }))
+    .map((entry) => ({ target: entry.name, apps: read(entry.name) }))
     .sort((a, b) => a.target.localeCompare(b.target));
 }
 
@@ -157,12 +170,58 @@ export function isBundleReferenced(bundlePath: string, root = runtimeRoot()): bo
 }
 
 export function resolveInstalledApp(input: string, target: string, root = runtimeRoot()): InstalledApp | null {
+  const apps = readInstalledApps(target, root);
+  const appId = appIdMeant(input, apps);
+  return apps.find((app) => app.appId === appId) ?? null;
+}
+
+/** An app is its id. Two can have the same name, and then nobody but the person knows which one is meant. */
+function appIdMeant(input: string, apps: InstalledApp[]): string | null {
+  if (apps.some((app) => app.appId === input)) return input;
   const needle = input.toLocaleLowerCase();
-  return (
-    readInstalledApps(target, root).find(
-      (app) => app.appId.toLocaleLowerCase() === needle || app.name.toLocaleLowerCase() === needle
-    ) ?? null
+  const fits = apps.filter((app) => [app.appId, app.name].some((name) => name.toLocaleLowerCase() === needle));
+  const ids = [...new Set(fits.map((app) => app.appId))].sort();
+  if (ids.length > 1)
+    throw new Error(`More than one installed app fits '${input}'. Use one of these instead: ${ids.join(', ')}`);
+  return ids[0] ?? null;
+}
+
+export interface InstalledCopy {
+  target: string;
+  app: InstalledApp;
+}
+
+/** What is installed on this computer, whichever machine is active: each app once, as it was installed last. */
+export function listInstalledApps(root = runtimeRoot(), onDamaged?: (why: Error) => void): InstalledCopy[] {
+  const copies = listInstalledTargets(root, onDamaged).flatMap(({ target, apps }) =>
+    apps.map((app) => ({ target, app }))
   );
+  const ids = [...new Set(copies.map(({ app }) => app.appId))];
+  return ids
+    .map((appId) => newest(copies.filter(({ app }) => app.appId === appId)))
+    .sort((a, b) => a.app.name.localeCompare(b.app.name) || a.app.appId.localeCompare(b.app.appId));
+}
+
+const newest = (copies: InstalledCopy[]): InstalledCopy =>
+  copies.reduce((one, other) => (Date.parse(other.app.installedAt) > Date.parse(one.app.installedAt) ? other : one));
+
+type FoundApp = InstalledCopy & { copies: InstalledCopy[] };
+
+/** The app on this computer that is meant, whichever machine is active, and the workspaces that have it. */
+export function findInstalledApp(input: string, root = runtimeRoot()): FoundApp | null {
+  const appId = appIdMeant(
+    input,
+    listInstalledTargets(root).flatMap(({ apps }) => apps)
+  );
+  return appId === null ? null : findAppWithId(appId, root);
+}
+
+/** By nothing but its id, so never one that only has that name. */
+export function findAppWithId(appId: string, root = runtimeRoot()): FoundApp | null {
+  const copies = listInstalledTargets(root).flatMap(({ target, apps }) =>
+    apps.filter((app) => app.appId === appId).map((app) => ({ target, app }))
+  );
+  return copies.length > 0 ? { ...newest(copies), copies } : null;
 }
 
 export function controlsSummaryForManifest(manifest: ApplianceV2): InstalledAppControlsSummary {

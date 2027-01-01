@@ -63,6 +63,24 @@ test('a block asks for its command, then runs it and says how it went', async ()
   await until('how it went', () => has('Failed · exit 3') && log().includes('checked'));
 });
 
+test('with Comment on, what a card says is under what is pressed, and the card is as high as before', async () => {
+  const output = () => widgets().find((w) => w.kind === 'LogView' && w.text.includes('checked'))!;
+  const card = () => widgets().find((w) => w.id === output().parent.surface)!;
+  const over = () =>
+    widgets().filter(
+      (w) => w.kind === 'Surface' && w.parent.surface === card().id && `${w.frame}` === `${output().frame}`
+    );
+  const before = [card().frame, output().frame];
+  assert.equal(over().length, 0);
+  await click('Comment');
+  await until('it waits for a press', () => has('Choose what to comment on'));
+  assert.deepEqual([card().frame, output().frame], before);
+  assert.equal(over().length, 1);
+  await click('Comment');
+  await until('it can be selected again', () => over().length === 0);
+  assert.deepEqual([card().frame, output().frame], before);
+});
+
 test('a cleared terminal is empty, and has what comes next once', async () => {
   await press({ Character: 'k' }, COMMAND);
   await until('it is empty', () => !log().includes('pinned 42'));

@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { alert, click, finish, focused, has, press, start, ui, until } from './driver.ts';
+import { alert, click, DOES_HARM, finish, focused, has, press, start, ui, until } from './driver.ts';
 
 const go = new BroadcastChannel('shell-go');
 const told = new BroadcastChannel('shell-did');
@@ -56,7 +56,7 @@ for (const [place, button, title, action] of DESTRUCTIVE) {
     for (const key of ['Enter', 'Escape']) {
       await asked(place, button, title);
       assert.deepEqual(alert()?.buttons, [
-        { title: action, role: 'Destructive' },
+        { title: action, role: DOES_HARM },
         { title: 'Cancel', role: 'Default' },
       ]);
       await press(key);

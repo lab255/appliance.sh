@@ -77,7 +77,9 @@ describe('the quickstart of the README', () => {
         expect(said).toContain('Not logged in');
         return;
       }
-      const { code, said } = await run(line === 'appliance init' ? `${line} --help` : line);
+      // There is no terminal here to ask the questions in, so each gets the answer that it offers.
+      const option = { 'appliance init': ' --help', 'appliance configure': ' --yes' }[line] ?? '';
+      const { code, said } = await run(line + option);
       expect(code, said).toBe(0);
     }
   });

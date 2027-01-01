@@ -3,7 +3,7 @@ import type { KeychainApiKey, SavedCredential } from './credential-store.js';
 import { saveNewKey } from './new-key.js';
 import { keyWithoutProfile, readVmLogins, saveVmLogins, withProfilesLock, type VmLogins } from './profile-store.js';
 import { isKeyRefusal } from './saved-key.js';
-import { profilesForVm } from './vm-login.js';
+import { isVmLogin, profilesForVm } from './vm-login.js';
 
 // Which of the saved keys of a VM work. Only the VM's own server can say that,
 // and a key is replaced only when the server refuses it.
@@ -104,8 +104,9 @@ export async function settleVmLogins(
 /**
  * Give each login of a VM a key that works. One that has its own keeps it, and
  * one without gets the key of the other: the default VM has two. Only when
- * there is none at all, `mint` makes a new one. With `makeActive`, every login
- * is saved, also when its key is right already.
+ * there is none at all, `mint` makes a new one. A login with a port that the VM
+ * had before gets its address. With `makeActive`, every login is saved, also
+ * when it is right already.
  */
 export async function renewVmLogins(
   vm: string,
@@ -123,11 +124,12 @@ export async function renewVmLogins(
   const save = (working: KeychainApiKey, outcome: string) => {
     const toSave = new Map<string, KeychainApiKey>();
     for (const [name, key] of logins) {
-      if (key.state === 'works' && options.makeActive) toSave.set(name, key.key);
+      const isRight = isVmLogin(seen.file.profiles[name]?.apiUrl, apiUrl);
+      if (key.state === 'works' && (options.makeActive || !isRight)) toSave.set(name, key.key);
       else if (key.state === 'none' || key.state === 'refused') toSave.set(name, working);
     }
     if (toSave.size === 0) return [];
-    saveVmLogins(vm, apiUrl, toSave, seen, { outcome, managed: 'cli', makeActive: options.makeActive });
+    saveVmLogins(vm, apiUrl, toSave, seen, { outcome, makeActive: options.makeActive });
     return [...toSave.keys()];
   };
   const working = logins.flatMap(([, key]) => (key.state === 'works' ? [key.key] : []))[0];

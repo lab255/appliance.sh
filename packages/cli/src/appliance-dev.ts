@@ -23,6 +23,7 @@ import {
   type StackDeployResult,
 } from './utils/stack-deploy.js';
 import { ensureLocalRuntime, LOCAL_PROFILE } from './utils/microvm-up.js';
+import { startVmOfProfile } from './utils/vm-of-profile.js';
 import { createDevChanges, createRebuildQueue, watchMember } from './utils/dev-watch.js';
 import { LogMux } from './utils/log-mux.js';
 import { BRAND } from './utils/progress.js';
@@ -70,7 +71,7 @@ async function writeMissingManifest(): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     exitWith(
       `There is no appliance.json in ${dir}, so there is nothing to run. No file was written.\n` +
-        'Next: run `appliance configure` there in a terminal, or write appliance.json yourself, for example:\n' +
+        'Next: run `appliance configure --yes` there, which asks nothing, or write appliance.json yourself, for example:\n' +
         `  ${JSON.stringify(guessManifest(dir))}\n` +
         'Several apps at once need a stack: `appliance stack init`.'
     );
@@ -181,6 +182,13 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
   if (!pinnedProfile || pinnedProfile === LOCAL_PROFILE) {
     await ensureLocalRuntime();
     setActiveProfileOverride(LOCAL_PROFILE);
+  } else {
+    try {
+      await startVmOfProfile(pinnedProfile);
+    } catch (error) {
+      printCliError(error, { profile: pinnedProfile });
+      process.exit(1);
+    }
   }
   const { client, apiUrl } = requireClient();
 

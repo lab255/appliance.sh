@@ -992,8 +992,14 @@ function card(desk: Desk, live: Live, block: Block) {
     .testId(`block.${id}`);
 }
 
+/** How high what a command says is, in its card. */
+const OUTPUT = 132;
+
 function body(desk: Desk, live: Live, { id, kind, title: name, source }: Block): Child {
-  if (kind === 'note') return Text(source).wrap().selectable();
+  if (kind === 'note')
+    return Text(source)
+      .wrap()
+      .selectable(() => !desk.picks.get());
   const now = live.runs.get(id)!;
   if (kind === 'preview') {
     return Dyn(() => {
@@ -1037,11 +1043,23 @@ function body(desk: Desk, live: Live, { id, kind, title: name, source }: Block):
   return Dyn(() =>
     started.get()
       ? Column(
-          ...(why.get() ? [banner('failed', { id: `block.${id}.problem`, message: why.get() })] : []),
-          log(now.out, 2000).grow()
+          Column(
+            ...(why.get() ? [banner('failed', { id: `block.${id}.problem`, message: why.get() })] : []),
+            log(now.out, 2000).grow()
+          )
+            .gap(8)
+            .height(OUTPUT)
+            .shrink(0)
+            .align('stretch'),
+          // What the system lets a person select takes the press too, which is for the card while Comment is on.
+          Show(
+            () => desk.picks.get(),
+            () => Surface().height(OUTPUT).alignSelf('stretch').testId(`block.${id}.beside`)
+          )
+            .margin({ top: -OUTPUT })
+            .shrink(0)
         )
-          .gap(8)
-          .height(132)
+          .height(OUTPUT)
           .align('stretch')
       : // What Run will do, before it does: the board may be someone else's.
         (source ? mono(source) : caption(words.board.noCommand))

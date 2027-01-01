@@ -106,6 +106,13 @@ function runtime([command, id, ...rest]) {
     const fetchedAt = process.env.CATALOGUE_FETCHED;
     return console.log(JSON.stringify({ entries: [LISTED], stale: false, verifiedAt, fetchedAt, problem }));
   }
+  // It asks the machine, which may be off.
+  if (command === 'ps') {
+    const off = process.env.APPS_MACHINE === 'off';
+    if (process.env.APPS_MACHINE === 'broken') refuse('the engine did not answer');
+    const now = Object.entries(all).map(([appId, its]) => ({ appId, state: off ? 'stopped' : its.state }));
+    return console.log(JSON.stringify(now.map((its) => ({ ...its, confirmed: true }))));
+  }
   if (command === 'list') {
     slowly('slow-list');
     console.log(
@@ -234,6 +241,8 @@ function runtime([command, id, ...rest]) {
   }
   if (command === 'stop') return keep({ ...all, [id]: { ...all[id], state: 'stopped' } });
   if (command === 'uninstall') {
+    // The desktop has asked already, and about this app only.
+    if (!rest.includes('--all-targets') || !rest.includes('--by-id')) refuse('Nothing was uninstalled.');
     delete all[id];
     return keep(all);
   }

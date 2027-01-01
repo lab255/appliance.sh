@@ -51,7 +51,8 @@ pub fn spawn_ports_relay(
     spawn_port_relay(queue, vm, sock_path, PORTS_VSOCK_PORT, "ports", Duration::from_secs(5), Some(MAX_PORT_SESSIONS));
 }
 
-/// Connections to dev servers open at once; the rest wait their turn.
+/// Connections to dev servers, and through the cluster's forwards, open at
+/// once; the rest wait their turn.
 /// Apple's VM process holds one file per connection, may hold 256, and
 /// crashes (taking the VM down) on the next. The rest are for shells and
 /// for the process itself.
@@ -89,7 +90,10 @@ fn spawn_port_relay(
             let slots = slots.clone();
             std::thread::spawn(move || {
                 let vm = vm;
-                let slot = slots.map(|slots| slots.take());
+                let slot = match slots.map(|slots| slots.take(crate::ports::WAIT_FOR_SLOT)) {
+                    Some(None) => return,
+                    slot => slot.flatten(),
+                };
                 match crate::ports::keep_trying(patience, |_| true, || connect_vsock(&queue, &vm, port)) {
                     Ok(fd) => spawn_session(stream, fd, slot),
                     Err(e) => {
