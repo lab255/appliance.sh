@@ -36,7 +36,8 @@
       "types": "./dist/types/object-store/index.d.ts",
       "import": "./dist/esm/object-store/index.js",
       "require": "./dist/cjs/object-store/index.js"
-    }
+    },
+    "./schema/appliance.json": "./schema/appliance.json"
   },
   "types": "./dist/types",
   "scripts": {
@@ -45,6 +46,7 @@
     "clean": "rm -rf ./dist/",
     "dev:setup": "echo 'pnpm workspaces handle linking automatically'",
     "postbuild": "pnpm exec ts-node scripts/postbuild.ts",
+    "schema": "pnpm exec ts-node --transpile-only scripts/schema.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -58,6 +60,7 @@
   },
   "devDependencies": {
     "@types/node": "*",
+    "ajv": "^8.20.0",
     "typescript": "5.9.3",
     "vitest": "^3.0.4"
   }

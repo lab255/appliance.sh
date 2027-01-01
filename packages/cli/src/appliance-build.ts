@@ -2,7 +2,7 @@ import { Command } from 'commander';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ensureHelperBinOnPath } from '@appliance.sh/helper';
-import { applianceV2Input } from '@appliance.sh/sdk';
+import { manifestKind, manifestProblem } from '@appliance.sh/sdk';
 import {
   enterApplianceDir,
   extractApplianceFile,
@@ -11,7 +11,15 @@ import {
   registerManifestOptions,
   resolveApplianceDir,
 } from './utils/common.js';
-import { buildApplianceZip, hostContexts, packageRunnableAppliance } from './utils/build-package.js';
+import {
+  buildApplianceZip,
+  buildFolders,
+  hostContexts,
+  noteSecrets,
+  packableManifest,
+  packageRunnableAppliance,
+} from './utils/build-package.js';
+import { readManifestFile } from './utils/project-file.js';
 import { imageBuilder } from './utils/image-build.js';
 import { inQuotes } from './utils/errors.js';
 import { howToRun } from './utils/run-hint.js';
@@ -65,8 +73,9 @@ if (packageMode) {
         opts.file && opts.file !== 'appliance.json'
           ? path.resolve(process.cwd(), opts.file)
           : path.join(projectDir, 'appliance.json');
-      if (!fs.existsSync(manifestPath)) {
-        const error = `No appliance.json found at ${manifestPath}.`;
+      const isNamed = program.getOptionValueSource('file') === 'cli';
+      if (!isNamed && !fs.lstatSync(manifestPath, { throwIfNoEntry: false })) {
+        const error = manifestProblem('file.missing', [], projectDir, 'package').message;
         if (opts.json) emit({ type: 'error', error });
         else console.error(chalk.red(error));
         process.exit(1);
@@ -74,24 +83,23 @@ if (packageMode) {
 
       try {
         stage('Validating manifest…');
-        const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
-        if (raw.manifest === 'v1') {
+        const raw = readManifestFile(manifestPath);
+        if (manifestKind(raw) === 'v1') {
           throw new Error(
             'This is a manifest v1 source project. `appliance package` needs a manifest v2, which you write yourself: ' +
               'https://github.com/lab255/appliance.sh/blob/main/docs/runtime.md#package-an-app\n' +
               `Next: to run this project as it is, use ${howToRun(manifestPath)}.`
           );
         }
-        const parsed = applianceV2Input.safeParse(raw);
-        if (!parsed.success) {
-          const issues = parsed.error.issues
-            .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-            .join('; ');
-          throw new Error(`Invalid manifest v2: ${issues}`);
-        }
-        const outputPath = path.resolve(opts.out ?? `${parsed.data.name}.appliance.zip`);
+        const manifest = packableManifest(
+          raw,
+          projectDir,
+          path.basename(manifestPath),
+          buildFolders(projectDir, opts.image, opts.build)
+        );
+        const outputPath = path.resolve(opts.out ?? `${manifest.name}.appliance.zip`);
         const result = await packageRunnableAppliance({
-          manifest: parsed.data,
+          manifest,
           projectDir,
           outputPath,
           signingKeyPath: opts.sign ? path.resolve(opts.sign) : undefined,
@@ -100,6 +108,7 @@ if (packageMode) {
           buildImage: opts.vm ? hostContexts(projectDir, imageBuilder(projectDir, opts.vm)) : undefined,
           onStage: stage,
         });
+        for (const note of noteSecrets(manifest)) stage(note);
         if (opts.json) {
           emit({
             type: 'result',
