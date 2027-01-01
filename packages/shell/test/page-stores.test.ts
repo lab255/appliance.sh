@@ -329,9 +329,15 @@ test('an answer that comes late takes nothing from what was opened since', async
   for (const end = Date.now() + 10_000; !existsSync(`${held}.now`) && Date.now() < end; )
     await new Promise((done) => setTimeout(done, 20));
   // Its command knows which one there is, and has not said so yet. Another one takes its place.
-  await next.apps([{ appId: 'journal', installerId: 'desktop:2' }]);
-  const second = await next.player('journal');
-  await rm(`${held}.now`);
+  let second: string | null;
+  try {
+    assert.ok(existsSync(`${held}.now`), 'the first one has asked');
+    await next.apps([{ appId: 'journal', installerId: 'desktop:2' }]);
+    second = await next.player('journal');
+  } finally {
+    await rm(held, { force: true });
+    await rm(`${held}.now`, { force: true });
+  }
   assert.notEqual(await first, second);
   late.host.close();
   next.host.close();
