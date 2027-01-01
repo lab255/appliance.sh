@@ -304,13 +304,18 @@ describe('code that a person allowed', () => {
 
 describe('appliance manifest', () => {
   /** As the desktop app and every other program starts it: with no terminal. */
-  const manifest = (...args: string[]) =>
-    spawnSync('bun', [path.resolve('src/appliance.ts'), 'manifest', ...args], {
+  const manifest = (...args: string[]) => {
+    const result = spawnSync('bun', [path.resolve('src/appliance.ts'), 'manifest', ...args], {
       cwd: folder,
       encoding: 'utf8',
-      timeout: 15_000,
+      timeout: 12_000,
       env: { ...process.env, NO_COLOR: '1', APPLIANCE_TRUST_MANIFEST: '1' },
     });
+    const { error, stdout, stderr } = result;
+    // How far it came says whether it was still at work, or had only not ended.
+    if (error) throw new Error(`${error.message}. Until then it said: ${JSON.stringify({ stdout, stderr })}`);
+    return result;
+  };
 
   it('read refuses code that nobody allowed, and prints it once it is', async () => {
     const file = write(CANARY);
