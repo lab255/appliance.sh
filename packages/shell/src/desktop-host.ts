@@ -421,8 +421,9 @@ export class DesktopHost implements Host {
       if (only && key !== only) return true;
       const [, kind, name] = /^(\w+):(.*)$/.exec(key)!;
       if (kind === 'app') return (await this.store.installation(name)) === of;
-      if (of === SHARED || of === 'none') return !(await isMissing(this.file(name)));
-      return (await this.homeOf(name)) === of;
+      const isShared = of === SHARED;
+      if ((isShared || of === 'none') && (await isMissing(this.file(name)))) return false;
+      return isShared || (await this.homeOf(name)) === of;
     });
   }
 

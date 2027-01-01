@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,15 +66,19 @@ test('two programs that ask at once get the same one', async () => {
   assert.match(all[0].stdout.trim(), UUID);
 });
 
-test('another one of the same name starts with an empty one, and the old one is never given again', async () => {
+test('another one of the same name starts with an empty one, and only a look at what is there ends the old one', async () => {
   const one = window({ fails: true });
   const old = await one.stores.store('project:shop', 'a');
   const now = await one.stores.store('project:shop', 'b');
   assert.notEqual(now, old);
-  // Nor if the first one is back.
+  // Who still took the first one for the one that is there changes nothing for the second.
+  assert.equal(await one.stores.store('project:shop', 'a'), old);
+  assert.equal(await one.stores.store('project:shop', 'b'), now);
+  assert.deepEqual((await kept()).ended, []);
+  await one.stores.tidy(async (_, of) => of === 'b');
+  assert.deepEqual((await kept()).ended, [old]);
   const again = await one.stores.store('project:shop', 'a');
   assert.ok(![old, now].includes(again));
-  assert.deepEqual((await kept()).ended, [old, now]);
 
   // It is taken away while another window still shows it.
   const other = window();
@@ -82,7 +87,7 @@ test('another one of the same name starts with an empty one, and the old one is 
   assert.ok(![old, now, again].includes(await other.stores.store('project:shop', 'a')));
   // What can't be said is no reason to sign a person out.
   await other.stores.tidy(async () => Promise.reject(new Error('no answer')));
-  assert.equal(Object.keys((await kept()).stores).length, 1);
+  assert.equal((await kept()).stores.length, 1);
 });
 
 test('what could not be removed is tried again at each start, until it is gone and no other window is open', async () => {
@@ -108,7 +113,7 @@ test('what could not be removed is tried again at each start, until it is gone a
   const alone = window();
   await alone.stores.start();
   assert.ok(alone.removed.includes(old));
-  assert.deepEqual(await kept(), { stores: {}, ended: [], cleared: true });
+  assert.deepEqual(await kept(), { stores: [], ended: [], cleared: true });
 });
 
 test('what pages shared before is removed once', async () => {
@@ -148,7 +153,7 @@ test('a damaged file gives nobody a store that it names, and they are all remove
 });
 
 test('a list that could keep nothing is a damaged one', async () => {
-  for (const stores of ['[]', '""', 'null', '1']) {
+  for (const stores of ['{}', '""', 'null', '1', '[1]']) {
     const one = window();
     await one.stores.start();
     await writeFile(path(), `{"stores":${stores},"ended":[]}`);
@@ -176,22 +181,33 @@ interface App {
   state?: string;
 }
 
-/** `appliance runtime` finds the first app with that id or name, as its own command does. `old`: it says only where. */
+/**
+ * `appliance runtime` finds the first app with that id or name, as its own command does. `old`: it says only where.
+ * While there is a file `held`, the next one that opens an app waits with its answer, until `held.now` is gone.
+ */
 function hostOf(stores = true, old = false) {
   const answers = join(home, 'records.json');
-  const say = `const { readFileSync } = require('node:fs'); const [, what, selector] = process.argv.slice(1);
+  const say = `const { existsSync, readFileSync, renameSync } = require('node:fs'); const [, what, selector] = process.argv.slice(2);
     if (what === 'uninstall') process.exit(0);
     const all = JSON.parse(readFileSync(${JSON.stringify(answers)}, 'utf8'));
+    const held = ${JSON.stringify(join(home, 'held'))};
+    if (what === 'open' && existsSync(held)) {
+      renameSync(held, held + '.now');
+      while (existsSync(held + '.now')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
     if (!all) { console.error('Entitlement store is unreadable'); process.exit(1); }
-    if (what === 'entitlements') return console.log(JSON.stringify(all.map((a) => ({ state: 'installed', ...a }))));
+    const listed = all.map((a) => ({ state: 'installed', ...a }));
+    if (what === 'entitlements') return console.log(JSON.stringify(listed));
     const is = (each) => each?.toLowerCase() === selector.toLowerCase();
     const { appId, installerId, state } = all.find((a) => is(a.appId) || is(a.name));
     const url = 'http://127.0.0.1:' + (4000 + all.findIndex((a) => a.appId === appId)) + '/';
     const installation = state === 'uninstalled' ? undefined : installerId.split(':').pop();
     console.log(${old} ? url : JSON.stringify({ url, appId, installation }));`;
+  const program = join(home, `stand-in-${old}.cjs`);
+  writeFileSync(program, say);
   const removed: (string | undefined)[] = [];
   const host = new DesktopHost({
-    cli: [process.execPath, '-e', `(() => {${say}})()`, '--'],
+    cli: [process.execPath, program],
     home,
     removeStore: () => (stores ? async (id) => void removed.push(id) : null),
   });
@@ -302,6 +318,30 @@ test('the store is that of the app whose page it is, by whatever name it was ask
   assert.equal(await card('shop', 'app:journal'), its);
   assert.equal(await player('journal'), its);
   assert.notEqual(await player('My Journal'), its);
+});
+
+test('an answer that comes late takes nothing from what was opened since', async () => {
+  const [late, next] = [hostOf(), hostOf()];
+  const held = join(home, 'held');
+  await late.apps([{ appId: 'journal', installerId: 'desktop:1' }]);
+  await writeFile(held, '');
+  const first = late.player('journal');
+  for (const end = Date.now() + 10_000; !existsSync(`${held}.now`) && Date.now() < end; )
+    await new Promise((done) => setTimeout(done, 20));
+  // Its command knows which one there is, and has not said so yet. Another one takes its place.
+  await next.apps([{ appId: 'journal', installerId: 'desktop:2' }]);
+  const second = await next.player('journal');
+  await rm(`${held}.now`);
+  assert.notEqual(await first, second);
+  late.host.close();
+  next.host.close();
+
+  // What is there is looked at, and only the store of the first one goes.
+  const again = hostOf();
+  await again.host.tidyPages();
+  assert.equal(await again.player('journal'), second);
+  assert.ok(again.removed.includes((await first)!));
+  for (const { removed } of [late, next, again]) assert.ok(!removed.includes(second!));
 });
 
 test('a command that does not say which app it opened shows none of them where they have stores', async () => {

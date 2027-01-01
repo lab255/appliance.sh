@@ -40,8 +40,9 @@ Which store is whose is in `~/.appliance/shell-pages/<identifier>/stores.json` (
   are signed with the same key, or it is the same file again, signed or not. In any other case, and when an app is
   installed again after it was uninstalled, it gets a new one. Which app and which installation a page belongs to is
   what `appliance runtime open --print --json` says with the address of the page.
-- What is not used any more is removed: at once, and again at each start until no other window is open and it is gone.
-  Its id is never used again. A project that has a machine of its own is there for as long as the machine is.
+- What belongs to a project or an app that is gone, or that another one took the place of, is removed: when Appliance
+  starts, and when a person takes the project off the list or uninstalls the app. This is tried at each start until no
+  other window is open and it is gone. Its id is never used again. Showing a page never removes anything. A project that has a machine of its own is there for as long as the machine is.
 
 With the first start of a version that has this, people are signed out of each app and each project once.
 

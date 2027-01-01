@@ -18,11 +18,12 @@ export type RemoveStore = (id?: string) => Promise<void>;
 
 /** `of`: which one of that name it is. Another one that is called the same has another store. */
 interface Kept {
+  name: string;
   of: string;
   id: string;
 }
 interface File {
-  stores: Record<string, Kept>;
+  stores: Kept[];
   /** To be removed. None of them is ever given to a page again. */
   ended: string[];
   /** What pages kept when they all shared one store is gone. */
@@ -35,19 +36,18 @@ const LONGEST = 5000;
 
 /** What can't be read belongs to nobody any more: every page gets a new store, and the old ones are removed. */
 export function parseStores(text: string | null): File {
-  if (text === null) return { stores: {}, ended: [] };
+  if (text === null) return { stores: [], ended: [] };
   try {
     const { stores, ended, cleared } = JSON.parse(text) as File;
-    if (Object.prototype.toString.call(stores) !== '[object Object]') throw new TypeError();
-    const kept = Object.values(stores).map(({ of, id }) => (typeof of === 'string' ? id : ''));
-    const all = [...kept, ...ended];
+    const isNamed = stores.every(({ name, of }) => typeof name === 'string' && typeof of === 'string');
+    const all = [...stores.map(({ id }) => id), ...ended];
     const good = all.every((id) => typeof id === 'string' && id.replace(ID, '') === '' && id.length === 36);
-    if (good && Array.isArray(ended) && new Set(all).size === all.length)
+    if (isNamed && good && Array.isArray(ended) && new Set(all).size === all.length)
       return { stores, ended, ...(cleared === true && { cleared }) };
   } catch {
     // As below.
   }
-  return { stores: {}, ended: [...new Set(text.match(ID))] };
+  return { stores: [], ended: [...new Set(text.match(ID))] };
 }
 
 export class PageStores {
@@ -67,34 +67,37 @@ export class PageStores {
     this.remove = remove;
   }
 
-  /** The store of `name`, or a new one if there is none yet, or only one of another that had this name. */
+  /**
+   * The store of this one, or a new one if there is none yet. That of another with this name stays as it is: what is
+   * known here can be older than what another window knew when it made that one. Only `tidy` ends any.
+   */
   async store(name: string, of: string): Promise<string> {
     await this.start();
     return this.change((all) => {
-      const kept = Object.hasOwn(all.stores, name) ? all.stores[name] : undefined;
-      if (kept?.of === of) return kept.id;
-      if (kept) all.ended.push(kept.id);
+      const kept = all.stores.find((each) => each.name === name && each.of === of);
+      if (kept) return kept.id;
       const id = randomUUID();
-      all.stores[name] = { of, id };
+      all.stores.push({ name, of, id });
       return id;
     });
   }
 
-  /** Those that `isStill` says no of are not there any more. If it can't say, they stay. */
+  /**
+   * Those that `isStill` says no of are not there any more. If it can't say, they stay. It is asked after they are
+   * read, so what it says is never older than any of them.
+   */
   async tidy(isStill: (name: string, of: string) => Promise<boolean>): Promise<void> {
     await this.start();
     const { stores } = await this.read();
     const gone: string[] = [];
-    for (const [name, { of, id }] of Object.entries(stores)) {
+    for (const { name, of, id } of stores) {
       if (!(await isStill(name, of).catch(() => true))) gone.push(id);
     }
     if (!gone.length) return;
     await this.change((all) => {
-      for (const [name, { id }] of Object.entries(all.stores)) {
-        if (!gone.includes(id)) continue;
-        delete all.stores[name];
-        all.ended.push(id);
-      }
+      const ends = all.stores.filter(({ id }) => gone.includes(id)).map(({ id }) => id);
+      all.stores = all.stores.filter(({ id }) => !ends.includes(id));
+      all.ended.push(...ends);
     });
     // Its page may still be shown, here or in another window. It stays in the list until no window is open.
     for (const id of gone) await this.removed(id);
