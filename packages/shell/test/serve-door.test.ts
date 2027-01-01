@@ -129,6 +129,7 @@ test('only the page itself can open the connection', async (t) => {
       'null',
       `http://localhost:${port + 1}`,
       `http://127.0.0.1:${port}`,
+      `http://127.0.0.1:${port + 1}`,
       `http://[::1]:${port}`,
       `https://${host}`,
       `${host}`,

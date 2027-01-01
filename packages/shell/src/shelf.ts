@@ -216,6 +216,8 @@ export class Shelf {
   });
   /** The page of the appliance that is open. */
   readonly page = signal<string | null>(null);
+  /** Where that page keeps its cookies and all else: see `Host.pageStore`. */
+  readonly pageStore = signal<string | null>(null);
   readonly pageTrouble = signal<Trouble | null>(null);
   /** What is being opened waits for a yes. `again`: it is not what the last yes was about. */
   readonly unvouched = signal<(Unvouched & { again: boolean }) | null>(null);
@@ -234,12 +236,19 @@ export class Shelf {
   private listing = 0;
   private browsing = 0;
   private readonly store: Store;
+  private readonly storeOf: (id: string) => Promise<string | null>;
   private readonly failures: Failures;
   /** There is a dialog for files. A browser has none. */
   picks = false;
 
-  constructor(store: Store, failures = new Failures(() => '')) {
+  /** `storeOf`: where the page of an app keeps its cookies. */
+  constructor(
+    store: Store,
+    failures = new Failures(() => ''),
+    storeOf: (id: string) => Promise<string | null> = async () => null
+  ) {
     this.store = store;
+    this.storeOf = storeOf;
     this.failures = failures;
   }
 
@@ -563,8 +572,13 @@ export class Shelf {
     });
     try {
       const now = await this.store.open(id, accepted);
+      const store = typeof now === 'string' ? await this.storeOf(id) : null;
       if (turn === this.opening) {
-        if (typeof now === 'string') this.page.set(now);
+        if (typeof now === 'string')
+          batch(() => {
+            this.pageStore.set(store);
+            this.page.set(now);
+          });
         else if ('lacks' in now) this.lacks.set(now.lacks);
         else this.unvouched.set({ ...now, again: Boolean(accepted) });
       }

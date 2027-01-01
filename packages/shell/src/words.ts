@@ -342,6 +342,7 @@ export function wordsFor(system: System) {
       stopped: (name: string) => `${name} stopped unexpectedly`,
       exit: (code: number) => `Exit code: ${code}`,
       noPage: 'It has no page to show.',
+      noRecord: 'There is no record that it is installed, so its page can’t open. Install it again.',
       noReason: 'it did not say why',
       notAFile: 'that is not a file',
     },

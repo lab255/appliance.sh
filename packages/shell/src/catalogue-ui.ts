@@ -783,7 +783,7 @@ function player(desk: Desk, id: string, width: () => number) {
         }
         const { remote } = desk.host;
         if (remote) return opened(name(), () => remote.around.openTab(url));
-        return webPage(url, { id: 'player', name: name(), margin: 16, grow: true });
+        return webPage(url, { store: shelf.pageStore.get(), id: 'player', name: name(), margin: 16, grow: true });
       }).grow()
     )
   )

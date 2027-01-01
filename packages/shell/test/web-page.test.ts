@@ -44,7 +44,8 @@ const { app } = await import('../src/ui.ts');
 const { opens, sharesCookies } = await import('../src/web-page.ts');
 const ADDRESS = 'http://corner-shop.localhost:4100/basket?token=secret';
 let address = ADDRESS;
-const desk = app(new DemoHost(() => address), { mac: true });
+const host = new DemoHost(() => address);
+const desk = app(host, { mac: true });
 runtime!.loaded();
 runtime!.capabilities('{"announcements":true}');
 runtime!.start();
@@ -135,6 +136,37 @@ test('it is said that projects share cookies where they do, and only there', asy
   assert.ok(view() && named(`${card}.shared`));
   for (const url of [address, 'http://127.0.0.1:4100/x']) assert.ok(sharesCookies(url), url);
   for (const url of [ADDRESS, 'https://example.com/', './shop.html']) assert.ok(!sharesCookies(url), url);
+});
+
+test('a page is shown with the store of whose it is, and not at all if that can’t be had', async () => {
+  const ID = '6f1f2f4e-1111-4111-8111-000000000001';
+  const asked: object[] = [];
+  let answer = async (): Promise<string> => ID;
+  Object.assign(host, { pageStore: (whose: object) => (asked.push(whose), answer()) });
+  /** It is Close while there is a page. */
+  const load = async () => {
+    if (view()) await press(`${card}.run`);
+    await press(`${card}.run`);
+  };
+  // At an address where projects share their cookies if they have no store.
+  assert.match(address, /::1/);
+  await load();
+  assert.equal(view()[1].store, ID);
+  assert.ok(!named(`${card}.shared`));
+  assert.deepEqual(asked, [{ project: 'corner-shop' }]);
+
+  answer = async () => Promise.reject(new Error('The record can’t be read.'));
+  await load();
+  assert.ok(!view() && named(`${card}.problem`) && shows('The record can’t be read.'));
+
+  // The same address again, for a project that has another one now.
+  answer = async () => ID;
+  await load();
+  const other = ID.replace(/1$/, '2');
+  answer = async () => other;
+  await load();
+  assert.equal(view()[1].store, other);
+  Object.assign(host, { pageStore: undefined });
 });
 
 test('a page of this computer stays at its own address, and one of the web on the web', () => {

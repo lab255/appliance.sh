@@ -46,6 +46,12 @@ interface Row {
   };
   descriptor: { ui: { type: string }; state: string; exitCode?: number };
 }
+interface Entitlements {
+  appId: string;
+  state: string;
+  installerId: string;
+  grants: Grant[];
+}
 type Grant = { id: string } & (
   | { control: 'egress-host'; value: { host: string } }
   | { control: 'mount'; value: { name: string; source: string; access: string } }
@@ -228,8 +234,11 @@ export class DesktopStore implements Store {
   private browsing = 0;
   /** `checksDigests` found that it does. */
   private checks = false;
+  /** Hears of each that was uninstalled from a workspace. It may still be in another. */
+  private readonly uninstalled?: (id: string) => Promise<void>;
   /** `cli`: how to run `appliance`, from this folder. */
-  constructor(cli: string[], refusals: string) {
+  constructor(cli: string[], refusals: string, uninstalled?: (id: string) => Promise<void>) {
+    this.uninstalled = uninstalled;
     this.cli = cli.map((part, n) => {
       const isPath = n === 0 ? /[\\/]/.test(part) : statSync(part, { throwIfNoEntry: false })?.isFile();
       return isPath ? resolve(part) : part;
@@ -414,7 +423,6 @@ export class DesktopStore implements Store {
     await this.run('stop', id);
   }
   async permissions(id: string): Promise<Permissions> {
-    type Entitlements = { appId: string; state: string; installerId: string; grants: Grant[] };
     const read = async (...args: string[]) => JSON.parse(await this.run('entitlements', ...args, '--json'));
     const [known, suggested] = (await Promise.all([read('list'), read('--suggest-revoke')])) as [
       Entitlements[],
@@ -442,10 +450,20 @@ export class DesktopStore implements Store {
     const had = history.filter((r) => r.installerId === now.installerId).flatMap((r) => r.grants);
     return { can, less: had.some(({ id }) => !now.grants.some((grant) => grant.id === id)) };
   }
+  /**
+   * Which installation of it this is: an update is the same one, if `appliance` lets it keep what the person
+   * allowed, because it is known to be from the same publisher. Null if it is not installed.
+   */
+  async installation(id: string): Promise<string | null> {
+    const all = JSON.parse(await this.run('entitlements', 'list', '--json')) as Entitlements[];
+    const now = all.find((each) => each.appId === id);
+    return now?.state === 'installed' ? now.installerId.split(':').at(-1)! : null;
+  }
   async takeBack(id: string, permission: string): Promise<void> {
     await this.run('entitlements', 'revoke', id, permission, '--yes', '--json');
   }
   async uninstall(id: string): Promise<void> {
     await this.run('uninstall', id);
+    await this.uninstalled?.(id);
   }
 }

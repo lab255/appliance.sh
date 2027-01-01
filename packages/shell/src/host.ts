@@ -248,6 +248,14 @@ export interface Host {
    * Without `comments` the page is as it came.
    */
   page(name: string, block: string, address: string, comments?: PageComments, framed?: Framed): Promise<string>;
+  /**
+   * Where the pages of this project, or of this installed app, keep their cookies and all else: an id of a store
+   * in the web view. Asked each time that one is shown. Null if they have none of their own, as where the system
+   * has no such stores.
+   */
+  pageStore?(whose: { project: string } | { app: string }): Promise<string | null>;
+  /** As Appliance starts: what is left of the pages of projects and apps that are gone is removed. */
+  tidyPages?(): Promise<void>;
   /** Write a text file in the appliance, at a path in its folder. */
   write(name: string, path: string, text: string): Promise<void>;
   /** Read one, or null if there is none. */

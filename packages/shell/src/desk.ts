@@ -87,6 +87,8 @@ export interface Run {
   out: Transcript;
   status: Signal<Status>;
   page: Signal<string | null>;
+  /** Where that page keeps its cookies and all else: see `Host.pageStore`. */
+  store: Signal<string | null>;
   /** Where the page is by now. */
   at: Signal<string | null>;
   /** For each document of it, the server that it wanted in a frame, and was not given. */
@@ -321,7 +323,7 @@ export class Desk {
       (place) => this.rowOf(place)
     );
     effect(() => this.failures.see(this.place.get()));
-    this.shelf = new Shelf(host.store, this.failures);
+    this.shelf = new Shelf(host.store, this.failures, async (app) => (await host.pageStore?.({ app })) ?? null);
     this.extensions = new Extensions(this.reach());
     const { newer } = host;
     if (!newer) return;
@@ -1082,10 +1084,13 @@ export class Desk {
           };
       // Comments on Appliance itself are typed in its own box.
       const use = live.name === SELF ? undefined : comments;
-      const url = await this.host.page(live.name, id, address, use, (document, server) =>
-        this.framed(run, document, server)
-      );
+      const app = installedApp(address);
+      const [url, store] = await Promise.all([
+        this.host.page(live.name, id, address, use, (document, server) => this.framed(run, document, server)),
+        this.host.pageStore?.(app ? { app } : { project: live.name }) ?? null,
+      ]);
       batch(() => {
+        run.store.set(store);
         run.status.set({ is: 'idle' });
         run.page.set(url);
       });
@@ -1768,6 +1773,7 @@ function runOf(live: Live, id: string): Run {
       out: watchClears(new Transcript()),
       status: idle(),
       page: signal<string | null>(null),
+      store: signal<string | null>(null),
       at: signal<string | null>(null),
       framed: signal<Record<string, string | null>>({}),
       last: { stopped: false },

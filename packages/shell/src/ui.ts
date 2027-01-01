@@ -1,6 +1,7 @@
 /** The shell's one UI definition, run natively and on the web. */
 
 import {
+  capabilities,
   batch,
   Button,
   Column,
@@ -259,6 +260,7 @@ export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
       );
       onCleanup(() => inspectPresses(null));
       void desk.begin();
+      void host.tidyPages?.().catch(() => undefined);
       // Another window may have the Catalogue, whose comments go to a board in this one.
       effect(() => {
         if (desk.only.get() !== 'workspace') return;
@@ -1005,11 +1007,12 @@ function body(desk: Desk, live: Live, { id, kind, title: name, source }: Block):
           id: `block.${id}`,
           name,
           leads: opens(url),
+          store: now.store.get(),
           came: (url) => desk.came(now, url),
           framed: { server: () => now.framed.get()[at()] ?? null, close: () => at() && desk.framed(now, at(), null) },
           ...size,
         });
-        const shared = !installedApp(source) && sharesCookies(url);
+        const shared = !installedApp(source) && !now.store.get() && sharesCookies(url);
         return Column(page, ...(shared ? [caption(words.web.shared).wrap().testId(`block.${id}.shared`)] : []))
           .gap(8)
           .align('stretch')
@@ -1606,7 +1609,7 @@ function editor(desk: Desk, live: Live, details: Details) {
     ...(action ? [checkbox({ label: words.customize.ask, checked: confirm, testId: 'edit.confirm' })] : []),
     ...(field === 'url' ? [caption(words.customize.addressHelp).wrap()] : []),
     // Of the system's own web view, at the address that projects have there: see desktop-pages.ts.
-    ...(field === 'url' && systemOf(navigator.platform) === 'mac'
+    ...(field === 'url' && systemOf(navigator.platform) === 'mac' && !capabilities.webViewStores
       ? [caption(words.customize.cookiesHelp).wrap().testId('edit.cookies')]
       : []),
     message(error, 'edit.error'),

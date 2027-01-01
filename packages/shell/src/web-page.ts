@@ -29,6 +29,7 @@ export const opens = (url: string, system = systemOf(navigator.platform)) =>
  * reason: what failed is where a link of it led. `id`: for tests. `margin`: around the reason.
  * `leads`: where its links may lead, if not to the web. `came`: hears where it is, each time there is another.
  * `framed`: what else is known to be missing from it, and what the person closes.
+ * `store`: where it keeps its cookies and all else. Null only where no page has a store of its own.
  */
 export function webPage(
   url: string,
@@ -39,6 +40,7 @@ export function webPage(
     leads = 'https',
     came,
     framed,
+    store,
     ...size
   }: {
     id: string;
@@ -46,6 +48,7 @@ export function webPage(
     margin?: number;
     leads?: ReturnType<typeof opens>;
     came?: (url: string) => void;
+    store: string | null;
     framed?: { server: () => string | null; close: () => void };
     grow?: boolean;
     height?: number;
@@ -89,6 +92,7 @@ export function webPage(
       url,
       handle: page,
       opens: leads,
+      ...(store !== null ? { store } : {}),
       hidden: () => !!missed.get() && !there.get(),
       onDownload: () => 'refuse',
       onNavigate: (at) =>

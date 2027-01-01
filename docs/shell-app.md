@@ -26,9 +26,26 @@ macOS lets an app load a page over plain `http` only from this computer's own ad
 `APP=<an app> node --test app/previews.test.mjs` loads pages under the rule of that app, without a window. Each pull
 request and each release does this.
 
-**Where pages are on a Mac.** A project's page is at `http://[::1]:<port>`, and nothing else that the app shows is.
-Installed apps are at `http://127.0.0.1:<port>`. The two share no cookies, and neither needs a name to be looked up.
-Projects do share cookies with each other, which their cards say.
+**Where pages keep their cookies on a Mac.** From macOS 14 on each project and each installed app has a store of its
+own in the system's web view, for cookies, local storage, databases, service workers and the cache (`store` of
+Aluminium's `WebView`). A web page in a card uses the store of the project whose board has the card, and an installed
+app uses the same one in a card and on its own page. Everything is at `http://127.0.0.1:<port>`. Without its store a
+page is not shown: the card says why.
+
+Which store is whose is in `~/.appliance/shell-pages/<identifier>/stores.json` (`src/page-stores.ts`):
+
+- A project's store is that of its machine. A machine that is made again under the same name gets a new one. A project
+  on the shared machine is known by its name.
+- An app's store is that of its installation. An update goes on with it where it keeps the permissions: both versions
+  are signed with the same key. In any other case, and when an app is installed again, it gets a new one.
+- What is not used any more is removed: at once, and again at each start until no other window is open and it is gone.
+  Its id is never used again.
+
+With the first start of a version that has this, people are signed out of each app and each project once.
+
+On macOS 13 there is one store for all. There a project's page is at `http://[::1]:<port>` and installed apps are at
+`http://127.0.0.1:<port>`. The two share no cookies, and neither needs a name to be looked up. Projects do share
+cookies with each other, which their cards say.
 
 **Where a page in a card can lead.** A link, a script or a redirect of a page from this computer opens only what is at
 the page's own host and port. Another address is not loaded, and the card shows it instead. A page of the web may go on

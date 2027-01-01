@@ -16,9 +16,10 @@ const SQLITE_BUSY = 5;
 
 /**
  * Write a file beside the one that is there, and then give it that name: a crash
- * leaves the old one whole.
+ * leaves the old one whole. `mode`: who can read it, if not everybody who can read what is beside it.
  */
-export const put = (path: string, text: string): Promise<void> => inTurn(path, () => write(path, text));
+export const put = (path: string, text: string, mode?: number): Promise<void> =>
+  inTurn(path, () => write(path, text, mode));
 
 /**
  * For what reads a file and then writes over it: `work` runs while no other window has this lock. The system holds
@@ -58,10 +59,10 @@ export async function onceFree<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-async function write(path: string, text: string): Promise<void> {
+async function write(path: string, text: string, mode?: number): Promise<void> {
   const temporary = `${path}.${process.pid}.tmp`;
   try {
-    await writeFile(temporary, text);
+    await writeFile(temporary, text, { mode });
     await onceFree(() => rename(temporary, path));
   } catch (error) {
     // Why it was not written is what counts, also if this fails too.

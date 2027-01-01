@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
@@ -28,6 +29,7 @@ import {
 import { boardJson, installedApp, isLocal, newBoard, parseBoard, type Board } from './model.ts';
 import { lookNow, newerVersion, onNewerVersion, openDownloadPage } from './newer.ts';
 import { Plain } from './output.ts';
+import { PageStores, type RemoveStore } from './page-stores.ts';
 import { CODE_OFF, HAS_CODE } from './plugins.ts';
 import { edited } from './self-files.ts';
 import { spawnProblem } from './problem.ts';
@@ -35,6 +37,7 @@ import { locked, put } from './put.ts';
 import { quoted, Session, spawnCli } from './session.ts';
 import type { Marks } from './tokens.ts';
 import { Tunnel } from './tunnel.ts';
+import { words } from './words.ts';
 import { canSwitch, isOriginalOnly, readPrefs, request, switchDesktop, writePrefs } from './windows.ts';
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
@@ -78,10 +81,25 @@ export class DesktopHost implements Host {
   readonly openClassic = canSwitch() ? switchDesktop : undefined;
 
   private readonly marks?: () => Marks;
+  private readonly removeStore?: () => RemoveStore | null;
+  private readonly program: string;
+  private stores?: PageStores;
 
-  /** `marks`: what the window draws marks with now. `packaged`, `changeable` and `release`: see build.ts. */
-  constructor(options: { cli?: string[]; home?: string; marks?: () => Marks } & Partial<Build> = {}) {
+  /**
+   * `marks`: what the window draws marks with now. `removeStore`: null if the system's web view has no stores to
+   * give to pages. `packaged`, `changeable` and `release`: see build.ts.
+   */
+  constructor(
+    options: {
+      cli?: string[];
+      home?: string;
+      marks?: () => Marks;
+      removeStore?: () => RemoveStore | null;
+    } & Partial<Build> = {}
+  ) {
     this.marks = options.marks;
+    this.removeStore = options.removeStore;
+    this.program = options.identifier ?? 'checkout';
     this.packaged = options.packaged ?? false;
     this.release = options.release;
     if (options.both && options.release)
@@ -90,7 +108,9 @@ export class DesktopHost implements Host {
     const home = options.home ?? homedir();
     this.home = join(home, '.appliance');
     this.user = home;
-    this.store = new DesktopStore(this.cli, join(this.home, 'shell-catalogue-refused'));
+    this.store = new DesktopStore(this.cli, join(this.home, 'shell-catalogue-refused'), (id) =>
+      this.tidyPages(`app:${id}`)
+    );
     this.helpers = new DesktopAgents(this.cli, home);
     const { changeable = 'always' } = options;
     this.asksChanges = changeable === 'asked';
@@ -206,13 +226,15 @@ export class DesktopHost implements Host {
 
   async forget(name: string, may?: (now: Board) => boolean): Promise<boolean> {
     const path = this.file(name);
-    return this.locked(async () => {
+    const isGone = await this.locked(async () => {
       const now = may && (await this.board(name));
       if (now && !may(now)) return false;
       await rm(path, { force: true });
       this.machines.delete(name);
       return true;
     });
+    if (isGone) void this.tidyPages(`project:${name}`).catch(() => undefined);
+    return isGone;
   }
 
   /** What is read there is what is written over, so other windows wait. */
@@ -339,7 +361,54 @@ export class DesktopHost implements Host {
     this.closePage(key);
     const page = new Page(upstream, comments, this.marks, framed);
     this.pages.set(key, page);
-    return page.start(url.pathname + url.search + url.hash, app ? undefined : name);
+    // With a store of its own it needs no address of its own.
+    return page.start(url.pathname + url.search + url.hash, app || this.pageStores() ? undefined : name);
+  }
+
+  private pageStores(): PageStores | null {
+    const remove = this.removeStore?.();
+    return remove ? (this.stores ??= new PageStores(this.home, this.program, remove)) : null;
+  }
+
+  async pageStore(whose: { project: string } | { app: string }): Promise<string | null> {
+    const stores = this.pageStores();
+    if (!stores) return null;
+    if ('project' in whose) {
+      const { project } = whose;
+      return stores.store(`project:${project}`, (await this.homeOf(this.machine(project))) ?? randomUUID());
+    }
+    // An error of it is one of the page: without the record, nobody knows whose store to show it with.
+    const installation = await this.store.installation(whose.app);
+    if (!installation) throw new Error(words.app.noRecord);
+    return stores.store(`app:${whose.app}`, installation);
+  }
+
+  /**
+   * Which machine of this name it is: one that is made again is another one. The shared one is always the same, and
+   * a project there is known by its name alone. That is enough, as projects on one machine share what is on it.
+   * Nothing in a machine is asked who it is.
+   */
+  private async homeOf(machine: string): Promise<string | null> {
+    if (machine === SHARED) return SHARED;
+    try {
+      const { birthtimeMs, ino } = await stat(join(this.home, 'vm', machine));
+      // Where that is not known, the next page gets a new store.
+      return birthtimeMs ? `${birthtimeMs} ${ino}` : null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'none';
+      throw error;
+    }
+  }
+
+  async tidyPages(only?: string): Promise<void> {
+    await this.pageStores()?.tidy(async (key, of) => {
+      if (only && key !== only) return true;
+      const [, kind, name] = /^(\w+):(.*)$/.exec(key)!;
+      if (kind === 'app') return (await this.store.installation(name)) === of;
+      const hasBoard = existsSync(this.file(name));
+      if (of === SHARED || of === 'none') return hasBoard;
+      return (await this.homeOf(name)) === of;
+    });
   }
 
   private async reachPort(machine: string, port: number): Promise<Duplex> {
@@ -450,6 +519,7 @@ export class DesktopHost implements Host {
   }
 
   close(): void {
+    this.stores?.close();
     this.plugins.close();
     this.helpers.close();
     for (const page of this.pages.values()) page.close();
