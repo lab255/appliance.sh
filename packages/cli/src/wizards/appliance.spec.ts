@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import * as prompts from '@inquirer/prompts';
 import { applianceFullInput } from '@appliance.sh/sdk';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { askForManifest, guessManifest, offerManifest } from './appliance.js';
+import { askForManifest, fillManifest, guessManifest, offerManifest } from './appliance.js';
 
 vi.mock('@inquirer/prompts');
 
@@ -88,6 +88,14 @@ it('refuses a name that can not be deployed', async () => {
   const { validate } = vi.mocked(prompts.input).mock.calls[0][0];
   expect(validate!('my-shop')).toBe(true);
   expect(validate!('My Shop')).toContain('lowercase');
+});
+
+it('keeps a field that is only called like the one of a framework', async () => {
+  const container = { name: 'shop', type: 'container', port: 80, framework: { extra: 5 } } as never;
+  expect(await askForManifest(container)).toMatchObject({ framework: { extra: 5 } });
+  expect(fillManifest(container, { name: 'shop2' })).toMatchObject({ name: 'shop2', framework: { extra: 5 } });
+  const project = { name: 'shop', type: 'framework', framework: 'node' } as never;
+  expect(fillManifest(project, { type: 'container' })).toEqual({ name: 'shop', type: 'container', port: 8080 });
 });
 
 it('keeps what the questions do not cover, and drops the framework of a container', async () => {

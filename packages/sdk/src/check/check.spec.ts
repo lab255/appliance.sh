@@ -248,14 +248,15 @@ describe('a private key', () => {
   it('is found at any depth in what an image is built from, unless .dockerignore leaves it out', () => {
     const folder = { Dockerfile: '', 'a/b/c/d.key': 'x', 'node_modules/a.key': 'x', 'keys/own.key': 'x' };
     const sent = (ignore: Record<string, string>, dockerfile?: string) =>
-      files(checkContext(folderOf({ ...folder, ...ignore }), dockerfile)).sort();
+      files(checkContext(folderOf({ ...folder, ...ignore }), { dockerfile })).sort();
     expect(sent({})).toEqual(['a/b/c/d.key', 'keys/own.key', 'node_modules/a.key']);
     expect(sent({ '.dockerignore': 'node_modules\n**/d.key' })).toEqual(['keys/own.key']);
     expect(sent({ '.dockerignore': '*\n!keys' })).toEqual(['keys/own.key']);
     expect(sent({ '.dockerignore': '*\n!a/b/c/*.key' })).toEqual(['a/b/c/d.key']);
-    // The one of the Dockerfile itself comes first.
+    // With a list for this Dockerfile, both count: not every builder reads the same one.
     const own = { '.dockerignore': '*', 'web.Dockerfile.dockerignore': 'a\nkeys' };
     expect(sent(own, 'web.Dockerfile')).toEqual(['node_modules/a.key']);
+    expect(sent({ 'Dockerfile.dockerignore': '*' })).toHaveLength(3);
   });
 
   it('is not called absent when there are too many files to look at', () => {

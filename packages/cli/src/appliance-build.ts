@@ -13,6 +13,7 @@ import {
 } from './utils/common.js';
 import {
   buildApplianceZip,
+  buildFolders,
   hostContexts,
   noteSecrets,
   packableManifest,
@@ -90,8 +91,12 @@ if (packageMode) {
               `Next: to run this project as it is, use ${howToRun(manifestPath)}.`
           );
         }
-        const isBuilt = !opts.image.length && !opts.build.length;
-        const manifest = packableManifest(raw, projectDir, path.basename(manifestPath), { isBuilt });
+        const manifest = packableManifest(
+          raw,
+          projectDir,
+          path.basename(manifestPath),
+          buildFolders(projectDir, opts.image, opts.build)
+        );
         const outputPath = path.resolve(opts.out ?? `${manifest.name}.appliance.zip`);
         const result = await packageRunnableAppliance({
           manifest,

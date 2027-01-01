@@ -32,7 +32,9 @@ import {
   checkContext,
   checkFolder,
   checkManifest,
+  filesToBuild,
   type FolderOptions,
+  ignoredBy,
   isPrivateKey,
   manifestProblem,
   withoutNotes,
@@ -320,6 +322,15 @@ function buildSource(value: string): ImageSource {
   return { context: context || '.', ...(dockerfile ? { dockerfile } : {}) };
 }
 
+/** What `appliance package` builds from, for the look at the folder before it. */
+export function buildFolders(projectDir: string, images: string[], builds: string[]): FolderOptions {
+  const contexts = builds.map((build) => {
+    const { context } = buildSource(build.slice(build.indexOf('=') + 1)) as { context: string };
+    return path.relative(projectDir, path.resolve(projectDir, context)).split(path.sep).join('/');
+  });
+  return { isBuilt: !images.length && !builds.length, contexts };
+}
+
 /** Find build folders under the project on this computer. */
 export function hostContexts(projectDir: string, build: BuildImage): BuildImage {
   const looked = new Set<string>();
@@ -333,7 +344,7 @@ export function hostContexts(projectDir: string, build: BuildImage): BuildImage 
     for (const name of [dockerfile, `${dockerfile}.dockerignore`, '.dockerignore']) refuseLinkOut(context, name);
     // Once for all platforms: an image is built for each.
     if (!looked.has(`${context}#${dockerfile}`)) {
-      const problems = checkContext(projectFolder(context), dockerfile.split(path.sep).join('/'));
+      const problems = checkContext(projectFolder(context), { dockerfile: dockerfile.split(path.sep).join('/') });
       if (problems.length) throw new ManifestError(path.relative(projectDir, context) || 'This folder', problems);
       looked.add(`${context}#${dockerfile}`);
     }
@@ -462,26 +473,16 @@ type FrameworkAppliance = Extract<ApplianceFullInput, { type: 'framework' }>;
 
 /**
  * Container appliances ship their build context: Dockerfile + source.
- * `.dockerignore` patterns are honored so the zip matches what a
- * local `docker build .` would have sent to the daemon.
+ * `.dockerignore` leaves out of the zip what it leaves out of a local
+ * `docker build .`, and `appliance check` looks at the same files.
  */
 function packageContainerSource(archive: archiver.Archiver, output: string[]) {
   if (!fs.existsSync('Dockerfile')) {
     throw new Error('Container appliances need a Dockerfile next to appliance.json.');
   }
   console.error(chalk.dim('Packaging container build context (built server-side).'));
-  packageBundle(archive, undefined, undefined, [...output, ...readDockerignore()]);
-}
-
-/** Best-effort .dockerignore → glob ignore patterns (skips negations). */
-function readDockerignore(): string[] {
-  if (!fs.existsSync('.dockerignore')) return [];
-  return fs
-    .readFileSync('.dockerignore', 'utf-8')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('#') && !l.startsWith('!'))
-    .map((l) => (l.endsWith('/') ? `${l}**` : l));
+  const isOutput = ignoredBy([...output, ...ALWAYS_EXCLUDES].join('\n'));
+  for (const name of filesToBuild(projectFolder('.'))) if (!isOutput.has(name)) archive.file(name, { name });
 }
 
 function packageFramework(

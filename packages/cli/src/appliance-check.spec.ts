@@ -6,7 +6,7 @@ import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applianceFileSchema, jsonMistake } from '@appliance.sh/sdk';
 import { ROWS, V1, V1_FOLDER, V2, V2_FOLDER } from '../../sdk/src/check/check.data.js';
-import { hostContexts, packableManifest, packageRunnableAppliance } from './utils/build-package.js';
+import { buildFolders, hostContexts, packableManifest, packageRunnableAppliance } from './utils/build-package.js';
 import { verifyBundle } from './utils/bundle-read.js';
 import { extractApplianceFile, registerManifestOptions } from './utils/common.js';
 import { readManifestFile } from './utils/project-file.js';
@@ -335,6 +335,33 @@ describe('an app file', () => {
     write('server/web', '');
     write('server/web.dockerignore', 'x');
     expect(() => from({ context: 'server', dockerfile: 'web' })).toThrow('looks like a private key');
+  });
+
+  it('is refused for a key only where the key is built from, however the folder is named', () => {
+    write('assets/icon.png', '');
+    write('dev.key', KEY);
+    write('Dockerfile', '');
+    write('.dockerignore', 'dev.key');
+    const pack = (...builds: string[]) => {
+      packableManifest(V2, dir, 'appliance.json', buildFolders(dir, [], builds));
+      const [folder, dockerfile] = (builds[0] ?? '.').split('#');
+      return hostContexts(dir, async () => {})({ context: folder, dockerfile }, 'linux/arm64', path.join(dir, 'i.tar'));
+    };
+    for (const builds of [[], ['.'], ['./']]) expect(() => pack(...builds)).not.toThrow();
+    write('web', '');
+    write('web.dockerignore', '');
+    expect(() => pack('.#web')).toThrow('dev.key looks like a private key');
+
+    const services = { web: { type: 'container', payload: V2.payload, ports: V2.ports } };
+    const app = { ...V2, type: 'compound', payload: undefined, ports: undefined, services };
+    write('appliance.json', { ...app, ui: { ...V2.ui, service: 'web' } });
+    const raw = readManifestFile(path.join(dir, 'appliance.json'));
+    write('server/a.key', KEY);
+    const says = () => packableManifest(raw, dir, 'appliance.json', buildFolders(dir, [], ['web=server']));
+    expect(says).not.toThrow(); // it is looked at when the image is built
+    expect(() => packableManifest(raw, dir)).toThrow('server/a.key looks like a private key');
+    write('server/.dockerignore', '*.key');
+    expect(() => packableManifest(raw, dir)).not.toThrow();
   });
 
   it('can be made with an image that is ready, whatever is in the folder that it was built from', () => {

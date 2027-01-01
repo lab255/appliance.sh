@@ -44,7 +44,8 @@ export async function askForManifest(current: Partial<ApplianceInput>, given: An
     const port = given.port ?? (await promptForAppliancePort(current));
     const platform = given.platform ?? (await promptForAppliancePlatform(current));
     const manifest = { ...current, name, type, port, platform } as ApplianceInput & { framework?: string };
-    delete manifest.framework; // means nothing for a container
+    // Of a project that was none. Another field of this name is not ours.
+    if (current.type !== ApplianceType.container) delete manifest.framework;
     return manifest;
   }
   if (given.type || type === ApplianceType.other) return { ...current, name, type } as ApplianceInput;
@@ -59,7 +60,8 @@ export function fillManifest(current: Partial<ApplianceInput>, given: Answers): 
   const type = given.type ?? current.type;
   const port = type === ApplianceType.container ? { port: 8080 } : {};
   const manifest = { ...port, ...current, ...given } as ApplianceInput & { framework?: string };
-  if (type === ApplianceType.container && given.framework === undefined) delete manifest.framework;
+  const isSwitched = type === ApplianceType.container && current.type !== ApplianceType.container;
+  if (isSwitched && given.framework === undefined) delete manifest.framework;
   return manifest;
 }
 

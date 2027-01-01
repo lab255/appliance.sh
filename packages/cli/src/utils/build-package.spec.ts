@@ -3,9 +3,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
-import { applianceFullInput } from '@appliance.sh/sdk';
+import { applianceFullInput, checkFolder } from '@appliance.sh/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApplianceZip, hostContexts } from './build-package.js';
+import { projectFolder } from './project-file.js';
 import { withTempFolder } from './temp-folder.js';
 
 // What `appliance build` puts in the zip, and what it leaves alone.
@@ -254,6 +255,46 @@ describe.skipIf(process.platform === 'win32')('a link that leads out of the proj
 
     expect(run).toThrow(`${name} is a link to a place outside this folder`);
     expect(buildImage).not.toHaveBeenCalled();
+  });
+});
+
+describe('the zip of a project with a Dockerfile', () => {
+  const container = { type: 'container', port: 8080 };
+  const FILES = ['dev.key', 'src/a.js', 'src/deep/b.key', 'keys/c.key', 'web/node_modules/d.js', 'node_modules/e.js'];
+
+  // The keys are what `check` names, so both have to go by the same files.
+  it.each<[string, Record<string, string>, string[]]>([
+    ['none', {}, ['dev.key', 'keys/c.key', 'src/a.js', 'src/deep/b.key', 'web/node_modules/d.js']],
+    ['a slash before a name', { '.dockerignore': '/dev.key' }, FILES.slice(1, 5)],
+    ['a folder without a slash', { '.dockerignore': 'keys\nsrc' }, ['dev.key', 'web/node_modules/d.js']],
+    ['a pattern for the top only', { '.dockerignore': '*.key\nweb' }, FILES.slice(1, 4)],
+    ['what is taken back', { '.dockerignore': '*\n!src\nsrc/deep' }, ['src/a.js']],
+    [
+      'the list of the Dockerfile itself',
+      { '.dockerignore': '*', 'Dockerfile.dockerignore': '**/*.key\nDocker*' },
+      ['src/a.js', 'web/node_modules/d.js'],
+    ],
+  ])('leaves out what Docker does: %s', async (_, lists, expected) => {
+    for (const name of [...FILES, '.env', '.aws/credentials', 'image.tar'])
+      write(name, name.endsWith('.key') ? 'x' : '');
+    write('Dockerfile', 'FROM scratch');
+    for (const [name, text] of Object.entries(lists)) write(name, text);
+
+    const files = (await build(container))
+      .map(([name]) => name)
+      .filter((name) => !/^(?:Docker|appliance\.json)/.test(name));
+    expect(files.sort()).toEqual([...expected].sort());
+    const keys = checkFolder({ manifest: 'v1', ...container }, projectFolder(dir), []);
+    expect(keys.map(({ message }) => message.split(' ')[0]).sort()).toEqual(
+      expected.filter((name) => name.endsWith('.key')).sort()
+    );
+  });
+
+  it('has the Dockerfile and the manifest, whatever is left out', async () => {
+    write('Dockerfile', 'FROM scratch');
+    write('.dockerignore', '*');
+    fs.mkdirSync('empty');
+    expect((await build(container)).map(([name]) => name).sort()).toEqual(['Dockerfile', 'appliance.json']);
   });
 });
 

@@ -39,6 +39,8 @@ export const BUILD_FILES: readonly string[] = ['Dockerfile', '.dockerignore', 'p
 export interface FolderOptions {
   /** Whether the image of a container is built from this folder, and not from another or ready already. */
   isBuilt?: boolean;
+  /** The folders in this one that images are built from, which `checkContext` looks at. */
+  contexts?: readonly string[];
 }
 
 /**
@@ -49,17 +51,17 @@ export function checkFolder(
   raw: unknown,
   folder: ProjectFolder,
   found: readonly ManifestProblem[],
-  { isBuilt = true }: FolderOptions = {}
+  { isBuilt = true, contexts = [] }: FolderOptions = {}
 ): ManifestProblem[] {
   const kind = manifestKind(raw);
   const problems = kind === 'v1' ? project(raw, folder) : kind === 'v2' ? app(raw, folder) : [];
   const fields = new Set(found.filter(({ level }) => level === 'problem').map(({ path }) => path));
-  const isContext = isBuilt && valueAt(raw, ['type']) === 'container';
+  const type = valueAt(raw, ['type']);
   const said = (path: string) => problems.some(({ message }) => message.startsWith(`${visible(path)} `));
   return [
     ...problems.filter(({ path }) => !fields.has(path)),
-    ...(isContext ? checkContext(folder) : []),
-    ...strays(folder, isContext)
+    ...(type === 'container' && isBuilt ? checkContext(folder, kind === 'v1' ? { isProject: true } : {}) : []),
+    ...strays(folder, String(type), contexts)
       .filter(({ path }) => !said(path))
       .map(({ problem }) => problem),
   ];
@@ -147,17 +149,47 @@ function app(raw: unknown, folder: ProjectFolder): ManifestProblem[] {
   return problems;
 }
 
+/** What is never in the zip of a project, besides what begins with a dot. Its manifest is in it in another form. */
+const NEVER_SENT = ignoredBy('appliance.json\nappliance.zip\n*.tar\nnode_modules');
+
+export interface ContextOptions {
+  dockerfile?: string;
+  /** Whether it is a project to run and deploy, which is sent as a zip first. */
+  isProject?: boolean;
+}
+
+/** What is not sent to build an image from a folder. */
+function leftOut(folder: ProjectFolder, { dockerfile = 'Dockerfile', isProject }: ContextOptions): Walk['isLeftOut'] {
+  const [own, general] = [`${dockerfile}.dockerignore`, '.dockerignore'].map((name) =>
+    folder.text(name, MOST_KEY_BYTES)
+  );
+  // Docker takes the list with the name of the Dockerfile only, and its older
+  // builder the other one only. Which of them builds an app is not known here,
+  // so it has to be in both. The zip of a project holds what the first takes.
+  const lists = own === undefined || isProject ? [own ?? general ?? ''] : [own, general ?? ''];
+  const ignored = lists.map(ignoredBy);
+  const isWhole = ignored.every((list) => list.isWhole);
+  return (path, kind) => {
+    if (isProject && (path.split('/').some((name) => name.startsWith('.')) || NEVER_SENT.has(path))) return true;
+    // The builder needs it in any case.
+    return path !== dockerfile && (kind !== 'folder' || isWhole) && ignored.every((list) => list.has(path));
+  };
+}
+
+/** What the zip of a project with a Dockerfile holds: files, links and folders. */
+export function filesToBuild(folder: ProjectFolder): string[] {
+  const paths: string[] = [];
+  walk(folder, { most: Infinity, isLeftOut: leftOut(folder, { isProject: true }) }, ({ path }) => paths.push(path));
+  return paths;
+}
+
 /**
  * The private keys in a folder that an image is built from: each file that is
  * sent to the builder is looked at, and none that `.dockerignore` leaves out.
  */
-export function checkContext(folder: ProjectFolder, dockerfile = 'Dockerfile'): ManifestProblem[] {
+export function checkContext(folder: ProjectFolder, options: ContextOptions = {}): ManifestProblem[] {
   const problems: ManifestProblem[] = [];
-  // Docker takes the one with the name of the Dockerfile first.
-  const text = [`${dockerfile}.dockerignore`, '.dockerignore'].map((name) => folder.text(name, MOST_KEY_BYTES));
-  const ignored = ignoredBy(text.find((each) => each !== undefined) ?? '');
-  const isLeftOut = (path: string, kind: FolderEntry['kind']) =>
-    (kind !== 'folder' || ignored.isWhole) && ignored.has(path);
+  const isLeftOut = leftOut(folder, options);
   const isWhole = walk(folder, { most: MOST_BUILD_ENTRIES, isLeftOut }, ({ kind, path, size }) => {
     if (kind === 'file' && isPrivateKey(folder, path, size)) {
       problems.push(problem('folder.key:build', [], visible(path)));
@@ -167,18 +199,33 @@ export function checkContext(folder: ProjectFolder, dockerfile = 'Dockerfile'): 
   return problems;
 }
 
-/** What lies around near the top of the folder and should not be there. */
-function strays(folder: ProjectFolder, isContext: boolean): Array<{ path: string; problem: ManifestProblem }> {
+/**
+ * What lies around near the top of the folder and should not be there. Of a
+ * container only links: its keys are the business of `checkContext`.
+ */
+function strays(
+  folder: ProjectFolder,
+  type: string,
+  contexts: readonly string[]
+): Array<{ path: string; problem: ManifestProblem }> {
   const found: Array<{ path: string; problem: ManifestProblem }> = [];
+  const isBuiltFrom = (path: string) => contexts.some((context) => !context || path.startsWith(`${context}/`));
+  // The folder of each service can have one. Which folder that is, the file does not say.
+  const isIgnored = (path: string) =>
+    type === 'compound' &&
+    path.split('/').some((_, index, parts) => {
+      const text = folder.text([...parts.slice(0, index), '.dockerignore'].join('/'), MOST_KEY_BYTES);
+      return text !== undefined && ignoredBy(text).has(parts.slice(index).join('/'));
+    });
   const isLeftOut = (path: string) => SKIPPED.includes(path);
   const isWhole = walk(folder, { levels: 2, most: MOST_ENTRIES, isLeftOut }, ({ kind, path, size }) => {
     if (kind === 'link' && folder.look(path) === 'outside') {
       found.push({ path, problem: problem('folder.link', [], visible(path)) });
-    } else if (kind === 'file' && !isContext && isPrivateKey(folder, path, size)) {
-      found.push({ path, problem: problem('folder.key', [], visible(path)) });
+    } else if (kind === 'file' && type !== 'container' && !isBuiltFrom(path) && isPrivateKey(folder, path, size)) {
+      if (!isIgnored(path)) found.push({ path, problem: problem('folder.key', [], visible(path)) });
     }
   });
-  if (!isWhole && !isContext) found.push({ path: '', problem: problem('folder.many', [], MOST_ENTRIES) });
+  if (!isWhole && type !== 'container') found.push({ path: '', problem: problem('folder.many', [], MOST_ENTRIES) });
   return found;
 }
 
