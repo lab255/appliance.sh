@@ -210,12 +210,14 @@ export function grantManifestEntitlements(
     const retainedUsage = Object.fromEntries(
       Object.entries(current?.usage ?? {}).filter(([id]) => grants.some((grant) => grant.id === id))
     );
+    // One that keeps what was allowed is still the same installation: its own id comes last, after that of this update.
+    const same = current?.state === 'installed' ? `:${current.installerId.split(':').pop()}` : '';
     const payload: EntitlementRecordInput = {
       appId: manifest.name,
       version: manifest.version,
       license: manifest.license,
       grantedAt: approvedAt,
-      installerId: `${installer}:${randomUUID()}`,
+      installerId: `${installer}:${randomUUID()}${same}`,
       state: 'installed',
       grants,
       usage: retainedUsage,
