@@ -69,13 +69,11 @@ describe('credential helper npm and release layouts', () => {
       path.resolve(import.meta.dirname, '../../../.github/workflows/release-cli-binaries.yml'),
       'utf-8'
     );
-    for (const triple of [
-      'aarch64-apple-darwin',
-      'x86_64-apple-darwin',
-      'x86_64-unknown-linux-gnu',
-      'aarch64-unknown-linux-gnu',
-    ]) {
+    for (const triple of ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu']) {
       expect(workflow).toContain(`triple: ${triple}`);
+    }
+    for (const triple of ['aarch64-apple-darwin', 'x86_64-apple-darwin']) {
+      expect(workflow).toContain(`appliance-credhelper-${triple}.sha256`);
     }
     expect(workflow).toContain('appliance-credhelper-x86_64-pc-windows-msvc.exe');
     expect(workflow).toContain('uses: ./.github/workflows/credential-helper.yml');

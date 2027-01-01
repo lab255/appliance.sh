@@ -63,6 +63,8 @@ jobs:
           node scripts/check-handler-anchors.mjs
       - name: Check how a release becomes the latest
         run: node --test .github/scripts/latest-release.test.mjs
+      - name: Check that nothing for Mac is released before it is signed
+        run: node --test .github/scripts/mac-commands.test.mjs
       # The TypeScript half of the `pnpm verify` green bar. The Rust half
       # runs on macOS in verify-rust below, where packages/vm is developed
       # and the Virtualization.framework backend compiles.

@@ -1,0 +1,95 @@
+name: Sign the commands for Mac
+description: >-
+  Signs the four programs for Mac that people download on their own, has Apple check them,
+  and fails unless each is as it should be. On Apple silicon. Without `released` they are
+  signed for this computer only, which needs no secrets, so that the same steps can be tried
+  on a pull request. It installs nothing, and takes its one script from this repository.
+
+inputs:
+  from:
+    description: The folder with the programs, not signed yet.
+    required: true
+  to:
+    description: The folder for the signed ones. Their checksums are in it only once all is checked.
+    required: true
+  version:
+    description: What `appliance --version` has to say.
+    required: true
+  released:
+    description: '"true" signs with our Developer ID. Then all of the following are needed.'
+    default: 'false'
+  certificate:
+    description: The Developer ID with its key, in base64.
+    default: ''
+  certificate-password:
+    description: Its password.
+    default: ''
+  apple-id:
+    description: The login for Apple's check.
+    default: ''
+  apple-password:
+    description: Its password.
+    default: ''
+  apple-team-id:
+    description: Its team.
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    # Only in this keychain, which is deleted before any of the programs is started.
+    - name: Import the certificate
+      if: inputs.released == 'true'
+      shell: bash
+      env:
+        KEYCHAIN: ${{ github.workspace }}/../mac-commands.keychain-db
+        APPLE_CERTIFICATE: ${{ inputs.certificate }}
+        APPLE_CERTIFICATE_PASSWORD: ${{ inputs.certificate-password }}
+      run: |
+        set -euo pipefail
+        test -n "$APPLE_CERTIFICATE" || { echo "::error::APPLE_CERTIFICATE is not there"; exit 1; }
+        password=$(uuidgen)
+        security create-keychain -p "$password" "$KEYCHAIN"
+        security set-keychain-settings -lut 21600 "$KEYCHAIN"
+        security unlock-keychain -p "$password" "$KEYCHAIN"
+        certificate=$(mktemp)
+        trap 'rm -f "$certificate"' EXIT
+        base64 --decode <<< "$APPLE_CERTIFICATE" > "$certificate"
+        # -x: what runs in this job can sign with the key, but not take it out.
+        security import "$certificate" -x -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$KEYCHAIN"
+        security list-keychain -d user -s "$KEYCHAIN" login.keychain
+        security set-key-partition-list -S apple-tool:,apple: -k "$password" "$KEYCHAIN" > /dev/null
+
+    - name: Sign them
+      shell: bash
+      env:
+        KEYCHAIN: ${{ github.workspace }}/../mac-commands.keychain-db
+        FROM: ${{ inputs.from }}
+        TO: ${{ inputs.to }}
+        RELEASED: ${{ inputs.released == 'true' && 'released' || '' }}
+      run: node .github/scripts/mac-commands.mjs sign "$FROM" "$TO" $RELEASED
+
+    - name: Delete the certificate
+      if: always()
+      shell: bash
+      env:
+        KEYCHAIN: ${{ github.workspace }}/../mac-commands.keychain-db
+      run: if [ -f "$KEYCHAIN" ]; then security delete-keychain "$KEYCHAIN"; fi
+
+    - name: Have Apple check them
+      if: inputs.released == 'true'
+      shell: bash
+      env:
+        TO: ${{ inputs.to }}
+        APPLE_ID: ${{ inputs.apple-id }}
+        APPLE_PASSWORD: ${{ inputs.apple-password }}
+        APPLE_TEAM_ID: ${{ inputs.apple-team-id }}
+      run: node .github/scripts/mac-commands.mjs notarize "$TO"
+
+    - name: Check the signatures, and start them
+      shell: bash
+      env:
+        TO: ${{ inputs.to }}
+        VERSION: ${{ inputs.version }}
+        RELEASED: ${{ inputs.released == 'true' && 'released' || '' }}
+      run: node .github/scripts/mac-commands.mjs check "$TO" "$VERSION" $RELEASED
