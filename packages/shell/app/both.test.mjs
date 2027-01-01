@@ -189,7 +189,7 @@ test('each program is in it once, signed, with only the rights it needs', () => 
       ...(signedHere ? ['com.apple.security.cs.disable-library-validation'] : []),
     ],
     [native]: [],
-    'Helpers/Appliance.app/Contents/MacOS/appliance': [],
+    'Helpers/Appliance.app/Contents/MacOS/appliance': ['com.apple.security.cs.allow-jit'],
     'Helpers/Appliance.app/Contents/MacOS/appliance-credhelper': [],
     'Helpers/Appliance.app/Contents/MacOS/appliance-desktop': [],
     'Helpers/Appliance.app/Contents/Resources/vm-bin/appliance-vm': ['com.apple.security.virtualization'],

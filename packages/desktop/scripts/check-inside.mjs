@@ -27,7 +27,8 @@ export const differences = (one, other) =>
 
 /** The programs of the app from the inside out: who they say they are, and all entitlements that they have. */
 export const PROGRAMS = [
-  { path: 'Contents/MacOS/appliance', id: 'appliance', rights: [] },
+  // Without this right Bun can't compile while it runs, and packaging a project takes two to four times as long.
+  { path: 'Contents/MacOS/appliance', id: 'appliance', rights: ['com.apple.security.cs.allow-jit'] },
   { path: 'Contents/MacOS/appliance-credhelper', id: 'appliance-credhelper', rights: [] },
   {
     path: 'Contents/Resources/vm-bin/appliance-vm',
@@ -37,6 +38,8 @@ export const PROGRAMS = [
   // The app, which is signed together with its main program.
   { path: '', id: 'sh.appliance.desktop', rights: [] },
 ];
+/** In the ordinary app Tauri signs the command, without that right. */
+const ORDINARY = PROGRAMS.map((program) => (program.id === 'appliance' ? { ...program, rights: [] } : program));
 const MAIN = 'Contents/MacOS/appliance-desktop';
 
 /** What a program says. codesign says some of it as if it were an error. */
@@ -71,8 +74,8 @@ const plainXml = (text) =>
  * `codesign` also succeeds when it has nothing to say, so each answer is compared
  * with what is known.
  */
-export function checkPrograms(app, ask = read) {
-  for (const { path, id, rights } of PROGRAMS) {
+export function checkPrograms(app, ask = read, programs = PROGRAMS) {
+  for (const { path, id, rights } of programs) {
     const program = join(app, path);
     const say = (what) => `${program}: ${what}`;
     const signature = ask('codesign', '-dv', program);
@@ -103,7 +106,8 @@ export function checkLike(app, ordinary, team, ask = read) {
   assert.match(team ?? '', /^[A-Z0-9]{10}$/, 'name the team that signed both');
   const info = (one) => JSON.parse(ask('plutil', '-convert', 'json', '-o', '-', join(one, 'Contents/Info.plist')));
   assert.deepEqual(differences(info(app), info(ordinary)), DIFFERENT);
-  for (const one of [app, ordinary]) checkPrograms(one, ask);
+  checkPrograms(app, ask);
+  checkPrograms(ordinary, ask, ORDINARY);
   for (const { path, id } of PROGRAMS) {
     const requirements = [app, ordinary].map((one) => {
       const requirement = ask('codesign', '-d', '-r-', join(one, path));

@@ -116,8 +116,9 @@ place. It only says that there is a newer package.
 
 It opens only from its package: see the next section. Only the `.app` is made, without a disk image or an archive for
 updates, and it needs no key for updates. The build signs each program on its own and then the app, with the Developer ID
-when there is one and otherwise for this computer only. All have the hardened runtime. Only `appliance-vm` has an
-entitlement, the one for virtual machines, as in our disk image. It is not notarised: that is for the whole package.
+when there is one and otherwise for this computer only. All have the hardened runtime. Two have an
+entitlement: `appliance-vm` the one for virtual machines, and `appliance` the one to compile while it runs, without which
+packaging a project takes two to four times as long. It is not notarised: that is for the whole package.
 
 `scripts/check-inside.mjs` checks all this at the end. Run it again with the app from the disk image of the same version as a
 second path, and with the team that signed both as a third word: then it also checks that macOS takes the two for the

@@ -26,5 +26,10 @@ const source = fileURLToPath(new URL('stand-in/main.swift', import.meta.url));
 run('swiftc', '-target', 'arm64-apple-macos11.0', source, '-o', join(app, 'Contents/MacOS/appliance-desktop'));
 // The one that is inside a released app has it already.
 run('plutil', '-replace', 'ApplianceInside', '-bool', 'true', join(app, 'Contents/Info.plist'));
-run('codesign', '--force', '--options', 'runtime', '--sign', '-', '--identifier', 'sh.appliance.desktop', app);
+const sign = (path, id, ...rights) =>
+  run('codesign', '--force', '--options', 'runtime', '--sign', '-', '--identifier', id, ...rights, path);
+// Like the build of the earlier desktop does it. In a release up to 1.80.0 it has no rights.
+const command = fileURLToPath(new URL('../../desktop/scripts/command.entitlements', import.meta.url));
+sign(join(app, 'Contents/MacOS/appliance'), 'appliance', '--entitlements', command);
+sign(app, 'sh.appliance.desktop');
 console.log(app);

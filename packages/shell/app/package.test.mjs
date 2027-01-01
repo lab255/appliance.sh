@@ -14,7 +14,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { checkRights } from '../scripts/rights.mjs';
+import { checkRights, readSignature, rightsIn } from '../scripts/rights.mjs';
 import { digest, readSource } from '../src/self-files.ts';
 import { signal } from './ci.mjs';
 
@@ -66,7 +66,8 @@ test('each program in it is signed, with only the rights it needs', () => {
   const expected = {
     'MacOS/appliance-app': [],
     [`MacOS/${build.name}`]: cs('allow-jit', ...(signedHere ? ['disable-library-validation'] : [])),
-    'MacOS/appliance': [],
+    // Those of a release up to 1.80.0 have none.
+    'MacOS/appliance': rightsIn(readSignature(inside('MacOS/appliance'))).length ? cs('allow-jit') : [],
     'MacOS/appliance-credhelper': [],
     'Resources/vm-bin/appliance-vm': ['com.apple.security.virtualization'],
     'Resources/shell/.aluminium/packages/aluminium-node/node_modules/@aluminium/node-darwin-arm64/aluminium.node': [],
