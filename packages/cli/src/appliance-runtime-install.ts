@@ -694,6 +694,8 @@ export interface UninstallOptions {
   deleteData?: (appId: string) => void | Promise<void>;
   /** Without a target: a yes to deleting its data, also if several workspaces have the app. */
   allTargets?: boolean;
+  /** The input is an id, and never the name of another app. */
+  byId?: boolean;
   /** Asks for that yes. Without it, such an app stays. */
   confirmSeveral?: (several: SeveralCopies) => Promise<boolean>;
   /** Told which workspaces it was removed from. */
@@ -718,39 +720,46 @@ const severalText = ({ app, workspaces }: SeveralCopies) =>
 
 export async function uninstallInstalledApp(input: string, options: UninstallOptions = {}): Promise<InstalledApp> {
   const root = options.root ?? runtimeRoot();
-  let agreed = '';
-  for (;;) {
-    const outcome = await withInstallLock(
-      entitlementHomeForRuntimeRoot(root),
-      `uninstalling ${input}`,
-      async (): Promise<InstalledApp | { several: SeveralCopies; seen: string }> => {
-        const copies = copiesToUninstall(input, options.target?.trim(), root);
-        const seen = JSON.stringify(copies.map(({ target, app }) => [target, app.appId, app.digest]));
-        const deletes = !options.keepData && copies.some((copy) => hasData(copy, root));
-        if (copies.length > 1 && deletes && !options.allTargets && agreed !== seen)
-          return { several: { app: copies[0]!.app, workspaces: copies.map(({ target }) => target).sort() }, seen };
-        return uninstallInLock(input, copies, options, root);
-      }
-    );
-    if (!('several' in outcome)) return outcome;
-    // Others can go on while a person thinks about it, and then the question comes again.
-    if (!(await options.confirmSeveral?.(outcome.several))) throw new SeveralCopiesError(outcome.several);
-    agreed = outcome.seen;
-  }
+  const inLock = <T>(act: () => Promise<T>) =>
+    withInstallLock(entitlementHomeForRuntimeRoot(root), `uninstalling ${input}`, act);
+  const asked = await inLock(async () => {
+    const copies = copiesToUninstall(input, options, root);
+    const deletes = !options.keepData && copies.some((copy) => hasData(copy, root));
+    return copies.length > 1 && deletes && !options.allTargets
+      ? { copies }
+      : { removed: await uninstallInLock(input, copies, options, root) };
+  });
+  if (asked.removed) return asked.removed;
+  const { app } = asked.copies[0]!;
+  const several = { app, workspaces: asked.copies.map(({ target }) => target).sort() };
+  if (!(await options.confirmSeveral?.(several))) throw new SeveralCopiesError(several);
+  return inLock(async () => {
+    // The yes is for this app as it was then, and for no other one that has its name by now.
+    const copies = findAppWithId(app.appId, root)?.copies ?? [];
+    if (asDescribed(copies) !== asDescribed(asked.copies)) {
+      throw new Error(`Nothing was uninstalled, because '${app.name}' changed during the question. Try again.`);
+    }
+    return uninstallInLock(input, copies, options, root);
+  });
 }
+
+const asDescribed = (copies: InstalledCopy[]) =>
+  JSON.stringify(copies.map(({ target, app }) => [target, app.digest, app.installedAt]).sort());
 
 const hasData = ({ target, app }: InstalledCopy, root: string) =>
   app.controlsSummary.mounts.length > 0 || fs.existsSync(installedAppDataDirectory(target, app.appId, root));
 
 /** With a workspace it goes from there. Without one it goes from this computer, so from each that has it. */
-function copiesToUninstall(input: string, target: string | undefined, root: string): InstalledCopy[] {
+function copiesToUninstall(input: string, options: UninstallOptions, root: string): InstalledCopy[] {
+  const target = options.target?.trim();
   if (target === undefined) {
-    const found = findInstalledApp(input, root);
+    const found = options.byId ? findAppWithId(input, root) : findInstalledApp(input, root);
     if (!found) throw new Error(`Installed app '${input}' was not found.`);
     return [found, ...found.copies.filter((copy) => copy.target !== found.target)];
   }
   const app = resolveInstalledApp(input, target, root);
-  if (!app) throw new Error(`Installed app '${input}' was not found for target '${target}'.`);
+  if (!app || (options.byId && app.appId !== input))
+    throw new Error(`Installed app '${input}' was not found for target '${target}'.`);
   return [{ target, app }];
 }
 
@@ -1044,9 +1053,10 @@ export async function runRuntimeUninstallCommand(
       'If several workspaces have the app and it has saved something, this asks first. --all-targets is a yes.'
     );
     console.log('With --target, the app goes from that workspace only. Its data stays while another one has the app.');
+    console.log('With --by-id, <app> is an id, and never the name of another app. For other programs.');
     return;
   }
-  const input = appIn(args, { flags: ['--all-targets', '--keep-data'], values: ['--target'] });
+  const input = appIn(args, { flags: ['--all-targets', '--by-id', '--keep-data'], values: ['--target'] });
   if (!input) throw new Error('Usage: appliance runtime uninstall <app> [--keep-data]');
   const target = optionValue(args, '--target');
   const allTargets = args.includes('--all-targets');
@@ -1059,6 +1069,7 @@ export async function runRuntimeUninstallCommand(
     removed = await uninstallInstalledApp(input, {
       target,
       allTargets,
+      byId: args.includes('--by-id'),
       keepData,
       stop,
       revokePolicy,
@@ -1107,6 +1118,7 @@ export function runRuntimeListCommand(args: string[]): void {
     throw new Error('Usage: appliance runtime list [--target <workspace> | --all-targets] [--json]');
   const root = runtimeRoot();
   const target = optionValue(args, '--target')?.trim();
+  if (target && args.includes('--all-targets')) throw new Error('Use --target or --all-targets, and not both.');
   const warn = ({ message }: Error) => console.error(chalk.yellow(message));
   const rows = args.includes('--all-targets')
     ? listInstalledTargets(root).flatMap((group) => group.apps.map((app) => ({ target: group.target, app })))

@@ -99,7 +99,12 @@ import { tinyOciTar } from './utils/bundle-oci-fixture';
 import { writeBundle } from './utils/bundle-write';
 import { readEntitlementStore, revokeEntitlementGrant } from './utils/entitlements';
 import { withInstallLock } from './utils/install-lock';
-import { readInstalledApps, upsertInstalledApp, writeInstalledApps } from './utils/installed-apps';
+import {
+  installedAppDataDirectory,
+  readInstalledApps,
+  upsertInstalledApp,
+  writeInstalledApps,
+} from './utils/installed-apps';
 import { readRuntimeRegistry, writeRuntimeRegistry } from './utils/runtime-registry';
 
 const TARGET = 'local';
@@ -641,11 +646,9 @@ describe('opening an app that runs', () => {
       );
       expect(await open({ accept: true, with: run })).toEqual({ said, told: ['wait for the VM'] });
       const opening = open();
-      await vi.waitFor(() => expect(told).toEqual(['wait for the VM']));
-      // The page has its time.
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      vi.setSystemTime(Date.now() + 20_000);
-      expect(await opening).toEqual({ said, told: ['wait for the VM'] });
+      // The page has its time, from whenever it is waited for.
+      const clock = setInterval(() => vi.setSystemTime(Date.now() + 20_000), 300);
+      expect(await opening.finally(() => clearInterval(clock))).toEqual({ said, told: ['wait for the VM'] });
       // It can run, and its page can be there.
       serve();
       expect(await open()).toMatchObject({ url: expect.stringMatching(PAGE), told: ['wait for the VM'] });
@@ -1343,16 +1346,51 @@ describe('an installed app after another machine became the active one', () => {
       isGone();
     });
 
-    it('is asked about again if another workspace got it during the question', async () => {
-      const answers = ['y', 'n'];
+    it.each<[string, () => unknown]>([
+      ['another workspace got it', () => install('3.0.0', { target: 'third' })],
+      ['one of the two lost it', () => uninstallInstalledApp('journal', { root: root(), target: 'second' })],
+      ['it was updated', () => install('3.0.0', { target: 'second' })],
+      ['it went everywhere', () => uninstallInstalledApp('journal', { root: root(), allTargets: true })],
+    ])('stays as it is then if %s during the question', async (_, change) => {
+      let then: string[] = [];
       person = async () => {
-        if (answers.length === 2) await install('3.0.0', { target: 'third' });
-        return answers.shift()!;
+        await change();
+        then = all();
+        return 'y';
       };
-      await expect(uninstall('journal')).rejects.toThrow('Nothing was uninstalled.');
-      expect(told.at(-1)).toContain('in 3 workspaces: local, second, third');
+      await expect(uninstall('journal')).rejects.toThrow("because 'journal' changed during the question");
+      expect(all()).toEqual(then);
       expect([...deleted, ...revoked]).toEqual([]);
     });
+
+    it('goes, and not a new app that has its name for an id by then', async () => {
+      const like = readInstalledApps('second', root())[0]!;
+      const diary = { ...like, appId: 'old-diary', name: 'Journal' };
+      const mounts = [{ name: 'data', source: 'volume' as const, guest: '/data', readOnly: false }];
+      const saved = { ...diary, controlsSummary: { ...diary.controlsSummary, mounts } };
+      for (const target of [TARGET, 'second']) writeInstalledApps(target, [saved], root());
+      person = async () => {
+        other('journal', 'Journal', 'third', like);
+        return 'y';
+      };
+      await uninstall('journal');
+      expect([deleted, revoked]).toEqual([['old-diary'], ['old-diary']]);
+      expect(all()).toEqual(['journal 2.0.0 in third']);
+    });
+
+    it.each([[['--all-targets']], [['--target', 'third']]])(
+      'is never another one that has its id for a name, for a program that says --by-id: %j',
+      async (args) => {
+        const like = row();
+        for (const target of [TARGET, 'second']) writeInstalledApps(target, [], root());
+        other('different', 'journal', 'third', like);
+        await expect(uninstall('journal', '--by-id', ...args)).rejects.toThrow('was not found');
+        expect([...deleted, ...revoked]).toEqual([]);
+        expect(all()).toEqual(['different 1.0.0 in third']);
+        await uninstall('journal', ...args);
+        expect(revoked).toEqual(['different']);
+      }
+    );
 
     it.each([
       [['--target=second'], 'Unknown option: --target=second'],
@@ -1368,7 +1406,8 @@ describe('an installed app after another machine became the active one', () => {
       await expect(uninstall('journal', ...args)).rejects.toThrow(why);
       await expect(uninstall(...args, 'journal')).rejects.toThrow();
       isUntouched();
-      if (args[0] === '--keep-data' || args.includes('--all-targets')) return;
+      if (args[0] !== 'journal-two') expect(() => list(...args)).toThrow(why);
+      if (args.includes('--all-targets')) return;
       // Nor is another copy opened or started.
       for (const command of [undefined, run]) {
         const opened = await open({
@@ -1378,8 +1417,17 @@ describe('an installed app after another machine became the active one', () => {
         });
         expect(opened).toEqual({ said: expect.stringContaining(why), told: [] });
       }
-      if (args[0] !== 'journal-two') expect(() => list(...args)).toThrow(why);
     });
+  });
+
+  it('is asked about also if it has only a folder of its own', async () => {
+    await install('2.0.0', { target: 'second' });
+    const folder = installedAppDataDirectory(TARGET, 'journal', root());
+    fs.mkdirSync(folder, { recursive: true });
+    await expect(uninstall('journal')).rejects.toThrow('in 2 workspaces');
+    expect(fs.existsSync(folder)).toBe(true);
+    await uninstall('journal', '--all-targets');
+    expect(fs.existsSync(folder)).toBe(false);
   });
 
   it('is uninstalled from two workspaces without a question if it saved nothing', async () => {
