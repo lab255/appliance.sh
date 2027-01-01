@@ -1,6 +1,6 @@
 {
   "name": "@appliance.sh/ui",
-  "version": "1.80.0",
+  "version": "1.81.0",
   "description": "Shared Appliance UI primitives, styles, and tokens",
   "license": "MIT",
   "author": "Eliot Lim",
