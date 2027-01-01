@@ -1,7 +1,6 @@
 import { Command } from 'commander';
 import path from 'path';
 import * as fs from 'node:fs';
-import { confirm } from '@inquirer/prompts';
 import {
   Appliance,
   applianceFullInput,
@@ -16,9 +15,8 @@ import {
   withoutSchemaField,
 } from '@appliance.sh/sdk';
 import chalk from 'chalk';
-import { addTrustedProject, isTrustedProject, settingsFilePath } from './settings.js';
-import { evaluateManifest } from '../sandbox/index.js';
 import { ManifestError } from './manifest-error.js';
+import { evaluateProjectCode, readAllowedCode } from './project-code.js';
 import { readManifestFile, writeProjectFile } from './project-file.js';
 
 // Ordered by precedence. First hit wins when the user passes neither
@@ -44,17 +42,11 @@ export const CODE_EXTENSIONS = new Set(['.ts', '.mts', '.cts', '.js', '.mjs', '.
 /** What a manifest is refused for although it has the right shape. */
 const SECRETS = ['env.secret', 'file.key'];
 
-// Per-process de-dup so a single CLI invocation loading multiple
-// manifests doesn't spam the same warnings.
-const warnedLoads = new Set<string>();
-
 export interface ExtractOptions {
   /** Project name forwarded into ManifestContext (deploy time only). */
   project?: string;
   /** Environment name forwarded into ManifestContext (deploy time only). */
   environment?: string;
-  /** Nobody is there to answer: code in a folder that is not trusted yet is refused. */
-  asksNothing?: boolean;
 }
 
 export interface ApplianceFile {
@@ -103,13 +95,22 @@ export async function readApplianceFile(cmd: Command, opts: ExtractOptions = {})
 
     // The intent: what looks like a key or a password is given when the app is
     // deployed, or computed by an appliance.ts, and not kept in the repository.
-    const secrets = isCode ? [] : checkManifest(raw).filter(({ code }) => SECRETS.includes(code));
+    const secrets = isCode ? [] : secretsIn(raw);
     if (secrets.length) return { success: false, error: new ManifestError(path.basename(filePath), secrets) };
     return { success: true, data: { appliance: parsed.data, raw: raw as object, isCode } };
   } catch (err) {
     return { success: false, error: err as Error };
   }
 }
+
+/** Before a command changes anything: ends here when its manifest is code that nobody allowed. It runs nothing. */
+export async function requireAllowedManifest(cmd: Command): Promise<void> {
+  const filePath = resolveManifestPath(cmd);
+  if (filePath && CODE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) await readAllowedCode(filePath);
+}
+
+/** What looks like a key or a password in a manifest, and may not be in an appliance.json. */
+export const secretsIn = (raw: unknown) => checkManifest(raw).filter(({ code }) => SECRETS.includes(code));
 
 /** What is wrong with a manifest that a command does not take. */
 export function refusalOf(file: string, raw: unknown, isCode = false): ManifestError {
@@ -232,9 +233,8 @@ export function resolveManifestPath(cmd: Command): string | null {
     if (pickedIsCode && shadowedJson) {
       console.warn(
         chalk.yellow(
-          `⚠  Code manifest ${path.basename(picked)} is shadowing ${path.basename(shadowedJson)}. ` +
-            `The code manifest will be executed to load the appliance definition. ` +
-            `Delete one of the two, or pass --file explicitly, to silence this warning.`
+          `⚠  This folder has ${path.basename(picked)} and ${path.basename(shadowedJson)}. ` +
+            `${path.basename(picked)}, which is code, comes first. Delete or rename one of the two.`
         )
       );
     } else {
@@ -252,109 +252,23 @@ export function resolveManifestPath(cmd: Command): string | null {
   return picked;
 }
 
-// Trust check: code manifests execute arbitrary code. Three ways
-// in, in priority order:
-//   1. APPLIANCE_TRUST_MANIFEST=1 env var (CI / one-off bypass)
-//   2. trustedProjects entry in ~/.appliance/settings.json (auto-
-//      managed by this CLI; persists across runs)
-//   3. interactive y/N prompt on a TTY — yes appends the directory
-//      to trustedProjects so it's silent next time
-// Non-TTY without env or settings entry → hard error with both
-// remediations.
-interface TrustResult {
-  trusted: boolean;
-  reason: string;
-}
-
-async function checkManifestTrust(filePath: string, asksNothing = false): Promise<TrustResult> {
-  if (process.env.APPLIANCE_TRUST_MANIFEST === '1') {
-    return { trusted: true, reason: 'env var' };
-  }
-
-  const manifestDir = path.dirname(path.resolve(filePath));
-  if (isTrustedProject(manifestDir)) {
-    return { trusted: true, reason: 'settings.trustedProjects' };
-  }
-
-  const rel = path.basename(filePath);
-
-  if (!asksNothing && process.stdin.isTTY && process.stdout.isTTY) {
-    console.warn(
-      chalk.yellow(
-        `\n⚠  ${rel} executes arbitrary code from ${manifestDir}.\n` +
-          `   Only trust projects you would also run \`pnpm install && pnpm build\` for.`
-      )
-    );
-    let answer: boolean;
-    try {
-      answer = await confirm({
-        message: 'Trust this directory and remember the choice?',
-        default: false,
-      });
-    } catch {
-      return {
-        trusted: false,
-        reason: `Refusing to load ${rel}: trust prompt cancelled.`,
-      };
-    }
-    if (answer) {
-      addTrustedProject(manifestDir);
-      console.log(chalk.dim(`Added to trustedProjects in ${settingsFilePath()}`));
-      return { trusted: true, reason: 'TTY prompt' };
-    }
-    return {
-      trusted: false,
-      reason: `Refusing to load ${rel}: declined at trust prompt.`,
-    };
-  }
-
-  return {
-    trusted: false,
-    reason:
-      `Refusing to load ${rel}: TypeScript/JavaScript manifests execute arbitrary code, ` +
-      `and this directory is not in trustedProjects. Trust it by either:\n` +
-      `  • setting APPLIANCE_TRUST_MANIFEST=1 (CI / one-off runs), or\n` +
-      `  • running this command interactively (the CLI will prompt and persist your choice), or\n` +
-      `  • adding "${manifestDir}" to trustedProjects in ${settingsFilePath()}`,
-  };
-}
-
-function warnOnFirstCodeLoad(filePath: string) {
-  if (warnedLoads.has(filePath)) return;
-  warnedLoads.add(filePath);
-  console.warn(
-    chalk.yellow(
-      `⚠  Loading code manifest ${path.basename(filePath)} — arbitrary code from this file will execute in the CLI.`
-    )
-  );
-}
-
-/** What the file says, or what its code gives back. Code runs only in a folder that is trusted. */
+/** What the file says, or what its code gives back. Code runs only once a person allowed it. */
 async function loadManifest(
   cmd: Command,
   filePath: string,
-  opts: ExtractOptions = {}
+  opts: ExtractOptions
 ): Promise<{ raw: unknown; isCode: boolean }> {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.json') return { raw: readManifestFile(filePath), isCode: false };
   if (!CODE_EXTENSIONS.has(ext)) {
     throw new Error(manifestProblem('file.extension', [], path.basename(filePath)).message);
   }
-
-  const trustCheck = await checkManifestTrust(filePath, opts.asksNothing);
-  if (!trustCheck.trusted) throw new Error(trustCheck.reason);
-  warnOnFirstCodeLoad(filePath);
   const ctx: ManifestContext = {
-    cwd: process.cwd(),
     variant: (cmd.getOptionValue('variant') as string | undefined) || undefined,
     project: opts.project,
     environment: opts.environment,
-    env: { ...process.env },
   };
-  // Programmatic manifests run inside a QuickJS sandbox (see
-  // src/sandbox/). Only `@appliance.sh/sdk` is resolvable; fs,
-  // process, fetch, and arbitrary npm modules are not.
-  return { raw: await evaluateManifest(filePath, ctx), isCode: true };
+  return { raw: await evaluateProjectCode(filePath, ctx), isCode: true };
 }
 
 /** `isNew`: there was no such file, so one that is there by now is an error. */

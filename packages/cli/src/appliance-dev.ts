@@ -19,6 +19,7 @@ import {
   deployStackMember,
   manifestCommand,
   printSummary,
+  requireAllowedMembers,
   requireClient,
   type StackDeployResult,
 } from './utils/stack-deploy.js';
@@ -173,6 +174,8 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
   console.log(
     `${chalk.cyan(BRAND)} ${chalk.bold('appliance dev')} — ${name} (${apps.length} app${apps.length === 1 ? '' : 's'})`
   );
+
+  await requireAllowedMembers(apps).catch((error: Error) => exitWith(error.message));
 
   // Profile: `dev` owns the local runtime unless the caller pinned a
   // different profile — dev against a cloud profile is legitimate (any

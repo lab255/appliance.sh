@@ -4,8 +4,9 @@ import * as path from 'node:path';
 import { createApplianceClient, DeploymentStatus } from '@appliance.sh/sdk';
 import { loadCredentials } from './utils/credentials.js';
 import { getActiveProfileOverride, setActiveProfileOverride } from './utils/credentials.js';
+import { neverAskAboutCode } from './utils/project-code.js';
 import { attachProfileOption } from './utils/profile-flag.js';
-import { choosesFolder, enterApplianceDir, registerManifestOptions } from './utils/common.js';
+import { choosesFolder, enterApplianceDir, registerManifestOptions, requireAllowedManifest } from './utils/common.js';
 import {
   assertSomethingToDeploy,
   assertSourceBundleForDeploy,
@@ -56,6 +57,17 @@ function deploysStack(opts: StackOptions): boolean {
   return fs.existsSync(path.join(process.cwd(), STACK_FILENAME));
 }
 
+/** Before the VM is started for it. */
+async function checkWhatToDeploy(opts: StackOptions): Promise<void> {
+  if (deploysStack(opts)) {
+    const { loadStack, resolveStackApps } = await import('./utils/stack.js');
+    const { requireAllowedMembers } = await import('./utils/stack-deploy.js');
+    return requireAllowedMembers(resolveStackApps(loadStack(undefined), undefined));
+  }
+  assertSomethingToDeploy(program, opts);
+  await requireAllowedManifest(program);
+}
+
 async function maybeDeployStack(opts: StackOptions): Promise<boolean> {
   if (!deploysStack(opts)) return false;
   const { loadStack, resolveStackApps } = await import('./utils/stack.js');
@@ -86,7 +98,11 @@ registerManifestOptions(program)
     'reference an already-published image (e.g. ghcr.io/org/app:tag) instead of uploading a build'
   )
   .option('-e, --env-file <path>', 'env file with runtime environment variables')
-  .option('-y, --yes', 'skip interactive prompts; fail when input would be needed', false)
+  .option(
+    '-y, --yes',
+    'skip interactive prompts; fail when input would be needed, also for a manifest in code that is not allowed yet',
+    false
+  )
   .action(async (cliProject: string | undefined, cliEnvironment: string | undefined) => {
     const opts = program.opts<{
       build?: string;
@@ -100,6 +116,7 @@ registerManifestOptions(program)
       yes: boolean;
     }>();
 
+    if (opts.yes) neverAskAboutCode();
     if (opts.imageUri && opts.build) {
       console.error(chalk.red('Provide either --image-uri or --build, not both.'));
       process.exit(1);
@@ -123,9 +140,8 @@ registerManifestOptions(program)
       process.exit(1);
     }
 
-    // Before the VM is started for it.
     try {
-      if (!deploysStack({ ...opts, cliProject })) assertSomethingToDeploy(program, opts);
+      await checkWhatToDeploy({ ...opts, cliProject });
     } catch (error) {
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exit(1);

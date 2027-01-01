@@ -5,7 +5,7 @@ import { input } from '@inquirer/prompts';
 import { createApplianceClient, DeploymentStatus, isDockerBase, isKubernetesBase } from '@appliance.sh/sdk';
 import type { Project, Environment, Deployment } from '@appliance.sh/sdk';
 import { getActiveProfileOverride } from './credentials.js';
-import { extractApplianceFile, hasManifest, missingManifest } from './common.js';
+import { extractApplianceFile, hasManifest, missingManifest, requireAllowedManifest } from './common.js';
 import { buildApplianceZip } from './build-package.js';
 import { withTempFolder } from './temp-folder.js';
 import { findLinkLocation, readLink, writeLink } from './link.js';
@@ -502,6 +502,7 @@ export interface RunDeployParams {
 export async function runDeploy(params: RunDeployParams): Promise<DeployOutcome> {
   const { client, apiUrl, program, opts } = params;
   assertSomethingToDeploy(program, opts);
+  await requireAllowedManifest(program);
 
   // Inspect an existing archive before target resolution or API mutation so a
   // runnable/invalid bundle cannot be obscured by an unrelated link/prompt

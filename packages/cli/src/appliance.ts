@@ -156,7 +156,7 @@ const SUBCOMMANDS: Record<string, SubcommandDef> = {
     load: () => import('./appliance-login.js'),
   },
   manifest: {
-    description: 'evaluate a programmatic appliance manifest in a sandbox',
+    description: 'read a manifest in code (appliance.ts, appliance.js), or convert it to appliance.json',
     load: () => import('./appliance-manifest.js'),
   },
   mcp: {
@@ -411,7 +411,6 @@ function showHelp(): void {
   console.log('Environment variables:');
   console.log('  APPLIANCE_PROFILE               credential profile to use (overrides the active profile)');
   console.log('  APPLIANCE_API_URL               override the api-server URL from the profile');
-  console.log('  APPLIANCE_TRUST_MANIFEST=1      skip the programmatic-manifest trust prompt (CI)');
   console.log();
   console.log('Run `appliance <command> --help` for command-specific options.');
 }

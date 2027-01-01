@@ -15,6 +15,7 @@ import {
 } from './utils/common.js';
 import { printCliError } from './utils/errors.js';
 import { ManifestError } from './utils/manifest-error.js';
+import { neverAskAboutCode } from './utils/project-code.js';
 import { howToRun } from './utils/run-hint.js';
 import { type Answers, askForManifest, fillManifest, guessManifest } from './wizards/appliance.js';
 import * as diff from 'json-diff';
@@ -56,7 +57,8 @@ if (yes && !force && found && fs.existsSync(found)) {
   stop(`There is already ${found}, and nothing was changed. To change it with these options, add --force.`);
 }
 
-const applianceFileResult = await readApplianceFile(cmd, { asksNothing: yes });
+if (yes) neverAskAboutCode();
+const applianceFileResult = await readApplianceFile(cmd);
 
 if (!applianceFileResult.success) {
   if (applianceFileResult.error.name === NO_MANIFEST) {
@@ -64,7 +66,7 @@ if (!applianceFileResult.success) {
     if (isNamed && !yes) stop(missingManifest(dir, 'change'));
     console.log(chalk.dim('No existing manifest found — starting from scratch.'));
   } else {
-    // Anything else (parse error, untrusted programmatic manifest) is
+    // Anything else (parse error, code that nobody allowed) is
     // not safe to silently overwrite with wizard output.
     stop(applianceFileResult.error.message);
   }

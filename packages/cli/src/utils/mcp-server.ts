@@ -11,6 +11,7 @@ import { readProfiles, resolveProfile } from './profile-store.js';
 import { resolveEnvironment } from './deployment-target.js';
 import { extractDeploymentUrl, pollDeploymentUntilDone, urlsByEnvironment } from './deploy-poll.js';
 import { remediationHint } from './errors.js';
+import { neverAskAboutCode } from './project-code.js';
 import { runDeploy } from './deploy-core.js';
 import { deployStackApps, manifestCommand, withDir } from './stack-deploy.js';
 import { STACK_FILENAME, loadStack, resolveStackApps } from './stack.js';
@@ -182,6 +183,7 @@ const PROFILE_ARG = z
 // ---- the server -----------------------------------------------------------
 
 export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpServer {
+  neverAskAboutCode();
   const deps: McpDeps = { ...DEFAULT_DEPS, ...overrides };
 
   // Every tool but `overview` (which has its own no-credentials story)
@@ -301,7 +303,8 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
     {
       title: 'Deploy an app or stack',
       description:
-        'Deploy the app in a directory (appliance.json/appliance.ts manifest), or every member of a multi-service stack ' +
+        'Deploy the app in a directory (appliance.json manifest; one in code, such as appliance.ts, only after a person ' +
+        'allowed its exact content in a terminal), or every member of a multi-service stack ' +
         'when the directory carries an appliance.stack.json. Packages the source, uploads it, builds server-side, waits ' +
         'for a terminal status, and returns the outcome with the deployed URL. Single apps need `project`/`environment` ' +
         'unless the directory is linked (.appliance/link.json) or the manifest carries a `name`. May take a few minutes ' +
@@ -337,6 +340,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
                 profile: bundle.profileName,
                 apps,
               });
+              if (result.error) return errorResult(result.error, bundle);
               return jsonResult({
                 stack: loaded.stack.name,
                 failed: result.failed,
