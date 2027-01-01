@@ -1,0 +1,137 @@
+// A page that does not load says why in its place, and can be tried again.
+// What Aluminium is told is looked at here, as it has no pages without a window.
+
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+import { DemoHost } from '../src/demo-host.ts';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- what Aluminium is sent, of which this looks at a part
+type Op = Record<string, any>;
+let runtime: { loaded(): number; capabilities(json: string): void; start(): void; dispatch(events: object[]): void };
+/** What each widget that is there was last told. */
+const drawn = new Map<number, Op>();
+const parents = new Map<number, number>();
+const ops: Op[] = [];
+const remove = (id: number) => {
+  drawn.delete(id);
+  parents.delete(id);
+  for (const [child, parent] of [...parents]) if (parent === id) remove(child);
+};
+(globalThis as Record<symbol, unknown>)[Symbol.for('aluminium.host')] = {
+  send: (some: string) => {
+    for (const op of JSON.parse(some) as Op[]) {
+      ops.push(op);
+      const put = op.InsertChild ?? op.InsertSlotChild;
+      if (put) parents.set(put.child, put.parent);
+      if (op.RemoveNode) remove(op.RemoveNode.id);
+      if (op.SetProp) drawn.set(op.SetProp.id, { ...drawn.get(op.SetProp.id), ...op.SetProp.prop });
+      const own = op.SetCompositeProp;
+      if (own) drawn.set(own.id, { ...drawn.get(own.id), [own.name]: Object.values(own.value as object)[0] });
+    }
+  },
+  report: (what: string, error: unknown) => assert.fail(`${what}: ${error}`),
+  attach: (its: typeof runtime) => (runtime = its),
+  teardown() {},
+};
+const aluminium = new URL('../.aluminium/packages/aluminium-ts/index.js', import.meta.url).href;
+registerHooks({
+  resolve: (name, context, next) =>
+    name === 'aluminium' ? { url: aluminium, shortCircuit: true } : next(name, context),
+});
+const { app } = await import('../src/ui.ts');
+const { sharesCookies } = await import('../src/web-page.ts');
+const ADDRESS = 'http://corner-shop.localhost:4100/basket?token=secret';
+let address = ADDRESS;
+const desk = app(new DemoHost(() => address), { mac: true });
+runtime!.loaded();
+runtime!.capabilities('{"announcements":true}');
+runtime!.start();
+const settle = () => new Promise((done) => setTimeout(done, 50));
+await settle();
+
+const named = (name: string) => [...drawn].find(([, is]) => is.AccessibilityIdentifier === name)?.[0];
+const send = (id: number, kind: object | string) => runtime.dispatch([{ Node: { id, seq: 1, kind } }]);
+const view = () => [...drawn].find(([, is]) => is.url === address) as [number, Op];
+const shows = (text: string) => [...drawn.values()].some((is) => is.Text === text);
+const fails = (reason: string, url = ADDRESS) =>
+  send(view()[0], { LoadFailed: { url, reason, detail: 'The load failed (NSURLErrorDomain -1022)' } });
+const press = async (name: string) => {
+  const id = named(name);
+  assert.ok(id, `no ${name}`);
+  send(id, 'Clicked');
+  await settle();
+};
+const card = 'block.shop';
+
+test('the reason is where the page would be, and Try Again loads it once more', async () => {
+  desk.go('appliance:corner-shop');
+  await settle();
+  await press(`${card}.run`);
+  assert.ok(view() && !view()[1].Hidden && !named(`${card}.problem`));
+  for (const [reason, says] of [
+    ['Other', 'The details say why.'],
+    ['Unreachable', 'Nothing answered at its address.'],
+  ]) {
+    ops.length = 0;
+    fails(reason);
+    await settle();
+    assert.ok(named(`${card}.problem`) && shows('This page didn’t load') && shows(says));
+    assert.equal(view()[1].Hidden, true, 'nothing blank is below it');
+    const told = ops.flatMap((op) => (op.Announce ? [op.Announce.message as string] : []));
+    assert.deepEqual(told, [`A page in “Shop” didn’t load. ${says}`]);
+    assert.ok(!named(`${card}.problem.close`), 'there is no page that it is in the way of');
+
+    await press(`${card}.problem.details`);
+    const said = 'http://corner-shop.localhost:4100/basket\nThe load failed (NSURLErrorDomain -1022)';
+    assert.ok(shows(said), 'the address, without what may be secret, and the system’s own words');
+
+    ops.length = 0;
+    await press(`${card}.again`);
+    assert.ok(!named(`${card}.problem`) && !view()[1].Hidden);
+    assert.deepEqual(
+      ops.flatMap((op) => op.SetCompositeProp ?? []),
+      [{ id: view()[0], name: 'reload', value: { Bool: true } }]
+    );
+  }
+  send(view()[0], { Navigated: ADDRESS });
+  await settle();
+  assert.ok(!named(`${card}.problem`) && !view()[1].Hidden);
+});
+
+test('a page that is there stays when a link of it leads nowhere, and not when it ends', async () => {
+  fails('HostNotFound', 'http://nowhere.invalid/');
+  await settle();
+  assert.ok(named(`${card}.problem`) && shows('Its address wasn’t found.') && !view()[1].Hidden);
+  await press(`${card}.problem.close`);
+  assert.ok(!named(`${card}.problem`) && !view()[1].Hidden);
+  fails('HostNotFound', 'http://nowhere.invalid/');
+  await settle();
+  send(view()[0], { Navigated: ADDRESS });
+  await settle();
+  assert.ok(!named(`${card}.problem`), 'it went on by itself');
+  fails('ProcessEnded');
+  await settle();
+  assert.ok(named(`${card}.problem`) && view()[1].Hidden);
+  await press(`${card}.again`);
+  assert.ok(!named(`${card}.problem`) && !view()[1].Hidden);
+});
+
+test('what a page says to the app is heard by nobody', async () => {
+  // Aluminium gives every page a way to send a text. What the shell has for commands is not behind it.
+  ops.length = 0;
+  for (const text of ['{"ask":"run","command":"ls"}', '{"SetWindowTitle":{"window":1,"title":"x"}}'])
+    send(view()[0], { Message: text });
+  await settle();
+  assert.deepEqual(ops, []);
+});
+
+test('it is said that projects share cookies where they do, and only there', async () => {
+  assert.ok(!named(`${card}.shared`), 'this one has a name of its own');
+  await press(`${card}.run`);
+  address = 'http://[::1]:4100/';
+  await press(`${card}.run`);
+  assert.ok(view() && named(`${card}.shared`));
+  for (const url of [address, 'http://127.0.0.1:4100/x']) assert.ok(sharesCookies(url), url);
+  for (const url of [ADDRESS, 'https://example.com/', './shop.html']) assert.ok(!sharesCookies(url), url);
+});

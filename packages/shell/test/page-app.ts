@@ -57,6 +57,7 @@ page.onmessage = async (event) => {
       without?: string;
       hold?: boolean;
       review?: boolean;
+      empty?: boolean;
     };
   };
   let kept: unknown;
@@ -73,6 +74,7 @@ page.onmessage = async (event) => {
   }
   // An agent's changes are to be read.
   if (data.review !== undefined) desk.current()!.edits.set(data.review ? [] : null);
+  if (data.empty) await desk.edit((b) => void (b.blocks = []));
   if (data.hold) freed = new Promise((resolve) => (free = resolve));
   if (data.hold === false) free();
   if (data.without) {
@@ -83,7 +85,7 @@ page.onmessage = async (event) => {
   }
   if (data.source)
     kept = await desk.edit((b) => void (b.blocks.find((c) => c.id === 'journal')!.source = data.source!));
-  const [{ title, source }] = saved.blocks;
+  const [{ title, source } = { title: '', source: '' }] = saved.blocks;
   page.postMessage({
     kept,
     told,

@@ -57,6 +57,7 @@ import {
   troubleSays,
 } from './states.ts';
 import { colors, systemOf } from './tokens.ts';
+import { webPage } from './web-page.ts';
 import { words } from './words.ts';
 
 /** The page at `place`, if it is one of the Catalogue's. `drawn`: in a browser, which has no toolbar for the search field and no dialog for files. */
@@ -782,7 +783,7 @@ function player(desk: Desk, id: string, width: () => number) {
         }
         const { remote } = desk.host;
         if (remote) return opened(name(), () => remote.around.openTab(url));
-        return ui.WebView({ url, onDownload: () => 'refuse', grow: true, alignSelf: 'stretch' });
+        return webPage(url, { id: 'player', name: name(), margin: 16, grow: true });
       }).grow()
     )
   )

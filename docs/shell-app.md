@@ -21,6 +21,15 @@ node --test app/package.test.mjs   # checks it, and opens no window
 pull request, opens it with sample data and keeps pictures of its window. It also opens the one with both desktops on
 macOS 15.
 
+macOS lets an app load a page over plain `http` only from this computer's own addresses, and from the names in its
+`Info.plist`. Nothing but the packaged app has that rule, so a preview that works from a checkout proves nothing:
+`APP=<an app> node --test app/previews.test.mjs` loads pages under the rule of that app, without a window. Each pull
+request and each release does this.
+
+**Where pages are on a Mac.** A project's page is at `http://[::1]:<port>`, and nothing else that the app shows is.
+Installed apps are at `http://127.0.0.1:<port>`. The two share no cookies, and neither needs a name to be looked up.
+Projects do share cookies with each other, which their cards say.
+
 What it is called is in `app/preview.json`. A later app is made in the same way from another such file, chosen with
 `--build`:
 

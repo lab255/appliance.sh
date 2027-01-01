@@ -59,6 +59,16 @@ test('it says what it is, and takes no links', () => {
   assert.equal(JSON.parse(readFileSync(join(shell, 'build.json'), 'utf8')).updates, '');
 });
 
+test('it may load plain pages of installed apps, and of no other name', () => {
+  // Nor does a page of a project need it: app/previews.test.mjs.
+  const info = JSON.parse(run('plutil', '-convert', 'json', '-o', '-', inside('Info.plist')));
+  assert.deepEqual(info.NSAppTransportSecurity, {
+    NSExceptionDomains: {
+      'appliance.localhost': { NSExceptionAllowsInsecureHTTPLoads: true, NSIncludesSubdomains: true },
+    },
+  });
+});
+
 test('each program in it is signed, with only the rights it needs', () => {
   run('codesign', '--verify', '--deep', '--strict', app);
   const cs = (...rights) => rights.map((right) => `com.apple.security.cs.${right}`);
