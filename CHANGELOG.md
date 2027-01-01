@@ -1,3 +1,21 @@
+## 1.80.0 (2027-01-01)
+
+### Features
+
+- **desktop:** check for updates in Classic's Settings, too ([#369](https://github.com/lab255/appliance.sh/pull/369))
+- **shell:** check for updates when a person asks ([#368](https://github.com/lab255/appliance.sh/pull/368))
+- **shell:** a switch to comment, in the toolbar of every page ([#371](https://github.com/lab255/appliance.sh/pull/371))
+
+### Bug Fixes
+
+- reach servers at names under .localhost on macOS 15 ([#370](https://github.com/lab255/appliance.sh/pull/370))
+- **shell:** lose no change when a file is saved over ([#366](https://github.com/lab255/appliance.sh/pull/366))
+- **shell:** keep every change to the settings, and never save over a file that can't be read ([#367](https://github.com/lab255/appliance.sh/pull/367))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.79.0 (2026-12-31)
 
 ### Features
