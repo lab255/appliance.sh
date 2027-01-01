@@ -363,6 +363,7 @@ describe('appliance manifest', () => {
     [`export default { manifest: 'v1' }`, 'gives no valid manifest'],
     [`export default { ...${JSON.stringify(settings)}, env: { KEY: 'x8Kq2Lm9Zp4Rt7Wv1Yb6Nc3' } }`, 'env.KEY'],
     ['export default new Promise(() => undefined);', 'a promise that never ends'],
+    [`export default { ...${JSON.stringify(settings)}, include: Array(16_000).fill('a-pattern/**') }`, '256 KB'],
     [
       `Promise.resolve().then(() => 1);\nexport default async () => new Promise(() => undefined);`,
       'a promise that never ends',

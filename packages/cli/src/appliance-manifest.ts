@@ -7,7 +7,7 @@ import { MANIFEST_FILENAMES, parseApplianceManifestForPrint, secretsIn } from '.
 import { printCliError } from './utils/errors.js';
 import { ManifestError } from './utils/manifest-error.js';
 import { evaluateProjectCode } from './utils/project-code.js';
-import { readManifestFile } from './utils/project-file.js';
+import { readManifestFile, writeProjectFile } from './utils/project-file.js';
 
 // `appliance manifest read` evaluates a programmatic manifest in the
 // QuickJS sandbox and prints the resolved object as JSON on stdout.
@@ -83,7 +83,7 @@ program
       if (!parsed.success) throw new Error(`${name} gives no valid manifest: ${parsed.error.message}`);
       const secrets = secretsIn(raw);
       if (secrets.length) throw new ManifestError(name, secrets);
-      writeNew(target, `${JSON.stringify(raw, null, 2)}\n`);
+      writeProjectFile(target, `${JSON.stringify(raw, null, 2)}\n`, true);
 
       console.log(`Wrote ${target}`);
       console.log(
@@ -121,19 +121,6 @@ function resolveManifestPath(pathArg: string | undefined): string {
     throw new Error(`No appliance manifest found in ${resolved}`);
   }
   return resolved;
-}
-
-/** The whole file, or none: half of one would be read as the manifest. Nothing that is there is replaced. */
-function writeNew(file: string, text: string): void {
-  const descriptor = fs.openSync(file, 'wx');
-  try {
-    fs.writeFileSync(descriptor, text);
-  } catch (error) {
-    fs.rmSync(file, { force: true });
-    throw error;
-  } finally {
-    fs.closeSync(descriptor);
-  }
 }
 
 function parseContext(raw: string | undefined): ManifestContext {
