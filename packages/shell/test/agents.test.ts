@@ -107,7 +107,8 @@ test('bb is told where its server is when that is another computer', async () =>
   await program(
     'bb',
     `echo "at $BB_SERVER_URL" >> "$HOME/told"
-case "$1" in machine) echo '[{"id":"h2"}]' ;; project) echo '[]' ;; esac`
+[ -n "$BB_SERVER_URL" ] || [ -e "$HOME/own-server" ] || { echo "Cannot connect to BB server" >&2; exit 1; }
+case "$1" in machine) echo '[{"id":"h2"}]' ;; project) echo '[]' ;; thread) echo '{"id":"thr_2"}' ;; esac`
   );
   const at = async () => {
     await host.agents();
@@ -117,6 +118,15 @@ case "$1" in machine) echo '[{"id":"h2"}]' ;; project) echo '[]' ;; esac`
     assert.equal(await at(), 'at', 'nothing says that there is a worker');
     await writeFile(file, String(port(own)));
     assert.equal(await at(), `at http://127.0.0.1:${port(door)}`);
+    const before = (await told()).length;
+    await (
+      await host.handOff('shop', 'bb', 'p1', 'Comments', 'x')
+    ).done;
+    const during = (await told()).slice(before).filter((line) => line.startsWith('at'));
+    assert.deepEqual([...new Set(during.slice(1))], [`at http://127.0.0.1:${port(door)}`], 'one server for all of it');
+    await writeFile(join(home, 'own-server'), '');
+    assert.equal(await at(), 'at', 'a server on this computer comes before that');
+    await rm(join(home, 'own-server'));
     process.env.BB_SERVER_URL = 'http://127.0.0.1:1';
     assert.equal(await at(), 'at http://127.0.0.1:1', 'what it was told comes first');
   } finally {
