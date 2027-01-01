@@ -509,6 +509,9 @@ export function wordsFor(system: System) {
       /** Below a project's page, where that is so. */
       shared:
         'Previews of different projects share their cookies. An agent in one project can read and change another’s.',
+      /** Below a page that has another server of this computer in a part of it. */
+      framed: (server: string) =>
+        `A part of this page is empty. It comes from ${server}, and a card shows only its own server.`,
       failed: 'This page didn’t load',
       /** For assistive technology, wherever the person is by then. */
       failedIn: (name: string) => `A page in “${name}” didn’t load`,
@@ -520,7 +523,11 @@ export function wordsFor(system: System) {
         processEnded: 'It stopped working several times.',
         engineUnavailable: 'The part of this computer that shows web pages is missing, or didn’t start.',
         other: 'The details say why.',
+        refused: 'A card shows only its own page. The details have the address, to open in a browser.',
       },
+      /** A link or a script of the page led to another one. */
+      away: 'This page leads to another address',
+      awayIn: (name: string) => `A page in “${name}” leads to another address`,
     },
 
     terminal: {
@@ -649,7 +656,7 @@ export function wordsFor(system: System) {
       addressHelp:
         'http://localhost:5173 is a server inside this project. app:journal is an app installed on this computer.',
       cookiesHelp:
-        'In the page of a project’s own server, a script can’t read a cookie that the server sets. The server gets it back as usual.',
+        'In the page of a project’s own server, a script may not see the page’s cookies. The server gets them back as usual.',
       needsTitle: 'Give it a title.',
       needsCommand: 'Enter the command to run.',
       needsAddress: 'Enter an address starting with http:// or https://, or app: and an installed app’s name.',

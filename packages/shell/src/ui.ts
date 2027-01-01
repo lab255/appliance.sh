@@ -1000,9 +1000,22 @@ function body(desk: Desk, live: Live, { id, kind, title: name, source }: Block):
       const url = now.page.get();
       if (url) {
         const size = desk.enlarged.get() === id ? { grow: true } : { height: 264 };
-        const page = webPage(url, { id: `block.${id}`, name, ...size });
-        if (installedApp(source) || !sharesCookies(url)) return page;
-        return Column(page, caption(words.web.shared).wrap().testId(`block.${id}.shared`))
+        const page = webPage(url, { id: `block.${id}`, name, stays: true, came: (at) => desk.came(now, at), ...size });
+        const shared = !installedApp(source) && sharesCookies(url);
+        return Column(
+          page,
+          Dyn(() => {
+            const at = now.at.get();
+            const server = at && now.framed.get()[at];
+            const close = () => desk.framed(now, at!, null);
+            return Column(
+              ...(server
+                ? [banner('note', { id: `block.${id}.framed`, message: words.web.framed(server), close })]
+                : [])
+            ).align('stretch');
+          }).shrink(0),
+          ...(shared ? [caption(words.web.shared).wrap().testId(`block.${id}.shared`)] : [])
+        )
           .gap(8)
           .align('stretch')
           .alignSelf('stretch')

@@ -40,7 +40,7 @@ registerHooks({
     name === 'aluminium' ? { url: aluminium, shortCircuit: true } : next(name, context),
 });
 const { app } = await import('../src/ui.ts');
-const { sharesCookies } = await import('../src/web-page.ts');
+const { opens, sharesCookies } = await import('../src/web-page.ts');
 const ADDRESS = 'http://corner-shop.localhost:4100/basket?token=secret';
 let address = ADDRESS;
 const desk = app(new DemoHost(() => address), { mac: true });
@@ -134,4 +134,46 @@ test('it is said that projects share cookies where they do, and only there', asy
   assert.ok(view() && named(`${card}.shared`));
   for (const url of [address, 'http://127.0.0.1:4100/x']) assert.ok(sharesCookies(url), url);
   for (const url of [ADDRESS, 'https://example.com/', './shop.html']) assert.ok(!sharesCookies(url), url);
+});
+
+test('a page of this computer stays at its own address, and one of the web on the web', () => {
+  const all: Record<ReturnType<typeof opens>, string[]> = {
+    sameOrigin: [
+      'http://[::1]:4100/',
+      'http://127.0.0.1:4100/x',
+      ADDRESS,
+      'http://localhost:5173',
+      'http://LOCALHOST/',
+      'http://localhost?http://example.com/',
+    ],
+    https: ['https://example.com/', 'http://example.com/', 'http://localhost.example.com/', 'http://a@localhost/'],
+    anything: ['./shop.html'],
+  };
+  for (const [what, urls] of Object.entries(all))
+    for (const url of urls) {
+      for (const system of ['mac', 'windows'] as const) assert.equal(opens(url, system), what, url);
+      // A video in a page is not told from a link there. Another server of this computer is still refused.
+      assert.equal(opens(url, 'linux'), what === 'sameOrigin' ? 'https' : what, url);
+    }
+});
+
+test('a page that leads elsewhere stays, and says so once', async () => {
+  await press(`${card}.run`);
+  address = ADDRESS;
+  await press(`${card}.run`);
+  assert.equal(view()[1].opens, process.platform === 'linux' ? 'Https' : 'SameOrigin');
+  send(view()[0], { Navigated: ADDRESS });
+  ops.length = 0;
+  for (const url of ['https://example.com/?a=1', 'http://[::1]:4101/?token=x']) {
+    send(view()[0], { LoadFailed: { url, reason: 'Refused', detail: '' } });
+    await settle();
+    assert.ok(shows('This page leads to another address') && !view()[1].Hidden && !named(`${card}.again`));
+  }
+  const said = ops.flatMap((op) => (op.Announce ? [op.Announce.message as string] : []));
+  assert.deepEqual(said.length, 1);
+  assert.match(said[0], /^A page in “Shop” leads to another address. A card shows only its own page./);
+  await press(`${card}.problem.details`);
+  assert.ok(shows('http://[::1]:4101/?token=x'), 'whole, for the person’s browser');
+  await press(`${card}.problem.close`);
+  assert.ok(!named(`${card}.problem`));
 });

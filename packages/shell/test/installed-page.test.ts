@@ -39,7 +39,7 @@ const type = async (text: string) => {
   const area = widgets().find((w) => w.kind === 'TextArea')!;
   await ui.act({ cmd: 'type', id: area.id, text });
 };
-/** The panel's own button: a card has one that says the same. */
+/** Of the panel, or of what a card says: the card has a button that says the same. */
 const closePanel = () => ui.act({ cmd: 'clickId', id: widgets().find((w) => w.a11yLabel === 'Close')!.id });
 const close = async () => {
   await until('the box', asks);
@@ -77,6 +77,49 @@ test('the page points, and the person writes in Appliance’s box', async () => 
     assert.deepEqual(tall(), [264, 264]);
   }
   await click('Show Terminal');
+  // A part that is empty is not so without a word, for as long as that document is there.
+  const site = widgets().filter((w) => w.kind === 'WebView')[1].id;
+  const follow = (url: string, newWindow = false) =>
+    ui.command({ cmd: 'follow', id: site, url, newWindow }) as unknown as boolean;
+  const ids = () => widgets().flatMap((w) => (w.kind === 'WebView' ? [w.id] : []));
+  const same = ids();
+  const empty = 'A part of this page is empty. It comes from localhost:5174, and a card shows only its own server.';
+  const framed = (...framed: [string, string | null][]) => does({ framed });
+  await framed(['/start?a=1', null], ['/start?a=1', 'localhost:5174']);
+  assert.ok(!has(empty), 'it is not there yet');
+  assert.equal(follow('http://[::1]:5173/start?a=1#top'), true);
+  await until('that it is said', () => has(empty));
+  assert.deepEqual([ids(), tall()], [same, [264, 264]], 'the page is not loaded again for it');
+  await framed(['/basket', null]);
+  assert.ok(has(empty), 'the next one is not there yet');
+  assert.equal(follow('http://[::1]:5173/basket'), true);
+  await until('another page', () => !has(empty));
+  await framed(['/start?a=1', 'localhost:5174']);
+  await ui.settle();
+  assert.ok(!has(empty), 'a late word of the one before');
+  await framed(['/basket', 'localhost:5174']);
+  await until('that it is said of this one', () => has(empty));
+  await framed(['/basket', null]);
+  await until('it is loaded again', () => !has(empty));
+  await framed(['/basket', 'localhost:5174']);
+  await until('that it is said', () => has(empty));
+  await closePanel();
+  await until('it is closed', () => !has(empty));
+  // Nor does a link or a script of it lead to another project or app in the card, or to the web.
+  for (const url of [
+    'http://[::1]:5174/',
+    'http://127.0.0.1:5173/',
+    'http://localhost:43103/',
+    'https://example.com/',
+  ]) {
+    assert.equal(follow(url), false, url);
+    await until('that it is said', () => has('This page leads to another address'));
+    assert.equal(follow(url, true), false, `${url}, in a new window`);
+    await ui.settle();
+    assert.equal(tall().length, 2, 'the page stays');
+    await closePanel();
+    await until('it is gone', () => !has('This page leads to another address'));
+  }
   const { can } = await does({});
   assert.deepEqual(can, [
     ['journal', 'point', 'watch'],

@@ -87,6 +87,10 @@ export interface Run {
   out: Transcript;
   status: Signal<Status>;
   page: Signal<string | null>;
+  /** Where the page is by now. */
+  at: Signal<string | null>;
+  /** For each document of it, the server that it wanted in a frame, and was not given. */
+  framed: Signal<Record<string, string | null>>;
   /** Its last command. `stopped`: by a person, whatever it says of its end. */
   last: { stopped: boolean };
 }
@@ -1054,6 +1058,8 @@ export class Desk {
     const run = live.runs.get(id)!;
     if (run.status.peek().is === 'running') return;
     run.status.set({ is: 'running' });
+    run.at.set(null);
+    run.framed.set({});
     const on = `block.${id}`;
     try {
       const asks: Asks = { unused: 0, closed: -Infinity };
@@ -1075,7 +1081,10 @@ export class Desk {
             watch: (heard) => this.watchNotes(live, on, heard),
           };
       // Comments on Appliance itself are typed in its own box.
-      const url = await this.host.page(live.name, id, address, live.name === SELF ? undefined : comments);
+      const use = live.name === SELF ? undefined : comments;
+      const url = await this.host.page(live.name, id, address, use, (document, server) =>
+        this.framed(run, document, server)
+      );
       batch(() => {
         run.status.set({ is: 'idle' });
         run.page.set(url);
@@ -1085,6 +1094,16 @@ export class Desk {
       run.status.set(status);
       this.tellEnd(live, block, status);
     }
+  }
+  /** What is known of a document's frames. `null`: nothing any more. */
+  framed(run: Run, document: string, server: string | null): void {
+    const all = run.framed.peek();
+    run.framed.set({ ...(Object.keys(all).length < 200 ? all : {}), [document]: server });
+  }
+  /** The page is at another document. Some systems also say it when the same one only changes its address. */
+  came(run: Run, url: string): void {
+    const { pathname, search } = new URL(url, 'http://localhost');
+    if (pathname + search in run.framed.peek()) run.at.set(pathname + search);
   }
   private readonly watchers = new Set<{ live: Live; tell: () => void }>();
   private watchNotes(live: Live, on: string, heard: (notes: Note[]) => void): () => void {
@@ -1748,6 +1767,8 @@ function runOf(live: Live, id: string): Run {
       out: watchClears(new Transcript()),
       status: idle(),
       page: signal<string | null>(null),
+      at: signal<string | null>(null),
+      framed: signal<Record<string, string | null>>({}),
       last: { stopped: false },
     };
     live.runs.set(id, run);
