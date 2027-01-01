@@ -113,20 +113,20 @@ Rules:
 - For a framework: the files of the project folder, chosen by `includes` and `excludes` as in the first kind.
 - What the build needs from the project file is handed over beside the files. No project file is among them.
 
-**No project file is ever put into an app or sent to be built,** whichever one the build is for. A folder can hold more than one: `staging.json` beside `appliance.json`, each with its own variables for deployments. A project file may also have any name: `--file staging.conf` is read today whatever its ending. So the rule goes by what a file is, and never by its name alone. Before anything is sent, for a Dockerfile as for a framework, these are taken out of the files at every depth:
+**No project file is ever put into an app or sent to be built,** whichever one the build is for. A folder can hold more than one: `staging.json` beside `appliance.json`, each with its own variables for deployments. A project file may also have any name: `appliance package --file staging.conf` is read today whatever its ending. So the rule goes by what a file is, and never by its name alone. Before anything is sent, for a Dockerfile as for a framework, these are taken out of the files at every depth:
 
 1. **the file the command is working from,** known by which file it is on the disk and not by its name or its content;
 2. **every folder named `.appliance`.** It is Appliance's own place in a project, and a conversion keeps its backup and its unfinished work only there, so a file that was cut off half-written is covered too;
 3. every file with one of the seven names of [Which file is the project file](#which-file-is-the-project-file), capitals or not;
 4. every other file of 256 KiB at most that holds one JSON object with `"manifest": "v1"` or `"manifest": "v2"` at its top, whatever its name or ending;
-5. what the first kind never sends today, such as `.git`, `.env` and `.env.*`.
+5. what the first kind never sends today: `.git`, `.env` and `.env.*`, and the two kinds of file a build leaves behind, `appliance.zip` and `*.tar`.
 
 Two cases this rule does not reach, and `appliance check` says so when `--file` names such a file; `excludes` or `.dockerignore` keeps them out:
 
 - a project file written as code under a name of its own, which cannot be told from source;
 - a file of the first kind larger than 256 KiB under a name of its own. The first kind has no limit on its size today.
 
-**The same holds for a binary.** `appliance package` copies every plain file under the folder that `payload.targets` names into the app file. If one of them falls under the rule above, it refuses and names the path. It does not leave the file out silently, because it might be a file the program needs.
+**The same holds for a binary.** `appliance package` copies every plain file under the folder that `payload.targets` names into the app file. If one of them falls under points 1 to 4 of the rule above, or is `.git`, `.env` or `.env.*`, it refuses and names the path. `appliance.zip` and `*.tar` are left out only of what is sent to be built; a program may carry such files as its own data, as it can today. It does not leave the file out silently, because it might be a file the program needs.
 
 - All of a build happens where images are built. Nothing is installed or run on the developer's computer for it. Where a deployment today prepares a project there first (a Python project's packages are installed before the upload), a project file of the second kind is refused with a plain sentence until that work is done in the builder.
 
