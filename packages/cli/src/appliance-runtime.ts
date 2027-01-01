@@ -71,6 +71,7 @@ import { forgetOutdated, noteOutdated, readOutdated } from './utils/pool-restart
 import {
   applianceHome,
   assertManifestEntitled,
+  installationOf,
   latestEntitlement,
   readEntitlementStore,
   requestedGrantsForManifest,
@@ -533,9 +534,7 @@ interface CopiesSeen {
 function checkBeforeOpening(
   { args, target, installed, source, needsPage, ...request }: OpeningRequest,
   { now, index, blacklist }: Evidence
-):
-  | { question: OpenQuestion }
-  | { opened: VerifiedRuntimeOpenCopy; copies: Copies; effectiveGrants: EntitlementGrant[] } {
+): { question: OpenQuestion } | { opened: VerifiedRuntimeOpenCopy; copies: Copies; entitled: Entitled } {
   // Also from an old list, as for an install: the id is a hash of the key.
   const publisherKeyFor = (keyId: string) =>
     index?.payload.entries.find((entry) => entry.publisher.keyId === keyId)?.publisher.publicKey;
@@ -647,16 +646,16 @@ function checkBeforeOpening(
     if (wslDecision.firstRunNotice && !readRuntimeRegistry().some((entry) => entry.appId === appId)) {
       console.error(chalk.yellow(wslDecision.firstRunNotice));
     }
-    let effectiveGrants: EntitlementGrant[];
+    let entitled: Entitled;
     try {
-      effectiveGrants = assertRuntimeRunEntitled(loaded.manifest, applianceHome(), keeps);
+      entitled = assertRuntimeRunEntitled(loaded.manifest, applianceHome(), keeps);
     } catch (cause) {
       if (!installed && cause instanceof UngrantedControlError)
         cause.message += '\nInstall it first, which asks for what it needs: appliance runtime install <file>';
       throw cause;
     }
     isKept = true;
-    return { opened, copies, effectiveGrants };
+    return { opened, copies, entitled };
   } finally {
     if (!isKept) removeImmutableFile(opened.bundlePath);
   }
@@ -798,6 +797,8 @@ export interface OpenedRuntimeApp {
   /** Warm: it was running already. */
   kind: 'warm' | 'cold';
   descriptor: RuntimeOpenDescriptor;
+  /** See `installationOf`. Undefined: there is no record of it. */
+  installation?: string;
 }
 
 /** Shows an installed app: starts it, or restarts it if what runs is not what is installed. */
@@ -856,7 +857,7 @@ async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntim
     if (error instanceof UngrantedControlError && args.includes('--json-question')) await writeNotGranted(error.grant);
     fail(error instanceof Error ? error.message : String(error), error instanceof StartError ? 1 : 2);
   }
-  const { record, copies, kind, installed, loaded, blacklist } = outcome;
+  const { record, copies, kind, installed, loaded, installation, blacklist } = outcome;
   const { appId } = copies;
   let descriptor: RuntimeOpenDescriptor | null = null;
   if (opening) {
@@ -883,7 +884,7 @@ async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntim
     }).catch((error: Error) => error.message);
     fail([refusal.message, said].filter(Boolean).join('\n'), 2);
   }
-  if (descriptor) return { kind, descriptor };
+  if (descriptor) return { kind, descriptor, installation };
   await followRun(args, record);
   return null;
 }
@@ -907,6 +908,7 @@ async function startInLock(
       copies: Copies;
       installed: InstalledApp | null;
       loaded: LoadedRuntimeBundle;
+      installation?: string;
       blacklist: Evidence['blacklist'];
     }
 > {
@@ -932,7 +934,8 @@ async function startInLock(
     evidence
   );
   if ('question' in checked) return checked;
-  const { copies, effectiveGrants } = checked;
+  const { copies } = checked;
+  const { effectiveGrants, installation } = checked.entitled;
   const { bundlePath, loaded } = checked.opened;
   const { blacklist } = evidence;
   let installDir: string;
@@ -951,7 +954,7 @@ async function startInLock(
     const { running, record: before } = copies;
     if (opening && running) {
       if (running.digest === loaded.digest) {
-        return { kind: 'warm', record: running.record, copies, installed, loaded, blacklist };
+        return { kind: 'warm', record: running.record, copies, installed, loaded, installation, blacklist };
       }
       if (!running.isHere) {
         const { version, poolVm } = running.record;
@@ -1024,7 +1027,8 @@ async function startInLock(
       updateRuntimeRecord(plan.appId, { state: 'stopped', reason });
       throw new StartError(reason);
     }
-    return { kind: 'cold', record: findRecord(plan.appId) ?? record, copies, installed, loaded, blacklist };
+    const started = findRecord(plan.appId) ?? record;
+    return { kind: 'cold', record: started, copies, installed, loaded, installation, blacklist };
   } finally {
     process.removeListener('exit', removeCopy);
     removeCopy();
@@ -1599,13 +1603,15 @@ export function removeEffectiveRuntimePolicy(appId: string): void {
 }
 
 /** `keeps`: what was allowed under this name was allowed to this app. */
-export function assertRuntimeRunEntitled(
-  manifest: ApplianceV2,
-  home = applianceHome(),
-  keeps = true
-): EntitlementGrant[] {
+interface Entitled {
+  effectiveGrants: EntitlementGrant[];
+  installation?: string;
+}
+
+export function assertRuntimeRunEntitled(manifest: ApplianceV2, home = applianceHome(), keeps = true): Entitled {
   const store = readEntitlementStore({ home });
-  return assertManifestEntitled(manifest, keeps ? latestEntitlement(store.records, manifest.name) : null);
+  const record = keeps ? latestEntitlement(store.records, manifest.name) : null;
+  return { effectiveGrants: assertManifestEntitled(manifest, record), installation: installationOf(record) };
 }
 
 export interface RevocationRewriteDependencies {

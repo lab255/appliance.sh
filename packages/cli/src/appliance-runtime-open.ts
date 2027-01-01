@@ -162,6 +162,8 @@ export async function runRuntimeOpen(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log('Usage: appliance runtime open <app> [--target <workspace>] [--print] [--json]');
     console.log('Opens the dedicated Appliance app window when Desktop is running, otherwise the default browser.');
+    console.log('With --print and --json it writes {"url","appId","installation"}: an update that keeps the');
+    console.log('permissions of an app is the same installation of it.');
     console.log('For other programs: --json-question and --answer-stdin, as in `appliance runtime run --help`.');
     return;
   }
@@ -179,7 +181,9 @@ export async function runRuntimeOpen(args: string[]): Promise<void> {
   const { openInstalledRuntimeApp } = await import('./appliance-runtime.js');
   const opened = await openInstalledRuntimeApp(selector, target, publisherAcceptanceIn(args));
   if (args.includes('--print')) {
-    console.log(opened.descriptor.url);
+    const { url, appId } = opened.descriptor;
+    // All three are about the same moment: another command can replace the app right after it.
+    console.log(args.includes('--json') ? JSON.stringify({ url, appId, installation: opened.installation }) : url);
     return;
   }
   const descriptor = { ...opened.descriptor, openMetric: { kind: opened.kind, startedAtMs } };

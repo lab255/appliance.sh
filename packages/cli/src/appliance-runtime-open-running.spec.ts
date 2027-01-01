@@ -91,9 +91,9 @@ import { installBundle, loadBlacklist } from './appliance-runtime-install';
 import { runRuntimeOpen } from './appliance-runtime-open';
 import { tinyOciTar } from './utils/bundle-oci-fixture';
 import { writeBundle } from './utils/bundle-write';
-import { revokeEntitlementGrant } from './utils/entitlements';
+import { installationOf, latestEntitlement, readEntitlementStore, revokeEntitlementGrant } from './utils/entitlements';
 import { withInstallLock } from './utils/install-lock';
-import { readInstalledApps } from './utils/installed-apps';
+import { readInstalledApps, upsertInstalledApp } from './utils/installed-apps';
 import { readRuntimeRegistry, writeRuntimeRegistry } from './utils/runtime-registry';
 
 const TARGET = 'local';
@@ -395,6 +395,24 @@ describe('opening an app that runs', () => {
     expect(await open()).toMatchObject({ url: expect.stringMatching(PAGE), told: ['prepare 1.0.0', 'start 1.0.0'] });
     vi.setSystemTime(NOW.getTime() + 7 * 3_600_000);
     fetched = 0;
+  });
+
+  it('says which app it is, and which installation of it, whatever it was asked for as', async () => {
+    const ask = async (name: string) => {
+      const { url } = await open({ accept: true, with: ([, ...args]) => runRuntimeOpen([name, ...args, '--json']) });
+      return JSON.parse(url!) as Record<string, string>;
+    };
+    const home = path.join(pin.home, 'state');
+    const installation = installationOf(latestEntitlement(readEntitlementStore({ home }).records, 'journal'));
+    const its = { url: expect.stringMatching(PAGE), appId: 'journal', installation };
+    expect(installation).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await ask('Journal')).toEqual(its);
+    // Its name is what the Catalogue calls it. Another app can have that as its id.
+    upsertInstalledApp(TARGET, { ...row(), name: 'Notes' }, root());
+    expect(await ask('notes')).toEqual(its);
+    // And when it is started again.
+    running.clear();
+    expect(await ask('notes')).toEqual(its);
   });
 
   it('checks it as if it did not run, and shows it', async () => {
