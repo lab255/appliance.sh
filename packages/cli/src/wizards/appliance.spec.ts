@@ -54,6 +54,12 @@ it('takes the port from the Dockerfile', async () => {
   expect(applianceFullInput.safeParse(written()).success).toBe(true);
 });
 
+it('takes a folder with the name of a file for none', () => {
+  for (const name of ['Dockerfile', 'package.json']) fs.mkdirSync(path.join(dir, name));
+  fs.writeFileSync(path.join(dir, 'app.py'), '');
+  expect(guessManifest(dir)).toMatchObject({ type: 'framework', framework: 'python' });
+});
+
 it('names the file, and writes nothing after a no', async () => {
   vi.mocked(prompts.confirm).mockResolvedValue(false);
   expect(await offerManifest(dir)).toBe(false);

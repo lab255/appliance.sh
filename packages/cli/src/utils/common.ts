@@ -53,12 +53,26 @@ export interface ExtractOptions {
   project?: string;
   /** Environment name forwarded into ManifestContext (deploy time only). */
   environment?: string;
+  /** Nobody is there to answer: code in a folder that is not trusted yet is refused. */
+  asksNothing?: boolean;
+}
+
+export interface ApplianceFile {
+  appliance: ApplianceFullInput;
+  /** What the file itself says, with the fields that no command knows. */
+  raw: object;
+  isCode: boolean;
 }
 
 export async function extractApplianceFile(
   cmd: Command,
   opts: ExtractOptions = {}
 ): Promise<Result<ApplianceFullInput>> {
+  const read = await readApplianceFile(cmd, opts);
+  return read.success ? { success: true, data: read.data.appliance } : read;
+}
+
+export async function readApplianceFile(cmd: Command, opts: ExtractOptions = {}): Promise<Result<ApplianceFile>> {
   const filePath = resolveManifestPath(cmd);
   if (!filePath) {
     return {
@@ -91,7 +105,7 @@ export async function extractApplianceFile(
     // deployed, or computed by an appliance.ts, and not kept in the repository.
     const secrets = isCode ? [] : checkManifest(raw).filter(({ code }) => SECRETS.includes(code));
     if (secrets.length) return { success: false, error: new ManifestError(path.basename(filePath), secrets) };
-    return parsed;
+    return { success: true, data: { appliance: parsed.data, raw: raw as object, isCode } };
   } catch (err) {
     return { success: false, error: err as Error };
   }
@@ -252,7 +266,7 @@ interface TrustResult {
   reason: string;
 }
 
-async function checkManifestTrust(filePath: string): Promise<TrustResult> {
+async function checkManifestTrust(filePath: string, asksNothing = false): Promise<TrustResult> {
   if (process.env.APPLIANCE_TRUST_MANIFEST === '1') {
     return { trusted: true, reason: 'env var' };
   }
@@ -264,7 +278,7 @@ async function checkManifestTrust(filePath: string): Promise<TrustResult> {
 
   const rel = path.basename(filePath);
 
-  if (process.stdin.isTTY && process.stdout.isTTY) {
+  if (!asksNothing && process.stdin.isTTY && process.stdout.isTTY) {
     console.warn(
       chalk.yellow(
         `\n⚠  ${rel} executes arbitrary code from ${manifestDir}.\n` +
@@ -323,9 +337,11 @@ async function loadManifest(
 ): Promise<{ raw: unknown; isCode: boolean }> {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.json') return { raw: readManifestFile(filePath), isCode: false };
-  if (!CODE_EXTENSIONS.has(ext)) throw new Error(`Unsupported manifest extension: ${ext}`);
+  if (!CODE_EXTENSIONS.has(ext)) {
+    throw new Error(manifestProblem('file.extension', [], path.basename(filePath)).message);
+  }
 
-  const trustCheck = await checkManifestTrust(filePath);
+  const trustCheck = await checkManifestTrust(filePath, opts.asksNothing);
   if (!trustCheck.trusted) throw new Error(trustCheck.reason);
   warnOnFirstCodeLoad(filePath);
   const ctx: ManifestContext = {

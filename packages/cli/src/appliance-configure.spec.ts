@@ -1,4 +1,5 @@
-import * as fs from 'node:fs';
+import fsModule, * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as prompts from '@inquirer/prompts';
@@ -218,6 +219,81 @@ describe('without a terminal', () => {
     expect(written()).toMatchObject({ $schema: 'x', name: 'shop', port: 81, replicas: 2 });
     if (process.platform !== 'win32') expect(fs.statSync(file()).mode & 0o777).toBe(0o640);
     expect(fs.readdirSync(path.join(root, 'shop'))).toEqual(['appliance.json']);
+  });
+
+  it('keeps each field that it does not ask for, and shows only what it changes', async () => {
+    const mine = { $schema: 1, metadata: { one: 42 }, ...JSON.parse(shop) };
+    fs.writeFileSync(file(), JSON.stringify(mine));
+    expect(await exits('--yes', '--force', '--name', 'shop2')).toBe(0);
+    expect(written()).toEqual({ ...mine, name: 'shop2' });
+    expect(output.join('\n')).toContain('-  name: "shop"');
+    expect(output.join('\n')).not.toMatch(/^.*[-+] .*(?:metadata|schema|platform)/m);
+  });
+
+  it('changes nothing in a file with a mistake that it would leave there', async () => {
+    const mine = JSON.stringify({ ...JSON.parse(shop), plattform: 'linux/arm64' });
+    fs.writeFileSync(file(), mine);
+    expect(await exits('--yes', '--force', '--name', 'shop2')).toBe(1);
+    expect(output.at(-1)).toContain('Did you mean `platform`?');
+    expect(fs.readFileSync(file(), 'utf8')).toBe(mine);
+  });
+
+  it('writes no file that is too large to read again', async () => {
+    const mine = JSON.stringify({ ...JSON.parse(shop), env: { A: 'é'.repeat(131_030) } });
+    expect(Buffer.byteLength(mine)).toBeLessThanOrEqual(256 * 1024);
+    fs.writeFileSync(file(), mine);
+    expect(await exits('--yes', '--force', '--name', 'shop2')).toBe(1);
+    expect(output.join('\n')).toContain('larger than 256 KB');
+    expect(fs.readFileSync(file(), 'utf8')).toBe(mine);
+  });
+
+  describe('on a drive', () => {
+    const real = { ...fsModule };
+    const change = (functions: object) => {
+      Object.assign(fsModule, functions);
+      syncBuiltinESMExports();
+    };
+    afterEach(() => change({ writeFileSync: real.writeFileSync, linkSync: real.linkSync }));
+    const fails = (code: string) => {
+      throw Object.assign(new Error(code), { code });
+    };
+
+    it('that is full, it leaves no half of a file', async () => {
+      change({
+        writeFileSync: (name: string, text: string, options: object) => {
+          real.writeFileSync(name, text.slice(0, 10), options);
+          fails('ENOSPC');
+        },
+      });
+      expect(await exits('--yes')).toBe(1);
+      expect(output.join('\n')).toContain('ENOSPC');
+      expect(fs.readdirSync(path.join(root, 'shop'))).toEqual([]);
+    });
+
+    it('without links, it writes the file and replaces none', async () => {
+      change({ linkSync: () => fails('ENOTSUP') });
+      expect(await exits('--yes')).toBe(0);
+      expect(written()).toMatchObject({ name: 'shop' });
+      fs.rmSync(file());
+      change({
+        linkSync: () => {
+          real.writeFileSync(file(), 'mine');
+          fails('ENOTSUP');
+        },
+      });
+      expect(await exits('--yes')).toBe(1);
+      expect(fs.readFileSync(file(), 'utf8')).toBe('mine');
+      expect(fs.readdirSync(path.join(root, 'shop'))).toEqual(['appliance.json']);
+    });
+  });
+
+  it('asks nobody to trust code, also where there is a terminal', async () => {
+    terminal(true);
+    vi.stubEnv('APPLIANCE_TRUST_MANIFEST', '');
+    fs.writeFileSync(path.join(root, 'shop/appliance.js'), `export default ${shop}`);
+    expect(await exits('--yes', '--force')).toBe(1);
+    expect(prompts.confirm).not.toHaveBeenCalled();
+    expect(output.at(-1)).toContain('Refusing to load appliance.js');
   });
 
   // Windows makes links only with a special right.

@@ -41,7 +41,7 @@ With `--json` it prints one object. `code` is stable, and the words of `message`
 }
 ```
 
-In a project folder Appliance reads only files that are inside it: a link to a place outside is not followed, and neither is one in the place of a file that it writes. A file that looks like a private key is a problem, so keep keys outside the folder. An `appliance.json` can be 256 KB at most. A manifest that is code, such as `appliance.ts`, is not checked, because `check` runs no code.
+In a project folder Appliance reads only files that are inside it: a link to a place outside is not followed, and neither is one in the place of a file that it writes. A private key is a problem: in the project file, near the top of the folder, in each file that goes into the app, and, for a container, in each file that the image is built from. Keep keys outside the folder. `.dockerignore` takes a file out of the build, and `check` and `package` go by it. Any other value that looks like a secret, in `env` or in the arguments of a program of a manifest v2, is a note, which `package` prints, too: everyone who installs the app receives it. An `appliance.json` can be 256 KB at most. A manifest that is code, such as `appliance.ts`, is not checked, because `check` runs no code.
 
 The schema is in the package `@appliance.sh/sdk` as `@appliance.sh/sdk/schema/appliance.json`. It describes the shape of both kinds of file, and not what the fields have to do with each other. A file can name its schema in `$schema`. That is a hint for editors only: Appliance never fetches it, and an app file never has it.
 
@@ -54,7 +54,7 @@ appliance configure --yes
 appliance configure --yes --type container --port 3000
 ```
 
-With `--yes` it does not change a file that is there, unless `--force` is given too.
+With `--yes` it does not change a file that is there, unless `--force` is given too. It keeps every field that it has no option for, and changes nothing in a file that has a mistake. It never asks to trust a manifest that is code.
 
 ### `builder package`
 

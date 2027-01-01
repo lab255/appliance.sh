@@ -2,11 +2,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { checkManifest } from '@appliance.sh/sdk';
+import { type ApplianceInput, checkManifest, withoutNotes } from '@appliance.sh/sdk';
 import {
-  extractApplianceFile,
+  type ApplianceFile,
   missingManifest,
   NO_MANIFEST,
+  readApplianceFile,
   registerManifestOptions,
   resolveApplianceDir,
   resolveManifestPath,
@@ -14,7 +15,6 @@ import {
 } from './utils/common.js';
 import { printCliError } from './utils/errors.js';
 import { ManifestError } from './utils/manifest-error.js';
-import { readManifestFile } from './utils/project-file.js';
 import { howToRun } from './utils/run-hint.js';
 import { type Answers, askForManifest, fillManifest, guessManifest } from './wizards/appliance.js';
 import * as diff from 'json-diff';
@@ -56,7 +56,7 @@ if (yes && !force && found && fs.existsSync(found)) {
   stop(`There is already ${found}, and nothing was changed. To change it with these options, add --force.`);
 }
 
-const applianceFileResult = await extractApplianceFile(cmd);
+const applianceFileResult = await readApplianceFile(cmd, { asksNothing: yes });
 
 if (!applianceFileResult.success) {
   if (applianceFileResult.error.name === NO_MANIFEST) {
@@ -70,13 +70,15 @@ if (!applianceFileResult.success) {
   }
 }
 
+// What the file says and no command knows stays in it, so that has to be right, too.
+const before = applianceFileResult.data && whatItSays(applianceFileResult.data);
+
 try {
-  const current = applianceFileResult.data ?? guessManifest(dir);
+  const current = before ?? guessManifest(dir);
   const answered = yes ? fillManifest(current, given) : await askForManifest(current, given);
   refuseWrong(answered);
-  const updatedApplianceFile = { ...schemaField(), ...answered };
 
-  console.log(diff.colorize(diff.diff(applianceFileResult.data, updatedApplianceFile)));
+  console.log(diff.colorize(diff.diff(before, answered)));
 
   const saveChanges = yes || (await prompt.confirm({ message: 'Save changes?', default: true }));
   if (!saveChanges) {
@@ -84,7 +86,7 @@ try {
     process.exit(0);
   }
 
-  const saved = saveApplianceFile(file, updatedApplianceFile, { isNew: !found });
+  const saved = saveApplianceFile(file, answered, { isNew: !found });
   if (!saved.success) throw saved.error;
   // Code is not written: the changes to make by hand are printed instead.
   if (path.extname(file) === '.json') console.log(`${chalk.green('✓')} wrote ${file}`);
@@ -106,12 +108,16 @@ function answers({ name, type, framework, port, platform }: Record<string, strin
 
 /** An option can hold anything, and the file is for `appliance check` to be content with. */
 function refuseWrong(manifest: object): void {
-  const problems = checkManifest(manifest).filter(({ code, level }) => level === 'problem' || code === 'field.unknown');
+  const problems = checkManifest(manifest, { isCode: applianceFileResult.data?.isCode }).filter(
+    ({ code, level, path: field }) => level === 'problem' || (code === 'field.unknown' && field in given)
+  );
   if (problems.length) throw new ManifestError('The answer', problems);
 }
 
-/** For editors, and no part of the app: the loader leaves it out. */
-function schemaField(): object {
-  const raw = found && path.extname(found) === '.json' ? (readManifestFile(found) as { $schema?: unknown }) : {};
-  return typeof raw.$schema === 'string' ? { $schema: raw.$schema } : {};
+/** The manifest to change: as it stands in the file, or what its code gives back. */
+function whatItSays({ appliance, raw, isCode }: ApplianceFile): ApplianceInput {
+  if (isCode) return appliance;
+  const problems = withoutNotes(checkManifest(raw));
+  if (problems.length) stop(new ManifestError(path.basename(file), problems).message);
+  return raw as ApplianceInput;
 }

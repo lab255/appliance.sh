@@ -14,34 +14,69 @@ import { fileBehind, TEMP_PREFIX } from './temp-folder.js';
 
 /** Whether a path is in a folder only by its name: a link on the way leads out. */
 export function leadsOut(folder: string, file: string): boolean {
-  let real: string;
   try {
-    // Also where there is nothing yet: what counts is where it would be.
-    real = fs.existsSync(file) ? fs.realpathSync.native(file) : fileBehind(file);
+    return !isPathContained(fs.realpathSync.native(folder), placeOf(file));
   } catch {
     return true; // links in a circle lead nowhere
   }
-  return !isPathContained(fs.realpathSync.native(folder), real);
 }
 
-/** Write a file of the project itself: never through a link, and never half of it. */
+/** Where a file is, or would be when there is nothing yet. Each folder has its one real name, also on Windows. */
+function placeOf(file: string): string {
+  if (fs.existsSync(file)) return fs.realpathSync.native(file);
+  const missing: string[] = [];
+  let at = fileBehind(file);
+  while (!fs.existsSync(at)) {
+    if (fs.lstatSync(at, { throwIfNoEntry: false })) throw new Error(`${at} leads nowhere.`);
+    missing.unshift(path.basename(at));
+    at = path.dirname(at);
+  }
+  return path.join(fs.realpathSync.native(at), ...missing);
+}
+
+/** Whether a folder has a file of this name that can be read: no folder, no pipe, and no link that leads out. */
+export const hasProjectFile = (folder: string, name: string): boolean =>
+  projectFolder(folder).text(name, 0) !== undefined;
+
+const MOST_BYTES = 256 * 1024;
+
+/**
+ * Write the `appliance.json` of a project: never through a link, never half of
+ * it, and not when it is larger than what can be read again. With `isNew`, a
+ * file that is there by now is an error.
+ */
 export function writeProjectFile(file: string, text: string, isNew = false): void {
   const existing = fs.lstatSync(file, { throwIfNoEntry: false });
   if (existing?.isSymbolicLink()) throw new Error(`${file} is a link. Nothing was written.`);
-  if (isNew || !existing) return fs.writeFileSync(file, text, { flag: 'wx' });
-  fs.accessSync(file, fs.constants.W_OK);
+  refuseLarge(Buffer.byteLength(text), path.basename(file));
+  const isFirst = isNew || !existing;
+  if (!isFirst) fs.accessSync(file, fs.constants.W_OK);
   const written = path.join(path.dirname(file), TEMP_PREFIX + randomBytes(6).toString('hex'));
   try {
-    fs.writeFileSync(written, text, { flag: 'wx', mode: existing.mode });
-    fs.renameSync(written, file);
+    fs.writeFileSync(written, text, { flag: 'wx', mode: existing?.mode });
+    // A second name for the file, which unlike a new one never takes the place of another file.
+    if (isFirst) publish(written, file);
+    else fs.renameSync(written, file);
   } finally {
     fs.rmSync(written, { force: true });
   }
 }
 
-const MOST_BYTES = 256 * 1024;
+function publish(written: string, file: string): void {
+  try {
+    fs.linkSync(written, file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error;
+    // Some drives have no second names.
+    fs.copyFileSync(written, file, fs.constants.COPYFILE_EXCL);
+  }
+}
 
 const refuse = (problem: ManifestProblem) => new ManifestError('appliance.json', [problem]);
+
+function refuseLarge(bytes: number, name: string): void {
+  if (bytes > MOST_BYTES) throw refuse(manifestProblem('file.large', [], name));
+}
 
 /** The `appliance.json` of a project, as it stands there. It is read once, and only as data. */
 export function readManifestFile(file: string): unknown {
@@ -51,12 +86,12 @@ export function readManifestFile(file: string): unknown {
   // A pipe or a device would wait, or never end.
   const stat = fs.statSync(file, { throwIfNoEntry: false });
   if (!stat?.isFile()) throw refuse(manifestProblem('file.not-found', [], file));
-  if (stat.size > MOST_BYTES) throw refuse(manifestProblem('file.large', [], name));
+  refuseLarge(stat.size, name);
   return parseManifestText(fs.readFileSync(file, 'utf8'), name);
 }
 
 export function parseManifestText(text: string, name = 'appliance.json'): unknown {
-  if (Buffer.byteLength(text) > MOST_BYTES) throw refuse(manifestProblem('file.large', [], name));
+  refuseLarge(Buffer.byteLength(text), name);
   try {
     return JSON.parse(text);
   } catch {

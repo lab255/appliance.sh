@@ -1,18 +1,17 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import chalk from 'chalk';
 import * as prompts from '@inquirer/prompts';
 import { ApplianceFramework, ApplianceInput, AppliancePlatform, ApplianceType, dnsName } from '@appliance.sh/sdk';
-import { writeProjectFile } from '../utils/project-file.js';
+import { hasProjectFile, writeProjectFile } from '../utils/project-file.js';
 import { dnsLabel, parseExposedPort } from '../utils/sandbox.js';
 
 /** What the folder itself says about its app: the first answers to offer. */
 export function guessManifest(dir: string): Partial<ApplianceInput> {
   const app = { manifest: 'v1' as const, name: dnsLabel(path.basename(dir)) };
   const dockerfile = path.join(dir, 'Dockerfile');
-  if (!fs.existsSync(dockerfile)) {
+  if (!hasProjectFile(dir, 'Dockerfile')) {
     // `auto` knows Python only by its list of packages, and takes the rest for Node.
-    const isPython = !fs.existsSync(path.join(dir, 'package.json')) && fs.existsSync(path.join(dir, 'app.py'));
+    const isPython = !hasProjectFile(dir, 'package.json') && hasProjectFile(dir, 'app.py');
     const framework = isPython ? ApplianceFramework.Python : ApplianceFramework.Auto;
     return { ...app, type: ApplianceType.framework, framework };
   }
