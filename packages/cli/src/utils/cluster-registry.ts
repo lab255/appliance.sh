@@ -93,15 +93,17 @@ export function selectDeployCluster(opts: SelectDeployClusterOptions): string | 
 }
 
 /** Best-effort running-state of each defined microVM, keyed by VM name.
- *  Empty when the engine binary isn't installed (nothing to report) —
+ *  Empty when the engine binary isn't installed or does not answer in time —
  *  so `cluster list` degrades to omitting the state column rather than
  *  failing. Not pure (shells out to the engine); kept out of the pure
  *  classification path above. */
-export function localVmStates(): Map<string, boolean> {
+export function localVmStates(timeout = 10_000): Map<string, boolean> {
   const states = new Map<string, boolean>();
-  const bin = resolveVmBinary();
-  if (!bin) return states;
-  const r = spawnSync(bin, ['list'], { encoding: 'utf8' });
+  const end = Date.now() + timeout;
+  const timeLeft = () => end - Date.now();
+  const bin = resolveVmBinary(timeLeft);
+  if (!bin || timeLeft() <= 0) return states;
+  const r = spawnSync(bin, ['list'], { encoding: 'utf8', timeout: timeLeft(), killSignal: 'SIGKILL' });
   if (r.status !== 0) return states;
   try {
     const entries = JSON.parse(r.stdout) as { name: string; running: boolean }[];

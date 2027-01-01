@@ -143,7 +143,8 @@ registerManifestOptions(program)
       await ensureLocalRuntime();
       setActiveProfileOverride(LOCAL_PROFILE);
     } else {
-      if (command === 'install') setActiveProfileOverride(selectedProfile);
+      // To the end: another one can become active while the VM starts.
+      setActiveProfileOverride(selectedProfile);
       try {
         await startVmOfProfile(selectedProfile);
       } catch (error) {

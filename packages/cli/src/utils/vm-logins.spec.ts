@@ -89,6 +89,7 @@ const { keepProfileCredential, persistProfileCredential, resolveProfileSecret, s
 const { runRuntimeDoctor } = await import('./runtime-doctor.js');
 const { alsoDeleted, deleteQuestion, deleteVmAndProfile, runUp } = await import('./microvm-up.js');
 const { checkVmLogins, isOwnLogin } = await import('./vm-login.js');
+const { startVmOfProfile } = await import('./vm-of-profile.js');
 const { activeProfileName } = await import('./credentials.js');
 
 const VM_URL = 'http://api.appliance.localhost:18081';
@@ -447,6 +448,57 @@ describe.each(['darwin', 'win32', 'linux'])('a key of a VM on %s', (os_) => {
     onCreateKey = () => save({ microvm: login(REMOTE, 'b') });
     await expect(up()).rejects.toThrow("The login 'microvm' was changed meanwhile");
     expect(profiles()).toEqual({ microvm: login(REMOTE, 'b') });
+  });
+});
+
+describe.each(['darwin', 'win32', 'linux'])('a deploy to a VM with a name on %s', (os_) => {
+  beforeEach(() => setPlatform(os_));
+
+  /** What the engine was told to do, and what is saved afterwards. */
+  const resultOf = async (start: () => Promise<void>, before: () => void) => {
+    os.store.clear();
+    before();
+    const ups: string[][] = [];
+    os.engine = (args) => {
+      if (args[0] === 'up') ups.push(args);
+      const answer = os.answers[args[0]!] ?? {};
+      return { status: 0, stdout: JSON.stringify(answer), stderr: '' };
+    };
+    await start();
+    const { createdAt: _createdAt, ...saved } = profiles()['microvm-dev']!;
+    return { ups, saved, store: [...os.store], active: activeProfileName() };
+  };
+  const vmUp = () => runUp('dev', undefined, 900, {}, { cluster: true });
+  const deploy = () => startVmOfProfile('microvm-dev');
+
+  it('saves the same login, and pins the same release key, as `vm up --cluster`', async () => {
+    const expected = await resultOf(vmUp, () => save({}));
+    expect(expected.ups[0]).toContain('--release-key-id');
+    expect(expected.saved).toMatchObject({ apiUrl: DEV_URL, keyId: 'new', managed: 'cli' });
+    expect(await resultOf(deploy, () => save({}))).toEqual(expected);
+  });
+
+  it('leaves another active profile active', async () => {
+    const prod = login(REMOTE, 'p');
+    const after = await resultOf(deploy, () => save({ prod }, 'prod'));
+    expect(after.saved).toMatchObject({ apiUrl: DEV_URL, keyId: 'new' });
+    expect(after.active).toBe('prod');
+    // On Windows, a secret in the file moves to the Credential Manager.
+    const { secret, ...rest } = profiles().prod!;
+    expect({ ...rest, secret: secret || JSON.parse(os.store.get('prod')!).secret }).toEqual(prod);
+  });
+
+  it('puts the port of a login right that works', async () => {
+    known = ['k'];
+    const asked = vi.fn();
+    onCreateKey = asked;
+    const after = await resultOf(deploy, () => {
+      save({ prod: login(REMOTE, 'p'), 'microvm-dev': login(OLD_URL, 'k', { managed: 'cli' }) }, 'prod');
+      if (os_ === 'win32') os.store.set('microvm-dev', payload('k'));
+    });
+    expect(asked).not.toHaveBeenCalled();
+    expect(after.saved).toMatchObject({ apiUrl: DEV_URL, keyId: 'k' });
+    expect(after.active).toBe('prod');
   });
 });
 
