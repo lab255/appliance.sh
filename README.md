@@ -77,7 +77,7 @@ What changes during a build is built right after it. If each build changes files
 - One that was made and undone while `appliance dev` was building because of an earlier change during a build. After a build that you started yourself, it builds once more to catch this.
 - One to a file over 16 MB that keeps its size and its time. Such files are not compared by content.
 
-Every app needs a manifest, usually an `appliance.json`. `appliance configure` writes it, or you write it yourself. It can also be code, for example an `appliance.ts` or `appliance.js`. This is an `appliance.json`:
+Every app needs a manifest, usually an `appliance.json`. `appliance configure` writes it, or you write it yourself. It can also be code, for example an `appliance.ts` or `appliance.js`: see [Manifests in code](#manifests-in-code). This is an `appliance.json`:
 
 ```json
 { "manifest": "v1", "type": "framework", "name": "my-app", "framework": "node" }
@@ -150,6 +150,16 @@ Deploys are by digest, so re-deploying unchanged source is an idempotent no-op. 
 | **other**     | Custom app with user-defined scripts         | `name`                                            |
 
 Optional fields: `scripts` (lifecycle hooks: `prebuild`, `build`, `postbuild`, `start`, `test`, `migrate`), `includes`/`excludes` (framework), `port`, `platform` (container, cloud targets), `replicas` (Kubernetes targets; omitted → redeploys keep the current scale).
+
+## Manifests in code
+
+A manifest can be an `appliance.ts` or `appliance.js` that exports the settings, or a function that returns them. It is used before an `appliance.json` in the same folder.
+
+- **It runs only after you allowed it.** The `appliance` command asks in a terminal, and shows the file, its folder and a short digest. Your yes is for exactly this content, on this computer. After any change it asks again.
+- **Without a person nothing new is allowed.** In CI, in an MCP server and in any other run without a terminal, code is refused unless a person allowed exactly this content on that computer before. No option or variable answers the question. Use an `appliance.json` there. The desktop app reads only `appliance.json`.
+- **The function gets three names:** `variant`, `project` and `environment`. It gets no environment variables and no folder, and it can import only `@appliance.sh/sdk`. Pass environment variables when you deploy, with `--env-file`.
+
+`appliance manifest convert` writes the `appliance.json` that the code stands for, next to it. Afterwards, delete or rename the code. To choose what the code gets, add `--variant`, `--project` or `--environment`.
 
 ## CLI commands
 

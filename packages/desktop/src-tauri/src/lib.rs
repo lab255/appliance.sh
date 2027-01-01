@@ -7515,59 +7515,42 @@ struct ApplianceManifestInfo {
     manifest_path: String,
 }
 
-/// Probe a folder for an appliance manifest and return its parsed
-/// contents. `appliance.json` is read directly. Programmatic .ts/.js
-/// manifests are evaluated by spawning the bundled CLI sidecar with
-/// `appliance manifest read --json`, which runs the manifest in its
-/// QuickJS sandbox (see packages/cli/src/sandbox) and prints the
-/// resolved object as a single JSON line on stdout. The CLI binary
-/// is the same one shipped to end users, so the desktop and CLI
-/// always see the manifest through the same sandbox.
+/// Probe a folder for an `appliance.json` and return its contents. A
+/// manifest in code (appliance.ts, appliance.js) is not read here: the
+/// `appliance` command runs one only after a person allowed it in a terminal.
 #[tauri::command]
-async fn read_appliance_manifest(
-    app: AppHandle,
-    path: String,
-) -> Result<ApplianceManifestInfo, String> {
-    let dir = PathBuf::from(&path);
+async fn read_appliance_manifest(path: String) -> Result<ApplianceManifestInfo, String> {
+    let json_path = find_manifest(&PathBuf::from(&path))?;
+    let raw = fs::read_to_string(&json_path).map_err(|e| format!("read manifest: {e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("parse manifest: {e}"))?;
+    manifest_info_from_value(&value, &json_path)
+}
+
+fn find_manifest(dir: &std::path::Path) -> Result<PathBuf, String> {
     if !dir.is_dir() {
         return Err(format!("not a directory: {}", dir.display()));
     }
-
     let json_path = dir.join("appliance.json");
     if json_path.exists() {
-        let raw = fs::read_to_string(&json_path).map_err(|e| format!("read manifest: {e}"))?;
-        let value: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|e| format!("parse manifest: {e}"))?;
-        return manifest_info_from_value(&value, &json_path);
+        return Ok(json_path);
     }
-
-    // Probe for a programmatic manifest. First hit wins, matching the
-    // CLI's resolution order so both surfaces pick the same file.
-    let code_manifest = [
-        "appliance.ts",
-        "appliance.mts",
-        "appliance.cts",
-        "appliance.js",
-        "appliance.mjs",
-        "appliance.cjs",
-    ]
-    .iter()
-    .map(|n| dir.join(n))
-    .find(|p| p.exists());
-
-    let Some(code_path) = code_manifest else {
-        return Err(format!(
-            "No appliance manifest found in {} (looked for appliance.json plus .ts/.mts/.cts/.js/.mjs/.cjs)",
+    let code = ["ts", "mts", "cts", "js", "mjs", "cjs"]
+        .iter()
+        .map(|extension| format!("appliance.{extension}"))
+        .find(|name| dir.join(name).exists());
+    Err(match code {
+        Some(name) => format!(
+            "The settings of this app are code ({name}), which this window does not run. \
+             It needs an appliance.json. To make one from the code, open a terminal in {} \
+             and run: appliance manifest convert",
             dir.display()
-        ));
-    };
-
-    let value = evaluate_manifest_via_sidecar(&app, &code_path).await?;
-    manifest_info_from_value(&value, &code_path)
+        ),
+        None => format!("There is no appliance.json in {}", dir.display()),
+    })
 }
 
-/// Shape one manifest field-set into the wizard-facing struct. Shared
-/// between the JSON fast path and the sandbox-evaluated path.
+/// Shape one manifest field-set into the wizard-facing struct.
 fn manifest_info_from_value(
     value: &serde_json::Value,
     file_path: &std::path::Path,
@@ -7595,100 +7578,6 @@ fn manifest_info_from_value(
         env: value.get("env").cloned(),
         manifest_path: file_path.to_string_lossy().to_string(),
     })
-}
-
-/// Spawn the bundled `appliance` CLI sidecar with the `manifest read`
-/// subcommand. The CLI emits exactly one JSON line on stdout:
-///
-/// ```text
-/// {ok: true, path, manifest}                       (success)
-/// {ok: false, kind: 'runtime' | 'validation', error, path?}  (failure)
-/// ```
-///
-/// We surface the failure as a plain string so the wizard can display
-/// it next to the folder picker without any further unwrapping.
-async fn evaluate_manifest_via_sidecar(
-    app: &AppHandle,
-    manifest_path: &std::path::Path,
-) -> Result<serde_json::Value, String> {
-    let sidecar = app
-        .shell()
-        .sidecar("appliance")
-        .map_err(|e| format!(
-            "Bundled appliance CLI is unavailable: {e}. Rebuild with `pnpm --filter @appliance.sh/desktop build` so the CLI binary lands in src-tauri/binaries/."
-        ))?
-        .args([
-            "manifest".to_string(),
-            "read".to_string(),
-            manifest_path.to_string_lossy().to_string(),
-        ]);
-
-    let (mut rx, _child) = sidecar
-        .spawn()
-        .map_err(|e| format!("failed to spawn appliance CLI: {e}"))?;
-
-    let mut stdout_buf = String::new();
-    let mut stderr_buf = String::new();
-    let mut exit_code: Option<i32> = None;
-    let mut spawn_error: Option<String> = None;
-
-    while let Some(event) = rx.recv().await {
-        match event {
-            CommandEvent::Stdout(bytes) => {
-                stdout_buf.push_str(&String::from_utf8_lossy(&bytes));
-            }
-            CommandEvent::Stderr(bytes) => {
-                stderr_buf.push_str(&String::from_utf8_lossy(&bytes));
-            }
-            CommandEvent::Error(msg) => {
-                spawn_error = Some(msg);
-            }
-            CommandEvent::Terminated(payload) => {
-                exit_code = payload.code;
-            }
-            _ => {}
-        }
-    }
-
-    if let Some(msg) = spawn_error {
-        return Err(format!("appliance CLI error: {msg}"));
-    }
-
-    // The CLI prints exactly one JSON object. Take the last non-empty
-    // line so any incidental warnings on stdout don't break parsing.
-    let last_json_line = stdout_buf
-        .lines()
-        .map(str::trim)
-        .rfind(|l| !l.is_empty())
-        .ok_or_else(|| {
-            let stderr_tail = stderr_buf.trim();
-            if stderr_tail.is_empty() {
-                format!(
-                    "appliance CLI produced no output (exit code {:?})",
-                    exit_code
-                )
-            } else {
-                format!("appliance CLI produced no output (stderr: {stderr_tail})")
-            }
-        })?;
-
-    let parsed: serde_json::Value = serde_json::from_str(last_json_line)
-        .map_err(|e| format!("appliance CLI output was not JSON: {e}: {last_json_line}"))?;
-
-    let ok = parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-    if !ok {
-        let err = parsed
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown error in manifest sandbox")
-            .to_string();
-        return Err(err);
-    }
-
-    parsed
-        .get("manifest")
-        .cloned()
-        .ok_or_else(|| "appliance CLI did not return a manifest object".to_string())
 }
 
 #[derive(Deserialize)]
@@ -7719,11 +7608,8 @@ struct PackageAndUploadInput {
 /// one-time token / S3 presignature. NDJSON progress is forwarded to
 /// the frontend channel; the final `result` line resolves the call.
 ///
-/// APPLIANCE_TRUST_MANIFEST=1: programmatic (.ts/.js) manifests
-/// normally require an interactive trust prompt. In the wizard the
-/// user explicitly picked this folder in a native dialog and clicked
-/// Deploy after reviewing the evaluated manifest — that is the trust
-/// gesture, and the sidecar has no TTY to re-ask on.
+/// `--file appliance.json` names the file that the wizard read, also when
+/// there is a manifest in code next to it.
 #[tauri::command]
 async fn package_and_upload_build(
     app: AppHandle,
@@ -7739,6 +7625,8 @@ async fn package_and_upload_build(
     let mut args: Vec<String> = vec![
         "build".into(),
         "--json".into(),
+        "--file".into(),
+        "appliance.json".into(),
         "--upload-url".into(),
         input.upload_url.clone(),
     ];
@@ -7755,8 +7643,7 @@ async fn package_and_upload_build(
             )
         })?
         .args(&args)
-        .current_dir(dir)
-        .env("APPLIANCE_TRUST_MANIFEST", "1");
+        .current_dir(dir);
 
     let (mut rx, _child) = sidecar
         .spawn()
@@ -7885,6 +7772,8 @@ async fn deploy_to_cloud(
         environment.to_string(),
         "--profile".into(),
         profile.to_string(),
+        "--file".into(),
+        "appliance.json".into(),
         "--yes".into(),
     ];
 
@@ -8370,6 +8259,22 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_appliance_json_is_read_from_a_project_folder() {
+        let dir = std::env::temp_dir().join(format!("find-manifest-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(find_manifest(&dir)
+            .unwrap_err()
+            .contains("There is no appliance.json"));
+        fs::write(dir.join("appliance.ts"), "throw 1").unwrap();
+        let refused = find_manifest(&dir).unwrap_err();
+        assert!(refused.contains("(appliance.ts), which this window does not run"));
+        assert!(refused.contains("appliance manifest convert"));
+        fs::write(dir.join("appliance.json"), "{}").unwrap();
+        assert_eq!(find_manifest(&dir), Ok(dir.join("appliance.json")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn vm_login_examples() -> serde_json::Value {
         let raw = include_str!("../../../vm/testdata/vm-logins.json");

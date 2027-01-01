@@ -190,7 +190,6 @@ it('ends after a no, with nothing written', async () => {
 });
 
 it.each(['appliance.js', 'appliance.stack.json'])('starts nothing when %s comes during the questions', async (file) => {
-  vi.stubEnv('APPLIANCE_TRUST_MANIFEST', '1');
   meanwhile = () => fs.writeFileSync(path.join(root, file), `export default ${JSON.stringify(manifest('other'))}`);
   expect(await devWithoutManifest(true, true)).toBe(1);
   expect(output.join('\n')).toContain(`${path.join(root, file)} changed during the questions. Nothing was started.`);

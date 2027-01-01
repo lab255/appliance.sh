@@ -15,15 +15,27 @@ beforeEach(() => {
   output = [];
   const print = (line = '') => void output.push(line);
   for (const method of ['log', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(print);
-  const enter = async ({ default: answer }: { default?: unknown }) => answer;
+  // Code in a folder is allowed, by a person at a terminal.
+  const enter = async ({ message, default: answer }: { message?: unknown; default?: unknown }) =>
+    message === 'Allow this code?' || answer;
   for (const ask of [prompts.input, prompts.select, prompts.number, prompts.confirm]) {
     vi.mocked(ask as (question: object) => Promise<unknown>).mockImplementation(enter);
   }
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'configure-')));
   fs.mkdirSync(path.join(root, 'shop'));
+  for (const name of ['HOME', 'USERPROFILE']) vi.stubEnv(name, path.join(root, 'home'));
+  terminal(true);
 });
 
+/** Whether a person is there to answer. */
+function terminal(isTTY: boolean | undefined): void {
+  for (const stream of [process.stdin, process.stderr]) {
+    Object.defineProperty(stream, 'isTTY', { value: isTTY, configurable: true });
+  }
+}
+
 afterEach(() => {
+  terminal(undefined);
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   process.exitCode = undefined;
@@ -63,7 +75,6 @@ it('names `deploy` for a file that `dev` does not look for', async () => {
 });
 
 it('names the file it wrote when `dev` would run another one', async () => {
-  vi.stubEnv('APPLIANCE_TRUST_MANIFEST', '1');
   const file = path.join(root, 'shop/appliance.json');
   fs.writeFileSync(file, shop);
   fs.writeFileSync(path.join(root, 'shop/appliance.js'), 'export default {}');
@@ -74,7 +85,6 @@ it.each([
   ['shop', []],
   ['.', ['--directory', 'shop']],
 ])('takes the appliance.json that was named, and not the code next to it: in %s %j', async (folder, args) => {
-  vi.stubEnv('APPLIANCE_TRUST_MANIFEST', '1');
   const file = path.join(root, 'shop/appliance.json');
   const code = path.join(root, 'shop/appliance.js');
   fs.writeFileSync(file, shop);
@@ -94,13 +104,12 @@ it('writes the appliance.json that was named and is not there yet, and leaves th
 
 /** Does something in the folder while "Save changes?" waits, and says yes. */
 const whileItWaits = (change: () => void) =>
-  vi.mocked(prompts.confirm).mockImplementation((async () => {
-    change();
+  vi.mocked(prompts.confirm).mockImplementation((async ({ message }: { message: string }) => {
+    if (message === 'Save changes?') change();
     return true;
   }) as never);
 
 it('does not write another file than it read, when that one goes away during the questions', async () => {
-  vi.stubEnv('APPLIANCE_TRUST_MANIFEST', '1');
   const other = shop.replace('shop', 'other');
   const code = path.join(root, 'shop/appliance.js');
   fs.writeFileSync(path.join(root, 'shop/appliance.json'), other);
@@ -120,12 +129,22 @@ it('does not replace a file that appears during the questions', async () => {
 });
 
 it('prints the changes of a manifest that is code, and writes nothing', async () => {
-  vi.stubEnv('APPLIANCE_TRUST_MANIFEST', '1');
   fs.writeFileSync(path.join(root, 'shop/appliance.js'), `export default ${shop}`);
   await configure('shop');
   expect(output.join('\n')).toContain('Apply the following changes by hand');
   expect(output.join('\n')).not.toContain('wrote');
   expect(fs.readdirSync(path.join(root, 'shop'))).toEqual(['appliance.js']);
+});
+
+it('says that code was not allowed, and not that the file is missing', async () => {
+  terminal(false);
+  vi.spyOn(process, 'exit').mockImplementation(((code: number) => {
+    throw new Error(`exit ${code}`);
+  }) as never);
+  fs.writeFileSync(path.join(root, 'shop/appliance.js'), `export default ${shop}`);
+  await expect(configure('.', '--directory', 'shop')).rejects.toThrow('exit 1');
+  expect(output.join('\n')).toContain('appliance.js was not run');
+  expect(output.join('\n')).not.toContain('not found');
 });
 
 it('says that the file could not be written', async () => {

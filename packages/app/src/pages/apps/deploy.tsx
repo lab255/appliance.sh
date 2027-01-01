@@ -54,9 +54,7 @@ import { durationEstimates } from '@/lib/duration-estimates';
 //      on mount and survives the bring-up, so the user never loses it.
 //      Auto-skipped when exactly one distinct ready target exists —
 //      there's no decision to make; Back still returns here.
-//   1. Pick a folder containing an appliance.{json,ts,js} manifest.
-//      Programmatic .ts/.js manifests run in the CLI's QuickJS
-//      sandbox (sidecar invocation).
+//   1. Pick a folder containing an appliance.json manifest.
 //   2. Configure the deploy — app / environment names, env vars,
 //      optional runtime overrides (memory / timeout / storage).
 //   3. Run — mints a build via the SDK, packages + uploads the source
@@ -1277,9 +1275,9 @@ function PickStep({
           Technical details
         </summary>
         <p className="mt-1">
-          Supported settings files are <code>appliance.json</code>, <code>appliance.ts</code>, and{' '}
-          <code>appliance.js</code>. Container apps can include a <code>Dockerfile</code>. Programmatic settings run in
-          an isolated QuickJS environment with only <code>@appliance.sh/sdk</code> imports.
+          The settings file is <code>appliance.json</code>. Container apps can include a <code>Dockerfile</code>. If the
+          settings are code, such as <code>appliance.ts</code>, run <code>appliance manifest convert</code> in a
+          terminal first. It writes an <code>appliance.json</code>.
         </p>
       </details>
       <div className="flex items-center gap-2">

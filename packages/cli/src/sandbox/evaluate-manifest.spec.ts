@@ -1,26 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import type { ManifestContext } from '@appliance.sh/sdk';
-import { evaluateManifest, evaluateManifestSource } from './evaluate-manifest.js';
+import { evaluateManifestSource } from './evaluate-manifest.js';
 
-function ctx(overrides: Partial<ManifestContext> = {}): ManifestContext {
-  return {
-    cwd: '/sandbox/cwd',
-    env: { FOO: 'bar' },
-    ...overrides,
-  };
-}
-
-function withTempFile<T>(filename: string, source: string, fn: (filePath: string) => Promise<T>): Promise<T> {
-  const dir = mkdtempSync(path.join(tmpdir(), 'appliance-sandbox-'));
-  const filePath = path.join(dir, filename);
-  writeFileSync(filePath, source, 'utf-8');
-  return fn(filePath).finally(() => {
-    rmSync(dir, { recursive: true, force: true });
-  });
-}
+const ctx = (names: ManifestContext = {}): ManifestContext => names;
 
 describe('evaluateManifestSource', () => {
   describe('return shapes', () => {
@@ -49,12 +31,12 @@ describe('evaluateManifestSource', () => {
           type: 'container',
           name: 'demo',
           port: 3000,
-          env: { CWD: ctx.cwd, FOO: ctx.env.FOO },
+          env: { VARIANT: ctx.variant },
         });
       `;
-      const result = await evaluateManifestSource(source, '.js', ctx());
+      const result = await evaluateManifestSource(source, '.js', ctx({ variant: 'small' }));
       expect(result).toMatchObject({
-        env: { CWD: '/sandbox/cwd', FOO: 'bar' },
+        env: { VARIANT: 'small' },
       });
     });
 
@@ -179,21 +161,13 @@ describe('evaluateManifestSource', () => {
       });
     });
 
-    it('does not leak host env vars beyond what ctx.env contains', async () => {
+    it('passes on only the three names, whatever a caller adds', async () => {
       const source = `
-        export default (ctx) => ({
-          manifest: 'v1', type: 'other', name: 'env-test',
-          env: { keys: Object.keys(ctx.env).sort().join(',') },
-        });
+        export default (ctx) => ({ env: { keys: Object.keys(ctx).sort().join(',') } });
       `;
-      const result = (await evaluateManifestSource(
-        source,
-        '.js',
-        ctx({
-          env: { A: '1', B: '2' },
-        })
-      )) as { env: { keys: string } };
-      expect(result.env.keys).toBe('A,B');
+      const more = { variant: 'a', project: 'b', environment: 'c', env: { A: '1' }, cwd: '/', token: 't' };
+      const result = await evaluateManifestSource(source, '.js', more);
+      expect(result).toEqual({ env: { keys: 'environment,project,variant' } });
     });
 
     it('enforces the wall-clock timeout on a hot loop', async () => {
@@ -239,29 +213,6 @@ describe('evaluateManifestSource', () => {
   });
 });
 
-describe('evaluateManifest (file-based)', () => {
-  it('reads and evaluates an on-disk .ts manifest', async () => {
-    const source = `
-      export default (ctx: { project?: string }) => ({
-        manifest: 'v1' as const,
-        type: 'container' as const,
-        name: 'on-disk',
-        port: 8000,
-        env: { PROJECT: ctx.project ?? 'none' },
-      });
-    `;
-    const result = await withTempFile('appliance.ts', source, (filePath) =>
-      evaluateManifest(filePath, ctx({ project: 'demo' }))
-    );
-    expect(result).toMatchObject({
-      name: 'on-disk',
-      env: { PROJECT: 'demo' },
-    });
-  });
-
-  it('rejects unsupported extensions', async () => {
-    await expect(withTempFile('appliance.json', '{}', (filePath) => evaluateManifest(filePath, ctx()))).rejects.toThrow(
-      /Unsupported manifest extension/
-    );
-  });
+it('rejects unsupported extensions', async () => {
+  await expect(evaluateManifestSource('{}', '.json', ctx())).rejects.toThrow(/Unsupported manifest extension/);
 });

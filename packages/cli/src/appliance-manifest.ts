@@ -2,35 +2,26 @@ import { Command } from 'commander';
 import path from 'node:path';
 import * as fs from 'node:fs';
 import { type ManifestContext } from '@appliance.sh/sdk';
-import { evaluateManifest } from './sandbox/index.js';
-import { parseApplianceManifestForPrint } from './utils/common.js';
+import { z } from 'zod';
+import { MANIFEST_FILENAMES, parseApplianceManifestForPrint, rejectHighEntropyEnv } from './utils/common.js';
+import { printCliError } from './utils/errors.js';
+import { evaluateProjectCode } from './utils/project-code.js';
 
 // `appliance manifest read` evaluates a programmatic manifest in the
 // QuickJS sandbox and prints the resolved object as JSON on stdout.
-//
-// Primary consumer: the desktop wizard (Tauri), which spawns the
-// bundled CLI as a sidecar instead of embedding its own JS runtime.
-// Also handy from a shell when debugging a TS manifest.
+// `appliance manifest convert` writes the same object as appliance.json.
 //
 // Path resolution mirrors loadManifest: a directory is probed for the
-// usual `appliance.ts` / `.mts` / `.cts` / `.js` / `.mjs` / `.cjs`
-// filenames in order; a file path is taken verbatim. `appliance.json`
-// is also accepted and short-circuits the sandbox (just JSON.parse).
-const DEFAULT_FILENAMES = [
-  'appliance.ts',
-  'appliance.mts',
-  'appliance.cts',
-  'appliance.js',
-  'appliance.mjs',
-  'appliance.cjs',
-  'appliance.json',
-];
+// usual filenames in order; a file path is taken verbatim. `read` also
+// accepts `appliance.json`, which is only parsed.
+const text = z.string().optional();
+const contextInput = z.strictObject({ variant: text, project: text, environment: text });
 
 const program = new Command();
 program
   .command('read [path]')
   .description('Evaluate a programmatic appliance manifest in a QuickJS sandbox and print the resolved object as JSON')
-  .option('--ctx <json>', 'JSON-encoded ManifestContext to pass to the manifest function')
+  .option('--ctx <json>', 'JSON object with the variant, project and environment to pass to the manifest function')
   .option('--timeout <ms>', 'Sandbox wall-clock timeout in milliseconds (default 5000)')
   .option('--memory <mb>', 'Sandbox memory cap in MB (default 64)')
   .option('--no-validate', 'Skip Zod validation of the result against applianceFullInput')
@@ -44,7 +35,7 @@ program
       if (ext === '.json') {
         raw = JSON.parse(fs.readFileSync(resolved, 'utf-8'));
       } else {
-        raw = await evaluateManifest(resolved, ctx, {
+        raw = await evaluateProjectCode(resolved, ctx, {
           timeoutMs: opts.timeout ? Number(opts.timeout) : undefined,
           memoryLimitMB: opts.memory ? Number(opts.memory) : undefined,
         });
@@ -65,10 +56,43 @@ program
     }
   });
 
+program
+  .command('convert [path]')
+  .description('Write the appliance.json that a manifest in code (appliance.ts, appliance.js) stands for, next to it')
+  .option('--variant <name>', 'variant to pass to the code')
+  .option('--project <name>', 'project to pass to the code')
+  .option('--environment <name>', 'environment to pass to the code')
+  .action(async (pathArg: string | undefined, names: ManifestContext) => {
+    try {
+      const code = resolveManifestPath(pathArg);
+      const name = path.basename(code);
+      if (path.extname(code).toLowerCase() === '.json') throw new Error(`${name} is not code. There is nothing to do.`);
+      const target = path.join(path.dirname(code), 'appliance.json');
+      if (fs.existsSync(target)) throw new Error(`${target} is there already. Nothing was written.`);
+
+      const raw = await evaluateProjectCode(code, names);
+      const parsed = parseApplianceManifestForPrint(raw);
+      if (!parsed.success) throw new Error(`${name} gives no valid manifest: ${parsed.error.message}`);
+      const secret = 'env' in parsed.data ? rejectHighEntropyEnv(parsed.data.env) : null;
+      if (secret) throw secret;
+      fs.writeFileSync(target, `${JSON.stringify(raw, null, 2)}\n`, { flag: 'wx' });
+
+      console.log(`Wrote ${target}`);
+      console.log(
+        `It is the same for every variant, project and environment. If ${name} chooses by one of these, this is what it gives for:`
+      );
+      for (const key of ['variant', 'project', 'environment'] as const)
+        console.log(`  ${key}: ${names[key] ?? '(none)'}`);
+      console.log(`Next: look at it, and then delete or rename ${name}. While that is there, it is used instead.`);
+    } catch (err) {
+      printCliError(err);
+    }
+  });
+
 function resolveManifestPath(pathArg: string | undefined): string {
   const cwd = process.cwd();
   if (!pathArg) {
-    for (const name of DEFAULT_FILENAMES) {
+    for (const name of MANIFEST_FILENAMES) {
       const candidate = path.join(cwd, name);
       if (fs.existsSync(candidate)) return candidate;
     }
@@ -78,7 +102,7 @@ function resolveManifestPath(pathArg: string | undefined): string {
   const resolved = path.isAbsolute(pathArg) ? pathArg : path.resolve(cwd, pathArg);
   const stat = fs.statSync(resolved);
   if (stat.isDirectory()) {
-    for (const name of DEFAULT_FILENAMES) {
+    for (const name of MANIFEST_FILENAMES) {
       const candidate = path.join(resolved, name);
       if (fs.existsSync(candidate)) return candidate;
     }
@@ -88,24 +112,16 @@ function resolveManifestPath(pathArg: string | undefined): string {
 }
 
 function parseContext(raw: string | undefined): ManifestContext {
-  const base: ManifestContext = {
-    cwd: process.cwd(),
-    env: { ...process.env },
-  };
-  if (!raw) return base;
-  let parsed: Partial<ManifestContext>;
+  if (!raw) return {};
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw) as Partial<ManifestContext>;
+    parsed = JSON.parse(raw);
   } catch (e) {
     throw new Error(`--ctx is not valid JSON: ${e instanceof Error ? e.message : String(e)}`);
   }
-  return {
-    cwd: parsed.cwd ?? base.cwd,
-    variant: parsed.variant,
-    project: parsed.project,
-    environment: parsed.environment,
-    env: { ...base.env, ...(parsed.env ?? {}) },
-  };
+  const context = contextInput.safeParse(parsed);
+  if (!context.success) throw new Error('--ctx takes only variant, project and environment, each as text.');
+  return context.data;
 }
 
 function emit(payload: object): void {

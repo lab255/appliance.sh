@@ -12,11 +12,9 @@
 //     schemas validate the returned object afterwards, outside the VM)
 //   * memory & wall-clock limits the host can enforce
 //
-// The same module is invoked by the desktop wizard through the CLI
-// sidecar (`appliance manifest read --json`), so both surfaces share
-// one implementation.
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
+// It does not ask whether the code may run. Callers go through
+// utils/project-code.ts, which does.
+import { createHash } from 'node:crypto';
 import { transform as sucraseTransform } from 'sucrase';
 import { getQuickJS, type QuickJSContext, type QuickJSRuntime } from 'quickjs-emscripten';
 import type { ManifestContext } from '@appliance.sh/sdk';
@@ -40,33 +38,28 @@ const DEFAULT_STACK_MB = 2;
 const MANIFEST_MODULE = '<appliance-manifest>';
 const SDK_MODULE = '@appliance.sh/sdk';
 
+/** What a manifest is given, and nothing else of this computer. */
+const GIVEN = ['variant', 'project', 'environment'] as const;
+
+/** What a manifest was given once. Reading it says so, instead of giving `undefined`. */
+const NOT_GIVEN = ['env', 'cwd'];
+
 /**
- * Read a programmatic manifest from disk and return the value the
- * manifest exports. If the default export is a function it's invoked
- * with `ctx` (async or sync), exactly matching the contract used by
- * the previous Node-based loader so callers don't need to change.
+ * Stands for everything the code of a manifest meets in here. A person allowed
+ * the code together with this, so they are asked again when it changes. Count
+ * up the number for a change that the other two do not show.
+ */
+export const SANDBOX_CONTRACT = createHash('sha256')
+  .update(JSON.stringify([1, GIVEN, SDK_STUB_SOURCE]))
+  .digest('hex');
+
+/**
+ * Evaluate the source text of a programmatic manifest and return the
+ * value it exports. If the default export is a function it's invoked
+ * with `ctx` (async or sync).
  *
  * Throws with a descriptive message on transpile errors, sandbox
  * errors (timeout, memory), or unauthorised imports.
- */
-export async function evaluateManifest(
-  filePath: string,
-  ctx: ManifestContext,
-  opts: SandboxOptions = {}
-): Promise<unknown> {
-  const ext = path.extname(filePath).toLowerCase();
-  if (!CODE_EXTENSIONS.has(ext)) {
-    throw new Error(`Unsupported manifest extension: ${ext}`);
-  }
-  const source = readFileSync(filePath, 'utf-8');
-  return evaluateManifestSource(source, ext, ctx, opts);
-}
-
-/**
- * Same as {@link evaluateManifest} but takes source text directly.
- * Exposed so tests can exercise the sandbox without writing temp
- * files, and so the desktop sidecar can pipe content from elsewhere
- * if it ever needs to.
  */
 export async function evaluateManifestSource(
   source: string,
@@ -74,6 +67,7 @@ export async function evaluateManifestSource(
   ctx: ManifestContext,
   opts: SandboxOptions = {}
 ): Promise<unknown> {
+  if (!CODE_EXTENSIONS.has(ext)) throw new Error(`Unsupported manifest extension: ${ext}`);
   const transpiled = transpile(source, ext);
 
   const QuickJS = await getQuickJS();
@@ -111,7 +105,7 @@ async function runInVm(vm: QuickJSContext, ctx: ManifestContext): Promise<unknow
   // module parses it back. JSON keeps the marshalling boring (no
   // need to walk the structure manually, no risk of leaking host
   // references into the VM).
-  const ctxJson = JSON.stringify(serialisableCtx(ctx));
+  const ctxJson = JSON.stringify(Object.fromEntries(GIVEN.map((name) => [name, ctx[name]])));
   const ctxHandle = vm.newString(ctxJson);
   vm.setProp(vm.global, '__APPLIANCE_CTX_JSON__', ctxHandle);
   ctxHandle.dispose();
@@ -119,6 +113,16 @@ async function runInVm(vm: QuickJSContext, ctx: ManifestContext): Promise<unknow
   const runner = `
 import mod from '${MANIFEST_MODULE}';
 const ctx = JSON.parse(globalThis.__APPLIANCE_CTX_JSON__);
+for (const name of ${JSON.stringify(NOT_GIVEN)}) {
+  Object.defineProperty(ctx, name, {
+    get() {
+      throw new Error(
+        'A manifest in code gets no "' + name + '", only variant, project and environment. ' +
+          'Pass environment variables with --env-file when you deploy.'
+      );
+    },
+  });
+}
 const raw = (typeof mod === 'function') ? mod(ctx) : mod;
 globalThis.__APPLIANCE_RESULT__ = Promise.resolve(raw);
 `;
@@ -186,18 +190,6 @@ function transpile(source: string, ext: string): string {
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(`Failed to transpile TypeScript manifest: ${reason}`);
   }
-}
-
-function serialisableCtx(ctx: ManifestContext): ManifestContext {
-  // process.env values can be `undefined`; JSON.stringify drops them
-  // silently, which is fine, but we also strip non-string entries
-  // proactively so manifests see exactly the shape ManifestContext
-  // documents (Record<string, string | undefined>).
-  const env: Record<string, string | undefined> = {};
-  for (const [k, v] of Object.entries(ctx.env ?? {})) {
-    if (typeof v === 'string') env[k] = v;
-  }
-  return { ...ctx, env };
 }
 
 function formatVmError(info: unknown): string {

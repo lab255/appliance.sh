@@ -3,13 +3,9 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 
 // User-global CLI settings, kept alongside ~/.appliance/credentials.json.
-// `trustedProjects` is auto-managed: the manifest loader appends to
-// it after a TTY prompt, and reads it on every code-manifest load.
-// Other keys are reserved for future settings (theme, default
-// region, etc.) — the loader tolerates unknown keys by preserving
-// them on read-modify-write.
+// The loader tolerates unknown keys, such as those of earlier
+// versions, by preserving them on read-modify-write.
 export interface Settings {
-  trustedProjects?: string[];
   /** Default captured by newly created WSL VM specs. Existing VMs keep their
    *  persisted per-VM value. Missing/invalid values resolve to strict. */
   wslMode?: 'strict' | 'cooperative';
@@ -40,25 +36,6 @@ export function saveSettings(settings: Settings): void {
     fs.mkdirSync(SETTINGS_DIR, { recursive: true, mode: 0o700 });
   }
   fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), { mode: 0o600 });
-}
-
-export function isTrustedProject(absoluteDir: string): boolean {
-  const normalized = path.resolve(absoluteDir);
-  const list = loadSettings().trustedProjects ?? [];
-  return list.some((entry) => path.resolve(entry) === normalized);
-}
-
-export function addTrustedProject(absoluteDir: string): void {
-  const normalized = path.resolve(absoluteDir);
-  const settings = loadSettings();
-  const existing = settings.trustedProjects ?? [];
-  if (existing.some((entry) => path.resolve(entry) === normalized)) return;
-  settings.trustedProjects = [...existing, normalized];
-  saveSettings(settings);
-}
-
-export function settingsFilePath(): string {
-  return SETTINGS_FILE;
 }
 
 export function configuredWslMode(vm = 'appliance-runtime', home = os.homedir()): 'strict' | 'cooperative' {
