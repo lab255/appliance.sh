@@ -999,20 +999,21 @@ function body(desk: Desk, live: Live, { id, kind, title: name, source }: Block):
   const now = live.runs.get(id)!;
   if (kind === 'preview') {
     return Dyn(() => {
-      const url = now.page.get();
-      if (url) {
+      const shown = now.page.get();
+      if (shown) {
+        const { url, store } = shown;
         const size = desk.enlarged.get() === id ? { grow: true } : { height: 264 };
         const at = () => now.at.get() ?? '';
         const page = webPage(url, {
           id: `block.${id}`,
           name,
           leads: opens(url),
-          store: now.store.get(),
+          store,
           came: (url) => desk.came(now, url),
           framed: { server: () => now.framed.get()[at()] ?? null, close: () => at() && desk.framed(now, at(), null) },
           ...size,
         });
-        const shared = !installedApp(source) && !now.store.get() && sharesCookies(url);
+        const shared = !installedApp(source) && !store && sharesCookies(url);
         return Column(page, ...(shared ? [caption(words.web.shared).wrap().testId(`block.${id}.shared`)] : []))
           .gap(8)
           .align('stretch')

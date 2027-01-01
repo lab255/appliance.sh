@@ -140,9 +140,9 @@ test('it is said that projects share cookies where they do, and only there', asy
 
 test('a page is shown with the store of whose it is, and not at all if that canâ€™t be had', async () => {
   const ID = '6f1f2f4e-1111-4111-8111-000000000001';
-  const asked: object[] = [];
   let answer = async (): Promise<string> => ID;
-  Object.assign(host, { pageStore: (whose: object) => (asked.push(whose), answer()) });
+  const { page } = host;
+  host.page = async () => ({ url: address, store: await answer() });
   /** It is Close while there is a page. */
   const load = async () => {
     if (view()) await press(`${card}.run`);
@@ -153,7 +153,6 @@ test('a page is shown with the store of whose it is, and not at all if that canâ
   await load();
   assert.equal(view()[1].store, ID);
   assert.ok(!named(`${card}.shared`));
-  assert.deepEqual(asked, [{ project: 'corner-shop' }]);
 
   answer = async () => Promise.reject(new Error('The record canâ€™t be read.'));
   await load();
@@ -166,7 +165,7 @@ test('a page is shown with the store of whose it is, and not at all if that canâ
   answer = async () => other;
   await load();
   assert.equal(view()[1].store, other);
-  Object.assign(host, { pageStore: undefined });
+  host.page = page;
 });
 
 test('a page of this computer stays at its own address, and one of the web on the web', () => {

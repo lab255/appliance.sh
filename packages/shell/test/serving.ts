@@ -224,7 +224,7 @@ export class Recorder implements Store {
   isRefused = false;
   owned = [own('journal'), own('notes')];
   question: Awaited<ReturnType<Store['install']>> = null;
-  page: Awaited<ReturnType<Store['open']>> = 'http://127.0.0.1:8081/';
+  page: Awaited<ReturnType<Store['open']>> = { url: 'http://127.0.0.1:8081/', store: null };
   /** Before anything is answered. */
   first: (what: string) => Promise<unknown> = async () => undefined;
 

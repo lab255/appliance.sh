@@ -776,14 +776,15 @@ function player(desk: Desk, id: string, width: () => number) {
             )
           );
         }
-        const url = shelf.page.get();
-        if (!url) {
+        const shown = shelf.page.get();
+        if (!shown) {
           const slow = words.app.slow;
           return Column(loading(words.app.starting(name()), { slow, cancel: () => desk.go(INSTALLED) })).padding(20);
         }
+        const { url, store } = shown;
         const { remote } = desk.host;
         if (remote) return opened(name(), () => remote.around.openTab(url));
-        return webPage(url, { store: shelf.pageStore.get(), id: 'player', name: name(), margin: 16, grow: true });
+        return webPage(url, { store, id: 'player', name: name(), margin: 16, grow: true });
       }).grow()
     )
   )

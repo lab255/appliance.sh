@@ -13,7 +13,7 @@ import { DesktopAgents } from './desktop-agents.ts';
 import { direct, Page, published, type Upstream } from './desktop-pages.ts';
 import { DesktopPlugins } from './desktop-plugins.ts';
 import { DesktopSelf } from './desktop-self.ts';
-import { DesktopStore } from './desktop-store.ts';
+import { DesktopStore, openedIn, type Opened } from './desktop-store.ts';
 import {
   machineOf,
   SHARED,
@@ -23,6 +23,7 @@ import {
   type Host,
   type Newer,
   type Release,
+  type Shown,
   type Sink,
   type Status,
 } from './host.ts';
@@ -53,6 +54,16 @@ async function readText(path: string): Promise<string | null> {
 
 /** Quoted only where a shell needs it, to be read by people and agents. */
 const plain = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : quoted(word));
+
+/** Nothing else counts: what can't be read now is still there. */
+const isMissing = (path: string) =>
+  stat(path).then(
+    () => false,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return true;
+      throw error;
+    }
+  );
 
 /** Appliances on this computer, through the `appliance` command. */
 export class DesktopHost implements Host {
@@ -108,9 +119,10 @@ export class DesktopHost implements Host {
     const home = options.home ?? homedir();
     this.home = join(home, '.appliance');
     this.user = home;
-    this.store = new DesktopStore(this.cli, join(this.home, 'shell-catalogue-refused'), (id) =>
-      this.tidyPages(`app:${id}`)
-    );
+    this.store = new DesktopStore(this.cli, join(this.home, 'shell-catalogue-refused'), {
+      storeOf: (opened) => this.appStore(opened),
+      uninstalled: (id) => this.tidyPages(`app:${id}`),
+    });
     this.helpers = new DesktopAgents(this.cli, home);
     const { changeable = 'always' } = options;
     this.asksChanges = changeable === 'asked';
@@ -349,10 +361,12 @@ export class DesktopHost implements Host {
     session.run(command, sink, true);
   }
 
-  async page(...[name, block, address, comments, framed]: Parameters<Host['page']>): Promise<string> {
+  async page(...[name, block, address, comments, framed]: Parameters<Host['page']>): Promise<Shown> {
     const app = installedApp(address);
-    if (!app && !isLocal(address)) return address;
-    const url = new URL(app ? await this.installed(app) : address);
+    // A page of the web has the store of the project whose card shows it.
+    const from = app ? await this.installed(app) : { url: address, store: await this.projectStore(name) };
+    if (!app && !isLocal(address)) return from;
+    const url = new URL(from.url);
     if (url.protocol !== 'http:') throw new Error('A server in a project is reached over http, not https.');
     const port = Number(url.port || 80);
     const machine = this.machine(name);
@@ -362,7 +376,8 @@ export class DesktopHost implements Host {
     const page = new Page(upstream, comments, this.marks, framed);
     this.pages.set(key, page);
     // With a store of its own it needs no address of its own.
-    return page.start(url.pathname + url.search + url.hash, app || this.pageStores() ? undefined : name);
+    const own = app || from.store ? undefined : name;
+    return { url: await page.start(url.pathname + url.search + url.hash, own), store: from.store };
   }
 
   private pageStores(): PageStores | null {
@@ -370,17 +385,18 @@ export class DesktopHost implements Host {
     return remove ? (this.stores ??= new PageStores(this.home, this.program, remove)) : null;
   }
 
-  async pageStore(whose: { project: string } | { app: string }): Promise<string | null> {
+  private async projectStore(project: string): Promise<string | null> {
     const stores = this.pageStores();
     if (!stores) return null;
-    if ('project' in whose) {
-      const { project } = whose;
-      return stores.store(`project:${project}`, (await this.homeOf(this.machine(project))) ?? randomUUID());
-    }
-    // An error of it is one of the page: without the record, nobody knows whose store to show it with.
-    const installation = await this.store.installation(whose.app);
+    return stores.store(`project:${project}`, (await this.homeOf(this.machine(project))) ?? randomUUID());
+  }
+  /** Without all that it says, nobody knows whose store to show the page with. So then it is not shown. */
+  private async appStore({ appId, installation }: Opened): Promise<string | null> {
+    const stores = this.pageStores();
+    if (!stores) return null;
+    if (!appId) throw new Error(words.app.tooOld);
     if (!installation) throw new Error(words.app.noRecord);
-    return stores.store(`app:${whose.app}`, installation);
+    return stores.store(`app:${appId}`, installation);
   }
 
   /**
@@ -405,8 +421,7 @@ export class DesktopHost implements Host {
       if (only && key !== only) return true;
       const [, kind, name] = /^(\w+):(.*)$/.exec(key)!;
       if (kind === 'app') return (await this.store.installation(name)) === of;
-      const hasBoard = existsSync(this.file(name));
-      if (of === SHARED || of === 'none') return hasBoard;
+      if (of === SHARED || of === 'none') return !(await isMissing(this.file(name)));
       return (await this.homeOf(name)) === of;
     });
   }
@@ -415,16 +430,19 @@ export class DesktopHost implements Host {
     return (await direct(join(this.home, 'vm', machine, 'ports.sock'), port)) ?? this.tunnel(machine).connect(port);
   }
 
-  /** Start an installed app if it is not running, and return its address. */
-  private async installed(app: string): Promise<string> {
+  /** Start an installed app if it is not running, and return where its page is. */
+  private async installed(app: string): Promise<Shown> {
     const [command, ...rest] = this.cli;
-    const run = promisify(execFile)(command, [...rest, 'runtime', 'open', app, '--print'], { timeout: 180_000 });
+    const run = promisify(execFile)(command, [...rest, 'runtime', 'open', app, '--print', '--json'], {
+      timeout: 180_000,
+    });
     const { stdout } = await run.catch((error) => {
       throw new Error(error.code === 'ENOENT' ? spawnProblem(error) : error.stderr?.trim() || error.message);
     });
-    const url = stdout.trim().split('\n').pop() ?? '';
+    const opened = openedIn(stdout);
+    const { url } = opened;
     if (!URL.canParse(url) || !isLocal(url)) throw new Error(`“${app}” has no address on this computer.`);
-    return url;
+    return { url, store: await this.appStore(opened) };
   }
 
   private tunnel(machine: string): Tunnel {

@@ -1,7 +1,7 @@
 // The desktop shell over sample data, where the test is the page in a card.
 import { BroadcastChannel } from 'node:worker_threads';
 import { DemoHost } from '../src/demo-host.ts';
-import type { Framed, Host as Agents, PageComments } from '../src/host.ts';
+import type { Framed, Host as Agents, PageComments, Shown } from '../src/host.ts';
 import { addBlock, boardJson, newBoard, parseBoard, type Board } from '../src/model.ts';
 import { app } from '../src/ui.ts';
 
@@ -10,12 +10,12 @@ const framing = new Map<string, Framed>();
 const told: Record<string, object[]> = {};
 let task = '';
 class Host extends DemoHost {
-  override async page(...[, block, address, comments, framed]: Parameters<DemoHost['page']>): Promise<string> {
+  override async page(...[, block, address, comments, framed]: Parameters<DemoHost['page']>): Promise<Shown> {
     pages.set(block, comments!);
     framing.set(block, framed!);
     comments!.watch((notes) => (told[block] = notes));
     // Where a project's server is on a Mac, which has a line below it.
-    return address.replace('//localhost:', '//[::1]:');
+    return { url: address.replace('//localhost:', '//[::1]:'), store: null };
   }
 }
 const host = new Host();

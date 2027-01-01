@@ -78,7 +78,7 @@ before(async () => {
   await new Promise<void>((resolve) =>
     host.start('shop', { write: () => undefined, status: (s) => s.is === 'done' && resolve() })
   );
-  page = await host.page('shop', 'site', `${at}/start?a=1`, comments);
+  ({ url: page } = await host.page('shop', 'site', `${at}/start?a=1`, comments));
 });
 after(async () => {
   host.close();
@@ -121,7 +121,7 @@ test('a page has no other server of this computer in a frame, and its own policy
 
 test('the card hears which server a document wanted in a frame, and no more than that', async () => {
   const said: [string, string | null][] = [];
-  const own = await host.page('shop', 'framing', `${at}/start`, undefined, (...its) => said.push(its));
+  const { url: own } = await host.page('shop', 'framing', `${at}/start`, undefined, (...its) => said.push(its));
   const news = () => said.splice(0);
   /** Where a browser tells what it did not show. */
   const load = async (path: string, headers: Record<string, string> = {}) => {
@@ -233,7 +233,7 @@ test('other sites can neither comment nor read', async () => {
 });
 
 test('a server that is not up yet is waited for', async () => {
-  const other = await host.page('shop', 'other', 'http://localhost:1/', comments);
+  const { url: other } = await host.page('shop', 'other', 'http://localhost:1/', comments);
   const answer = await fetch(other);
   assert.equal(answer.status, 502);
   assert.match(await answer.text(), /Nothing answers at localhost:1 yet\..*tries again/s);
@@ -241,18 +241,19 @@ test('a server that is not up yet is waited for', async () => {
 
 test('an installed app opens by its name, another site as it is', async () => {
   process.env.JOURNAL_URL = `${at.replace('localhost', '127.0.0.1')}/`;
-  const journal = await host.page('shop', 'journal', 'app:journal', comments);
+  const { url: journal } = await host.page('shop', 'journal', 'app:journal', comments);
   assert.match(await (await fetch(journal)).text(), /comments\.js/);
   process.env.JOURNAL_URL = 'http://example.com/';
   await assert.rejects(host.page('shop', 'journal', 'app:journal', comments), /no address on this computer/);
-  assert.equal(await host.page('shop', 'site2', 'https://example.com/', comments), 'https://example.com/');
+  const web = 'https://example.com/';
+  assert.deepEqual(await host.page('shop', 'site2', web, comments), { url: web, store: null });
 });
 
 test('the page of an installed app only points: Appliance’s own box is where a comment is written', async () => {
   process.env.JOURNAL_URL = `${at.replace('localhost', '127.0.0.1')}/`;
   const pointed: Spot[] = [];
   let opens = true;
-  const journal = await host.page('shop', 'journal', 'app:journal', {
+  const { url: journal } = await host.page('shop', 'journal', 'app:journal', {
     point: (spot) => opens && pointed.push(spot) > 0,
     watch: () => () => undefined,
   });
@@ -287,7 +288,7 @@ test('the page of an installed app only points: Appliance’s own box is where a
 });
 
 test('without comments a page is as it came, and takes none', async () => {
-  const bare = await host.page('shop', 'bare', `${at}/start`);
+  const { url: bare } = await host.page('shop', 'bare', `${at}/start`);
   const text = await (await fetch(bare, { headers: { accept: 'text/html' } })).text();
   assert.ok(text.includes('£3') && !text.includes('comments.js'));
   const say = (path: string, method = 'GET') =>
@@ -355,7 +356,7 @@ test('goes straight to the engine where it has a way in, and says when nothing a
 test('a page of a project is where no installed app is, and on a Mac at an address that nobody is asked for', async () => {
   assert.match(new URL(page).hostname, MAC ? /^\[::1\]$/ : /^(shop\.localhost|127\.0\.0\.1)$/);
   process.env.JOURNAL_URL = `${at.replace('localhost', '127.0.0.1')}/`;
-  assert.equal(new URL(await host.page('shop', 'app', 'app:journal', comments)).hostname, '127.0.0.1');
+  assert.equal(new URL((await host.page('shop', 'app', 'app:journal', comments)).url).hostname, '127.0.0.1');
   for (const [system, where] of [
     ['mac', /^http:\/\/\[::1\]:\d+\/x$/],
     ['windows', /^http:\/\/(shop\.localhost|127\.0\.0\.1):\d+\/x$/],

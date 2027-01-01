@@ -12,6 +12,7 @@ import {
   type Plugins,
   type Power,
   type Self,
+  type Shown,
   type Sink,
 } from './host.ts';
 import { DemoPlugins } from './demo-plugins.ts';
@@ -131,8 +132,9 @@ export class DemoHost implements Host {
   async board(name: string): Promise<Board | null> {
     return structuredClone(this.boards.get(name)) ?? null;
   }
-  async page(...[, , address, comments]: Parameters<Host['page']>): Promise<string> {
-    return address.startsWith('http://localhost') && this.sample && comments ? this.sample(comments) : address;
+  async page(...[, , address, comments]: Parameters<Host['page']>): Promise<Shown> {
+    const sample = address.startsWith('http://localhost') && comments && this.sample?.(comments);
+    return { url: sample || address, store: null };
   }
 
   private machine(name: string): string {

@@ -31,6 +31,7 @@ import {
   type Host,
   type PageComments,
   type Power,
+  type Shown,
   type Sink,
   type Status,
   type Trouble,
@@ -86,9 +87,7 @@ import { words } from './words.ts';
 export interface Run {
   out: Transcript;
   status: Signal<Status>;
-  page: Signal<string | null>;
-  /** Where that page keeps its cookies and all else: see `Host.pageStore`. */
-  store: Signal<string | null>;
+  page: Signal<Shown | null>;
   /** Where the page is by now. */
   at: Signal<string | null>;
   /** For each document of it, the server that it wanted in a frame, and was not given. */
@@ -323,7 +322,7 @@ export class Desk {
       (place) => this.rowOf(place)
     );
     effect(() => this.failures.see(this.place.get()));
-    this.shelf = new Shelf(host.store, this.failures, async (app) => (await host.pageStore?.({ app })) ?? null);
+    this.shelf = new Shelf(host.store, this.failures);
     this.extensions = new Extensions(this.reach());
     const { newer } = host;
     if (!newer) return;
@@ -1084,15 +1083,14 @@ export class Desk {
           };
       // Comments on Appliance itself are typed in its own box.
       const use = live.name === SELF ? undefined : comments;
-      const app = installedApp(address);
-      const [url, store] = await Promise.all([
-        this.host.page(live.name, id, address, use, (document, server) => this.framed(run, document, server)),
-        this.host.pageStore?.(app ? { app } : { project: live.name }) ?? null,
-      ]);
+      const page = await this.host.page(live.name, id, address, use, (document, server) =>
+        this.framed(run, document, server)
+      );
       batch(() => {
-        run.store.set(store);
         run.status.set({ is: 'idle' });
-        run.page.set(url);
+        const was = run.page.peek();
+        // The same one is not loaded again.
+        if (was?.url !== page.url || was.store !== page.store) run.page.set(page);
       });
     } catch (error) {
       const status = { is: 'failed', why: (error as Error).message } as const;
@@ -1108,7 +1106,7 @@ export class Desk {
   /** The page is at another document. Some systems also say it when the same one only changes its address. */
   came(run: Run, url: string): void {
     const { origin, pathname, search } = new URL(url, 'http://localhost');
-    if (origin !== new URL(run.page.peek() ?? '', 'http://localhost').origin) return run.at.set(null);
+    if (origin !== new URL(run.page.peek()?.url ?? '', 'http://localhost').origin) return run.at.set(null);
     if (pathname + search in run.framed.peek()) run.at.set(pathname + search);
   }
   private readonly watchers = new Set<{ live: Live; tell: () => void }>();
@@ -1772,8 +1770,7 @@ function runOf(live: Live, id: string): Run {
     run = {
       out: watchClears(new Transcript()),
       status: idle(),
-      page: signal<string | null>(null),
-      store: signal<string | null>(null),
+      page: signal<Shown | null>(null),
       at: signal<string | null>(null),
       framed: signal<Record<string, string | null>>({}),
       last: { stopped: false },

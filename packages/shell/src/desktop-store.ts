@@ -6,7 +6,7 @@ import { lstatSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Changed, Unavailable, Unreachable, Unverified } from './host.ts';
+import { Changed, Unavailable, Unreachable, Unverified, type Shown } from './host.ts';
 import { spawnProblem } from './problem.ts';
 import type {
   Accepted,
@@ -220,6 +220,26 @@ const DOWNLOADED = /^[a-z][a-z0-9+.-]*:\/\//i;
 /** What a refusal is called. Any other file beside them is not ours, so it says nothing and stays. */
 const REFUSAL = /^refused-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
+/** What `appliance runtime open --print` said. An older command says only where the page is. */
+export interface Opened {
+  url: string;
+  /** The app that it found: it takes a name as well as an id, in capitals or not. */
+  appId?: string;
+  /** See `DesktopStore.installation`. Left out if there is no record of it. */
+  installation?: string;
+}
+export function openedIn(said: string): Opened {
+  const last = said.trim().split('\n').pop() ?? '';
+  return last.startsWith('{') ? { url: '', ...(JSON.parse(last) as Partial<Opened>) } : { url: last };
+}
+
+/** Where the pages of installed apps keep what they keep. */
+export interface AppPages {
+  storeOf(opened: Opened): Promise<string | null>;
+  /** From a workspace. It may still be in another. */
+  uninstalled(id: string): Promise<void>;
+}
+
 export class DesktopStore implements Store {
   private readonly cli: string[];
   /**
@@ -234,11 +254,10 @@ export class DesktopStore implements Store {
   private browsing = 0;
   /** `checksDigests` found that it does. */
   private checks = false;
-  /** Hears of each that was uninstalled from a workspace. It may still be in another. */
-  private readonly uninstalled?: (id: string) => Promise<void>;
+  private readonly pages?: AppPages;
   /** `cli`: how to run `appliance`, from this folder. */
-  constructor(cli: string[], refusals: string, uninstalled?: (id: string) => Promise<void>) {
-    this.uninstalled = uninstalled;
+  constructor(cli: string[], refusals: string, pages?: AppPages) {
+    this.pages = pages;
     this.cli = cli.map((part, n) => {
       const isPath = n === 0 ? /[\\/]/.test(part) : statSync(part, { throwIfNoEntry: false })?.isFile();
       return isPath ? resolve(part) : part;
@@ -403,21 +422,21 @@ export class DesktopStore implements Store {
     }
   }
 
-  async open(id: string, accepted?: Accepted): Promise<string | Unvouched | Lacking> {
+  async open(id: string, accepted?: Accepted): Promise<Shown | Unvouched | Lacking> {
     let said: string;
     try {
       // Read only if it is written like this, with the subject as it came.
       const answer = accepted ? JSON.stringify({ subject: accepted.subject, remember: accepted.remember }) : '';
       const reads = accepted ? ['--answer-stdin'] : [];
-      said = await this.tell(answer, ['open', id, '--print', '--json-question', ...reads]);
+      said = await this.tell(answer, ['open', id, '--print', '--json', '--json-question', ...reads]);
     } catch (error) {
       const instead = error instanceof CommandError ? (unvouchedIn(error.out) ?? lackingIn(error.out)) : null;
       if (instead) return instead;
       throw error;
     }
-    const url = said.trim().split('\n').pop() ?? '';
-    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) throw new Error(words.app.noPage);
-    return url;
+    const opened = openedIn(said);
+    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(opened.url)) throw new Error(words.app.noPage);
+    return { url: opened.url, store: (await this.pages?.storeOf(opened)) ?? null };
   }
   async stop(id: string): Promise<void> {
     await this.run('stop', id);
@@ -464,6 +483,7 @@ export class DesktopStore implements Store {
   }
   async uninstall(id: string): Promise<void> {
     await this.run('uninstall', id);
-    await this.uninstalled?.(id);
+    // It is uninstalled, whatever becomes of this. What is left is removed as Appliance starts.
+    await this.pages?.uninstalled(id).catch(() => undefined);
   }
 }

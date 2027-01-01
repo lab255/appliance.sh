@@ -162,7 +162,7 @@ test('an app that did not open says why, and one that stops while it is open goe
 
   const crashed = async (): Promise<Owned[]> =>
     (await sample.installed.call(store)).map((each) => ({ ...each, trouble: { exit: 137 } }));
-  store.open = async () => 'about:blank';
+  store.open = async () => ({ url: 'about:blank', store: null });
   await desk.shelf.open(JOURNAL);
   assert.deepEqual(await heard(), [words.comments.how], 'said with the first app that opens');
   store.installed = crashed;

@@ -1,7 +1,7 @@
 // The desktop shell as a packaged app has it, over sample data: see src/build.ts.
 import { BroadcastChannel } from 'node:worker_threads';
 import { DemoHost } from '../src/demo-host.ts';
-import { SELF } from '../src/host.ts';
+import { SELF, type Shown } from '../src/host.ts';
 import { addBlock, newBoard } from '../src/model.ts';
 import { app } from '../src/ui.ts';
 
@@ -9,10 +9,10 @@ const go = new BroadcastChannel('shell-go');
 go.unref();
 /** Says whether the page of a preview takes comments. */
 class Host extends DemoHost {
-  override async page(...[name, , address, comments]: Parameters<DemoHost['page']>): Promise<string> {
+  override async page(...[name, , address, comments]: Parameters<DemoHost['page']>): Promise<Shown> {
     const kept = await comments?.add?.('Do this', { page: '/', element: 'p', shows: '' });
     go.postMessage(`${name}: ${kept ? 'kept' : 'no comments'}`);
-    return address;
+    return { url: address, store: null };
   }
 }
 const host = new Host(() => '', undefined, 'never');

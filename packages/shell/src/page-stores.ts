@@ -38,6 +38,7 @@ export function parseStores(text: string | null): File {
   if (text === null) return { stores: {}, ended: [] };
   try {
     const { stores, ended, cleared } = JSON.parse(text) as File;
+    if (Object.prototype.toString.call(stores) !== '[object Object]') throw new TypeError();
     const kept = Object.values(stores).map(({ of, id }) => (typeof of === 'string' ? id : ''));
     const all = [...kept, ...ended];
     const good = all.every((id) => typeof id === 'string' && id.replace(ID, '') === '' && id.length === 36);

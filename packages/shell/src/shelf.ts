@@ -3,7 +3,7 @@
 import { batch, computed, signal, type Signal } from 'aluminium';
 import { PLAYER } from './applets.ts';
 import { Failures, type Tried, type Ways } from './failures.ts';
-import { AtComputer, CANCELLED, Changed, troubleOf, Unavailable, type Trouble } from './host.ts';
+import { AtComputer, CANCELLED, Changed, troubleOf, Unavailable, type Shown, type Trouble } from './host.ts';
 import { ask, chooseFile, tell, toast } from './parts.ts';
 import { words } from './words.ts';
 
@@ -168,7 +168,7 @@ export interface Store {
    * vouches for who made it, return that instead, unless exactly that is `accepted`.
    * The same if it lacks something it needs.
    */
-  open(id: string, accepted?: Accepted): Promise<string | Unvouched | Lacking>;
+  open(id: string, accepted?: Accepted): Promise<Shown | Unvouched | Lacking>;
   stop(id: string): Promise<void>;
   /** What an installed one may do. */
   permissions(id: string): Promise<Permissions>;
@@ -215,9 +215,7 @@ export class Shelf {
     return path !== '' && (this.busy.get() === path || this.asking.get()?.what.source === path);
   });
   /** The page of the appliance that is open. */
-  readonly page = signal<string | null>(null);
-  /** Where that page keeps its cookies and all else: see `Host.pageStore`. */
-  readonly pageStore = signal<string | null>(null);
+  readonly page = signal<Shown | null>(null);
   readonly pageTrouble = signal<Trouble | null>(null);
   /** What is being opened waits for a yes. `again`: it is not what the last yes was about. */
   readonly unvouched = signal<(Unvouched & { again: boolean }) | null>(null);
@@ -236,19 +234,12 @@ export class Shelf {
   private listing = 0;
   private browsing = 0;
   private readonly store: Store;
-  private readonly storeOf: (id: string) => Promise<string | null>;
   private readonly failures: Failures;
   /** There is a dialog for files. A browser has none. */
   picks = false;
 
-  /** `storeOf`: where the page of an app keeps its cookies. */
-  constructor(
-    store: Store,
-    failures = new Failures(() => ''),
-    storeOf: (id: string) => Promise<string | null> = async () => null
-  ) {
+  constructor(store: Store, failures = new Failures(() => '')) {
     this.store = store;
-    this.storeOf = storeOf;
     this.failures = failures;
   }
 
@@ -572,13 +563,8 @@ export class Shelf {
     });
     try {
       const now = await this.store.open(id, accepted);
-      const store = typeof now === 'string' ? await this.storeOf(id) : null;
       if (turn === this.opening) {
-        if (typeof now === 'string')
-          batch(() => {
-            this.pageStore.set(store);
-            this.page.set(now);
-          });
+        if ('url' in now) this.page.set(now);
         else if ('lacks' in now) this.lacks.set(now.lacks);
         else this.unvouched.set({ ...now, again: Boolean(accepted) });
       }

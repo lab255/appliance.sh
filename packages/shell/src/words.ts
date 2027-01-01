@@ -343,6 +343,7 @@ export function wordsFor(system: System) {
       exit: (code: number) => `Exit code: ${code}`,
       noPage: 'It has no page to show.',
       noRecord: 'There is no record that it is installed, so its page can’t open. Install it again.',
+      tooOld: 'The appliance command on this computer is too old to show this page. Update it, then try again.',
       noReason: 'it did not say why',
       notAFile: 'that is not a file',
     },

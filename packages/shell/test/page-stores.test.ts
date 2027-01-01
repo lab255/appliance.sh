@@ -147,6 +147,17 @@ test('a damaged file gives nobody a store that it names, and they are all remove
   }
 });
 
+test('a list that could keep nothing is a damaged one', async () => {
+  for (const stores of ['[]', '""', 'null', '1']) {
+    const one = window();
+    await one.stores.start();
+    await writeFile(path(), `{"stores":${stores},"ended":[]}`);
+    const shop = await one.stores.store('project:shop', 'a');
+    assert.equal(await one.stores.store('project:shop', 'a'), shop, stores);
+    one.stores.close();
+  }
+});
+
 test('no page is shown if it can’t be kept whose store it is', { skip: process.platform === 'win32' }, async () => {
   const one = window();
   await one.stores.start();
@@ -157,33 +168,51 @@ test('no page is shown if it can’t be kept whose store it is', { skip: process
 
 // ---------------------------------------------------------------------------
 
-/** What `appliance runtime entitlements list` says, or an error of it. */
+/** An app as `appliance runtime` knows it. */
+interface App {
+  appId: string;
+  name?: string;
+  installerId: string;
+  state?: string;
+}
 
-function hostOf(stores = true) {
+/** `appliance runtime` finds the first app with that id or name, as its own command does. `old`: it says only where. */
+function hostOf(stores = true, old = false) {
   const answers = join(home, 'records.json');
-  const say = `const { readFileSync } = require('node:fs'); const [, what, verb] = process.argv.slice(1);
+  const say = `const { readFileSync } = require('node:fs'); const [, what, selector] = process.argv.slice(1);
     if (what === 'uninstall') process.exit(0);
-    const said = JSON.parse(readFileSync(${JSON.stringify(answers)}, 'utf8'));
-    if (!said) { console.error('Entitlement store is unreadable'); process.exit(1); }
-    console.log(JSON.stringify(said));`;
+    const all = JSON.parse(readFileSync(${JSON.stringify(answers)}, 'utf8'));
+    if (!all) { console.error('Entitlement store is unreadable'); process.exit(1); }
+    if (what === 'entitlements') return console.log(JSON.stringify(all.map((a) => ({ state: 'installed', ...a }))));
+    const is = (each) => each?.toLowerCase() === selector.toLowerCase();
+    const { appId, installerId, state } = all.find((a) => is(a.appId) || is(a.name));
+    const url = 'http://127.0.0.1:' + (4000 + all.findIndex((a) => a.appId === appId)) + '/';
+    const installation = state === 'uninstalled' ? undefined : installerId.split(':').pop();
+    console.log(${old} ? url : JSON.stringify({ url, appId, installation }));`;
   const removed: (string | undefined)[] = [];
   const host = new DesktopHost({
-    cli: [process.execPath, '-e', say, '--'],
+    cli: [process.execPath, '-e', `(() => {${say}})()`, '--'],
     home,
     removeStore: () => (stores ? async (id) => void removed.push(id) : null),
   });
   open.push(host);
-  const app = async (its: object[] | null) => {
-    await writeFile(answers, JSON.stringify(its));
-    return host.pageStore({ app: 'journal' });
+  const apps = (its: App[] | null) => writeFile(answers, JSON.stringify(its));
+  /** The store of a card's page. */
+  const card = async (project: string, address = 'https://example.com/') =>
+    (await host.page(project, 'card', address)).store;
+  /** The same of an app's own page. */
+  const player = async (app: string) => {
+    const now = await host.store.open(app);
+    assert.ok('url' in now);
+    return now.store;
   };
-  return { host, app, removed };
+  return { host, apps, card, player, removed };
 }
 
 test('a project’s store is that of its machine: one that is made again has another', async () => {
-  const { host } = hostOf();
+  const { host, card } = hostOf();
   const machine = join(home, '.appliance', 'vm', 'shop');
-  const store = () => host.pageStore({ project: 'shop' });
+  const store = () => card('shop');
   await host.change('shop', () => ({ ...newBoard('Shop'), isolation: 'vm' }));
   await mkdir(machine, { recursive: true });
   const first = await store();
@@ -205,53 +234,106 @@ test('a project’s store is that of its machine: one that is made again has ano
 });
 
 test('a project on the shared machine keeps its store until it is taken away', async () => {
-  const { host, removed } = hostOf();
+  const { host, card, removed } = hostOf();
   await host.change('notes', () => newBoard('Notes'));
   await host.change('shop', () => newBoard('Shop'));
-  const [notes, shop] = [await host.pageStore({ project: 'notes' }), await host.pageStore({ project: 'shop' })];
+  const [notes, shop] = [await card('notes'), await card('shop')];
   assert.notEqual(notes, shop);
   await host.tidyPages();
-  assert.equal(await host.pageStore({ project: 'notes' }), notes);
+  assert.equal(await card('notes'), notes);
+  // A board that can't be read now is no board that is gone.
+  const boards = join(home, '.appliance', 'shell');
+  if (process.platform !== 'win32') {
+    await chmod(boards, 0);
+    await host.tidyPages().finally(() => chmod(boards, 0o700));
+    assert.deepEqual(removed, [undefined]);
+  }
+  assert.equal(await card('notes'), notes);
   assert.ok(await host.forget('notes'));
   for (const end = Date.now() + 5000; !removed.includes(notes!) && Date.now() < end; )
     await new Promise((done) => setTimeout(done, 20));
   assert.ok(removed.includes(notes!) && !removed.includes(shop!));
   await host.change('notes', () => newBoard('Notes'));
-  assert.notEqual(await host.pageStore({ project: 'notes' }), notes);
+  assert.notEqual(await card('notes'), notes);
 });
 
 test('an app’s store is that of its installation, which an update of its publisher goes on with', async () => {
-  const { host, app, removed } = hostOf();
-  const its = (installerId: string, state = 'installed') => [
-    { appId: 'other', installerId: 'desktop:9', state, grants: [] },
-    { appId: 'journal', installerId, state, grants: [] },
-  ];
-  const first = await app(its('desktop:1'));
+  const { host, apps, player, removed } = hostOf();
+  const store = async (installerId: string, state = 'installed') => {
+    await apps([
+      { appId: 'other', installerId: 'desktop:9' },
+      { appId: 'journal', installerId, state },
+    ]);
+    return player('journal');
+  };
+  const first = await store('desktop:1');
   assert.match(first!, UUID);
-  assert.equal(await app(its('cli:2:1')), first, 'an update');
-  assert.equal(await app(its('desktop:3:1')), first, 'another one');
-  const other = await app(its('desktop:4'));
+  assert.equal(await store('cli:2:1'), first, 'an update');
+  assert.equal(await store('desktop:3:1'), first, 'another one');
+  const other = await store('desktop:4');
   assert.notEqual(other, first, 'from someone else, or installed again');
-  await assert.rejects(app(its('desktop:4', 'uninstalled')), /no record/);
-  await assert.rejects(app([]), /no record/);
-  await assert.rejects(app(null), /unreadable/);
+  await assert.rejects(store('desktop:4', 'uninstalled'), /no record/);
+  await apps(null);
+  await assert.rejects(player('journal'), /unreadable/);
 
   // It is still in another workspace, and then it is not.
-  await app(its('desktop:4'));
+  await store('desktop:4');
   await host.store.uninstall('journal');
   assert.ok(!removed.includes(other!));
-  await app(its('desktop:4', 'uninstalled')).catch(() => undefined);
+  await store('desktop:4', 'uninstalled').catch(() => undefined);
   await host.store.uninstall('journal');
   assert.ok(removed.includes(other!));
 });
 
+test('the store is that of the app whose page it is, by whatever name it was asked for', async () => {
+  const { host, apps, card, player } = hostOf();
+  await host.change('shop', () => newBoard('Shop'));
+  const daily = { appId: 'daily', name: 'Journal', installerId: 'desktop:1' };
+  await apps([daily]);
+  const its = await player('daily');
+  assert.match(its!, UUID);
+  for (const name of ['daily', 'Journal', 'journal', 'DAILY']) {
+    assert.equal(await card('shop', `app:${name}`), its, name);
+    assert.equal(await player(name), its, name);
+  }
+  // The command finds the first of them, which is not the one that has this id.
+  const journal = { appId: 'journal', name: 'My Journal', installerId: 'desktop:2' };
+  await apps([daily, journal]);
+  assert.equal(await card('shop', 'app:journal'), its);
+  assert.equal(await player('journal'), its);
+  assert.notEqual(await player('My Journal'), its);
+});
+
+test('a command that does not say which app it opened shows none of them where they have stores', async () => {
+  for (const stores of [true, false]) {
+    const { host, apps, card, player } = hostOf(stores, true);
+    await host.change('shop', () => newBoard('Shop'));
+    await apps([{ appId: 'journal', installerId: 'desktop:1' }]);
+    for (const open of [() => card('shop', 'app:journal'), () => player('journal')])
+      if (stores) await assert.rejects(open(), /too old to show this page/);
+      else assert.equal(await open(), null);
+  }
+});
+
+test('an app is uninstalled also if it can’t be said what that leaves', async () => {
+  const { host, apps, player } = hostOf();
+  await apps([{ appId: 'journal', installerId: 'desktop:1' }]);
+  await player('journal');
+  const list = join(home, '.appliance', 'shell-pages', 'checkout', 'stores.json');
+  await rm(list);
+  await mkdir(list);
+  await assert.rejects(player('journal'));
+  await host.store.uninstall('journal');
+});
+
 test('without stores in the system nobody has one, and projects stay apart from apps by their address', async () => {
-  const own = navigator.platform.startsWith('Mac') ? '[::1]' : '127.0.0.1';
+  const own = navigator.platform.startsWith('Mac') ? /^\[::1\]$/ : /^(notes\.localhost|127\.0\.0\.1)$/;
   for (const stores of [false, true]) {
     const { host } = hostOf(stores);
     await host.change('notes', () => newBoard('Notes'));
-    assert.equal(!!(await host.pageStore({ project: 'notes' })), stores);
-    const { hostname } = new URL(await host.page('notes', 'site', 'http://localhost:1/'));
-    assert.equal(hostname, stores ? '127.0.0.1' : own);
+    const { url, store } = await host.page('notes', 'site', 'http://localhost:1/');
+    assert.equal(!!store, stores);
+    const { hostname } = new URL(url);
+    assert.match(hostname, stores ? /^127\.0\.0\.1$/ : own);
   }
 });

@@ -369,7 +369,7 @@ test('the sidebar still leads to other pages', async () => {
 
 test('an app’s own page is not marked, and that is said', async () => {
   const { open } = host.store;
-  host.store.open = async () => 'http://localhost:1/';
+  host.store.open = async () => ({ url: 'http://localhost:1/', store: null });
   desk.go('browse');
   desk.pick(true);
   desk.go('open:journal');
