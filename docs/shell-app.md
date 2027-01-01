@@ -32,8 +32,15 @@ Projects do share cookies with each other, which their cards say.
 
 **Where a page in a card can lead.** A link, a script or a redirect of a page from this computer opens only what is at
 the page's own host and port. Another address is not loaded, and the card shows it instead. A page of the web may go on
-to others at `https`. Aluminium asks before each one (`opens` of its `WebView`). On Linux a page from this computer may
-go on to `https` too: WebKitGTK asks about a video in a page as it does about a link, and does not say which it is.
+to others at `https`, and to none on this computer. So may an installed app that is opened on its own page. Aluminium
+asks before each one (`opens` of its `WebView`). On Linux a page from this computer may go on to `https` too: WebKitGTK
+asks about a video in a page as it does about a link, and does not say which it is.
+
+**What a page can have in a frame.** Pages of the web, and what its own server has. Another server of this computer is
+not loaded, whatever the page is and however deep the frame: that is one at `127.0.0.1`, `::1`, `localhost` or a name
+under `localhost`, at another port or by another of these names. Aluminium sees to it, and the note below the page says
+which server it was. On Linux it is refused as a link would be, so the card says above the page that it leads to another
+address.
 
 The pages of projects, and of installed apps in a card, go through the page server in `src/desktop-pages.ts`. Two more
 things are so for them, and not for a card with a page of the web, which is loaded as it is:
@@ -44,7 +51,7 @@ things are so for them, and not for a card with a page of the web, which is load
 - There is no service worker. Its registration fails as it does where a browser has
   none, and the page goes on. What works offline can only be tried in a browser.
 
-An installed app that is opened on its own page has none of these limits.
+An installed app that is opened on its own page has neither of these two.
 
 What it is called is in `app/preview.json`. A later app is made in the same way from another such file, chosen with
 `--build`:

@@ -86,7 +86,7 @@ import { pluginsPage } from './plugins-ui.ts';
 import { guarded, remoteSettings } from './remote-ui.ts';
 import { banner, empty, failed, loading, trouble, troubleSays, ways } from './states.ts';
 import { colors, systemOf, target } from './tokens.ts';
-import { sharesCookies, webPage } from './web-page.ts';
+import { opens, sharesCookies, webPage } from './web-page.ts';
 import { words } from './words.ts';
 
 /** Below this width the customize panel takes the board's place. */
@@ -1006,22 +1006,17 @@ function body(desk: Desk, live: Live, { id, kind, title: name, source }: Block):
       const url = now.page.get();
       if (url) {
         const size = desk.enlarged.get() === id ? { grow: true } : { height: 264 };
-        const page = webPage(url, { id: `block.${id}`, name, stays: true, came: (at) => desk.came(now, at), ...size });
+        const at = () => now.at.get() ?? '';
+        const page = webPage(url, {
+          id: `block.${id}`,
+          name,
+          leads: opens(url),
+          came: (url) => desk.came(now, url),
+          framed: { server: () => now.framed.get()[at()] ?? null, close: () => at() && desk.framed(now, at(), null) },
+          ...size,
+        });
         const shared = !installedApp(source) && sharesCookies(url);
-        return Column(
-          page,
-          Dyn(() => {
-            const at = now.at.get();
-            const server = at && now.framed.get()[at];
-            const close = () => desk.framed(now, at!, null);
-            return Column(
-              ...(server
-                ? [banner('note', { id: `block.${id}.framed`, message: words.web.framed(server), close })]
-                : [])
-            ).align('stretch');
-          }).shrink(0),
-          ...(shared ? [caption(words.web.shared).wrap().testId(`block.${id}.shared`)] : [])
-        )
+        return Column(page, ...(shared ? [caption(words.web.shared).wrap().testId(`block.${id}.shared`)] : []))
           .gap(8)
           .align('stretch')
           .alignSelf('stretch')
