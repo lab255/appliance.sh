@@ -26,7 +26,7 @@ describe('when there is no engine that runs', () => {
     ['darwin', 'x64', 'and open it and choose "Set up hosting"'],
     ['win32', 'x64', 'and open it and choose "Set up hosting"'],
   ] as const)('says where it comes from, and nothing about building it (%s, %s)', (platform, arch, what) => {
-    expect(missingEngineText(missingEngine(platform, false, arch))).toBe(
+    expect(missingEngineText(missingEngine(platform, false, arch, [home]))).toBe(
       'The VM engine is not installed. It comes with the Appliance desktop app, and not with this command.\n' +
         `Next: Get the desktop app from https://github.com/lab255/appliance.sh/releases/latest ${what}. ` +
         'Then run this command again.'
@@ -43,6 +43,18 @@ describe('when there is no engine that runs', () => {
     expect(detail).toContain('is installed, but it does not run');
     expect(remediation).toContain(what);
     expect(remediation).toContain('installs the engine again');
+  });
+
+  it.each([
+    ['arm64', 'Open the app once.'],
+    ['x64', 'Open the app and choose "Set up hosting".'],
+  ] as const)('does not send somebody to get the app who has it (%s)', (arch, what) => {
+    fs.mkdirSync(path.join(home, 'Applications', 'Appliance.app'), { recursive: true });
+    const said = missingEngineText(missingEngine('darwin', false, arch, [path.join(home, 'Applications')]));
+    expect(said).toContain(`which is here: ${path.join(home, 'Applications', 'Appliance.app')}`);
+    expect(said).toContain(what);
+    expect(said).toContain('update the app first');
+    expect(said).not.toContain('releases');
   });
 
   it('sends nobody on Linux to an app that has no engine for it', () => {

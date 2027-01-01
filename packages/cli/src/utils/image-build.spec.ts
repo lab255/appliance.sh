@@ -91,3 +91,24 @@ it('leaves out only plainly named ignored folders, and none when a rule brings s
   ignore('node_modules\n!node_modules/keep\n');
   expect(contextExcludes(dir)).toEqual([]);
 });
+
+// A Docker that fails at everything but what is named.
+it.skipIf(process.platform === 'win32').each([
+  ['', 'this computer has none running'],
+  ['info', 'Docker runs on this computer, but without buildx'],
+  ['info|"buildx version"', 'its builder does not answer'],
+])('says what is missing of the Docker here, when it can do: %j', async (can, why) => {
+  const bin = folder();
+  fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh\ncase "$*" in ${can || 'nothing'}) exit 0;; esac\nexit 1\n`, {
+    mode: 0o755,
+  });
+  // No VM to use instead.
+  for (const [name, value] of Object.entries({ PATH: bin, HOME: bin })) vi.stubEnv(name, value);
+  try {
+    const build = async () => imageBuilder(bin)({ ref: 'org/web:1' }, 'linux/arm64', path.join(bin, 'out.tar'));
+    await expect(build()).rejects.toThrow(why);
+    await expect(build()).rejects.toThrow('appliance vm dev up --docker');
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

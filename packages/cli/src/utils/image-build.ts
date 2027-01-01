@@ -26,10 +26,21 @@ export function imageBuilder(projectDir: string, vm?: string): BuildImage {
   }
   return () => {
     throw new Error(
-      'Building the images needs Docker, and this computer has none running. Use the one in a VM:\n' +
+      `${whyNotHere()} Or use the Docker in a VM:\n` +
         '  appliance vm dev up --docker, then package again (or name another VM with --vm).'
     );
   };
+}
+
+/** What the Docker on this computer lacks for building the images. */
+function whyNotHere(): string {
+  const works = (...args: string[]) => spawnSync('docker', args, { stdio: 'ignore' }).status === 0;
+  if (!works('info'))
+    return 'Building the images needs Docker, and this computer has none running. Start it and package again.';
+  return works('buildx', 'version')
+    ? 'Docker runs on this computer, but its builder does not answer. Run `docker buildx inspect` to see why.'
+    : 'Docker runs on this computer, but without buildx, which builds the images. ' +
+        'Install buildx (https://github.com/docker/buildx#installing) and package again.';
 }
 
 function hostImages(projectDir: string): BuildImage {
