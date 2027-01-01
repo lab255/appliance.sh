@@ -7,7 +7,7 @@ import { furnish, HOMES, type HomeCase } from './homes.ts';
 const host = new DemoHost();
 furnish(host, 'none');
 // An app that is opened has a page.
-host.store.open = async () => 'http://127.0.0.1:1/';
+host.store.open = async () => ({ url: 'http://127.0.0.1:1/', store: null });
 const desk = app(host, { mac: true, drawToolbar: true });
 const go = new BroadcastChannel('shell-go');
 go.unref();

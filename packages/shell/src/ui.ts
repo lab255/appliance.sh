@@ -1,6 +1,7 @@
 /** The shell's one UI definition, run natively and on the web. */
 
 import {
+  capabilities,
   batch,
   Button,
   Column,
@@ -38,6 +39,7 @@ import { SELF, type Host } from './host.ts';
 import {
   addAction,
   addBlock,
+  installedApp,
   isAddress,
   isItem,
   itemOf,
@@ -84,7 +86,8 @@ import { active, BUILT_IN, commandFor, type Plugin } from './plugins.ts';
 import { pluginsPage } from './plugins-ui.ts';
 import { guarded, remoteSettings } from './remote-ui.ts';
 import { banner, empty, failed, loading, trouble, troubleSays, ways } from './states.ts';
-import { colors, target } from './tokens.ts';
+import { colors, systemOf, target } from './tokens.ts';
+import { opens, sharesCookies, webPage } from './web-page.ts';
 import { words } from './words.ts';
 
 /** Below this width the customize panel takes the board's place. */
@@ -257,6 +260,7 @@ export function app(host: Host, { mac, drawToolbar = false }: Platform): Desk {
       );
       onCleanup(() => inspectPresses(null));
       void desk.begin();
+      void host.tidyPages?.().catch(() => undefined);
       // Another window may have the Catalogue, whose comments go to a board in this one.
       effect(() => {
         if (desk.only.get() !== 'workspace') return;
@@ -874,6 +878,7 @@ function blocks(desk: Desk, live: Live, width: () => number) {
           message: words.board.emptyHelp,
           actions: [{ title: words.board.addCards, id: 'board.add', run: () => desk.customize(null) }],
           page: true,
+          calm: () => desk.commanding.get(),
         }).grow()
       )
         .testId('board')
@@ -994,10 +999,26 @@ function body(desk: Desk, live: Live, { id, kind, title: name, source }: Block):
   const now = live.runs.get(id)!;
   if (kind === 'preview') {
     return Dyn(() => {
-      const url = now.page.get();
-      if (url) {
+      const shown = now.page.get();
+      if (shown) {
+        const { url, store } = shown;
         const size = desk.enlarged.get() === id ? { grow: true } : { height: 264 };
-        return ui.WebView({ url, onDownload: () => 'refuse', alignSelf: 'stretch', ...size });
+        const at = () => now.at.get() ?? '';
+        const page = webPage(url, {
+          id: `block.${id}`,
+          name,
+          leads: opens(url),
+          store,
+          came: (url) => desk.came(now, url),
+          framed: { server: () => now.framed.get()[at()] ?? null, close: () => at() && desk.framed(now, at(), null) },
+          ...size,
+        });
+        const shared = !installedApp(source) && !store && sharesCookies(url);
+        return Column(page, ...(shared ? [caption(words.web.shared).wrap().testId(`block.${id}.shared`)] : []))
+          .gap(8)
+          .align('stretch')
+          .alignSelf('stretch')
+          .grow(size.grow ? 1 : 0);
       }
       const status = now.status.get();
       if (status.is === 'running') return loading(words.board.loadingPage(name));
@@ -1121,12 +1142,14 @@ function shell(desk: Desk, live: Live) {
       .enabled(pinnable)
       .onClick(() => void desk.pin())
   );
+  onCleanup(() => desk.commanding.set(false));
   const input = TextInput()
     .bind(live.draft)
     .placeholder(words.terminal.type)
     .accessibilityLabel(words.terminal.command)
     .testId('shell.input')
     .enabled(on)
+    .onFocus((focused) => desk.commanding.set(focused))
     .onSubmit(() => {
       if (live.status.peek().is === 'running') return;
       const command = live.draft.peek();
@@ -1239,7 +1262,7 @@ function reviewEdits(desk: Desk, live: Live, edits: Edit[]) {
           ]
         : []),
       Button(runs ? words.self.later : words.close)
-        .role('default')
+        .role(desk.returns)
         .testId('review.later')
         .enabled(() => !busy.get())
         .onClick(() => live.edits.set(null)),
@@ -1586,9 +1609,13 @@ function editor(desk: Desk, live: Live, details: Details) {
     ),
     ...(action ? [checkbox({ label: words.customize.ask, checked: confirm, testId: 'edit.confirm' })] : []),
     ...(field === 'url' ? [caption(words.customize.addressHelp).wrap()] : []),
+    // Of the system's own web view, at the address that projects have there: see desktop-pages.ts.
+    ...(field === 'url' && systemOf(navigator.platform) === 'mac' && !capabilities.webViewStores
+      ? [caption(words.customize.cookiesHelp).wrap().testId('edit.cookies')]
+      : []),
     message(error, 'edit.error'),
     Row(
-      Button(words.save).role('default').testId('edit.save').onClick(save),
+      Button(words.save).role(desk.returns).testId('edit.save').onClick(save),
       Button(words.cancel)
         .role(desk.cancels)
         .testId('edit.cancel')

@@ -342,6 +342,8 @@ export function wordsFor(system: System) {
       stopped: (name: string) => `${name} stopped unexpectedly`,
       exit: (code: number) => `Exit code: ${code}`,
       noPage: 'It has no page to show.',
+      noRecord: 'There is no record that it is installed, so its page can’t open. Install it again.',
+      tooOld: 'The appliance command on this computer is too old to show this page. Update it, then try again.',
       noReason: 'it did not say why',
       notAFile: 'that is not a file',
     },
@@ -504,6 +506,35 @@ export function wordsFor(system: System) {
       rename: 'Rename',
     },
 
+    /** A web page that did not load, in a card or as an installed app's own. */
+    web: {
+      /** Below a project's page, where that is so. */
+      shared:
+        'Previews of different projects share their cookies. An agent in one project can read and change another’s.',
+      /** Below a page that has another server of this computer in a part of it. */
+      framed: (server: string) =>
+        `A part of this page is empty. It comes from ${server}, and a card shows only its own server.`,
+      /** The same of a frame that a page of the web has, or an app's own page. */
+      framedHere: (server: string) =>
+        `A part of this page is empty. It comes from ${server}, another server on this computer.`,
+      failed: 'This page didn’t load',
+      /** For assistive technology, wherever the person is by then. */
+      failedIn: (name: string) => `A page in “${name}” didn’t load`,
+      why: {
+        hostNotFound: 'Its address wasn’t found.',
+        unreachable: 'Nothing answered at its address.',
+        timedOut: 'It took too long to answer.',
+        certificate: 'A secure connection to it couldn’t be made.',
+        processEnded: 'It stopped working several times.',
+        engineUnavailable: 'The part of this computer that shows web pages is missing, or didn’t start.',
+        other: 'The details say why.',
+        refused: 'It can’t open here. The details have the address, to open in a browser.',
+      },
+      /** A link or a script of the page led to another one. */
+      away: 'This page leads to another address',
+      awayIn: (name: string) => `A page in “${name}” leads to another address`,
+    },
+
     terminal: {
       inside: 'Commands run inside this project, not on your computer.',
       title: 'Terminal',
@@ -629,6 +660,8 @@ export function wordsFor(system: System) {
       ask: 'Ask before running',
       addressHelp:
         'http://localhost:5173 is a server inside this project. app:journal is an app installed on this computer.',
+      cookiesHelp:
+        'In the page of a project’s own server, a script may not see the page’s cookies. The server gets them back as usual.',
       needsTitle: 'Give it a title.',
       needsCommand: 'Enter the command to run.',
       needsAddress: 'Enter an address starting with http:// or https://, or app: and an installed app’s name.',

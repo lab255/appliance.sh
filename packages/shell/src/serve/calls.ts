@@ -227,8 +227,9 @@ export class Calls {
   private async open(id: string): Promise<{ url: string }> {
     const { opens } = await this.find(id);
     if (!opens) throw refuse('no-page');
-    const url = await this.touching(this.store.open(id));
-    if (typeof url !== 'string') throw asks('lacks' in url ? 'needs' : 'unvouched');
+    const now = await this.touching(this.store.open(id));
+    if (!('url' in now)) throw asks('lacks' in now ? 'needs' : 'unvouched');
+    const { url } = now;
     if (!isApp(url, this.port)) throw new Error('its page is not on this computer');
     return { url };
   }

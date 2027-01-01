@@ -15,7 +15,7 @@ The CLI and Tauri call one native implementation in `packages/credhelper/src/abl
 | CLI redirect     | `http://localhost:43103/oauth/callback`                        |
 | Desktop redirect | `http://localhost:43104/oauth/callback`                        |
 
-The `localhost` spelling is identical in authorization and code-exchange requests. Listeners bind both `127.0.0.1` and `::1` explicitly, before opening the browser. Either bind failing rolls back the other. There is no alternate port, hostname, scheme, pasted-token, or headless flow. Callback state is random and single-use; nonce, signature, issuer, audience and expiration are verified locally. Userinfo must match the verified subject and supply a verified email. Sign-in expires after five minutes. Close the app or use **Cancel sign-in** / `appliance account logout` to cancel.
+The `localhost` spelling is identical in authorization and code-exchange requests. Listeners bind both `127.0.0.1` and `::1` explicitly, before opening the browser. Either bind failing rolls back the other. There is no alternate port, hostname, scheme, pasted-token, or headless flow. Callback state is random and single-use; nonce, signature, issuer, audience and expiration are verified locally. Userinfo must match the verified subject and supply a verified email. The callback takes only `Host: localhost:<port>`, no `Origin`, and, where the browser says how it came to ask, only a top-level navigation. An answer with a wrong or missing state is refused and does not end the wait. Sign-in expires after five minutes. Close the app or use **Cancel sign-in** / `appliance account logout` to cancel.
 
 `sign-in` and `sign-out` remain compatibility aliases for `login` and `logout`.
 

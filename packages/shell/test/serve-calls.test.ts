@@ -245,7 +245,7 @@ test('an address is only that of an app on this computer', async () => {
   for (const url of wrong) assert.ok(!isApp(url, PORT), url);
 
   const { store, ask } = start();
-  store.page = `http://127.0.0.1:${PORT}/`;
+  store.page = { url: `http://127.0.0.1:${PORT}/`, store: null };
   assert.deepEqual(await ask('catalogue.open', { id: 'journal' }, 1), error('failed'));
 });
 

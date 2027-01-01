@@ -374,7 +374,7 @@ describe('manifest to effective Runtime policy', () => {
     const value = manifest({ cpus: 1 });
     const ids = requestedGrantsForManifest(value).map((grant) => grant.id);
     grantManifestEntitlements(value, 'cli', ids, { home: root });
-    expect(assertRuntimeRunEntitled(value, root).map((grant) => grant.id)).toEqual(ids);
+    expect(assertRuntimeRunEntitled(value, root).effectiveGrants.map((grant) => grant.id)).toEqual(ids);
 
     revokeEntitlementGrant('journal', 'port:http', { home: root });
     expect(() => assertRuntimeRunEntitled(value, root)).toThrow(

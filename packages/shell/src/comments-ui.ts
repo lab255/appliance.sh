@@ -289,7 +289,7 @@ function pill(desk: Desk, live: Live, mac: boolean, keys: boolean) {
           () => says() !== '',
           () =>
             Button(says)
-              .role(() => (live.proposal.get() ? 'default' : 'normal'))
+              .role(() => (live.proposal.get() ? desk.returns() : 'normal'))
               .controlSize('small')
               .testId('comments.status')
               .onClick(() => !desk.listing.peek() && toggle())
@@ -649,7 +649,7 @@ function list(desk: Desk, live: Live, width: number, focus: Focus) {
           },
         }),
         Button(() => (ready.get() > 1 ? words.comments.sendAll(ready.get()) : words.comments.send))
-          .role('default')
+          .role(desk.returns)
           .testId('comments.send')
           .enabled(() => ready.get() > 0 && !live.asked.get())
           .onClick(() => void desk.send(live))
@@ -695,7 +695,7 @@ function review(desk: Desk, live: Live, proposal: Board): Child[] {
           .align('stretch'),
     Row(
       Button(words.comments.use)
-        .role('default')
+        .role(desk.returns)
         .testId('comments.use')
         .onClick(() => void desk.useProposal(live)),
       Button(words.discard)

@@ -283,7 +283,7 @@ switch (args.slice(0, upTo < 0 ? undefined : upTo).join(' ')) {
   case 'agent logout':
     rmSync(join(keys, option('--type')));
     break;
-  case 'runtime open journal --print':
+  case 'runtime open journal --print --json':
     console.log('Starting…');
     console.log(process.env.JOURNAL_URL);
     break;

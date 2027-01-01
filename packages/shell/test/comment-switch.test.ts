@@ -369,13 +369,19 @@ test('the sidebar still leads to other pages', async () => {
 
 test('an app’s own page is not marked, and that is said', async () => {
   const { open } = host.store;
-  host.store.open = async () => 'http://localhost:1/';
+  host.store.open = async () => ({ url: 'http://localhost:1/', store: null });
   desk.go('browse');
   desk.pick(true);
   desk.go('open:journal');
   await until('its page', () => desk.shelf.page.peek());
   await until('the tip', () => desk.hint.peek());
   await settle();
+  const told = ops.flatMap((op) => (op.SetCompositeProp?.name === 'opens' ? [op.SetCompositeProp.value] : []));
+  assert.deepEqual(
+    told.at(-1),
+    { Text: 'Https' },
+    'it may lead to the web, to sign in, and to nothing else on this computer'
+  );
   assert.notEqual(named('comments.how.close'), undefined, 'the tip stays where it is');
   assert.ok(said().includes('Comment is on. Choose what to comment on, outside the app’s own page.'));
   // In the line above it, as nothing is drawn over it.

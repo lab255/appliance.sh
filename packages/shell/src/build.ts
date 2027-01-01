@@ -18,6 +18,8 @@ export interface Build {
   changeable: Changeable;
   /** The earlier desktop is in the app too, and a person can go there. */
   both: boolean;
+  /** What the system calls the installed app, which no other one is called. */
+  identifier?: string;
   /** What the installed app is called, and its version. */
   release?: Release;
 }
@@ -32,11 +34,12 @@ export function readBuild(folder = join(import.meta.dirname, '..')): Build {
       return { packaged: false, changeable: 'always', both: false };
     throw error;
   }
-  const { changeable, both, name, version } = JSON.parse(json) as Record<string, unknown>;
+  const { changeable, both, identifier, name, version } = JSON.parse(json) as Record<string, unknown>;
   return {
     packaged: true,
     changeable: changeable === true ? 'asked' : 'never',
     both: both === true,
+    ...(typeof identifier === 'string' ? { identifier } : {}),
     ...(typeof name === 'string' && typeof version === 'string' ? { release: { name, version } } : {}),
   };
 }

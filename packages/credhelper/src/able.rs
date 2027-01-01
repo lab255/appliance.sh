@@ -44,6 +44,30 @@ impl Port {
             Self::Desktop => "Sign-in port 43104 is in use. Close the process using it and retry.",
         }
     }
+    /// What the browser was sent back to, if this is that: a page that the person sees went to
+    /// the registered address. A page somewhere else that asks by script, or in a frame, says so.
+    fn callback(self, request: &str) -> Option<&str> {
+        let mut lines = request.split("\r\n");
+        let mut first = lines.next()?.split(' ');
+        let (method, target) = (first.next()?, first.next()?);
+        let headers: Vec<_> = lines.filter_map(|line| line.split_once(':')).collect();
+        let all = |name: &str| -> Vec<&str> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.trim())
+                .collect()
+        };
+        // Older browsers don't say how they came to ask.
+        let only = |name: &str, value: &str| all(name).iter().all(|said| *said == value);
+        let asked = method == "GET"
+            && target.split('?').next() == Some("/oauth/callback")
+            && all("host") == [format!("localhost:{}", self.number())]
+            && all("origin").is_empty()
+            && only("sec-fetch-mode", "navigate")
+            && only("sec-fetch-dest", "document");
+        asked.then_some(target)
+    }
     fn redirect(self) -> String {
         format!("http://localhost:{}/oauth/callback", self.number())
     }
@@ -309,26 +333,21 @@ impl Account {
             }
             for listener in &listeners {
                 if let Ok((mut stream, _)) = listener.accept() {
+                    // On some systems it takes this after the listener, and would not wait for the request.
+                    stream
+                        .set_nonblocking(false)
+                        .map_err(|_| "Callback failed")?;
                     stream
                         .set_read_timeout(Some(Duration::from_millis(250)))
                         .map_err(|_| "Callback failed")?;
                     stream
                         .set_write_timeout(Some(Duration::from_millis(250)))
                         .map_err(|_| "Callback failed")?;
-                    let mut bytes = [0; 8192];
-                    let count = stream.read(&mut bytes).unwrap_or(0);
-                    let line = std::str::from_utf8(&bytes[..count])
-                        .unwrap_or("")
-                        .lines()
-                        .next()
-                        .unwrap_or("");
-                    let mut parts = line.split_whitespace();
-                    let method = parts.next().unwrap_or("");
-                    let target = parts.next().unwrap_or("");
-                    if method != "GET" || target.split('?').next() != Some("/oauth/callback") {
+                    let request = request(&mut stream);
+                    let Some(target) = port.callback(&request) else {
                         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         continue;
-                    }
+                    };
                     let callback = reqwest::Url::parse(&format!(
                         "{}{}",
                         port.redirect().trim_end_matches("/oauth/callback"),
@@ -353,8 +372,9 @@ impl Account {
                         "Sign-in was not completed. Return to Appliance to try again."
                     };
                     let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{message}").as_bytes());
+                    // Anybody can ask this, such as a page of a project. Only the real answer ends the wait.
                     if !valid {
-                        return Err("Sign-in state did not match; retry");
+                        continue;
                     }
                     if denied {
                         return Err("Sign-in was denied; retry");
@@ -585,6 +605,22 @@ fn sign_in_id(generation: &str) -> String {
 fn clear(value: &mut Value) {
     value.as_object_mut().unwrap().remove("able");
     value["able_generation"] = json!(CsrfToken::new_random().secret());
+}
+/// All that a browser says before it waits for the answer, or nothing.
+fn request(stream: &mut impl Read) -> String {
+    let until = Instant::now() + Duration::from_secs(1);
+    let mut said = Vec::new();
+    let mut bytes = [0; 4096];
+    while said.len() < 16384 && Instant::now() < until {
+        match stream.read(&mut bytes) {
+            Ok(count) if count > 0 => said.extend_from_slice(&bytes[..count]),
+            _ => break,
+        }
+        if said.windows(4).any(|end| end == b"\r\n\r\n") {
+            return String::from_utf8(said).unwrap_or_default();
+        }
+    }
+    String::new()
 }
 fn now() -> u64 {
     SystemTime::now()

@@ -57,6 +57,7 @@ import {
   troubleSays,
 } from './states.ts';
 import { colors, systemOf } from './tokens.ts';
+import { webPage } from './web-page.ts';
 import { words } from './words.ts';
 
 /** The page at `place`, if it is one of the Catalogue's. `drawn`: in a browser, which has no toolbar for the search field and no dialog for files. */
@@ -775,14 +776,15 @@ function player(desk: Desk, id: string, width: () => number) {
             )
           );
         }
-        const url = shelf.page.get();
-        if (!url) {
+        const shown = shelf.page.get();
+        if (!shown) {
           const slow = words.app.slow;
           return Column(loading(words.app.starting(name()), { slow, cancel: () => desk.go(INSTALLED) })).padding(20);
         }
+        const { url, store } = shown;
         const { remote } = desk.host;
         if (remote) return opened(name(), () => remote.around.openTab(url));
-        return ui.WebView({ url, onDownload: () => 'refuse', grow: true, alignSelf: 'stretch' });
+        return webPage(url, { store, id: 'player', name: name(), margin: 16, grow: true });
       }).grow()
     )
   )

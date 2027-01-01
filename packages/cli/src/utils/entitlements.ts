@@ -174,6 +174,11 @@ export function latestEntitlement(records: EntitlementRecord[], appId: string): 
   return null;
 }
 
+/** Which installation of the app this is. An update that keeps what was allowed goes on with the same one. */
+export function installationOf(record: EntitlementRecord | null): string | undefined {
+  return record?.state === 'installed' ? record.installerId.split(':').pop() : undefined;
+}
+
 export function readEntitlementStore(options: EntitlementOptions = {}): EntitlementStore {
   const home = options.home ?? applianceHome();
   const keyOptions = deviceKeyOptions(home);
@@ -210,12 +215,14 @@ export function grantManifestEntitlements(
     const retainedUsage = Object.fromEntries(
       Object.entries(current?.usage ?? {}).filter(([id]) => grants.some((grant) => grant.id === id))
     );
+    // Its own id comes last, after that of this update.
+    const same = installationOf(current);
     const payload: EntitlementRecordInput = {
       appId: manifest.name,
       version: manifest.version,
       license: manifest.license,
       grantedAt: approvedAt,
-      installerId: `${installer}:${randomUUID()}`,
+      installerId: `${installer}:${randomUUID()}${same ? `:${same}` : ''}`,
       state: 'installed',
       grants,
       usage: retainedUsage,

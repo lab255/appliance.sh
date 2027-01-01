@@ -622,7 +622,7 @@ test('an app opens in a tab of its own, at once only right after a press', async
   const { host, enter } = hostOf(() => ({ is: 'result', id: 0, value: { url: 'http://127.0.0.1:8081/' } }));
   await enter();
   const opens = t.mock.method(host.remote.around, 'openTab');
-  assert.equal(await host.store.open('journal'), 'http://127.0.0.1:8081/');
+  assert.deepEqual(await host.store.open('journal'), { url: 'http://127.0.0.1:8081/', store: null });
   assert.equal(opens.mock.callCount(), 0);
   Object.defineProperty(navigator, 'userActivation', { value: { isActive: true }, configurable: true });
   t.after(() => delete (navigator as { userActivation?: unknown }).userActivation);

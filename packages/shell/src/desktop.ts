@@ -1,6 +1,6 @@
 /** The desktop entry point, loaded by Aluminium's Node host: see bin/appliance-shell.mjs. */
 
-import { systemColor } from 'aluminium';
+import { capabilities, removeWebStore, systemColor } from 'aluminium';
 import { readBuild } from './build.ts';
 import { DemoHost } from './demo-host.ts';
 import { DesktopHost } from './desktop-host.ts';
@@ -20,8 +20,13 @@ const marks = (): Marks => {
   const [mark, onMark] = [now('mark'), now('onMark')];
   return mark && onMark ? { mark, onMark } : {};
 };
+/** macOS has stores for pages from version 14 on. What pages shared before is an app's own only in an installed one. */
+const removeStore = () =>
+  capabilities.webViewStores
+    ? (id?: string) => (id || build.packaged ? removeWebStore(id) : Promise.reject(new Error('shared')))
+    : null;
 const host = demo
   ? new DemoHost(undefined, undefined, build.changeable)
-  : new DesktopHost({ cli: cli ? (JSON.parse(cli) as string[]) : undefined, marks, ...build });
+  : new DesktopHost({ cli: cli ? (JSON.parse(cli) as string[]) : undefined, marks, removeStore, ...build });
 const desk = app(host, { mac: process.platform === 'darwin' });
 whenToEnd(() => desk.close());

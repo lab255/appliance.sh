@@ -1167,6 +1167,34 @@ describe.each([...new Set([process.platform, 'win32'])])('an app with the name o
     expect(keeps((await unsigned(signed)).outputPath)).toBe(false);
   });
 
+  it('is the same installation where it keeps its permissions, and a new one in every other case', async () => {
+    const one = publisher('one');
+    const own = () => entitlement().installerId.split(':').at(-1);
+    await install(await app('1.0.0', one), catalogue(one));
+    const first = own();
+    const ids = [entitlement().installerId];
+    for (const version of ['1.1.0', '1.2.0']) {
+      await install(await app(version, one), catalogue(one), { installer: 'desktop' });
+      ids.push(entitlement().installerId);
+      expect(own()).toBe(first);
+    }
+    // In another workspace it is the same app, with the same permissions.
+    await install(await app('1.3.0', one), catalogue(one), { target: 'work' });
+    expect(own()).toBe(first);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    await uninstallInstalledApp('journal', { root, target: 'work' });
+    expect(own()).toBe(first);
+    await uninstallInstalledApp('journal', { root, target: 'local' });
+    const all = [first];
+    // Installed again, and then updates of which nobody knows who they are from.
+    for (const version of ['1.3.0', '1.4.0', '1.5.0']) {
+      await install(await app(version, null), catalogue(one));
+      expect(all).not.toContain(own());
+      all.push(own());
+    }
+  });
+
   it('takes its place if neither key is known, and also once the key is known', async () => {
     const one = publisher('one');
     await install(await app('1.0.0', one), catalogue());

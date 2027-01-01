@@ -21,6 +21,58 @@ node --test app/package.test.mjs   # checks it, and opens no window
 pull request, opens it with sample data and keeps pictures of its window. It also opens the one with both desktops on
 macOS 15.
 
+macOS lets an app load a page over plain `http` only from this computer's own addresses, and from the names in its
+`Info.plist`. Nothing but the packaged app has that rule, so a preview that works from a checkout proves nothing:
+`APP=<an app> node --test app/previews.test.mjs` loads pages under the rule of that app, without a window. Each pull
+request and each release does this.
+
+**Where pages keep their cookies on a Mac.** From macOS 14 on each project and each installed app has a store of its
+own in the system's web view, for cookies, local storage, databases, service workers and the cache (`store` of
+Aluminium's `WebView`). A web page in a card uses the store of the project whose board has the card, and an installed
+app uses the same one in a card and on its own page. Everything is at `http://127.0.0.1:<port>`. Without its store a
+page is not shown: the card says why.
+
+Which store is whose is in `~/.appliance/shell-pages/<identifier>/stores.json` (`src/page-stores.ts`):
+
+- A project's store is that of its machine. A machine that is made again under the same name gets a new one. A project
+  on the shared machine is known by its name.
+- An app's store is that of its installation. An update goes on with it where it keeps the permissions: both versions
+  are signed with the same key, or it is the same file again, signed or not. In any other case, and when an app is
+  installed again after it was uninstalled, it gets a new one. Which app and which installation a page belongs to is
+  what `appliance runtime open --print --json` says with the address of the page.
+- What belongs to a project or an app that is gone, or that another one took the place of, is removed: when Appliance
+  starts, and when a person takes the project off the list or uninstalls the app. This is tried at each start until no
+  other window is open and it is gone. Its id is never used again. Showing a page never removes anything. A project that has a machine of its own is there for as long as the machine is.
+
+With the first start of a version that has this, people are signed out of each app and each project once.
+
+On macOS 13 there is one store for all. There a project's page is at `http://[::1]:<port>` and installed apps are at
+`http://127.0.0.1:<port>`. The two share no cookies, and neither needs a name to be looked up. Projects do share
+cookies with each other, which their cards say.
+
+**Where a page in a card can lead.** A link, a script or a redirect of a page from this computer opens only what is at
+the page's own host and port. Another address is not loaded, and the card shows it instead. A page of the web may go on
+to others at `https`, and to none on this computer. So may an installed app that is opened on its own page. Aluminium
+asks before each one (`opens` of its `WebView`). On Linux a page from this computer may go on to `https` too: WebKitGTK
+asks about a video in a page as it does about a link, and does not say which it is.
+
+**What a page can have in a frame.** Pages of the web, and what its own server has. Another server of this computer is
+not loaded, whatever the page is and however deep the frame: that is one at `127.0.0.1`, `::1`, `localhost` or a name
+under `localhost`, at another port or by another of these names. Aluminium sees to it, and the note below the page says
+which server it was. On Linux it is refused as a link would be, so the card says above the page that it leads to another
+address.
+
+The pages of projects, and of installed apps in a card, go through the page server in `src/desktop-pages.ts`. Two more
+things are so for them, and not for a card with a page of the web, which is loaded as it is:
+
+- The server adds a `Content-Security-Policy` of its own, beside the one that comes with the page. A frame can have the
+  page's own server and pages of the web, and no other server of this computer. The card says when a part of the page
+  is empty for that reason.
+- There is no service worker. Its registration fails as it does where a browser has
+  none, and the page goes on. What works offline can only be tried in a browser.
+
+An installed app that is opened on its own page has neither of these two.
+
 What it is called is in `app/preview.json`. A later app is made in the same way from another such file, chosen with
 `--build`:
 

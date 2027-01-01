@@ -188,7 +188,7 @@ test('what an app may do is listed, and taken back', async () => {
     { id: 'mount:photos', text: 'Read a folder on this computer (photos)', without: 'works', notYet: true },
   ]);
   await store.takeBack(id, 'mount:photos');
-  assert.equal(await store.open(id), 'http://127.0.0.1:4555/');
+  assert.deepEqual(await store.open(id), { url: 'http://127.0.0.1:4555/', store: null });
   await store.takeBack(id, 'egress:example.org');
   assert.deepEqual(await store.permissions(id), { can: [all[0], all[2]], less: true });
   // It needs that one. A command that doesn't say so in a code only fails.
@@ -274,7 +274,7 @@ test('install, open, stop and uninstall, agreeing to each thing first', async ()
   assert.deepEqual(await store.installed(), []);
   assert.equal(await store.install(source, { digest, needs: ['mount:data'] }), null);
   assert.deepEqual(JSON.parse(await readFile(join(home, 'apps.json'), 'utf8'))[id].granted, ['mount:data']);
-  assert.equal(await store.open(id), 'http://127.0.0.1:4555/');
+  assert.deepEqual(await store.open(id), { url: 'http://127.0.0.1:4555/', store: null });
   assert.equal((await store.installed())[0].running, true);
   await store.stop(id);
   assert.equal((await store.installed())[0].running, false);
@@ -285,12 +285,12 @@ test('install, open, stop and uninstall, agreeing to each thing first', async ()
   assert.deepEqual([asked.name, asked.publisher], ['Journal', 'Example']);
   const { subject } = asked;
   assert.equal((await store.installed())[0].running, false);
-  assert.equal(await store.open(id, { subject, remember: false }), 'http://127.0.0.1:4555/');
+  assert.deepEqual(await store.open(id, { subject, remember: false }), { url: 'http://127.0.0.1:4555/', store: null });
   await store.stop(id);
   assert.deepEqual(await store.open(id), asked);
-  assert.equal(await store.open(id, { subject, remember: true }), 'http://127.0.0.1:4555/');
+  assert.deepEqual(await store.open(id, { subject, remember: true }), { url: 'http://127.0.0.1:4555/', store: null });
   await store.stop(id);
-  assert.equal(await store.open(id), 'http://127.0.0.1:4555/');
+  assert.deepEqual(await store.open(id), { url: 'http://127.0.0.1:4555/', store: null });
   await store.stop(id);
 
   // The answer to that is not one about what has taken its place.
@@ -676,4 +676,12 @@ test('nothing opens if what asked for it ended before', unix, async () => {
   assert.equal(await orphan([keeper, 'catalogue'], 'APPLIANCE_SHELL_LAUNCHER'), '');
   // It is this that stops them.
   assert.equal(await orphan([keeper, 'catalogue'], 'NOTHING'), 'opened\n');
+});
+
+test('an installed app is opened at 127.0.0.1 alone, as the pages of projects are at ::1 and share no cookies with it', async () => {
+  const at = (url: string) =>
+    new DesktopStore([process.execPath, '-e', `console.log(${JSON.stringify(url)})`, '--'], refusal()).open('journal');
+  assert.deepEqual(await at('http://127.0.0.1:4555/'), { url: 'http://127.0.0.1:4555/', store: null });
+  for (const url of ['http://[::1]:4555/', 'http://localhost:4555/', 'http://shop.localhost:4555/'])
+    await assert.rejects(at(url), Error, url);
 });

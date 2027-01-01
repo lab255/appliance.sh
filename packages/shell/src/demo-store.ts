@@ -11,7 +11,7 @@ import type {
   Tier,
   Unvouched,
 } from './shelf.ts';
-import { Changed } from './host.ts';
+import { Changed, type Shown } from './host.ts';
 import { words } from './words.ts';
 
 const listing = (name: string, about: string, publisher: string, tier: Tier, category: string): Listing => {
@@ -86,7 +86,7 @@ export class DemoStore implements Store {
       );
     return null;
   }
-  async open(id: string, accepted?: Accepted): Promise<string | Unvouched> {
+  async open(id: string, accepted?: Accepted): Promise<Shown | Unvouched> {
     const owned = this.have.get(id);
     if (!owned) throw new Error('it is not installed');
     if (accepted?.remember) this.remembered.add(id);
@@ -95,7 +95,7 @@ export class DemoStore implements Store {
     }
     await new Promise((resolve) => setTimeout(resolve, 400));
     owned.running = true;
-    if (this.page) return this.page(owned.name);
+    if (this.page) return { url: this.page(owned.name), store: null };
     throw new Error('this is sample data, so nothing really runs');
   }
   async stop(id: string): Promise<void> {

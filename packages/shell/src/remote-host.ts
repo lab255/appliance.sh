@@ -5,7 +5,7 @@
 
 import { PREFS } from './applets.ts';
 import { Refusal, type Connection } from './connection.ts';
-import { AtComputer, Changed, Unavailable, Unreachable, type Host, type Plugins } from './host.ts';
+import { AtComputer, Changed, Unavailable, Unreachable, type Host, type Plugins, type Shown } from './host.ts';
 import { calls, fits, type Args, type CallName, type Returns } from './serve/api.ts';
 import type { Browsed, Consent, Listing, Owned, Store } from './shelf.ts';
 import { words } from './words.ts';
@@ -61,11 +61,11 @@ class RemoteStore implements Store {
     if (!fits(calls['catalogue.install'].args, its)) throw new AtComputer(words.remote.oddVersion);
     return this.ask('catalogue.install', its);
   }
-  async open(id: string): Promise<string> {
+  async open(id: string): Promise<Shown> {
     const { url } = await this.ask('catalogue.open', { id });
     // A browser opens a tab only right after a press. Otherwise the person presses again.
     if (navigator.userActivation?.isActive) this.connection.around.openTab(url);
-    return url;
+    return { url, store: null };
   }
   async stop(id: string): Promise<void> {
     await this.ask('catalogue.stop', { id });

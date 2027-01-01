@@ -20,6 +20,15 @@ export class Changed extends Error {
   readonly code = 'changed';
 }
 
+/**
+ * A page to show. `store`: where it keeps its cookies and all else, an id of a store in the web view. Null if pages
+ * have none of their own, as where the system has no such stores.
+ */
+export interface Shown {
+  url: string;
+  store: string | null;
+}
+
 /** Only somebody at the computer itself can do it, in Appliance. The message says why. */
 export class AtComputer extends Error {}
 
@@ -94,6 +103,12 @@ export interface PageComments {
   /** Hear of them now and whenever they change. Returns how to stop. */
   watch(heard: (notes: Note[]) => void): () => void;
 }
+
+/**
+ * Hears which server a page wanted in a frame, and was not given: another one of this computer. `document`
+ * is the path of the page. With `null` that one is loaded now, and what was said of it before is over.
+ */
+export type Framed = (document: string, server: string | null) => void;
 
 /**
  * Appliance's own source. An agent changes a copy of it in the appliance
@@ -239,9 +254,11 @@ export interface Host {
   /**
    * Have a preview's page ready to be shown, and return where. A local
    * address is a server inside the appliance, never one of this computer's.
-   * Without `comments` the page is as it came.
+   * Without `comments` the page is as it came. Asked each time that it is shown.
    */
-  page(name: string, block: string, address: string, comments?: PageComments): Promise<string>;
+  page(name: string, block: string, address: string, comments?: PageComments, framed?: Framed): Promise<Shown>;
+  /** As Appliance starts: what is left of the pages of projects and apps that are gone is removed. */
+  tidyPages?(): Promise<void>;
   /** Write a text file in the appliance, at a path in its folder. */
   write(name: string, path: string, text: string): Promise<void>;
   /** Read one, or null if there is none. */

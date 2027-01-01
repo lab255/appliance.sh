@@ -26,14 +26,14 @@ export interface Way {
   enabled?: () => boolean;
 }
 
-/** The first is the one we would take, and the only one that stands out. `more`: what comes after them. */
-export const ways = (all: Way[], stands = true, more: Parameters<typeof buttons>[0] = []) =>
+/** The first is the one we would take, and the only one that stands out, as long as it `stands`. `more`: what comes after them. */
+export const ways = (all: Way[], stands: boolean | (() => boolean) = true, more: Parameters<typeof buttons>[0] = []) =>
   buttons([
     ...all.map(({ title, id, run, enabled = () => true }, n) => ({
       title,
       draw: () =>
         Button(title)
-          .role(stands && n === 0 ? 'default' : 'normal')
+          .role(() => (n === 0 && (typeof stands === 'function' ? stands() : stands) ? 'default' : 'normal'))
           .testId(id)
           .enabled(enabled)
           .onClick(run),
@@ -175,14 +175,14 @@ export function empty({
   more?: Child[];
   actions?: Way[];
   page?: boolean;
-  calm?: boolean;
+  calm?: boolean | (() => boolean);
 }) {
   return Surface(
     ui.Icon({ icon, size: 40, color: colors.secondaryLabel, shrink: 0 }),
     (page ? title(name) : heading(name)).textAlign('center').wrap(),
     Text(message).color(colors.secondaryLabel).textAlign('center').wrap().maxWidth(420),
     ...more,
-    ...(actions.length ? [ways(actions, !calm)] : [])
+    ...(actions.length ? [ways(actions, () => !(typeof calm === 'function' ? calm() : calm))] : [])
   )
     .gap(12)
     .padding(24)
