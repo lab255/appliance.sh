@@ -11,7 +11,11 @@ import { fileURLToPath } from 'node:url';
 import { checkInside, PROGRAMS } from './check-inside.mjs';
 import { resolveSigningIdentity } from './macos-signing.mjs';
 
-const virtualization = fileURLToPath(new URL('../../vm/vz.entitlements', import.meta.url));
+/** The file for each right. None of the programs has more than one. */
+const ENTITLEMENTS = {
+  'com.apple.security.cs.allow-jit': fileURLToPath(new URL('command.entitlements', import.meta.url)),
+  'com.apple.security.virtualization': fileURLToPath(new URL('../../vm/vz.entitlements', import.meta.url)),
+};
 
 /**
  * Signs each program on its own, and the app with its main program last. They
@@ -22,7 +26,7 @@ export function signInside(app, identity, step) {
   for (const { path, id, rights } of PROGRAMS) {
     const options = ['--force', '--options', 'runtime', '--identifier', id, '--sign', identity ?? '-'];
     if (identity) options.push('--timestamp');
-    if (rights.length) options.push('--entitlements', virtualization);
+    if (rights.length) options.push('--entitlements', ENTITLEMENTS[rights]);
     step('codesign', ...options, join(app, path));
   }
 }

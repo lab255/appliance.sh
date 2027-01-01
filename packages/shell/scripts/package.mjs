@@ -47,7 +47,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { here, ready, REV, root as aluminium } from './aluminium.mjs';
 import { checkOldest } from './oldest.mjs';
-import { checkRights } from './rights.mjs';
+import { checkRights, readSignature, rightsIn } from './rights.mjs';
 
 /** The Node that goes in: that of .nvmrc, and the checksum nodejs.org gives for it. */
 const NODE = {
@@ -68,7 +68,7 @@ const ALUMINIUM_LICENSE = 'e4298983195a9d433cf879cece6fedb026893a265dfa4743af48a
 const RELEASES = 'https://github.com/lab255/appliance.sh/releases';
 /** The programs of the released app that are used, with the rights that each has there. */
 const RIGHTS = {
-  'MacOS/appliance': [],
+  'MacOS/appliance': ['com.apple.security.cs.allow-jit'],
   'MacOS/appliance-credhelper': [],
   'Resources/vm-bin/appliance-vm': ['com.apple.security.virtualization'],
 };
@@ -439,13 +439,18 @@ const nodeRights = ['allow-jit', ...(options.identity ? [] : ['disable-library-v
 sign(inside('MacOS', nodeName), `${identifier}.node`, nodeRights);
 sign(bundle, identifier);
 run('codesign', '--verify', '--deep', '--strict', bundle);
+/** The command of a release up to 1.80.0 has no rights. */
+const releasedRights = () => {
+  const { 'MacOS/appliance': its, ...others } = RIGHTS;
+  return { 'MacOS/appliance': rightsIn(readSignature(inside('MacOS/appliance'))).length ? its : [], ...others };
+};
 const inHelpers = (rights) =>
   Object.fromEntries(Object.entries(rights).map((each) => [`Helpers/Appliance.app/Contents/${each[0]}`, each[1]]));
 const all = {
   [`MacOS/${LAUNCHER}`]: [],
   [`MacOS/${nodeName}`]: nodeRights.map((right) => `com.apple.security.cs.${right}`),
   [relative(inside(), join(native, 'aluminium.node'))]: [],
-  ...(both ? inHelpers(EARLIER_RIGHTS) : RIGHTS),
+  ...(both ? inHelpers(EARLIER_RIGHTS) : releasedRights()),
 };
 hasExactly(inside(), all);
 // Where only the earlier desktop runs, these two have to start: the launcher opens it.

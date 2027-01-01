@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 // @ts-expect-error a script without types
 import { buildInside } from '../scripts/build-inside.mjs';
 
-const entitlements = fileURLToPath(new URL('../../vm/vz.entitlements', import.meta.url));
+const virtualization = fileURLToPath(new URL('../../vm/vz.entitlements', import.meta.url));
+const compiling = fileURLToPath(new URL('../scripts/command.entitlements', import.meta.url));
 
 let desktop: string;
 let app: string;
@@ -67,17 +68,17 @@ it.each([
     ...rights,
     join(app, path),
   ];
-  // Each on its own, the app last, and only one with an entitlement.
+  // Each on its own, the app last, and only two with an entitlement, one each.
   expect(steps.slice(steps.findIndex((step) => step.includes('tauri')) + 1)).toEqual([
-    sign('appliance', 'Contents/MacOS/appliance'),
+    sign('appliance', 'Contents/MacOS/appliance', '--entitlements', compiling),
     sign('appliance-credhelper', 'Contents/MacOS/appliance-credhelper'),
-    sign('appliance-vm', 'Contents/Resources/vm-bin/appliance-vm', '--entitlements', entitlements),
+    sign('appliance-vm', 'Contents/Resources/vm-bin/appliance-vm', '--entitlements', virtualization),
     sign('sh.appliance.desktop', ''),
     ['check', app, '1.2.3'],
   ]);
-  expect(readFileSync(entitlements, 'utf8').match(/<key>.*<\/key>/g)).toEqual([
-    '<key>com.apple.security.virtualization</key>',
-  ]);
+  const keys = (file: string) => readFileSync(file, 'utf8').match(/<key>.*<\/key>/g);
+  expect(keys(virtualization)).toEqual(['<key>com.apple.security.virtualization</key>']);
+  expect(keys(compiling)).toEqual(['<key>com.apple.security.cs.allow-jit</key>']);
 });
 
 it('signs nothing when the build put its app elsewhere', () => {

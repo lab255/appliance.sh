@@ -63,11 +63,12 @@ it('changes nothing in Info.plist but the shown name and its own mark', () => {
 });
 
 const VIRTUALIZATION = 'com.apple.security.virtualization';
+const COMPILING = 'com.apple.security.cs.allow-jit';
 /** What codesign answers for a program with this one right. */
-const NEWER = `[Dict]\n\t[Key] ${VIRTUALIZATION}\n\t[Value]\n\t\t[Bool] true\n`;
-const OLDER =
+const newer = (right: string) => `[Dict]\n\t[Key] ${right}\n\t[Value]\n\t\t[Bool] true\n`;
+const older = (right: string) =>
   '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">' +
-  `<plist version="1.0"><dict><key>${VIRTUALIZATION}</key><true/></dict></plist>\n`;
+  `<plist version="1.0"><dict><key>${right}</key><true/></dict></plist>\n`;
 /** The path that a command is about. The scripts run on a Mac, the tests also on Windows. */
 const pathIn = (options: string[]) => options.at(-1)!.replaceAll('\\', '/');
 
@@ -82,11 +83,12 @@ it('compares what macOS knows the app by, and takes no empty answer', () => {
       if (program === 'plutil') return JSON.stringify(app === 'in' ? inside : ordinary);
       const file = path.split('/').at(-1)!;
       const id = ['in', 'out'].includes(file) ? 'sh.appliance.desktop' : file;
-      const vm = file === 'appliance-vm';
+      // Only the command inside the package may compile while it runs.
+      const right = file === 'appliance-vm' ? VIRTUALIZATION : path === '/in/Contents/MacOS/appliance' && COMPILING;
       const answers: Record<string, string> = {
         '-d -r-': `designated => identifier "${id}" and anchor apple generic and certificate leaf[subject.OU] = ABCDE12345\n`,
-        '-d --entitlements -': vm ? NEWER : '',
-        '-d --entitlements - --xml': vm ? OLDER : '',
+        '-d --entitlements -': right ? newer(right) : '',
+        '-d --entitlements - --xml': right ? older(right) : '',
         '-dv': `Identifier=${id}\nCodeDirectory v=20500 flags=0x10000(runtime) hashes=1\n`,
       };
       const what = options.slice(0, -1).join(' ');
@@ -140,16 +142,21 @@ it('compares what macOS knows the app by, and takes no empty answer', () => {
 
 it('needs no other app to look at the programs, nor somebody who signed them', () => {
   const answer =
-    (rights: string) =>
+    (rights: string, command = newer(COMPILING)) =>
     (_: string, ...options: string[]) => {
       const file = pathIn(options).split('/').at(-1)!;
       if (options[0] === '-dv')
         return `Identifier=${file === 'in' ? 'sh.appliance.desktop' : file}\nCodeDirectory flags=0x10002(adhoc,runtime)\n`;
       if (options.includes('--xml')) return '';
-      return file === 'appliance-vm' ? NEWER : rights;
+      if (file === 'appliance-vm') return newer(VIRTUALIZATION);
+      return file === 'appliance' ? command : rights;
     };
   checkPrograms('/in', answer(''));
-  expect(() => checkPrograms('/in', answer(NEWER))).toThrow(/entitlements/);
+  expect(() => checkPrograms('/in', answer(newer(VIRTUALIZATION)))).toThrow(/entitlements/);
+  // The command has to have its right, and no other.
+  expect(() => checkPrograms('/in', answer('', ''))).toThrow(/appliance: entitlements/);
+  const wider = newer(COMPILING) + newer('com.apple.security.cs.disable-library-validation').replace('[Dict]\n', '');
+  expect(() => checkPrograms('/in', answer('', wider))).toThrow(/appliance: entitlements/);
 });
 
 it('refuses a program that it does not know, wherever it is in the app', () => {
