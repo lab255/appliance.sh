@@ -74,6 +74,7 @@ const desktopSwitch: DesktopSwitchHost = {
 /** As above: see src-tauri/src/newer.rs. */
 const newerVersion: NewerVersionHost = {
   get: () => invoke('newer_version'),
+  look: () => invoke('look_for_newer'),
   openDownloadPage: () => invoke('open_download_page'),
 };
 

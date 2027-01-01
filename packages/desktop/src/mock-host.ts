@@ -194,8 +194,16 @@ const mockSwitch: NonNullable<ConsoleHost['desktopSwitch']> = {
   ask: () => sleep(300),
 };
 
+/** Each press ends another way: up to date, no answer, and a newer version. */
+let looks = 0;
+const newest = () => (looks % 3 ? null : '9.9.9');
 const mockNewerVersion: NonNullable<ConsoleHost['newerVersion']> = {
-  get: async () => '9.9.9',
+  get: async () => newest(),
+  look: async () => {
+    await sleep(700);
+    if (++looks % 3 === 2) throw new Error('there was no answer');
+    return newest();
+  },
   openDownloadPage: () => sleep(300),
 };
 

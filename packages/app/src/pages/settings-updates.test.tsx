@@ -10,11 +10,15 @@ import { SettingsPage } from './settings';
 
 const updater = { check: vi.fn(), downloadAndInstall: vi.fn(), relaunch: vi.fn() };
 
-const newerVersion = { get: vi.fn(async () => '1.99.0'), openDownloadPage: vi.fn(async () => undefined) };
+const newerVersion = {
+  get: vi.fn(async () => '1.99.0'),
+  look: vi.fn(),
+  openDownloadPage: vi.fn(async () => undefined),
+};
 
 it.each([
   ['with its own updater', { updater }, true, false],
-  ['as part of a package', { updatedWithPackage: true, newerVersion }, false, true],
+  ['as part of a package', { updatedWithPackage: true, newerVersion }, true, true],
   ['in a browser', {}, false, false],
 ])('says where updates come from %s', async (_, parts, button, line) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

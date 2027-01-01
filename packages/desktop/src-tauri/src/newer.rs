@@ -3,14 +3,16 @@
 //!
 //! The new desktop does the same, in packages/shell/src/newer.ts: it asks the same
 //! address, and keeps the answer in the same file. Only one of the two is open at a
-//! time, and together they ask once a day.
+//! time, and together they ask once a day, and when a person wants to know now.
 
 use crate::start;
 use crate::switch::main_window;
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The only two addresses there are. What the first one answers never adds one.
@@ -75,11 +77,54 @@ fn known_in(text: &str) -> Option<Known> {
     })
 }
 
-fn read(home: &Path) -> Option<Known> {
-    let file = start::own_file(&start::folder(home).ok()?, FILE, libc::O_RDONLY).ok()?;
-    let mut text = String::new();
-    file.take(LARGEST + 1).read_to_string(&mut text).ok()?;
-    known_in(&text).filter(|_| text.len() as u64 <= LARGEST)
+/// Which of the two counts: `other`, unless its look began before that of `one`. So a slow
+/// answer never takes the place of a later one, but a later one that is lower does. A time
+/// that is still to come is from a clock that was wrong.
+fn is_later(one: &Known, other: &Known, now: u64) -> bool {
+    let began = |is: &Known| (is.looked_at <= now).then_some(is.looked_at);
+    began(one) <= began(other)
+}
+
+/// What was written down, or nothing: also if it was not by the two desktops. An error if
+/// it can't be read, as nobody knows then.
+fn read(home: &Path) -> io::Result<Option<Known>> {
+    let nothing = |error: &io::Error| {
+        let no_file = [libc::ENOENT, libc::ENOTDIR, libc::ELOOP];
+        error
+            .raw_os_error()
+            .is_some_and(|code| no_file.contains(&code))
+    };
+    let folder = match start::folder(home) {
+        Err(error) if nothing(&error) => return Ok(None),
+        folder => folder?,
+    };
+    let file = match start::own_file(&folder, FILE, libc::O_RDONLY) {
+        // Without a code of the system it is there, and is not a file of this user.
+        Err(error) if nothing(&error) || error.raw_os_error().is_none() => return Ok(None),
+        file => file?,
+    };
+    let mut text = Vec::new();
+    file.take(LARGEST + 1).read_to_end(&mut text)?;
+    let text = String::from_utf8(text).unwrap_or_default();
+    Ok(known_in(&text).filter(|_| text.len() as u64 <= LARGEST))
+}
+
+/// What this app knows, for as long as it runs. Only tests have more than one home.
+static MINE: Mutex<BTreeMap<PathBuf, Known>> = Mutex::new(BTreeMap::new());
+
+fn all_mine() -> MutexGuard<'static, BTreeMap<PathBuf, Known>> {
+    MINE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What is known now that the file says this: that, or what this app knows of a later look.
+fn learn(home: &Path, file: Option<Known>, now: u64) -> Option<Known> {
+    let mut all = all_mine();
+    if let Some(file) = file {
+        if all.get(home).is_none_or(|mine| is_later(mine, &file, now)) {
+            all.insert(home.into(), file);
+        }
+    }
+    all.get(home).cloned()
 }
 
 /// Always a new file, which then takes the name.
@@ -132,44 +177,87 @@ fn ask(address: &str, own: &str) -> Option<String> {
     version_in(&text).map(String::from)
 }
 
-/// Looks, unless that was done in the last 24 hours. The time is written down
-/// before, so that a failure or a restart does not make it look again. Where it
-/// can't be written down, it does not look at all.
-fn look(home: &Path, now: u64, ask: impl FnOnce() -> Option<String>) -> io::Result<()> {
-    let known = read(home);
-    // A time that is still to come is from a clock that was wrong.
-    let since = known
-        .as_ref()
-        .and_then(|known| now.checked_sub(known.looked_at));
-    if since.is_some_and(|since| since < DAY) {
-        return Ok(());
+/// One look at a time in this app.
+static LOOKING: Mutex<()> = Mutex::new(());
+
+/// Looks, unless that was done in the last 24 hours, or now if a person `asked` for it. For
+/// the look of the day the time is written down before, so that a failure or a restart does
+/// not make it look again, and where it can't be, it does not look. One of a person that
+/// fails leaves nothing behind.
+///
+/// Returns whether there was an answer.
+fn look(
+    home: &Path,
+    now: impl Fn() -> u64,
+    asked: bool,
+    ask: impl FnOnce() -> Option<String>,
+) -> bool {
+    let _one = LOOKING.lock().unwrap_or_else(PoisonError::into_inner);
+    let looked_at = now();
+    let before = read(home).and_then(|file| {
+        // A time that is still to come is from a clock that was wrong.
+        let since = file
+            .as_ref()
+            .and_then(|file| looked_at.checked_sub(file.looked_at));
+        let newest = learn(home, file, looked_at).and_then(|known| known.newest);
+        if asked {
+            return Ok(true);
+        }
+        if since.is_some_and(|since| since < DAY) {
+            return Ok(false);
+        }
+        write(home, &Known { looked_at, newest }).map(|()| true)
+    });
+    if !before.unwrap_or(asked) {
+        return false;
     }
-    let mut known = Known {
-        looked_at: now,
-        newest: known.and_then(|known| known.newest),
+    let Some(newest) = ask() else {
+        return false;
     };
-    write(home, &known)?;
-    if let Some(newest) = ask() {
-        known.newest = Some(newest);
-        write(home, &known)?;
+    let found = Known {
+        looked_at,
+        newest: Some(newest),
+    };
+    // Right before it is written, as the new desktop may have found something. That goes for
+    // the file and for here.
+    let file = read(home);
+    let can_write = file.is_ok();
+    let known = learn(home, file.ok().flatten(), now());
+    if known.is_none_or(|known| is_later(&known, &found, now())) {
+        all_mine().insert(home.into(), found.clone());
+        if can_write {
+            // Where that fails, this app knows it.
+            let _ = write(home, &found);
+        }
     }
-    Ok(())
+    true
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as u64)
 }
 
 /// For as long as the app is open. A computer that sleeps is late by an hour at most.
 /// Nothing is said of a look that failed: it looks again tomorrow.
 pub fn look_each_day(own: String) {
     std::thread::spawn(move || loop {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        if let (Ok(home), Ok(now)) = (start::home(), now) {
-            let _ = look(&home, now.as_millis() as u64, || ask(VERSION, &own));
+        if let Ok(home) = start::home() {
+            look(&home, now, false, || ask(VERSION, &own));
         }
         std::thread::sleep(HOUR);
     });
 }
 
+/// What can't be read takes nothing away that is known.
 fn newer_than(own: &str, home: &Path) -> Option<String> {
-    read(home)?.newest.filter(|newest| is_newer(newest, own))
+    let known = learn(home, read(home).ok().flatten(), now())?;
+    known.newest.filter(|newest| is_newer(newest, own))
+}
+
+fn own<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> String {
+    use tauri::Manager;
+    window.package_info().version.to_string()
 }
 
 /// The version that can be downloaded, if it is newer than this one.
@@ -177,10 +265,35 @@ fn newer_than(own: &str, home: &Path) -> Option<String> {
 pub fn newer_version<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
 ) -> Result<Option<String>, String> {
-    use tauri::Manager;
     main_window(&window)?;
-    let own = window.package_info().version.to_string();
-    Ok(start::home().ok().and_then(|home| newer_than(&own, &home)))
+    let home = start::home().map_err(|error| error.to_string())?;
+    Ok(newer_than(&own(&window), &home))
+}
+
+/// It waits for the website, so it has a thread of its own: those that answer the window may
+/// not be held up. Without an answer it is an error, as nobody knows then.
+async fn look_now(
+    home: PathBuf,
+    own: String,
+    ask: impl FnOnce() -> Option<String> + Send + 'static,
+) -> Result<Option<String>, String> {
+    let looked = tauri::async_runtime::spawn_blocking(move || {
+        look(&home, now, true, ask).then(|| newer_than(&own, &home))
+    });
+    let looked = looked.await.map_err(|error| error.to_string())?;
+    looked.ok_or("there was no answer".into())
+}
+
+/// A person wants to know now. Says what `newer_version` says then.
+#[tauri::command]
+pub async fn look_for_newer<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+) -> Result<Option<String>, String> {
+    main_window(&window)?;
+    let home = start::home().map_err(|error| error.to_string())?;
+    let own = own(&window);
+    let says = own.clone();
+    look_now(home, own, move || ask(VERSION, &says)).await
 }
 
 /// In the person's browser. The window does not wait for it.
