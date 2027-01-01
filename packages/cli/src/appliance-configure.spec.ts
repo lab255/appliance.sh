@@ -147,6 +147,19 @@ it('says that code was not allowed, and not that the file is missing', async () 
   expect(output.join('\n')).not.toContain('not found');
 });
 
+it.each([
+  ['--directory', 'shop'],
+  ['--file', 'shop/appliance.js'],
+])('says what is wrong in code that was allowed, and not that the file is missing: %s', async (...args) => {
+  vi.spyOn(process, 'exit').mockImplementation(((code: number) => {
+    throw new Error(`exit ${code}`);
+  }) as never);
+  fs.writeFileSync(path.join(root, 'shop/appliance.js'), 'export default (ctx) => ({ name: ctx.env.NAME })');
+  await expect(configure('.', ...args)).rejects.toThrow('exit 1');
+  expect(output.join('\n')).toContain('gets no "env"');
+  expect(output.join('\n')).not.toContain('not found');
+});
+
 it('says that the file could not be written', async () => {
   fs.writeFileSync(path.join(root, 'shop/appliance.json'), shop, { mode: 0o444 });
   await configure('shop');

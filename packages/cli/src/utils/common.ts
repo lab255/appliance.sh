@@ -11,7 +11,7 @@ import {
   Result,
 } from '@appliance.sh/sdk';
 import chalk from 'chalk';
-import { evaluateProjectCode } from './project-code.js';
+import { evaluateProjectCode, readAllowedCode } from './project-code.js';
 
 // Ordered by precedence. First hit wins when the user passes neither
 // --file nor --directory (or --directory without --file). Exported so
@@ -98,6 +98,12 @@ export async function extractApplianceFile(
   } catch (err) {
     return { success: false, error: err as Error };
   }
+}
+
+/** Before a command changes anything: ends here when its manifest is code that nobody allowed. It runs nothing. */
+export async function requireAllowedManifest(cmd: Command): Promise<void> {
+  const filePath = resolveManifestPath(cmd);
+  if (filePath && CODE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) await readAllowedCode(filePath);
 }
 
 /** Parse-only path used by `appliance manifest read`. Runtime/build/deploy

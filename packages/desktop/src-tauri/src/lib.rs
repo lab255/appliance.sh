@@ -7782,7 +7782,7 @@ async fn deploy_to_cloud(
     let _ = on_event.send(serde_json::json!({
         "type": "log",
         "stream": "meta",
-        "message": format!("$ appliance deploy {project} {environment} --profile {profile} --yes"),
+        "message": format!("$ appliance deploy {project} {environment} --profile {profile} --file appliance.json --yes"),
     }));
 
     let sidecar = app

@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Command } from 'commander';
 import chalk from 'chalk';
@@ -9,7 +10,6 @@ import {
   resolveManifestPath,
   saveApplianceFile,
 } from './utils/common.js';
-import { CODE_NOT_ALLOWED } from './utils/project-code.js';
 import { printCliError } from './utils/errors.js';
 import { howToRun } from './utils/run-hint.js';
 import { askForManifest, guessManifest } from './wizards/appliance.js';
@@ -35,7 +35,7 @@ if (found) cmd.setOptionValue('file', found);
 const applianceFileResult = await extractApplianceFile(cmd);
 
 // If a file or directory was specified, but the file was not found, exit with an error.
-if (isNamed && !applianceFileResult.success && applianceFileResult.error.name !== CODE_NOT_ALLOWED) {
+if (isNamed && !applianceFileResult.success && !fs.existsSync(file)) {
   console.error(chalk.red('The specified file was not found.'));
   process.exit(1);
 }

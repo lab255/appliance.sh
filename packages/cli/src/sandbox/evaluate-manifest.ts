@@ -138,21 +138,19 @@ globalThis.__APPLIANCE_RESULT__ = Promise.resolve(raw);
   drainJobs(vm);
 
   const promiseHandle = vm.getProp(vm.global, '__APPLIANCE_RESULT__');
-  const resolvedPromise = vm.resolvePromise(promiseHandle);
+  const state = vm.getPromiseState(promiseHandle);
   promiseHandle.dispose();
-
-  // resolvePromise returns a host Promise; settle it by pumping jobs
-  // until the underlying QuickJS promise resolves. Pump-then-await is
-  // the order quickjs-emscripten's own examples use.
-  drainJobs(vm);
-  const resolved = await resolvedPromise;
-  if (resolved.error) {
-    const errInfo = vm.dump(resolved.error);
-    resolved.error.dispose();
+  // Everything there is to do in here was done, and nothing comes from outside.
+  if (state.type === 'pending') {
+    throw new Error('The manifest gives a promise that never ends, so it gives no settings.');
+  }
+  if (state.type === 'rejected') {
+    const errInfo = vm.dump(state.error);
+    state.error.dispose();
     throw new Error(`Manifest function rejected: ${formatVmError(errInfo)}`);
   }
-  const value = vm.dump(resolved.value);
-  resolved.value.dispose();
+  const value = vm.dump(state.value);
+  state.value.dispose();
   return value;
 }
 

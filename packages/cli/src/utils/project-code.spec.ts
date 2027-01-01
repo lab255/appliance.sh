@@ -178,6 +178,44 @@ describe('code that nobody allowed does not run', () => {
     expect(asked()).toBe(0);
   });
 
+  // The question is on stderr and the answer on stdin. Either can lead to another program.
+  it.each(['stdin', 'stderr'] as const)('when %s is not a terminal, and the other ones are', async (name) => {
+    vi.mocked(prompts.confirm).mockResolvedValue(true);
+    terminal(true);
+    Object.defineProperty(process[name], 'isTTY', { value: undefined, configurable: true });
+    const result = await load(write(CANARY));
+    expect(result.error?.message).toContain(NOT_ALLOWED);
+    expect(result.error?.message).not.toContain('canary');
+    expect(asked()).toBe(0);
+    expect(fs.existsSync(allowedFile())).toBe(false);
+  });
+
+  it.runIf(process.platform !== 'win32')('when it is a link out of the folder, also with a yes', async () => {
+    const outside = path.join(root, 'appliance.js');
+    fs.writeFileSync(outside, CANARY);
+    fs.symlinkSync(outside, path.join(folder, 'appliance.js'));
+    expect((await allow(path.join(folder, 'appliance.js'))).error?.message).toContain('a link to a file outside');
+    expect(asked()).toBe(0);
+    fs.rmSync(path.join(folder, 'appliance.js'));
+    // One that stays in the folder is read.
+    write(GOOD, 'real.js');
+    fs.symlinkSync('real.js', path.join(folder, 'appliance.js'));
+    expect((await allow(path.join(folder, 'appliance.js'))).data).toMatchObject(settings);
+  });
+
+  it('when it is larger than 256 KB, or not a file', async () => {
+    const padded = (size: number) => GOOD.padEnd(size, ' ');
+    expect((await allow(write(padded(256 * 1024)))).data).toMatchObject(settings);
+    const before = asked();
+    expect((await allow(write(padded(256 * 1024 + 1)))).error?.message).toContain('larger than 256 KB');
+    vi.mocked(prompts.confirm).mockReset().mockResolvedValue(false);
+    fs.rmSync(path.join(folder, 'appliance.js'));
+    fs.mkdirSync(path.join(folder, 'appliance.js'));
+    expect((await allow(path.join(folder, 'appliance.js'))).success).toBe(false);
+    expect(before).toBe(1);
+    expect(asked()).toBe(0);
+  });
+
   it('says that the variable of earlier versions is not used', async () => {
     vi.stubEnv('APPLIANCE_TRUST_MANIFEST', '1');
     const result = await load(write(CANARY));
@@ -201,6 +239,7 @@ describe('code that a person allowed', () => {
     expect(printed.join('\n')).toContain('appliance.js is code');
     expect(printed.join('\n')).toContain(folder);
     expect(printed.join('\n')).toMatch(/sha256 [0-9a-f]{16}/);
+    expect(printed.join('\n')).toContain('can name a build command, which Appliance runs on this computer');
     expect(printed.join('\n')).not.toContain('changed since');
     await allow(write(`${GOOD}\n`));
     expect(printed.join('\n')).toContain('It has changed since you last allowed it.');
@@ -216,6 +255,17 @@ describe('code that a person allowed', () => {
     expect((await load(file)).data).toMatchObject(settings);
     terminal(false);
     expect((await load(file)).error?.message).toContain('was not run');
+  });
+
+  it('is saved whole, and through no file that is there already', async () => {
+    const state = path.join(home, '.appliance');
+    const mine = path.join(root, 'mine');
+    fs.writeFileSync(mine, 'mine');
+    if (process.platform !== 'win32') fs.symlinkSync(mine, path.join(state, `project-code.json.${process.pid}.tmp`));
+    const before = fs.readdirSync(state);
+    await allow(write(GOOD));
+    expect(fs.readFileSync(mine, 'utf8')).toBe('mine');
+    expect(fs.readdirSync(state).sort()).toEqual([...before, 'project-code.json'].sort());
   });
 
   it('runs this time when the answer can not be saved', async () => {
@@ -296,6 +346,11 @@ describe('appliance manifest', () => {
     [
       `export default { ...${JSON.stringify(settings)}, env: { KEY: 'x8Kq2Lm9Zp4Rt7Wv1Yb6Nc3' } }`,
       'look like secrets: KEY',
+    ],
+    ['export default new Promise(() => undefined);', 'a promise that never ends'],
+    [
+      `Promise.resolve().then(() => 1);\nexport default async () => new Promise(() => undefined);`,
+      'a promise that never ends',
     ],
   ])('convert writes nothing that would not be read: %s', async (code, reason) => {
     await allow(write(code));

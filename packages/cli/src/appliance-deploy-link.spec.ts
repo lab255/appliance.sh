@@ -78,6 +78,38 @@ it.each([
   ['for an image with such a manifest', ['--file', 'other.json', '--image-uri', 'x/y:1'], 'check the path after'],
   ['for a build with such a manifest', ['--file', 'other.json', '--build', 'appliance.json'], 'check the path after'],
 ])('starts no VM when there is nothing to deploy: %s', async (_, args, next) => {
+  fs.mkdirSync(path.join(root, 'empty'));
+  process.chdir(path.join(root, 'empty'));
+  if (args[0] === 'demo') fs.writeFileSync('appliance.stack.json', '{}');
+  expect(await refusalBeforeVm(args)).toContain(next);
+});
+
+it.each([[['--yes']], [['shop', 'dev', '--yes']], [['shop', 'dev', '-y', '--image-uri', 'x/y:1']]])(
+  'starts no VM for a manifest in code that nobody allowed, and --yes is no yes to it: %j',
+  async (args) => {
+    for (const name of ['HOME', 'USERPROFILE']) vi.stubEnv(name, path.join(root, 'home'));
+    const streams = [process.stdin, process.stderr];
+    const terminal = (isTTY?: boolean) =>
+      streams.forEach((stream) => Object.defineProperty(stream, 'isTTY', { value: isTTY, configurable: true }));
+    const confirm = vi.fn(async () => true);
+    vi.doMock('@inquirer/prompts', async (original) => ({ ...(await original<object>()), confirm }));
+    process.chdir(path.join(root, 'web'));
+    fs.writeFileSync('appliance.js', "throw new Error('canary: it ran');");
+    terminal(true);
+    try {
+      const said = await refusalBeforeVm(args);
+      expect(said).toContain('appliance.js was not run');
+      expect(said).not.toContain('canary');
+      expect(confirm).not.toHaveBeenCalled();
+    } finally {
+      terminal();
+      vi.doUnmock('@inquirer/prompts');
+    }
+  }
+);
+
+/** What `appliance deploy` says when it ends before it starts the local VM. */
+async function refusalBeforeVm(args: string[]): Promise<string> {
   const ensureLocalRuntime = vi.fn();
   vi.doMock('./utils/microvm-up.js', () => ({ LOCAL_PROFILE: 'local', ensureLocalRuntime }));
   vi.stubEnv('APPLIANCE_PROFILE', 'local');
@@ -89,9 +121,6 @@ it.each([
     running = this.parseAsync(argv);
     return this;
   });
-  fs.mkdirSync(path.join(root, 'empty'));
-  process.chdir(path.join(root, 'empty'));
-  if (args[0] === 'demo') fs.writeFileSync('appliance.stack.json', '{}');
   process.argv = ['node', 'appliance-deploy', ...args];
   vi.resetModules();
   try {
@@ -101,9 +130,9 @@ it.each([
     vi.doUnmock('./utils/microvm-up.js');
   }
   expect(exit).toHaveBeenCalledWith(1);
-  expect(vi.mocked(console.error).mock.calls.join('\n')).toContain(next);
   expect(ensureLocalRuntime).not.toHaveBeenCalled();
-});
+  return vi.mocked(console.error).mock.calls.join('\n');
+}
 
 it.each([
   ['.', []],

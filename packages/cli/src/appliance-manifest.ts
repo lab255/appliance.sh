@@ -75,7 +75,7 @@ program
       if (!parsed.success) throw new Error(`${name} gives no valid manifest: ${parsed.error.message}`);
       const secret = 'env' in parsed.data ? rejectHighEntropyEnv(parsed.data.env) : null;
       if (secret) throw secret;
-      fs.writeFileSync(target, `${JSON.stringify(raw, null, 2)}\n`, { flag: 'wx' });
+      writeNew(target, `${JSON.stringify(raw, null, 2)}\n`);
 
       console.log(`Wrote ${target}`);
       console.log(
@@ -109,6 +109,19 @@ function resolveManifestPath(pathArg: string | undefined): string {
     throw new Error(`No appliance manifest found in ${resolved}`);
   }
   return resolved;
+}
+
+/** The whole file, or none: half of one would be read as the manifest. Nothing that is there is replaced. */
+function writeNew(file: string, text: string): void {
+  const descriptor = fs.openSync(file, 'wx');
+  try {
+    fs.writeFileSync(descriptor, text);
+  } catch (error) {
+    fs.rmSync(file, { force: true });
+    throw error;
+  } finally {
+    fs.closeSync(descriptor);
+  }
 }
 
 function parseContext(raw: string | undefined): ManifestContext {
