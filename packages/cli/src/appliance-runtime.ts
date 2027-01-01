@@ -26,6 +26,7 @@ import { readBundleManifest, unpackBundle, verifyBundle, type VerifyBundleResult
 import {
   controlsSummaryForManifest,
   currentWorkspaceTarget,
+  findInstalledApp,
   installedTargetDirectory,
   listInstalledTargets,
   readInstalledApps,
@@ -728,10 +729,14 @@ function nameOf({ installed, appId }: Copies): string {
   return installed?.name ?? appId;
 }
 
+/** One with a name that can't be that of a folder goes by both names. */
+const isSameWorkspace = (one: string, other: string) =>
+  installedTargetDirectory(one) === installedTargetDirectory(other);
+
 /** What was noted when it was started counts. Only an earlier version did not note it. */
 function describeRunning(record: RuntimeRecord, target: string): Omit<RunningCopy, 'isUnsure'> {
   const { startedFrom, installDir, signatureKeyId } = record;
-  if (startedFrom) return { record, isHere: startedFrom.target === target, ...startedFrom };
+  if (startedFrom) return { record, isHere: isSameWorkspace(startedFrom.target, target), ...startedFrom };
   const read = (name: string) => {
     try {
       return fs.readFileSync(path.join(installDir, name), 'utf8').trim();
@@ -819,7 +824,7 @@ async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntim
         `Next: appliance runtime install ${input}\nThen start it with \`appliance runtime open\` and its name.`,
       2
     );
-  const target = currentWorkspaceTarget(optionValue(args, '--target'));
+  const target = workspaceToRunIn(input, optionValue(args, '--target'));
   let outcome: Awaited<ReturnType<typeof startInLock>>;
   showsProgress = !args.includes('--json-question');
   try {
@@ -886,6 +891,16 @@ async function runtimeRun(args: string[], opening = false): Promise<OpenedRuntim
   if (descriptor) return { kind, descriptor };
   await followRun(args, record);
   return null;
+}
+
+/** Without a workspace, an installed app is the same one whichever machine is active. A file runs in the current one. */
+function workspaceToRunIn(input: string, explicit?: string): string {
+  const isFile = fs.statSync(path.resolve(input), { throwIfNoEntry: false })?.isFile();
+  try {
+    return (!explicit?.trim() && !isFile && findInstalledApp(input)?.target) || currentWorkspaceTarget(explicit);
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error), 2);
+  }
 }
 
 /** It could not be started, or what runs could not be stopped for it. */

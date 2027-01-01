@@ -28,9 +28,13 @@ import { verifyBundle } from './utils/bundle-read.js';
 import {
   controlsSummaryForManifest,
   currentWorkspaceTarget,
+  findAppWithId,
+  findInstalledApp,
   immutableBundlePath,
   installedAppDataDirectory,
+  installedTargetDirectory,
   isBundleReferenced,
+  listInstalledApps,
   listInstalledTargets,
   readInstalledApps,
   removeInstalledApp,
@@ -39,6 +43,7 @@ import {
   resolveInstalledApp,
   upsertInstalledApp,
   writeInstalledApps,
+  type InstalledCopy,
 } from './utils/installed-apps.js';
 import { withInstallLock } from './utils/install-lock.js';
 import { readRuntimeRegistry, runtimeRoot } from './utils/runtime-registry.js';
@@ -171,7 +176,10 @@ export async function installBundle(source: string, options: InstallBundleOption
   const now = options.now ?? new Date();
   const root = options.root ?? runtimeRoot();
   const entitlementHome = entitlementHomeForRuntimeRoot(root);
-  const target = currentWorkspaceTarget(options.target, entitlementHome);
+  // Without a workspace, one that is installed stays where it is, whichever machine is active.
+  const targetFor = (appId: string) =>
+    (!options.target?.trim() && findAppWithId(appId, root)?.target) ||
+    currentWorkspaceTarget(options.target, entitlementHome);
   const sourceUrl = parseSourceUrl(source);
   const staging = await stageSource(source, sourceUrl, root, options.fetcher ?? fetch);
   let keepStaging = false;
@@ -257,6 +265,7 @@ export async function installBundle(source: string, options: InstallBundleOption
       replaces: null,
     };
     for (;;) {
+      const target = targetFor(verified.manifest.name);
       const replaces = replacedApp(verified, target, root);
       const details = { ...unknownDetails, replaces };
       const expected = options.expectReplaced;
@@ -293,6 +302,7 @@ export async function installBundle(source: string, options: InstallBundleOption
         // Another one can have been installed during the questions.
         assertSamePublisher(verified, publisherRule);
         const isAsAsked =
+          target === targetFor(verified.manifest.name) &&
           (!askedAbout || askedAbout === JSON.stringify(replacedApp(verified, target, root))) &&
           keeps === keepsPermissions(verified, publisherRule);
         // Then the questions are asked again, about what is there now.
@@ -689,10 +699,21 @@ export async function uninstallInstalledApp(input: string, options: UninstallOpt
   );
 }
 
-async function uninstallInLock(input: string, options: UninstallOptions, root: string): Promise<InstalledApp> {
-  const target = currentWorkspaceTarget(options.target, entitlementHomeForRuntimeRoot(root));
+/** With a workspace it goes from there. Without one it goes from this computer, so from each that has it. */
+function copiesToUninstall(input: string, target: string | undefined, root: string): InstalledCopy[] {
+  if (!target) {
+    const found = findInstalledApp(input, root);
+    if (!found) throw new Error(`Installed app '${input}' was not found.`);
+    return [found, ...found.copies.filter((copy) => copy.target !== found.target)];
+  }
   const app = resolveInstalledApp(input, target, root);
   if (!app) throw new Error(`Installed app '${input}' was not found for target '${target}'.`);
+  return [{ target, app }];
+}
+
+async function uninstallInLock(input: string, options: UninstallOptions, root: string): Promise<InstalledApp> {
+  const copies = copiesToUninstall(input, options.target?.trim(), root);
+  const { app } = copies[0]!;
   const active = readRuntimeRegistry().some(
     (record) => record.appId === app.appId && ['starting', 'running'].includes(record.state)
   );
@@ -709,17 +730,23 @@ async function uninstallInLock(input: string, options: UninstallOptions, root: s
     await options.revokePolicy?.(app.appId);
   }
   const runtimeAppsRoot = path.resolve(root, 'apps');
-  const extractedAppPath = path.resolve(runtimeAppsRoot, app.appId, app.version);
-  if (!extractedAppPath.startsWith(`${runtimeAppsRoot}${path.sep}`)) {
+  const extractedPaths = copies.map((copy) => path.resolve(runtimeAppsRoot, app.appId, copy.app.version));
+  if (extractedPaths.some((extracted) => !extracted.startsWith(`${runtimeAppsRoot}${path.sep}`))) {
     throw new Error('Installed app identity cannot address a runtime extraction outside the apps directory.');
   }
+  const leaves = new Set(copies.map(({ target }) => installedTargetDirectory(target, root)));
   const remainsInstalledElsewhere = listInstalledTargets(root).some(
     ({ target: candidateTarget, apps }) =>
-      candidateTarget !== target && apps.some((candidate) => candidate.appId === app.appId)
+      !leaves.has(installedTargetDirectory(candidateTarget, root)) &&
+      apps.some((candidate) => candidate.appId === app.appId)
   );
   // Before anything is removed, so a failure leaves the app installed and
   // the uninstall can be run again.
-  if (!options.keepData && !remainsInstalledElsewhere && app.controlsSummary.mounts.length > 0) {
+  if (
+    !options.keepData &&
+    !remainsInstalledElsewhere &&
+    copies.some((copy) => copy.app.controlsSummary.mounts.length > 0)
+  ) {
     try {
       await options.deleteData?.(app.appId);
     } catch (cause) {
@@ -733,22 +760,23 @@ async function uninstallInLock(input: string, options: UninstallOptions, root: s
   if (!remainsInstalledElsewhere) {
     markEntitlementUninstalled(app.appId, { home: entitlementHomeForRuntimeRoot(root) });
   }
-  const removed = removeInstalledApp(target, app.appId, root);
-  if (!removed) throw new Error(`Installed app '${input}' disappeared during uninstall.`);
-  if (!options.keepData)
-    fs.rmSync(installedAppDataDirectory(target, app.appId, root), { recursive: true, force: true });
+  for (const { target } of copies) {
+    const removed = removeInstalledApp(target, app.appId, root);
+    if (!removed) throw new Error(`Installed app '${input}' disappeared during uninstall.`);
+    if (!options.keepData)
+      fs.rmSync(installedAppDataDirectory(target, app.appId, root), { recursive: true, force: true });
+  }
   const appStillInstalled = listInstalledTargets(root).some(({ apps }) =>
     apps.some((candidate) => candidate.appId === app.appId)
   );
   if (!appStillInstalled) {
-    fs.rmSync(extractedAppPath, { recursive: true, force: true });
+    for (const extracted of extractedPaths) fs.rmSync(extracted, { recursive: true, force: true });
   }
-  const expectedImmutablePath = resolveImmutableBundlePath(app.digest, root);
-  if (
-    path.resolve(app.bundlePath) === path.resolve(expectedImmutablePath) &&
-    !isBundleReferenced(app.bundlePath, root)
-  ) {
-    removeImmutableFile(app.bundlePath);
+  for (const { digest, bundlePath } of copies.map((copy) => copy.app)) {
+    const expectedImmutablePath = resolveImmutableBundlePath(digest, root);
+    if (path.resolve(bundlePath) === path.resolve(expectedImmutablePath) && !isBundleReferenced(bundlePath, root)) {
+      removeImmutableFile(bundlePath);
+    }
   }
   return app;
 }
@@ -946,8 +974,9 @@ export async function runRuntimeInstallCommand(
     console.log(JSON.stringify(installed));
     return;
   }
+  const workspace = target?.trim() || findAppWithId(installed.appId, place.root)?.target;
   console.log(
-    `${chalk.green('✓')} installed ${installed.name} ${installed.version} for ${currentWorkspaceTarget(target)}`
+    `${chalk.green('✓')} installed ${installed.name} ${installed.version} for ${currentWorkspaceTarget(workspace)}`
   );
   console.log(`Publisher: ${installed.publisher.tier === 'unknown' ? 'Unknown Publisher' : installed.publisher.name}`);
   console.log(`Bundle: ${installed.bundlePath}`);
@@ -961,7 +990,8 @@ export async function runRuntimeUninstallCommand(
   deleteData: (appId: string) => void | Promise<void>
 ): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: appliance runtime uninstall <app> [--keep-data]');
+    console.log('Usage: appliance runtime uninstall <app> [--target <workspace>] [--keep-data]');
+    console.log('Without --target, the app goes from every workspace on this computer, and its data with it.');
     return;
   }
   const input = firstPositional(args, ['--target']);
@@ -980,27 +1010,32 @@ export async function runRuntimeUninstallCommand(
 
 export function runRuntimeListCommand(args: string[]): void {
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: appliance runtime list [--all-targets] [--json]');
+    console.log('Usage: appliance runtime list [--target <workspace> | --all-targets] [--json]');
+    console.log('Each app on this computer, as it was installed last. --all-targets lists it once for each workspace.');
     return;
   }
   const root = runtimeRoot();
-  const target = currentWorkspaceTarget(optionValue(args, '--target'));
+  const target = optionValue(args, '--target')?.trim();
+  const warn = ({ message }: Error) => console.error(chalk.yellow(message));
   const rows = args.includes('--all-targets')
     ? listInstalledTargets(root).flatMap((group) => group.apps.map((app) => ({ target: group.target, app })))
-    : readInstalledApps(target, root).map((app) => ({ target, app }));
+    : target
+      ? readInstalledApps(target, root).map((app) => ({ target, app }))
+      : listInstalledApps(root, warn);
   if (args.includes('--json')) {
     const registry = readRuntimeRegistry();
-    console.log(
-      JSON.stringify(
-        rows.map((row) => ({
-          ...row,
-          descriptor: describeRuntimeApp(row.app.appId, row.target, {
-            installed: row.app,
-            record: registry.find((record) => record.appId === row.app.appId),
-          }),
-        }))
-      )
-    );
+    const described = rows.flatMap((row) => {
+      const record = registry.find((one) => one.appId === row.app.appId);
+      try {
+        return [{ ...row, descriptor: describeRuntimeApp(row.app.appId, row.target, { installed: row.app, record }) }];
+      } catch (cause) {
+        // One app that can't be read does not hide those of every other workspace.
+        if (target) throw cause;
+        warn(cause as Error);
+        return [];
+      }
+    });
+    console.log(JSON.stringify(described));
     return;
   }
   console.log(formatInstalledAppsTable(rows));

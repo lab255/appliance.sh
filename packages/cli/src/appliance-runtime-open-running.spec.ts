@@ -87,13 +87,18 @@ vi.mock('./utils/fs-acl.js', async (importOriginal) => ({
 }));
 
 import { runRuntimeCommand } from './appliance-runtime';
-import { installBundle, loadBlacklist } from './appliance-runtime-install';
+import {
+  installBundle,
+  loadBlacklist,
+  runRuntimeListCommand,
+  runRuntimeUninstallCommand,
+} from './appliance-runtime-install';
 import { runRuntimeOpen } from './appliance-runtime-open';
 import { tinyOciTar } from './utils/bundle-oci-fixture';
 import { writeBundle } from './utils/bundle-write';
-import { revokeEntitlementGrant } from './utils/entitlements';
+import { readEntitlementStore, revokeEntitlementGrant } from './utils/entitlements';
 import { withInstallLock } from './utils/install-lock';
-import { readInstalledApps } from './utils/installed-apps';
+import { readInstalledApps, upsertInstalledApp, writeInstalledApps } from './utils/installed-apps';
 import { readRuntimeRegistry, writeRuntimeRegistry } from './utils/runtime-registry';
 
 const TARGET = 'local';
@@ -277,7 +282,7 @@ async function install(
     keyId,
     page = true,
     target = TARGET,
-  }: { publisher?: string; keyId?: string; page?: boolean; target?: string } = {}
+  }: { publisher?: string; keyId?: string; page?: boolean; target?: string | null } = {}
 ): Promise<string> {
   const { outputPath } = await writeBundle({
     outputPath: path.join(pin.home, `journal-${version}.appliance.zip`),
@@ -301,7 +306,7 @@ async function install(
     files: [{ path: 'payload/image.tar', data: tinyOciTar(platform) }],
   });
   await installBundle(outputPath, {
-    target,
+    target: target ?? undefined,
     root: root(),
     now: new Date(),
     verifiedBlacklist: null,
@@ -324,7 +329,8 @@ async function open(
     answer?: object;
     accept?: boolean;
     remember?: boolean;
-    target?: string;
+    /** Null: nothing says which workspace. */
+    target?: string | null;
     with?: typeof runRuntimeOpen;
     isTTY?: boolean;
   } = { accept: true }
@@ -346,7 +352,7 @@ async function open(
   vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as never);
   process.stdout.isTTY = Boolean(options.isTTY);
   asksInJson = !options.isTTY;
-  const args = ['journal', '--target', options.target ?? TARGET, '--print'];
+  const args = ['journal', ...(options.target === null ? [] : ['--target', options.target ?? TARGET]), '--print'];
   if (asksInJson) args.push('--json-question');
   if (options.answer) args.push('--answer-stdin');
   if (options.accept) args.push('--accept-unknown-publisher');
@@ -1181,5 +1187,165 @@ describe('`ps` notes what the engine says', () => {
     poolRuns = false;
     expect(await ps()).toMatchObject([{ state: 'stopped', confirmed: true }]);
     expect(readRuntimeRegistry()).toMatchObject([{ state: 'stopped' }]);
+  });
+});
+
+describe('an installed app after another machine became the active one', () => {
+  beforeEach(async () => {
+    await install('1.0.0');
+    vi.stubEnv('APPLIANCE_PROFILE', 'second');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  const list = (...args: string[]) => {
+    const out: string[] = [];
+    const said: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line) => void out.push(`${line}`));
+    vi.spyOn(console, 'error').mockImplementation((line) => void said.push(stripVTControlCharacters(`${line}`)));
+    runRuntimeListCommand([...args, '--json']);
+    const rows = JSON.parse(out.join('\n')) as { target: string; app: { appId: string; version: string } }[];
+    return { rows: rows.map(({ target, app }) => `${app.appId} ${app.version} in ${target}`), said };
+  };
+  const deleted: string[] = [];
+  const revoked: string[] = [];
+  const uninstall = (...args: string[]) => {
+    deleted.length = revoked.length = 0;
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    return runRuntimeUninstallCommand(
+      args,
+      () => undefined,
+      (appId) => void revoked.push(appId),
+      (appId) => void deleted.push(appId)
+    );
+  };
+  /** Another app, as if it had been installed. */
+  const other = (appId: string, name: string, target = TARGET) =>
+    upsertInstalledApp(target, { ...row(), appId, name }, root());
+
+  it('is listed, and opens', async () => {
+    expect(list().rows).toEqual(['journal 1.0.0 in local']);
+    expect(list('--target', 'second').rows).toEqual([]);
+    expect(await open({ accept: true, target: null })).toMatchObject({ told: ['prepare 1.0.0', 'start 1.0.0'] });
+    vi.stubEnv('APPLIANCE_PROFILE', 'third');
+    expect(await open({ accept: true, target: null })).toMatchObject({ url: expect.stringMatching(PAGE), told: [] });
+    expect((await open({ accept: true, target: 'second' })).said).toContain("was not found in workspace 'second'");
+  });
+
+  it('starts by its name', async () => {
+    const started = await open({ accept: true, target: null, with: ([, ...args]) => run(['journal', ...args]) });
+    expect(started.told).toEqual(['prepare 1.0.0', 'start 1.0.0']);
+  });
+
+  it('is updated where it is, and restarts', async () => {
+    await open({ accept: true, target: null });
+    vi.setSystemTime(NOW.getTime() + 1000);
+    await install('2.0.0', { target: null });
+    expect(list('--all-targets').rows).toEqual(['journal 2.0.0 in local']);
+    expect((await open({ accept: true, target: null })).told).toEqual(['stop 1.0.0', 'prepare 2.0.0', 'start 2.0.0']);
+  });
+
+  it('is listed and opened once, as it was installed last, if several workspaces have it', async () => {
+    vi.setSystemTime(NOW.getTime() + 1000);
+    await install('2.0.0', { target: 'a name with spaces' });
+    vi.setSystemTime(NOW.getTime() + 2000);
+    const [one] = list().rows;
+    expect(one).toMatch(/^journal 2\.0\.0 in target-/);
+    expect(list().rows).toHaveLength(1);
+    expect(list('--all-targets').rows).toHaveLength(2);
+    expect((await open({ accept: true, target: 'a name with spaces' })).told).toEqual(['prepare 2.0.0', 'start 2.0.0']);
+    // The same workspace, found by the name of its folder.
+    vi.setSystemTime(NOW.getTime() + 3000);
+    await install('3.0.0', { target: null });
+    expect((await open({ accept: true, target: null })).told).toEqual(['stop 2.0.0', 'prepare 3.0.0', 'start 3.0.0']);
+  });
+
+  it('is uninstalled from every workspace, and no other app is', async () => {
+    const mounts = [{ name: 'data', source: 'volume' as const, guest: '/data', readOnly: false }];
+    const first = row();
+    vi.setSystemTime(NOW.getTime() + 1000);
+    await install('2.0.0', { target: 'second' });
+    // Only the earlier one stored something.
+    writeInstalledApps(TARGET, [{ ...first, controlsSummary: { ...first.controlsSummary, mounts } }], root());
+    other('journal-two', 'Journal Two');
+    await uninstall('journal');
+    expect(deleted).toEqual(['journal']);
+    expect(revoked).toEqual(['journal']);
+    expect(list('--all-targets').rows).toEqual(['journal-two 1.0.0 in local']);
+    // The other one has the same file here.
+    expect(fs.existsSync(first.bundlePath)).toBe(true);
+    await expect(uninstall('journal')).rejects.toThrow("Installed app 'journal' was not found.");
+  });
+
+  it('is uninstalled only where --target says, and its data stays for the others', async () => {
+    await install('2.0.0', { target: 'second' });
+    await uninstall('journal', '--target', 'second');
+    expect(deleted).toEqual([]);
+    expect(list('--all-targets').rows).toEqual(['journal 1.0.0 in local']);
+  });
+
+  it('is named by its id if another one has the same name', async () => {
+    other('notes-a', 'Notes');
+    other('notes-b', 'Notes', 'second');
+    const why = "More than one installed app fits 'notes'. Use one of these instead: notes-a, notes-b";
+    await expect(uninstall('notes')).rejects.toThrow(why);
+    expect([...deleted, ...revoked]).toEqual([]);
+    expect(list().rows).toHaveLength(3);
+    // An id is never taken for a name.
+    other('x', 'notes-a');
+    await uninstall('notes-a');
+    expect(list().rows).toEqual(['x 1.0.0 in local', 'journal 1.0.0 in local', 'notes-b 1.0.0 in second'].sort());
+  });
+
+  it('is not kept out of where it goes by one that only has its id for a name', async () => {
+    other('x', 'Diary', 'third');
+    other('y', 'journal', 'third');
+    await install('2.0.0', { target: null });
+    expect(list('--all-targets').rows).toContain('journal 2.0.0 in local');
+  });
+
+  it('is listed also if the records of another workspace are damaged', async () => {
+    fs.mkdirSync(path.join(root(), 'installed', 'broken'), { recursive: true });
+    fs.writeFileSync(path.join(root(), 'installed', 'broken', 'apps.json'), '{');
+    const { rows, said } = list();
+    expect(rows).toEqual(['journal 1.0.0 in local']);
+    expect(said).toEqual([expect.stringContaining('Installed-app store is unreadable')]);
+    await expect(uninstall('journal')).rejects.toThrow('unreadable');
+    expect([...deleted, ...revoked]).toEqual([]);
+  });
+
+  it('is listed also if the file of another one is gone', async () => {
+    await install('2.0.0', { target: 'second' });
+    other('gone', 'Gone', 'second');
+    const gone = { ...row(), appId: 'gone', bundlePath: path.join(root(), 'bundles', 'gone.appliance.zip') };
+    upsertInstalledApp('second', gone, root());
+    const { rows, said } = list();
+    expect(rows).toHaveLength(1);
+    expect(said).toHaveLength(1);
+  });
+
+  it('is never read from the disk of a machine', async () => {
+    const planted = { ...row(), appId: 'planted', name: 'Planted' };
+    const body = JSON.stringify({ schema: 'appliance.installed-apps/v1', apps: [planted] });
+    const places = [path.join(pin.home, 'vm'), path.join(pin.home, 'state', 'vm')].flatMap((vms) =>
+      ['second', 'appliance-runtime'].flatMap((vm) => [
+        path.join(vms, vm, 'installed', 'second'),
+        path.join(vms, vm, 'runtime', 'installed', 'second'),
+        path.join(vms, vm, 'data', '.appliance', 'runtime', 'installed', 'second'),
+      ])
+    );
+    for (const place of places) {
+      fs.mkdirSync(place, { recursive: true });
+      fs.writeFileSync(path.join(place, 'apps.json'), body);
+    }
+    // Nor does a link among the records lead there.
+    if (process.platform !== 'win32') fs.symlinkSync(places[0]!, path.join(root(), 'installed', 'linked'));
+    const grants = readEntitlementStore({ home: path.join(pin.home, 'state') }).records;
+    expect(list().rows).toEqual(['journal 1.0.0 in local']);
+    expect(list('--all-targets').rows).toEqual(['journal 1.0.0 in local']);
+    const opened = await open({ accept: true, target: null, with: () => runRuntimeOpen(['planted', '--print']) });
+    expect(opened).toEqual({ said: "installed app 'planted' was not found", told: [] });
+    await expect(uninstall('planted')).rejects.toThrow('was not found');
+    expect([...deleted, ...revoked]).toEqual([]);
+    expect(readEntitlementStore({ home: path.join(pin.home, 'state') }).records).toEqual(grants);
   });
 });

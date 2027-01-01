@@ -95,6 +95,10 @@ appliance runtime list
 appliance runtime uninstall my-app
 ```
 
+These are the apps of this computer, whichever machine is the active one. Each belongs to one workspace, and an update stays in
+it. To look at one workspace only, add `--target <workspace>`. If two apps have the same name, use the id of the one that you
+mean. `uninstall` without `--target` removes the app, and its data, from every workspace that has it.
+
 An app takes the place of an installed one with the same name only if it is from the same publisher: both are signed with the
 same key, or neither is signed. This holds for all workspaces of the computer, for `runtime run` with a file too, and no option
 changes it. To use the other app, uninstall the installed one first. That also deletes its data.
