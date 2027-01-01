@@ -340,6 +340,7 @@ export function createApplianceMcpServer(overrides: Partial<McpDeps> = {}): McpS
                 profile: bundle.profileName,
                 apps,
               });
+              if (result.error) return errorResult(result.error, bundle);
               return jsonResult({
                 stack: loaded.stack.name,
                 failed: result.failed,

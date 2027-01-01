@@ -1,10 +1,13 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerManifestOptions } from './common.js';
 import { runDeploy } from './deploy-core.js';
+import { createApplianceMcpServer } from './mcp-server.js';
 import { deployStackApps } from './stack-deploy.js';
 
 // A deploy whose manifest is code that nobody allowed ends before it asks or
@@ -86,17 +89,45 @@ describe('appliance stack deploy', () => {
   });
   const stack = (env?: Record<string, string>) =>
     deployStackApps({ client, apiUrl: 'http://localhost', apps: [member('api', env), member('shop')] });
+  /** The `deploy` tool of `appliance mcp`, which only reads what it gets back. */
+  const overMcp = async () => {
+    const apps = [{ dir: 'api', env: { SHOP: '{{service:shop}}' } }, { dir: 'shop' }];
+    const file = { manifest: 'v1', type: 'stack', name: 'both', apps };
+    fs.writeFileSync(path.join(root, 'appliance.stack.json'), JSON.stringify(file));
+    const getClient = () => ({ client, apiUrl: 'http://localhost', profileName: 'local' });
+    const agent = new Client({ name: 'spec', version: '0.0.0' });
+    const [here, there] = InMemoryTransport.createLinkedPair();
+    await Promise.all([createApplianceMcpServer({ getClient }).connect(there), agent.connect(here)]);
+    const result = await agent.callTool({ name: 'deploy', arguments: { directory: root } });
+    return { isError: result.isError, said: JSON.stringify(result.content) };
+  };
   const api = (text: string) => fs.writeFileSync(path.join(root, 'api/appliance.json'), text);
 
   it.each([
     ['', undefined],
-    [' that gives others its address', { SHOP: '{{host:shop}}' }],
+    [' that gives others its address', { SHOP: '{{service:shop}}' }],
   ])('deploys no member when a later one%s is code that nobody allowed', async (_, env) => {
     api(JSON.stringify({ ...settings, name: 'api' }));
     expect(await stack(env)).toMatchObject({ failed: true, rows: [] });
-    expect(printed.join('\n')).toContain('appliance.js was not run');
+    expect(printed.join('\n')).toContain('Cannot read the manifest of "shop": appliance.js was not run');
     expect(printed.join('\n')).toContain('Nothing was deployed.');
     expect(printed.join('\n')).not.toContain('canary');
+    expect(called).toEqual([]);
+  });
+
+  it('tells an agent which member it is, and what to do', async () => {
+    api(JSON.stringify({ ...settings, name: 'api' }));
+    const { isError, said } = await overMcp();
+    expect(isError).toBe(true);
+    for (const part of ['the manifest of \\"shop\\"', 'use an appliance.json', 'appliance manifest read'])
+      expect(said).toContain(part);
+    api('{');
+    fs.rmSync(path.join(root, 'shop/appliance.js'));
+    fs.writeFileSync(path.join(root, 'shop/appliance.json'), JSON.stringify(settings));
+    expect(await overMcp()).toMatchObject({
+      isError: true,
+      said: expect.stringContaining('the manifest of \\"api\\"'),
+    });
     expect(called).toEqual([]);
   });
 
@@ -104,7 +135,7 @@ describe('appliance stack deploy', () => {
     api('{');
     fs.rmSync(path.join(root, 'shop/appliance.js'));
     fs.writeFileSync(path.join(root, 'shop/appliance.json'), JSON.stringify(settings));
-    expect(await stack({ SHOP: '{{host:shop}}' })).toMatchObject({ failed: true, rows: [] });
+    expect(await stack({ SHOP: '{{service:shop}}' })).toMatchObject({ failed: true, rows: [] });
     expect(printed.join('\n')).toContain('Cannot read the manifest of "api"');
     expect(called).toEqual([]);
   });

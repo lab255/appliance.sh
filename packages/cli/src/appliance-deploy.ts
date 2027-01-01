@@ -56,6 +56,17 @@ function deploysStack(opts: StackOptions): boolean {
   return fs.existsSync(path.join(process.cwd(), STACK_FILENAME));
 }
 
+/** Before the VM is started for it. */
+async function checkWhatToDeploy(opts: StackOptions): Promise<void> {
+  if (deploysStack(opts)) {
+    const { loadStack, resolveStackApps } = await import('./utils/stack.js');
+    const { requireAllowedMembers } = await import('./utils/stack-deploy.js');
+    return requireAllowedMembers(resolveStackApps(loadStack(undefined), undefined));
+  }
+  assertSomethingToDeploy(program, opts);
+  await requireAllowedManifest(program);
+}
+
 async function maybeDeployStack(opts: StackOptions): Promise<boolean> {
   if (!deploysStack(opts)) return false;
   const { loadStack, resolveStackApps } = await import('./utils/stack.js');
@@ -128,12 +139,8 @@ registerManifestOptions(program)
       process.exit(1);
     }
 
-    // Before the VM is started for it.
     try {
-      if (!deploysStack({ ...opts, cliProject })) {
-        assertSomethingToDeploy(program, opts);
-        await requireAllowedManifest(program);
-      }
+      await checkWhatToDeploy({ ...opts, cliProject });
     } catch (error) {
       console.error(chalk.red(error instanceof Error ? error.message : String(error)));
       process.exit(1);

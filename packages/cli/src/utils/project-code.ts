@@ -127,7 +127,7 @@ function notAllowed(file: string, folder: string, answered: boolean): Error {
   const lines = [`${printable(file)} was not run: it is code, and this exact content is not allowed on this computer.`];
   if (!answered) {
     lines.push(
-      'Next: use an appliance.json instead (with --file appliance.json while the code is there too). ' +
+      `Next: use an appliance.json instead, and delete or rename ${printable(file)}. ` +
         'Only a person can allow the code, in a terminal. They run this and answer the question:\n' +
         `  appliance manifest read ${printable(inQuotes(path.join(folder, file)))}`
     );

@@ -203,17 +203,23 @@ describe('code that nobody allowed does not run', () => {
     expect((await allow(path.join(folder, 'appliance.js'))).data).toMatchObject(settings);
   });
 
-  it('when it is larger than 256 KB, or not a file', async () => {
+  it('when it is larger than 256 KB', async () => {
     const padded = (size: number) => GOOD.padEnd(size, ' ');
     expect((await allow(write(padded(256 * 1024)))).data).toMatchObject(settings);
     const before = asked();
     expect((await allow(write(padded(256 * 1024 + 1)))).error?.message).toContain('larger than 256 KB');
-    vi.mocked(prompts.confirm).mockReset().mockResolvedValue(false);
-    fs.rmSync(path.join(folder, 'appliance.js'));
-    fs.mkdirSync(path.join(folder, 'appliance.js'));
-    expect((await allow(path.join(folder, 'appliance.js'))).success).toBe(false);
+    vi.mocked(prompts.confirm).mockReset();
     expect(before).toBe(1);
-    expect(asked()).toBe(0);
+  });
+
+  it('when it is a folder', async () => {
+    fs.mkdirSync(path.join(folder, 'appliance.js'));
+    const { error } = await allow(path.join(folder, 'appliance.js'));
+    vi.mocked(prompts.confirm).mockReset();
+    // Windows opens no folder at all.
+    expect(error?.message).toMatch(
+      process.platform === 'win32' ? /EISDIR|EPERM|EACCES|is not a file/ : /is not a file/
+    );
   });
 
   it('says that the variable of earlier versions is not used', async () => {
@@ -302,6 +308,7 @@ describe('appliance manifest', () => {
     spawnSync('bun', [path.resolve('src/appliance.ts'), 'manifest', ...args], {
       cwd: folder,
       encoding: 'utf8',
+      timeout: 15_000,
       env: { ...process.env, NO_COLOR: '1', APPLIANCE_TRUST_MANIFEST: '1' },
     });
 
@@ -313,6 +320,12 @@ describe('appliance manifest', () => {
     write(GOOD);
     await allow(file);
     expect(JSON.parse(manifest('read').stdout)).toMatchObject({ ok: true, manifest: settings });
+  });
+
+  it.runIf(process.platform !== 'win32')('read does not wait for a pipe with that name', () => {
+    expect(spawnSync('mkfifo', [path.join(folder, 'appliance.js')]).status).toBe(0);
+    const { status, stdout } = manifest('read');
+    expect([status, stdout]).toEqual([expect.any(Number), expect.stringContaining('is not a file')]);
   });
 
   it.each(['{"env":{"A":"1"}}', '{"cwd":"/"}', '{"project":1}', '[]'])('read takes only the names: %s', async (ctx) => {

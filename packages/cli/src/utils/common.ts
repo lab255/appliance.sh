@@ -223,9 +223,8 @@ export function resolveManifestPath(cmd: Command): string | null {
     if (pickedIsCode && shadowedJson) {
       console.warn(
         chalk.yellow(
-          `⚠  Code manifest ${path.basename(picked)} is shadowing ${path.basename(shadowedJson)}. ` +
-            `The code manifest will be executed to load the appliance definition. ` +
-            `Delete one of the two, or pass --file explicitly, to silence this warning.`
+          `⚠  This folder has ${path.basename(picked)} and ${path.basename(shadowedJson)}. ` +
+            `${path.basename(picked)}, which is code, comes first. Delete or rename one of the two.`
         )
       );
     } else {

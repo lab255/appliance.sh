@@ -84,6 +84,22 @@ it.each([
   expect(await refusalBeforeVm(args)).toContain(next);
 });
 
+it.each([
+  ['appliance-deploy', ['--yes']],
+  ['appliance-install', ['--yes']],
+  ['appliance-dev', ['--no-watch', '--no-logs']],
+])('starts no VM for a stack with a member whose code nobody allowed: %s', async (command, args) => {
+  for (const name of ['HOME', 'USERPROFILE']) vi.stubEnv(name, path.join(root, 'home'));
+  const apps = [{ dir: '.' }, { dir: 'web' }];
+  const stack = { manifest: 'v1', type: 'stack', name: 'both', apps };
+  fs.writeFileSync(path.join(root, 'appliance.stack.json'), JSON.stringify(stack));
+  fs.writeFileSync(path.join(root, 'web/appliance.js'), "throw new Error('canary: it ran');");
+  process.chdir(root);
+  const said = await refusalBeforeVm(args, command);
+  expect(said).toContain('Cannot read the manifest of "web": appliance.js was not run');
+  expect(said).not.toContain('canary');
+});
+
 it.each([[['--yes']], [['shop', 'dev', '--yes']], [['shop', 'dev', '-y', '--image-uri', 'x/y:1']]])(
   'starts no VM for a manifest in code that nobody allowed, and --yes is no yes to it: %j',
   async (args) => {
@@ -108,8 +124,8 @@ it.each([[['--yes']], [['shop', 'dev', '--yes']], [['shop', 'dev', '-y', '--imag
   }
 );
 
-/** What `appliance deploy` says when it ends before it starts the local VM. */
-async function refusalBeforeVm(args: string[]): Promise<string> {
+/** What a command says when it ends before it starts the local VM. */
+async function refusalBeforeVm(args: string[], command = 'appliance-deploy'): Promise<string> {
   const ensureLocalRuntime = vi.fn();
   vi.doMock('./utils/microvm-up.js', () => ({ LOCAL_PROFILE: 'local', ensureLocalRuntime }));
   vi.stubEnv('APPLIANCE_PROFILE', 'local');
@@ -121,10 +137,10 @@ async function refusalBeforeVm(args: string[]): Promise<string> {
     running = this.parseAsync(argv);
     return this;
   });
-  process.argv = ['node', 'appliance-deploy', ...args];
+  process.argv = ['node', command, ...args];
   vi.resetModules();
   try {
-    await import('./appliance-deploy.js');
+    await (command === 'appliance-dev' ? import('./appliance-dev.js') : import('./appliance-deploy.js'));
     await expect(running).rejects.toThrow('exit');
   } finally {
     vi.doUnmock('./utils/microvm-up.js');

@@ -96,28 +96,37 @@ export function printSummary(rows: StackRow[]): void {
   }
 }
 
+const unreadable = (app: ResolvedStackApp, { message }: Error) =>
+  new Error(`Cannot read the manifest of "${app.relDir}": ${message}`);
+
+/** Before a VM is started or anything is deployed: ends when the manifest of a member is code that nobody allowed. */
+export async function requireAllowedMembers(apps: ResolvedStackApp[]): Promise<void> {
+  for (const app of apps) {
+    await withDir(app.dir, () => requireAllowedManifest(manifestCommand())).catch((error: Error) => {
+      throw unreadable(app, error);
+    });
+  }
+}
+
 /**
- * Before any member is deployed: ends when a manifest is code that nobody
- * allowed. Also the env wiring inputs: when any entry declares `env`, what
- * the placeholders can reference, which is each member's project name and
- * port from its manifest. One that can't be read ends it too, because the
- * others would get an address that is made up. Without wiring the map is
- * empty, so that no manifest is evaluated an extra time.
+ * Env wiring inputs: when any entry declares `env`, gather what the
+ * placeholders can reference, which is each member's project name and port
+ * from its manifest. One that can't be read is an error, because the others
+ * would get an address that is made up. Returns an empty map without wiring,
+ * so that no manifest is evaluated an extra time.
  */
 export async function gatherMemberInfo(apps: ResolvedStackApp[]): Promise<Map<string, StackMemberInfo>> {
   const memberInfo = new Map<string, StackMemberInfo>();
-  const isWired = apps.some((a) => a.env && Object.keys(a.env).length > 0);
-  for (const app of apps) {
-    await withDir(app.dir, async () => {
-      if (!isWired) return requireAllowedManifest(manifestCommand());
-      const manifest = await extractApplianceFile(manifestCommand());
-      if (!manifest.success) throw new Error(`Cannot read the manifest of "${app.relDir}": ${manifest.error.message}`);
+  if (apps.some((a) => a.env && Object.keys(a.env).length > 0)) {
+    for (const app of apps) {
+      const manifest = await withDir(app.dir, () => extractApplianceFile(manifestCommand()));
+      if (!manifest.success) throw unreadable(app, manifest.error);
       memberInfo.set(app.relDir, {
         projectName: app.project ?? manifest.data.name,
         environment: app.environment,
         port: ('port' in manifest.data && manifest.data.port) || 8080,
       });
-    });
+    }
   }
   return memberInfo;
 }
@@ -158,6 +167,8 @@ export interface StackDeployResult {
   outcomes: Map<string, DeployOutcome>;
   memberInfo: Map<string, StackMemberInfo>;
   failed: boolean;
+  /** Why no member was tried at all. It was printed already. */
+  error?: Error;
 }
 
 /**
@@ -182,11 +193,12 @@ export async function deployStackApps(params: {
   let failed = false;
   let memberInfo: Map<string, StackMemberInfo>;
   try {
+    await requireAllowedMembers(apps);
     memberInfo = await gatherMemberInfo(apps);
   } catch (error) {
     printCliError(error, { apiUrl, profile });
     console.error(chalk.dim('Nothing was deployed.'));
-    return { rows, urls: deployedUrls, outcomes, memberInfo: new Map(), failed: true };
+    return { rows, urls: deployedUrls, outcomes, memberInfo: new Map(), failed: true, error: error as Error };
   }
 
   for (const [i, app] of apps.entries()) {
