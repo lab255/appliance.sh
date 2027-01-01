@@ -126,9 +126,33 @@ If none of the six is set the build is unsigned and prints a warning. If only
 some are set the build fails. Set the variable `WINDOWS_SIGNING_REQUIRED=1` to
 make missing signing configuration fatal.
 
-The desktop installer is signed. The standalone CLI release assets
-(`release-cli-binaries.yml`) are still cross-built unsigned until the AP-202
-follow-up signs them too.
+The desktop installer is signed. The separate `appliance` command for Windows
+(`release-cli-binaries.yml`) is still cross-built unsigned until the AP-202
+follow-up signs it too. The one for Mac is signed, as below.
+
+## The separate command for Mac
+
+`release-cli-binaries.yml` releases `appliance` and `appliance-credhelper` for both Macs. Linux compiles the command,
+one Mac builds the helper, and neither uploads anything. The job **Sign the commands for Mac** then signs all four with
+our Developer ID, the hardened runtime and a secure timestamp, and has Apple check them. They have no entitlements, like
+the same programs inside the app. Once each signature is checked and the programs start, the next job uploads all four at
+once, with the checksums of the signed helpers.
+
+The certificate is only in that one job, in the `publish` environment and only for a tag. The job installs and builds
+nothing, and deletes the certificate before it starts any of the programs. The steps are in
+`.github/actions/mac-commands`. `mac-commands.yml` runs the same ones on a pull request that changes them, without the
+certificate.
+
+Apple's answer can't be put on a bare program, as it can on an app. So macOS asks Apple for it, online, the first time
+that someone opens a downloaded one. The job asks in the same way before anything is uploaded.
+
+If a signature, Apple's check or a start fails, or Apple takes longer than 30 minutes, none of the four files is on the
+release. The ones for Linux and Windows are, and the release before it stays the latest. The npm package of the new
+version is out by then, so installing it on a Mac fails until the files are there. To go on:
+
+1. Open the run and choose **Re-run failed jobs**. It signs what was built before, and sends it to Apple again. What was
+   built is kept for 7 days. After that, run the workflow again for the same tag.
+2. If the last job of `release-desktop.yml` has given up waiting for the files, run that one again too.
 
 ## Alpine in the VMs
 

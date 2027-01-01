@@ -1,0 +1,116 @@
+# Whether the separate `appliance` command and its helper can be signed for Mac as the
+# release does it: the same steps, in the same order, but signed for this computer only.
+# There are no secrets, and nothing is published.
+name: Mac commands
+on:
+  pull_request:
+    paths:
+      - '.github/actions/mac-commands/**'
+      - '.github/scripts/mac-commands.mjs'
+      - '.github/workflows/mac-commands.yml'
+      - '.github/workflows/mac-credential-helper.yml'
+      - '.github/workflows/release-cli-binaries.yml'
+
+permissions:
+  contents: read # for checkout
+
+concurrency:
+  group: mac-commands-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: Compile the commands for Mac
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Full history so the SDK postbuild can `git describe` a tag.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - name: Install Bun
+        uses: ./.github/actions/bun
+        with:
+          runtimes: darwin-aarch64 darwin-x64
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the command, here and for both Macs
+        run: |
+          set -euo pipefail
+          pnpm exec nx build @appliance.sh/cli
+          pnpm --filter @appliance.sh/cli run compile:darwin-arm64
+          pnpm --filter @appliance.sh/cli run compile:darwin-x64
+      - name: See which version it says
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(packages/cli/dist/appliance --version)
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+      - name: Hand them over, not signed yet
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-commands-unsigned
+          path: packages/cli/dist/appliance-*-apple-darwin
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  helper:
+    uses: ./.github/workflows/mac-credential-helper.yml
+
+  sign:
+    name: Sign them as the release does, without the certificate
+    needs: [compile, helper]
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Download what was built
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mac-*-unsigned
+          path: ${{ runner.temp }}/unsigned
+          merge-multiple: true
+      - name: Sign and check them
+        uses: ./.github/actions/mac-commands
+        with:
+          from: ${{ runner.temp }}/unsigned
+          to: ${{ runner.temp }}/signed
+          version: ${{ needs.compile.outputs.version }}
+      - name: Check the list, as the job that uploads them does
+        working-directory: ${{ runner.temp }}/signed
+        run: |
+          set -euo pipefail
+          shasum -a 256 --check mac-commands.sha256
+          shasum -a 256 --check ./*.sha256
+
+      # The half of the check that needs Apple's answer, with a command that has it, and
+      # with one that does not.
+      - name: Check that only a command of ours passes as released
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/app"
+          cd "$RUNNER_TEMP/app"
+          gh release download v1.80.0 --repo "$GITHUB_REPOSITORY" --pattern Appliance_aarch64.app.tar.gz
+          tar -xzf Appliance_aarch64.app.tar.gz
+          ours=$(find . -path '*/MacOS/appliance' -type f)
+          check() { node "$GITHUB_WORKSPACE/.github/scripts/mac-commands.mjs" check-one "$1" appliance arm64 released; }
+          check "$ours"
+          ! check "$RUNNER_TEMP/signed/appliance-aarch64-apple-darwin" || { echo '::error::One that is not ours passed'; exit 1; }

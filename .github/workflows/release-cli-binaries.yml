@@ -47,6 +47,11 @@ jobs:
   credential-helper:
     uses: ./.github/workflows/credential-helper.yml
 
+  mac-credential-helper:
+    uses: ./.github/workflows/mac-credential-helper.yml
+    permissions:
+      contents: read # for checkout
+
   build:
     needs: credential-helper
     name: Build + publish CLI binaries
@@ -120,8 +125,7 @@ jobs:
       # `bun build --compile --target=...` bundles each binary with
       # its matching Bun runtime, so we can cross-compile every
       # platform from a single Linux runner. Asset names match the
-      # Rust target-triple convention so the desktop's runtime
-      # downloader can derive them via std::env::consts.
+      # Rust target-triple convention; the npm package finds them by it.
       - name: Compile per-platform binaries
         run: pnpm --filter @appliance.sh/cli run compile:all
 
@@ -197,6 +201,16 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Hand over the two for Mac, not signed yet
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-commands-unsigned
+          path: packages/cli/dist/appliance-*-apple-darwin
+          if-no-files-found: error
+          # Long enough to run only what failed again.
+          retention-days: 7
+          overwrite: true
+
       # `gh release upload` requires an existing release. nx-release
       # creates the GitHub Release before this workflow runs; the
       # `create --notes-file` fallback handles manual re-runs against
@@ -216,6 +230,7 @@ jobs:
           fi
 
       # release-cli-binaries.yml owns publishing shared credential-helper assets.
+      # Without the two for Mac: those are signed first, below.
       - name: Upload binaries
         if: ${{ inputs.publish }}
         env:
@@ -225,8 +240,6 @@ jobs:
         run: |
           set -euo pipefail
           ASSETS=(
-            appliance-aarch64-apple-darwin
-            appliance-x86_64-apple-darwin
             appliance-x86_64-unknown-linux-gnu
             appliance-aarch64-unknown-linux-gnu
             appliance-x86_64-pc-windows-msvc.exe
@@ -237,6 +250,81 @@ jobs:
           # this workflow (e.g. fixing a build issue) updates the
           # release in place instead of failing on a duplicate name.
           gh release upload "${TAG}" --clobber "${ASSETS[@]}"
+
+  # The only job here with the certificate, and only for a tag. It installs nothing and
+  # builds nothing: it signs files that were built before. It can't change the release.
+  sign-mac-commands:
+    name: Sign the commands for Mac
+    needs: [build, mac-credential-helper]
+    if: ${{ inputs.publish && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: publish
+    permissions:
+      contents: read # for checkout
+    steps:
+      - name: Checkout the release tag
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Download what was built
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mac-*-unsigned
+          path: ${{ runner.temp }}/unsigned
+          merge-multiple: true
+      - name: Sign and check them
+        uses: ./.github/actions/mac-commands
+        with:
+          from: ${{ runner.temp }}/unsigned
+          to: ${{ runner.temp }}/signed
+          version: ${{ needs.build.outputs.tag }}
+          released: 'true'
+          certificate: ${{ secrets.APPLE_CERTIFICATE }}
+          certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          apple-id: ${{ secrets.APPLE_ID }}
+          apple-password: ${{ secrets.APPLE_PASSWORD }}
+          apple-team-id: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Hand them over, signed
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-commands-signed
+          path: ${{ runner.temp }}/signed
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  # Everything for Mac at once, so none of it is on the release until all of it is signed.
+  upload-mac-commands:
+    name: Publish the commands for Mac
+    needs: [build, sign-mac-commands]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # to upload assets to the release
+    steps:
+      - name: Download the signed ones
+        uses: actions/download-artifact@v4
+        with:
+          name: mac-commands-signed
+          path: signed
+      - name: Upload them
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+        working-directory: signed
+        run: |
+          set -euo pipefail
+          # What is uploaded is what was checked.
+          sha256sum --check --strict mac-commands.sha256
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            appliance-aarch64-apple-darwin \
+            appliance-x86_64-apple-darwin \
+            appliance-credhelper-aarch64-apple-darwin \
+            appliance-credhelper-aarch64-apple-darwin.sha256 \
+            appliance-credhelper-x86_64-apple-darwin \
+            appliance-credhelper-x86_64-apple-darwin.sha256
 
   sign-control-plane-release:
     name: Sign control-plane release metadata
@@ -425,12 +513,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - triple: aarch64-apple-darwin
-            runs_on: macos-15
-            extension: ''
-          - triple: x86_64-apple-darwin
-            runs_on: macos-15-intel
-            extension: ''
           - triple: x86_64-unknown-linux-gnu
             runs_on: ubuntu-latest
             extension: ''
