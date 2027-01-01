@@ -1,3 +1,14 @@
+## 1.81.1 (2027-01-01)
+
+### Bug Fixes
+
+- **shell:** send comments to bb when its server is another computer ([#389](https://github.com/lab255/appliance.sh/pull/389))
+- **shell:** no focus ring round a list whose selected row shows the focus ([#390](https://github.com/lab255/appliance.sh/pull/390))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.81.0 (2027-01-01)
 
 ### Features
