@@ -3,6 +3,8 @@
 
 import assert from 'node:assert/strict';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -44,6 +46,7 @@ before(async () => {
   delete process.env.FORCE_COLOR;
   delete process.env.BB_CLI;
   delete process.env.BB_DATA_DIR;
+  delete process.env.BB_SERVER_URL;
   delete process.env.APPLIANCE_VM;
   await mkdir(join(home, 'bin'));
   host = new DesktopHost({ cli, home });
@@ -89,6 +92,38 @@ esac`
     `bb thread spawn --project p1 --machine h2 --environment ${join(home, '.appliance/shell-agents/shop')} --title Comments --prompt-file - --json`,
     'bb thread wait thr_1 --timeout 1h',
   ]);
+});
+
+test('bb is told where its server is when that is another computer', async () => {
+  // What bb's worker is here: it has a port that it writes down, and passes commands on at another one.
+  const open = (answer: unknown) =>
+    new Promise<Server>((resolve) => {
+      const server = createServer((_, to) => to.end(JSON.stringify(answer)));
+      server.listen(0, '127.0.0.1', () => resolve(server));
+    });
+  const port = (server: Server) => (server.address() as AddressInfo).port;
+  const [own, other, door] = [await open({}), await open([{ id: 'h1' }]), await open([{ id: 'h1' }, { id: 'h2' }])];
+  const file = join(home, '.bb-machines/here/host-daemon-port');
+  await program(
+    'bb',
+    `echo "at $BB_SERVER_URL" >> "$HOME/told"
+case "$1" in machine) echo '[{"id":"h2"}]' ;; project) echo '[]' ;; esac`
+  );
+  const at = async () => {
+    await host.agents();
+    return (await told()).filter((line) => line.startsWith('at')).at(-1);
+  };
+  try {
+    assert.equal(await at(), 'at', 'nothing says that there is a worker');
+    await writeFile(file, String(port(own)));
+    assert.equal(await at(), `at http://127.0.0.1:${port(door)}`);
+    process.env.BB_SERVER_URL = 'http://127.0.0.1:1';
+    assert.equal(await at(), 'at http://127.0.0.1:1', 'what it was told comes first');
+  } finally {
+    delete process.env.BB_SERVER_URL;
+    await rm(file, { force: true });
+    for (const server of [own, other, door]) server.close();
+  }
 });
 
 test('herdr gets a workspace with an agent that is told where to look', async () => {
