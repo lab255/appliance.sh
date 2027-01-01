@@ -94,47 +94,61 @@ esac`
   ]);
 });
 
-test('bb is told where its server is when that is another computer', async () => {
-  // What bb's worker is here: it has a port that it writes down, and passes commands on at another one.
-  const open = (answer: unknown) =>
-    new Promise<Server>((resolve) => {
-      const server = createServer((_, to) => to.end(JSON.stringify(answer)));
-      server.listen(0, '127.0.0.1', () => resolve(server));
-    });
-  const port = (server: Server) => (server.address() as AddressInfo).port;
-  const [own, other, door] = [await open({}), await open([{ id: 'h1' }]), await open([{ id: 'h1' }, { id: 'h2' }])];
-  const file = join(home, '.bb-machines/here/host-daemon-port');
-  await program(
-    'bb',
-    `echo "at $BB_SERVER_URL" >> "$HOME/told"
+test(
+  'bb is told where its server is when that is another computer',
+  { skip: process.platform === 'win32' },
+  async () => {
+    // What bb's worker is here: it has a port that it writes down, and passes commands on at another one.
+    const open = (answer: unknown) =>
+      new Promise<Server>((resolve) => {
+        const server = createServer((_, to) => to.end(JSON.stringify(answer)));
+        server.listen(0, '127.0.0.1', () => resolve(server));
+      });
+    const port = (server: Server) => (server.address() as AddressInfo).port;
+    const [own, other, door] = [
+      await open({ hostId: 'h2' }),
+      await open([{ id: 'h1' }]),
+      await open([{ id: 'h1' }, { id: 'h2' }]),
+    ];
+    const file = join(home, '.bb-machines/here/host-daemon-port');
+    await program(
+      'bb',
+      `echo "at $BB_SERVER_URL" >> "$HOME/told"
 [ -n "$BB_SERVER_URL" ] || [ -e "$HOME/own-server" ] || { echo "Cannot connect to BB server" >&2; exit 1; }
 case "$1" in machine) echo '[{"id":"h2"}]' ;; project) echo '[]' ;; thread) echo '{"id":"thr_2"}' ;; esac`
-  );
-  const at = async () => {
-    await host.agents();
-    return (await told()).filter((line) => line.startsWith('at')).at(-1);
-  };
-  try {
-    assert.equal(await at(), 'at', 'nothing says that there is a worker');
-    await writeFile(file, String(port(own)));
-    assert.equal(await at(), `at http://127.0.0.1:${port(door)}`);
-    const before = (await told()).length;
-    await (
-      await host.handOff('shop', 'bb', 'p1', 'Comments', 'x')
-    ).done;
-    const during = (await told()).slice(before).filter((line) => line.startsWith('at'));
-    assert.deepEqual([...new Set(during.slice(1))], [`at http://127.0.0.1:${port(door)}`], 'one server for all of it');
-    await writeFile(join(home, 'own-server'), '');
-    assert.equal(await at(), 'at', 'a server on this computer comes before that');
-    await rm(join(home, 'own-server'));
-    process.env.BB_SERVER_URL = 'http://127.0.0.1:1';
-    assert.equal(await at(), 'at http://127.0.0.1:1', 'what it was told comes first');
-  } finally {
-    delete process.env.BB_SERVER_URL;
-    await rm(file, { force: true });
-    for (const server of [own, other, door]) server.close();
+    );
+    const at = async () => {
+      await host.agents();
+      return (await told()).filter((line) => line.startsWith('at')).at(-1);
+    };
+    try {
+      assert.equal(await at(), 'at', 'nothing says that there is a worker');
+      await writeFile(file, String(port(other)));
+      assert.equal(await at(), 'at', 'another program has the port now');
+      await writeFile(file, String(port(own)));
+      assert.equal(await at(), `at http://127.0.0.1:${port(door)}`);
+      const before = (await told()).length;
+      await (
+        await host.handOff('shop', 'bb', 'p1', 'Comments', 'x')
+      ).done;
+      const during = (await told()).slice(before).filter((line) => line.startsWith('at'));
+      assert.deepEqual(
+        [...new Set(during.slice(1))],
+        [`at http://127.0.0.1:${port(door)}`],
+        'one server for all of it'
+      );
+      await writeFile(join(home, 'own-server'), '');
+      assert.equal(await at(), 'at', 'a server on this computer comes before that');
+      await rm(join(home, 'own-server'));
+      process.env.BB_SERVER_URL = 'http://127.0.0.1:1';
+      assert.equal(await at(), 'at http://127.0.0.1:1', 'what it was told comes first');
+    } finally {
+      delete process.env.BB_SERVER_URL;
+      await rm(file, { force: true });
+      for (const server of [own, other, door]) server.close();
+    }
   }
-});
+);
 
 test('herdr gets a workspace with an agent that is told where to look', async () => {
   await program('herdr', `[ "$1" = workspace ] && echo '{"result":{"root_pane":{"pane_id":"w1:p1"}}}'; exit 0`);

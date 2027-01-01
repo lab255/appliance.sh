@@ -71,28 +71,25 @@ export class DesktopAgents {
       const own = Number(await readFile(join(folder, 'host-daemon-port'), 'utf8').catch(() => ''));
       const id = (await readFile(join(folder, 'host-id'), 'utf8').catch(() => '')).trim();
       if (!own || !id) continue;
-      const ports = await this.besides(own).catch(() => []);
-      for (const port of ports) {
-        const at = `http://127.0.0.1:${port}`;
-        const machines = await fetch(`${at}/api/v1/hosts`, { signal: AbortSignal.timeout(5000), redirect: 'error' })
+      const ask = (port: number, path: string) =>
+        fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(5000), redirect: 'error' })
           .then((answer) => answer.json() as Promise<unknown>)
           .catch(() => null);
-        if (Array.isArray(machines) && machines.some((machine) => machine?.id === id)) return at;
+      // The file may be from before, and the port another program's by now.
+      if (((await ask(own, '/status')) as { hostId?: unknown } | null)?.hostId !== id) continue;
+      for (const port of await this.besides(own).catch(() => [])) {
+        const machines = await ask(port, '/api/v1/hosts');
+        if (Array.isArray(machines) && machines.some((machine) => machine?.id === id))
+          return `http://127.0.0.1:${port}`;
       }
     }
     return null;
   }
 
-  /** The other ports of this computer that the program which listens on `port` has. */
+  /** The other ports of this computer that the program which listens on `port` has, if it is this person's. */
   private async besides(port: number): Promise<number[]> {
-    if (process.platform === 'win32') {
-      const all = (await this.exec(['netstat', '-ano', '-p', 'TCP']))
-        .split('\n')
-        .map((line) => /^\s*TCP\s+127\.0\.0\.1:(\d+)\s+0\.0\.0\.0:0\s.*?(\d+)\s*$/.exec(line))
-        .flatMap((found) => (found ? [{ port: Number(found[1]), program: found[2] }] : []));
-      const program = all.find((one) => one.port === port)?.program;
-      return all.filter((one) => one.program === program && one.port !== port).map((one) => one.port);
-    }
+    // `netstat` has the programs of every person who uses the computer, and doesn't say whose they are.
+    if (process.platform === 'win32') return [];
     // On a Mac it is where a terminal's path may not lead.
     const lsof = process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof';
     const listens = [lsof, '-nP', '-a', '-sTCP:LISTEN'];
