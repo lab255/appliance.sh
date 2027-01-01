@@ -286,7 +286,7 @@ pub fn web_address(spec: &crate::spec::VmSpec, forwards: &[Forward]) -> Option<S
 }
 
 #[cfg(target_os = "macos")]
-pub use mirror::{is_answered, spawn};
+pub use mirror::{forward, is_answered, spawn};
 
 /// A VM's own process holds about eight files per open connection, and
 /// one started from the Dock may hold 256 in all.
@@ -383,6 +383,26 @@ mod mirror {
         });
     }
 
+    /// `127.0.0.1:<local>` here to `<guest>` at the VM's own address, for as
+    /// long as its host process lives. `local` 0 takes any free port. Returns
+    /// the port it listens on.
+    ///
+    /// Through the agent, because for a connection to the address itself
+    /// macOS asks the person about the local network first.
+    pub fn forward(local: u16, guest: u16, agent: PathBuf) -> Result<u16> {
+        let listener = TcpListener::bind(("127.0.0.1", local)).with_context(|| format!("bind 127.0.0.1:{local}"))?;
+        let port = listener.local_addr()?.port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let agent = agent.clone();
+                std::thread::spawn(move || {
+                    let _ = dial(&agent, &format!("node {guest}")).and_then(|vm| Ok(splice(stream, vm)?));
+                });
+            }
+        });
+        Ok(port)
+    }
+
     fn forwards(open: &BTreeMap<u16, Open>) -> Vec<Forward> {
         open.iter().map(|(guest, o)| Forward { guest: *guest, local: o.local, named: o.named }).collect()
     }
@@ -436,6 +456,41 @@ mod mirror {
         assert!(local > 43105, "{local}");
     }
 
+    #[test]
+    fn a_forward_goes_through_the_agent_and_passes_each_side_on() {
+        let dir = std::env::temp_dir().join(format!("appliance-forward-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("a.sock");
+        let agent = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let port = forward(0, 80, sock).unwrap();
+        let guest = std::thread::spawn(move || {
+            let (mut first, _) = agent.accept().unwrap();
+            let mut asked = [0u8; 8];
+            first.read_exact(&mut asked).unwrap();
+            first.write_all(b"ok\nhello").unwrap();
+            first.shutdown(Shutdown::Write).unwrap();
+            let mut said = String::new();
+            first.read_to_string(&mut said).unwrap();
+            // The second one is turned away.
+            let (mut second, _) = agent.accept().unwrap();
+            second.write_all(b"no\n").unwrap();
+            (String::from_utf8(asked.to_vec()).unwrap(), said)
+        });
+        let read = |stream: &mut TcpStream| {
+            let mut text = String::new();
+            let _ = stream.read_to_string(&mut text);
+            text
+        };
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.write_all(b"GET").unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(read(&mut client), "hello");
+        // What the agent says is never passed on as if the server said it.
+        assert_eq!(read(&mut TcpStream::connect(("127.0.0.1", port)).unwrap()), "");
+        assert_eq!(guest.join().unwrap(), ("node 80\n".to_string(), "GET".to_string()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     pub fn is_answered(port: u16) -> bool {
         let answers = |ip: std::net::IpAddr| {
             TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(200)).is_ok()
@@ -485,7 +540,7 @@ mod mirror {
             Asked::Vm(vm) if vm != name => {
                 // Only a VM whose ports are open here at all.
                 let shared = matches!(crate::store::load_spec(&vm), Ok(Some(spec)) if spec.forward_ports);
-                let dialled = shared.then(|| dial(&VmPaths::for_name(&vm).ports_sock(), local).ok()).flatten();
+                let dialled = shared.then(|| dial(&VmPaths::for_name(&vm).ports_sock(), &format!("tcp {local}")).ok()).flatten();
                 match dialled {
                     Some(stream) => stream,
                     None => return refuse(browser, &vm, local),
@@ -493,7 +548,7 @@ mod mirror {
             }
             _ => match own {
                 Some(stream) => stream,
-                None => dial(agent, guest)?,
+                None => dial(agent, &format!("tcp {guest}"))?,
             },
         };
         splice(browser, target)?;
@@ -529,7 +584,7 @@ mod mirror {
                     // whose address is still to come, or a protocol where
                     // the server speaks first. The server tells which.
                     if own.is_none() && started.elapsed() > Duration::from_millis(200) {
-                        own = Some(dial(agent, guest)?);
+                        own = Some(dial(agent, &format!("tcp {guest}"))?);
                     }
                     if own.as_ref().is_some_and(has_data) {
                         break Asked::Nobody;
@@ -572,19 +627,20 @@ mod mirror {
         Ok(())
     }
 
-    /// Ask the agent for a guest port. It answers `ok` before any of the
+    /// Ask the agent for a guest port (`tcp <port>` or `node <port>`). It answers `ok` before any of the
     /// server's bytes, so a refusal never reaches the browser as data.
-    fn dial(agent: &Path, port: u16) -> Result<UnixStream> {
+    fn dial(agent: &Path, request: &str) -> Result<UnixStream> {
         // macOS refuses when the socket's queue is full, as if nobody were there.
         let full = |e: &std::io::Error| e.kind() == ErrorKind::ConnectionRefused;
         let mut stream = keep_trying(Duration::from_secs(2), full, || UnixStream::connect(agent))?;
         // Long enough to wait for a place when a page opens very many.
         stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-        writeln!(stream, "tcp {port}")?;
+        // In one write: the agent reads a line, and the rest is the server's.
+        stream.write_all(format!("{request}\n").as_bytes())?;
         let mut answer = [0u8; 3];
         stream.read_exact(&mut answer)?;
         if &answer != b"ok\n" {
-            bail!("nothing is listening on {port} in the VM");
+            bail!("the VM refused `{request}`");
         }
         stream.set_read_timeout(None)?;
         Ok(stream)

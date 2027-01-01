@@ -51,7 +51,8 @@ pub fn spawn_ports_relay(
     spawn_port_relay(queue, vm, sock_path, PORTS_VSOCK_PORT, "ports", Duration::from_secs(5), Some(MAX_PORT_SESSIONS));
 }
 
-/// Connections to dev servers open at once; the rest wait their turn.
+/// Connections to dev servers, and through the cluster's forwards, open at
+/// once; the rest wait their turn.
 /// Apple's VM process holds one file per connection, may hold 256, and
 /// crashes (taking the VM down) on the next. The rest are for shells and
 /// for the process itself.

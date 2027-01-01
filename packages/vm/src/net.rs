@@ -1,13 +1,17 @@
 //! Host-side networking for a running microVM.
 //!
 //! Virtualization.framework's NAT attachment puts the guest on a
-//! host-only shared subnet (192.168.64.0/24 by default). The host can
-//! reach the guest's address directly, but nothing on the guest is
-//! reachable at `127.0.0.1` — and `*.appliance.localhost` resolves to
-//! 127.0.0.1. So the resident VM host process runs plain TCP proxies:
+//! host-only shared subnet (192.168.64.0/24 by default). Nothing on the
+//! guest is reachable at `127.0.0.1` — and `*.appliance.localhost` resolves
+//! to 127.0.0.1. So the resident VM host process forwards ports:
 //!
 //!   127.0.0.1:<hostPort> → guest:80     (Traefik ingress in k3s)
 //!   127.0.0.1:<apiPort>  → guest:6443   (Kubernetes API)
+//!
+//! On macOS they go through the port agent in the guest (`ports::forward`)
+//! or the netstack, never to the guest's address: for that, macOS asks the
+//! person about the local network, and cuts every connection until they
+//! answer. `spawn_proxy` does connect to the address, for WSL.
 //!
 //! The guest's address is discovered from macOS's own DHCP lease
 //! table (`/var/db/dhcpd_leases`) using the VM's fixed MAC — the same
@@ -101,6 +105,7 @@ pub fn wait_tcp(addr: SocketAddr, timeout: Duration) -> Result<()> {
 }
 
 /// Bidirectional byte pump for one proxied connection.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn pump(mut a: TcpStream, mut b: TcpStream) {
     let mut a2 = match a.try_clone() {
         Ok(s) => s,
@@ -122,6 +127,7 @@ pub(crate) fn pump(mut a: TcpStream, mut b: TcpStream) {
 /// Run a localhost→guest TCP forward for the lifetime of the host
 /// process. One OS thread per active connection — connection counts
 /// here are interactive-development sized.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn spawn_proxy(listen_port: u16, target: SocketAddr) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", listen_port))
         .with_context(|| format!("bind 127.0.0.1:{listen_port}"))?;
@@ -146,15 +152,26 @@ pub fn spawn_proxy(listen_port: u16, target: SocketAddr) -> Result<()> {
 /// and the two streams are spliced by the same bidirectional pump. The
 /// listener side (`127.0.0.1:<port>`) is identical to the NAT forward —
 /// only the "connect to guest" leg swaps (docs/egress-firewall.md).
+///
+/// `listen_port` 0 takes any free port. Returns the port it listens on.
 pub fn spawn_proxy_netstack(
     listen_port: u16,
     guest_port: u16,
     netstack: crate::netstack::Netstack,
-) -> Result<()> {
+) -> Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", listen_port))
         .with_context(|| format!("bind 127.0.0.1:{listen_port}"))?;
-    spawn_netstack_accept_loop(listener, guest_port, netstack);
-    Ok(())
+    let port = listener.local_addr().context("local address")?.port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let netstack = netstack.clone();
+            std::thread::spawn(move || match netstack.connect(guest_port) {
+                Ok(bridge) => crate::netstack::bridge_pump(bridge, stream),
+                Err(_) => drop(stream),
+            });
+        }
+    });
+    Ok(port)
 }
 
 /// Runtime published-port forward: the host listener targets the principal's
@@ -179,39 +196,6 @@ pub fn spawn_proxy_netstack_principal(
         }
     });
     Ok(())
-}
-
-/// Like [`spawn_proxy_netstack`] but on an OS-chosen loopback port,
-/// returned to the caller. Used for the readiness markers,
-/// which under the netstack must also be reached through the stack
-/// rather than at `guest_ip:9991` directly.
-pub fn spawn_proxy_netstack_ephemeral(
-    guest_port: u16,
-    netstack: crate::netstack::Netstack,
-) -> Result<u16> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).context("bind 127.0.0.1:0")?;
-    let port = listener
-        .local_addr()
-        .context("ephemeral local addr")?
-        .port();
-    spawn_netstack_accept_loop(listener, guest_port, netstack);
-    Ok(port)
-}
-
-fn spawn_netstack_accept_loop(
-    listener: TcpListener,
-    guest_port: u16,
-    netstack: crate::netstack::Netstack,
-) {
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let netstack = netstack.clone();
-            std::thread::spawn(move || match netstack.connect(guest_port) {
-                Ok(bridge) => crate::netstack::bridge_pump(bridge, stream),
-                Err(_) => drop(stream),
-            });
-        }
-    });
 }
 
 /// One short-timeout HTTP probe, returning the body on a 2xx answer and
