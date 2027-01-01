@@ -301,7 +301,7 @@ fn classify_seed_warning(detail: &str) -> Option<Finding> {
             detail.to_string(),
         )
         .remedy(
-            "restage with `appliance vm up`, then restart the VM; inspect /var/log/appliance-api-server.log if the finding remains"
+            "stop the VM, then run `appliance vm up --cluster`, which puts the api-server of this release in; inspect /var/log/appliance-api-server.log if the finding remains"
                 .to_string(),
         ),
     )
@@ -657,7 +657,7 @@ mod tests {
     #[test]
     fn refused_seed_marker_is_a_hard_doctor_finding() {
         let finding = classify_seed_warning(
-            "signed control-plane seed digest/size mismatch; api-server start refused",
+            "signed control-plane seed digest mismatch; api-server start refused",
         )
         .unwrap();
         assert_eq!(finding.severity, Severity::Fail);

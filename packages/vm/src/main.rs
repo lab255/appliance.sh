@@ -1095,6 +1095,23 @@ fn execute(cli: Cli) -> Result<()> {
             // one, `up` boots with the stored pin like `start` does.
             let release_key_id =
                 release_pin::resolve(&VmPaths::for_name(&name).dir, &release_key_id)?;
+            // As `start` does, and before anything is written or waited for. A
+            // VM that runs already is past its guest's gate.
+            if store::read_live_pid(&name).is_none()
+                || why_start_failed(bringup::read(&VmPaths::for_name(&name).dir)).is_some()
+            {
+                let saved = store::load_spec(&name)?.unwrap_or_else(|| VmSpec::defaults(&name));
+                let next = VmSpec {
+                    cluster: saved.cluster || cluster,
+                    agent_only: saved.agent_only || agent_only,
+                    ..saved
+                };
+                release_pin::check_start(
+                    &name,
+                    &release_key_id,
+                    release_pin::staged_release_key_id(&next).as_deref(),
+                )?;
+            }
             let up_started = std::time::Instant::now();
             reject_unsupported_sizing(Platform::HERE, cpus, memory, None)?;
             backend.availability()?;

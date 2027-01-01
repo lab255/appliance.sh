@@ -10,6 +10,7 @@ import { adapterForType, connectAgent, installCommandFor, readAgentKey, supporte
 import { packageRunnableAppliance } from './utils/build-package.js';
 import { type EngineCapability, engineCapabilities } from './utils/engine-capabilities.js';
 import { guestContext, vmImages } from './utils/image-build.js';
+import { savedClusterArgs } from './utils/microvm-up.js';
 import {
   DEFAULT_SANDBOX_VM,
   readVmSpec,
@@ -344,7 +345,7 @@ async function ensureVm(vm: string, opts: OpenOpts, vmSize?: EngineCapability): 
     must(runVm(['create', vm, '--dev', '--docker', ...size.map(String)]), `create VM '${vm}'`);
   }
   if (!vmStatus(vm)?.running) {
-    must(runVm(['up', vm, '--dev']), `start VM '${vm}'`);
+    must(runVm(['up', vm, '--dev', ...(await savedClusterArgs(vm))]), `start VM '${vm}'`);
   } else if (spec && !spec.dev) {
     throw new Error(`VM '${vm}' is running without its development tools.\n${restartHint(vm)}`);
   }

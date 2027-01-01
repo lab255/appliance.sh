@@ -10,7 +10,7 @@ import { readProfilesStrict, readVmLogins, removeVmLogins, vmLoginsToRemove, typ
 import { checkVmLogins, profilesForVm } from './vm-login.js';
 import { renewVmLogins } from './vm-login-keys.js';
 import { missingEngineText, sourcePackages } from './engine-missing.js';
-import { ensureApiServerArtifacts } from './api-server-artifact.js';
+import { ensureApiServerArtifacts, stagedReleaseKey } from './api-server-artifact.js';
 
 // Shared microVM bring-up core.
 //
@@ -109,12 +109,45 @@ function hasSavedCluster(name: string): boolean {
   }
 }
 
-function appendReleaseTrustPin(args: string[]): void {
+/** The key of the releases that this CLI trusts, as the engine takes it. */
+export function releaseTrustPin(): string[] {
   const keyIds = Object.keys(PINNED_RELEASE_TRUST.keys);
   if (keyIds.length > 1) {
     throw new Error('release trust contains multiple signing keys; the VM seed gate requires one active release keyId');
   }
-  if (keyIds[0]) args.push('--release-key-id', keyIds[0]);
+  return keyIds[0] ? ['--release-key-id', keyIds[0]] : [];
+}
+
+/**
+ * What a start without `--cluster` needs for a VM that has a cluster already.
+ * One from before the key was kept with the VM has none, and its guest then
+ * refuses the api-server. So this does once what `--cluster` does each time:
+ * get the api-server of this release, check its signature, and pin the key.
+ * Without a connection the VM starts with what it has, and the engine says so
+ * at once if its guest would refuse that.
+ */
+export async function savedClusterArgs(name: string): Promise<string[]> {
+  if (!hasSavedCluster(name)) return [];
+  const pin = releaseTrustPin();
+  const key = pin[1];
+  const staged = stagedReleaseKey();
+  if (!key || (pinnedReleaseKey(name) === key && (staged === key || staged === null))) return [];
+  try {
+    await ensureApiServerArtifacts();
+    return pin;
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    console.error(chalk.yellow(`The api-server for VM '${name}' could not be renewed: ${why}`));
+    return [];
+  }
+}
+
+function pinnedReleaseKey(name: string): string | undefined {
+  try {
+    return fs.readFileSync(path.join(vmDir(name), 'release-key-id'), 'utf8').trim();
+  } catch {
+    return undefined;
+  }
 }
 
 /** Repo-checkout builds of the engine binary, resolved relative to this
@@ -449,8 +482,7 @@ export async function ensureVmRuntime(
   // survive restarts; omitting them keeps the VM's current sizing.
   // `--dev` provisions the VM as a development environment (persisted
   // one-way, so a later plain `up` keeps it a dev VM).
-  const upArgs = ['up', name, '--timeout', String(timeout), '--cluster'];
-  appendReleaseTrustPin(upArgs);
+  const upArgs = ['up', name, '--timeout', String(timeout), '--cluster', ...releaseTrustPin()];
   if (resources.cpus !== undefined) upArgs.push('--cpus', String(resources.cpus));
   if (resources.memory !== undefined) upArgs.push('--memory', String(resources.memory));
   if (resources.dev) upArgs.push('--dev');
@@ -516,7 +548,7 @@ export async function runUp(
     }
     const engineBin = resolveVmBinary();
     if (engineBin) console.log(chalk.dim(`engine: ${engineBin}`));
-    const upArgs = ['up', name, '--timeout', String(timeout)];
+    const upArgs = ['up', name, '--timeout', String(timeout), ...(await savedClusterArgs(name))];
     if (resources.cpus !== undefined) upArgs.push('--cpus', String(resources.cpus));
     if (resources.memory !== undefined) upArgs.push('--memory', String(resources.memory));
     if (resources.dev) upArgs.push('--dev');

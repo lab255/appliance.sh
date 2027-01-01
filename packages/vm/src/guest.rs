@@ -1465,7 +1465,21 @@ pub(crate) const APISERVER_SEED_VERIFY: &str = r#"  EXPECTED_BINARY_SHA=$(awk '$
   RELEASE_GENERATION=$(awk -F= '$1 == "generation" { print $2; exit }' "$RELEASE_PROPERTIES" 2>/dev/null)
   SIDECAR_ARCH=$(awk -F= '$1 == "arch" { print $2; exit }' "$RELEASE_PROPERTIES" 2>/dev/null)
   if [ -z "$RELEASE_KEY_ID" ] || [ "$RELEASE_KEY_ID" != "__PINNED_RELEASE_KEY_ID__" ] || [ -z "$RELEASE_VERSION" ] || [ -z "$RELEASE_GENERATION" ] || [ "$SIDECAR_ARCH" != "$RELEASE_ARCH" ] || [ -z "$EXPECTED_BINARY_SHA" ] || [ -z "$ACTUAL_BINARY_SHA" ] || [ "$EXPECTED_BINARY_SHA" != "$ACTUAL_BINARY_SHA" ] || [ "$EXPECTED_BINARY_SIZE" != "$ACTUAL_BINARY_SIZE" ]; then
-    SEED_ERROR="signed control-plane seed digest/size mismatch; api-server start refused"
+    # Refused in any case. This only says why.
+    if [ -z "__PINNED_RELEASE_KEY_ID__" ]; then
+      SEED_ERROR="this VM has no pinned release key to compare the signed control-plane seed with"
+    elif [ "$RELEASE_KEY_ID" != "__PINNED_RELEASE_KEY_ID__" ]; then
+      SEED_ERROR="signed control-plane seed names another release key than the one this VM has pinned"
+    elif [ -z "$RELEASE_VERSION" ] || [ -z "$RELEASE_GENERATION" ] || [ -z "$EXPECTED_BINARY_SHA" ] || [ -z "$ACTUAL_BINARY_SHA" ]; then
+      SEED_ERROR="signed control-plane seed or its evidence cannot be read"
+    elif [ "$SIDECAR_ARCH" != "$RELEASE_ARCH" ]; then
+      SEED_ERROR="signed control-plane seed is for another processor"
+    elif [ "$EXPECTED_BINARY_SHA" != "$ACTUAL_BINARY_SHA" ]; then
+      SEED_ERROR="signed control-plane seed digest mismatch"
+    else
+      SEED_ERROR="signed control-plane seed size mismatch"
+    fi
+    SEED_ERROR="$SEED_ERROR; api-server start refused"
     SEED_OK=0
   fi
 "#;
@@ -5088,7 +5102,7 @@ mod tests {
         assert!(start.contains("control-plane-release.properties"));
         assert!(!start.contains("jq "), "the minimal api-server guest does not install jq");
         assert!(start.contains(&format!("RELEASE_KEY_ID\" != \"{pinned_key_id}")));
-        assert!(start.contains("signed control-plane seed digest/size mismatch; api-server start refused"));
+        assert!(start.contains("signed control-plane seed digest mismatch"));
         // Token auth against the local k3s: bun's fetch can't carry the
         // kubeconfig's client certificates, so the server gets its own
         // ServiceAccount token + the k3s CA via NODE_EXTRA_CA_CERTS.
@@ -5323,6 +5337,46 @@ mod tests {
         let rejected = run("0");
         assert!(rejected.status.success(), "tampered seed was accepted: {}", String::from_utf8_lossy(&rejected.stderr));
 
+        // Each refusal names its own reason, and nothing passes that did not before.
+        let good = fs::read_to_string(&checksums).unwrap();
+        let why = |pin: &str, checksums: &str, sidecar_arch: &str| {
+            fs::write(&root.join("case.sha256"), checksums).unwrap();
+            fs::write(
+                &root.join("case.properties"),
+                format!("keyId={key_id}\nversion=1.57.0\ngeneration=225\narch={sidecar_arch}\n"),
+            )
+            .unwrap();
+            let script = APISERVER_SEED_VERIFY.replace("__PINNED_RELEASE_KEY_ID__", pin);
+            let out = Command::new(&shell)
+                .arg("-c")
+                .arg(format!("SEED_OK=1\nSEED_ERROR=\n{script}\necho \"$SEED_OK $SEED_ERROR\""))
+                .env("PATH", &restricted_path)
+                .env("APISERVER_SRC", &source_path)
+                .env("RELEASE_CHECKSUMS", shell_path(&shell, &root.join("case.sha256")))
+                .env("RELEASE_PROPERTIES", shell_path(&shell, &root.join("case.properties")))
+                .env("RELEASE_ARCH", arch)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        fs::write(&source, b"verified-binary").unwrap();
+        let other_key = format!("ed25519:sha256:{}", "c".repeat(64));
+        let other_size = good.replace("appliance-api-server  15", "appliance-api-server  16");
+        let other_digest = good.replace(&digest, &"d".repeat(64));
+        assert_eq!(why(&key_id, &good, arch), "1");
+        for (said, expected) in [
+            (why("", &good, arch), "this VM has no pinned release key"),
+            (why(&other_key, &good, arch), "names another release key"),
+            (why(&key_id, "", arch), "its evidence cannot be read"),
+            (why(&key_id, &good, "riscv"), "is for another processor"),
+            (why(&key_id, &other_digest, arch), "seed digest mismatch"),
+            (why(&key_id, &other_size, arch), "seed size mismatch"),
+        ] {
+            assert!(said.starts_with("0 ") && said.contains(expected), "{said}");
+            assert!(said.ends_with("; api-server start refused"), "{said}");
+        }
+        fs::write(&source, b"tampered-binary").unwrap();
+
         // Exercise the complete copy/refusal path as well as the verification
         // fragment: a digest mismatch must remove any previously installed
         // binary and persist the warning marker the host doctor reads.
@@ -5362,7 +5416,7 @@ mod tests {
         );
         assert!(!destination.exists(), "tampered seed must remove the installed api-server");
         let marker_text = fs::read_to_string(&marker).unwrap();
-        assert!(marker_text.contains("digest/size mismatch"));
+        assert!(marker_text.contains("signed control-plane seed digest mismatch"), "{marker_text}");
         assert!(marker_text.contains("api-server start refused"));
 
         // A missing/corrupt current pointer may re-enter the seed path, but

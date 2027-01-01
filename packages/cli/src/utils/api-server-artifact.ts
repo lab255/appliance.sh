@@ -67,6 +67,17 @@ function releasePropertiesPath(): string {
   return path.join(guestAssetsDir(), 'control-plane-release.properties');
 }
 
+/** The key that signed the api-server that is there. Null: it is not signed, as one built from source.
+ *  Undefined: there is none. */
+export function stagedReleaseKey(): string | null | undefined {
+  if (!fs.existsSync(stagedBinaryPath())) return undefined;
+  try {
+    return /^keyId=(.+)$/m.exec(fs.readFileSync(releasePropertiesPath(), 'utf8'))?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function untrustedReleaseKeyPath(directory: string = guestAssetsDir()): string {
   return path.join(directory, 'control-plane-release.untrusted-key-id');
 }

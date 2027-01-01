@@ -2215,7 +2215,7 @@ mod tests {
             "RELEASE_PROPERTIES=/opt/appliance/artifacts/control-plane-release.properties"
         ));
         assert!(script.contains("sha256sum \"$APISERVER_SRC\""));
-        assert!(script.contains("signed control-plane seed digest/size mismatch; api-server start refused"));
+        assert!(script.contains("signed control-plane seed digest mismatch"));
         let seed_gate = crate::guest::apiserver_seed_copy();
         assert!(!seed_gate.contains("__APISERVER_SEED_VERIFY__"));
         assert!(!seed_gate.contains("jq"));
