@@ -186,6 +186,11 @@ An installed app gets the top-level `env` and nothing of the rest.
 
 The first kind's `env` was taken out of what is built and given to each deployment. So it is carried over to `project.deploy.env`, all of it. Putting a variable at the top, where it is published, is always a person's own act, one variable at a time. `appliance check` says of a top-level `env` that everyone who installs the app receives it, and refuses a value there that looks like a key.
 
+A value at the top that only looks like a secret, such as a token, is treated in two steps:
+
+- From the first step on, `appliance check` notes it, and `appliance package` says it again when it writes the app file, because that is where the file is given away.
+- Once `project.deploy.env` exists as the other place, `appliance package` refuses such a value unless a person has named that variable: in a terminal by answering a question that names it, and without one by a flag that names each variable, never all of them at once. Nothing in the project file counts as that. It is the same act as putting a converted variable at the top.
+
 ### Rules for the whole file
 
 1. **It is JSON.** A project file of the second kind cannot be written as code. The first kind keeps its code form.
