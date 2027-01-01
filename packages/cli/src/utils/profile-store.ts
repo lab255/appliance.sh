@@ -377,7 +377,7 @@ export function saveVmLogins(
   apiUrl: string,
   keys: ReadonlyMap<string, KeychainApiKey>,
   seen: VmLogins,
-  options: { outcome: string; managed?: Profile['managed']; makeActive?: boolean; storeOnly?: boolean }
+  options: { outcome: string; makeActive?: boolean; storeOnly?: boolean }
 ): { credentialWriteFailed: boolean } {
   return withProfilesLock(() => {
     const now = readVmLogins(vm);
@@ -410,7 +410,7 @@ export function saveVmLogins(
     try {
       for (const [name, { keyId, secret }] of keys) {
         const existing = file.profiles[name];
-        const managed = options.managed ?? existing?.managed ?? 'cli';
+        const managed = existing?.managed ?? 'cli';
         const createdAt = existing?.createdAt ?? new Date().toISOString();
         const profile: Profile = { ...existing, apiUrl, keyId, secret, managed, createdAt };
         if (isStored(name, profile)) {

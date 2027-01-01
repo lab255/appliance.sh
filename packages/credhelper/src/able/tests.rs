@@ -23,7 +23,9 @@ static PORTS: Mutex<()> = Mutex::new(());
 fn ports() -> std::sync::MutexGuard<'static, ()> {
     // This mutex guards port exclusivity, not mutable state. Unwinding drops
     // listeners before releasing it; a failed test must not poison later tests.
-    PORTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    PORTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[test]
@@ -130,11 +132,8 @@ pub(super) fn request(
 fn browser(url: &str, tamper: &str, ipv6: bool) -> Result<()> {
     browser_response(url, tamper, ipv6).map(|_| ())
 }
-fn browser_response(
-    url: &str,
-    tamper: &str,
-    ipv6: bool,
-) -> Result<std::thread::JoinHandle<String>> {
+/// What the sign-in service takes from the address that the browser opens.
+fn prepare(url: &str) -> Result<std::collections::HashMap<String, String>> {
     let url = reqwest::Url::parse(url).unwrap();
     assert_eq!(
         url.as_str().split('?').next().unwrap(),
@@ -155,6 +154,14 @@ fn browser_response(
         s.challenge = params["code_challenge"].clone();
         s.redirect = params["redirect_uri"].clone();
     });
+    Ok(params)
+}
+fn browser_response(
+    url: &str,
+    tamper: &str,
+    ipv6: bool,
+) -> Result<std::thread::JoinHandle<String>> {
+    let params = prepare(url)?;
     let redirect = reqwest::Url::parse(&params["redirect_uri"]).unwrap();
     assert_eq!(redirect.host_str(), Some("localhost"));
     let state = if tamper == "state" {
@@ -529,4 +536,64 @@ fn each_sign_in_has_an_id_of_its_own_that_a_refresh_keeps() {
     assert_eq!(again.subject.as_deref(), Some("able-user"));
     let again = again.sign_in.unwrap();
     assert!(again != first && again != second);
+}
+
+/// What the browser says for a page at `[::1]`, as the preview of a project is on a Mac, and the answer.
+fn ask(port: Port, target: &str, headers: &str) -> String {
+    let mut stream = std::net::TcpStream::connect(("::1", port.number())).unwrap();
+    write!(stream, "GET {target} HTTP/1.1\r\n{headers}\r\n").unwrap();
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    answer
+}
+#[test]
+fn a_page_of_a_project_neither_finishes_nor_ends_a_sign_in() {
+    let _ports = ports();
+    for port in [Port::Cli, Port::Desktop] {
+        let (_home, account) = account();
+        let status = account
+            .login(port, false, Duration::from_secs(10), |url| {
+                let state = prepare(url)?["state"].clone();
+                // One that fails in there never gets to the real answer, and the sign-in times out.
+                std::thread::spawn(move || {
+                    let host = format!("Host: localhost:{}\r\n", port.number());
+                    let right = format!("/oauth/callback?code=code&state={state}");
+                    let top = "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n";
+                    // Even with the right state, which such a page can't know.
+                    for headers in [
+                        format!("Host: [::1]:{}\r\n", port.number()),
+                        format!("Host: 127.0.0.1:{}\r\n", port.number()),
+                        format!("Host: localhost:1\r\n{top}"),
+                        format!("{host}{host}"),
+                        String::new(),
+                        format!("{host}Origin: http://[::1]:5173\r\n"),
+                        format!("{host}origin: null\r\n{top}"),
+                        format!("{host}Sec-Fetch-Mode: no-cors\r\nSec-Fetch-Dest: image\r\n"),
+                        format!("{host}sec-fetch-mode: cors\r\n"),
+                        format!("{host}Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\n"),
+                    ] {
+                        let answer = ask(port, &right, &headers);
+                        assert!(answer.starts_with("HTTP/1.1 404 "), "{headers}: {answer}");
+                    }
+                    // A link of it can lead there, as the browser's own page, with a made-up answer.
+                    for target in [
+                        "/oauth/callback",
+                        "/oauth/callback?code=x&state=wrong",
+                        "/oauth/callback?error=access_denied",
+                        "/oauth/callback?error=access_denied&state=wrong",
+                    ] {
+                        let answer = ask(port, target, &format!("{host}{top}"));
+                        assert!(
+                            answer.contains("Sign-in was not completed."),
+                            "{target}: {answer}"
+                        );
+                    }
+                    let answer = ask(port, &right, &format!("{host}{top}"));
+                    assert!(answer.contains("Return to Appliance to finish"), "{answer}");
+                });
+                Ok(())
+            })
+            .unwrap();
+        assert!(status.signed_in);
+    }
 }

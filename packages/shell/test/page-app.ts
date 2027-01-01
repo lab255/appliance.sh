@@ -1,18 +1,21 @@
 // The desktop shell over sample data, where the test is the page in a card.
 import { BroadcastChannel } from 'node:worker_threads';
 import { DemoHost } from '../src/demo-host.ts';
-import type { Host as Agents, PageComments } from '../src/host.ts';
+import type { Framed, Host as Agents, PageComments } from '../src/host.ts';
 import { addBlock, boardJson, newBoard, parseBoard, type Board } from '../src/model.ts';
 import { app } from '../src/ui.ts';
 
 const pages = new Map<string, PageComments>();
+const framing = new Map<string, Framed>();
 const told: Record<string, object[]> = {};
 let task = '';
 class Host extends DemoHost {
-  override async page(...[, block, address, comments]: Parameters<DemoHost['page']>): Promise<string> {
+  override async page(...[, block, address, comments, framed]: Parameters<DemoHost['page']>): Promise<string> {
     pages.set(block, comments!);
+    framing.set(block, framed!);
     comments!.watch((notes) => (told[block] = notes));
-    return address;
+    // Where a project's server is on a Mac, which has a line below it.
+    return address.replace('//localhost:', '//[::1]:');
   }
 }
 const host = new Host();
@@ -57,11 +60,14 @@ page.onmessage = async (event) => {
       without?: string;
       hold?: boolean;
       review?: boolean;
+      empty?: boolean;
+      framed?: [document: string, server: string | null][];
     };
   };
   let kept: unknown;
   const at = { page: '/', element: data.point ?? 'p', shows: '' };
   if (data.go) desk.go(data.go);
+  for (const each of data.framed ?? []) framing.get('site')!(...each);
   if (data.point) kept = pages.get('journal')!.point!(at);
   if (data.add) kept = await pages.get('site')!.add!(data.add, at);
   // Another window saves the board: this one hears of it when it saves next.
@@ -73,6 +79,7 @@ page.onmessage = async (event) => {
   }
   // An agent's changes are to be read.
   if (data.review !== undefined) desk.current()!.edits.set(data.review ? [] : null);
+  if (data.empty) await desk.edit((b) => void (b.blocks = []));
   if (data.hold) freed = new Promise((resolve) => (free = resolve));
   if (data.hold === false) free();
   if (data.without) {
@@ -83,7 +90,7 @@ page.onmessage = async (event) => {
   }
   if (data.source)
     kept = await desk.edit((b) => void (b.blocks.find((c) => c.id === 'journal')!.source = data.source!));
-  const [{ title, source }] = saved.blocks;
+  const [{ title, source } = { title: '', source: '' }] = saved.blocks;
   page.postMessage({
     kept,
     told,

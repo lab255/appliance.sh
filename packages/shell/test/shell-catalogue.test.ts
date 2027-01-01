@@ -54,6 +54,8 @@ test('getting one asks first, and then it can be used', async () => {
   assert.deepEqual(app.granted, ['mount:data']);
   await click('Open');
   await until('its page', () => !!button('Done') && widgets().some((w) => w.kind === 'WebView'));
+  const high = widgets().find((w) => w.kind === 'WebView')!.frame[3];
+  assert.ok(high > 600, `it has all the room there is, not ${high}`);
   assert.ok(!button('Comment'));
   await click('Done');
   await until('it is running', () => has('Running'));

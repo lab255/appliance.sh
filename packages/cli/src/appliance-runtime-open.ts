@@ -5,8 +5,9 @@ import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { applianceV2Input, type ApplianceV2, type InstalledApp } from '@appliance.sh/sdk';
-import { currentWorkspaceTarget, resolveInstalledApp } from './utils/installed-apps.js';
+import { findInstalledApp, resolveInstalledApp, type InstalledCopy } from './utils/installed-apps.js';
 import { readBundleManifest } from './utils/bundle-read.js';
+import { appIn } from './utils/runtime-arguments.js';
 import { readRuntimeRegistry, type RuntimeRecord } from './utils/runtime-registry.js';
 import { resolveVmBinary } from './utils/microvm-up.js';
 import { openExternalUrl } from './utils/open-external-url.js';
@@ -52,15 +53,15 @@ export function desktopIpcFile(home = os.homedir()): string {
 
 export function describeRuntimeApp(
   selector: string,
-  target = currentWorkspaceTarget(),
+  target?: string,
   options: {
     installed?: InstalledApp;
     record?: RuntimeRecord;
     manifest?: ApplianceV2;
   } = {}
 ): RuntimeOpenDescriptor {
-  const installed = options.installed ?? resolveInstalledApp(selector, target);
-  if (!installed) throw new Error(`installed app '${selector}' was not found in workspace '${target}'`);
+  const { app: installed, target: workspace } =
+    options.installed && target ? { app: options.installed, target } : installedOrError(selector, target);
   const manifest = options.manifest ?? readInstalledManifest(installed);
   const record = options.record ?? readRuntimeRegistry().find((candidate) => candidate.appId === installed.appId);
   const state = record?.state ?? 'stopped';
@@ -72,7 +73,7 @@ export function describeRuntimeApp(
 
   return {
     appId: installed.appId,
-    target,
+    target: workspace,
     name: installed.name,
     version: installed.version,
     license: installed.license,
@@ -88,6 +89,14 @@ export function describeRuntimeApp(
     ...(hostPort == null ? {} : { hostPort }),
     egressHostCount: effectiveEgressHostCount(installed),
   };
+}
+
+/** In that workspace, or without one wherever it is installed on this computer. */
+function installedOrError(selector: string, target?: string): InstalledCopy {
+  const app = target && resolveInstalledApp(selector, target);
+  const found = target ? app && { app, target } : findInstalledApp(selector);
+  if (found) return found;
+  throw new Error(`installed app '${selector}' was not found${target ? ` in workspace '${target}'` : ''}`);
 }
 
 function readInstalledManifest({ bundlePath, name }: InstalledApp): ApplianceV2 {
@@ -165,19 +174,22 @@ export async function runRuntimeOpen(args: string[]): Promise<void> {
     console.log('For other programs: --json-question and --answer-stdin, as in `appliance runtime run --help`.');
     return;
   }
-  const selector = firstPositional(args, ['--target']);
+  const selector = appIn(args, {
+    flags: [...PUBLISHER_OPTIONS, '--describe', '--print', '--json'],
+    values: ['--target'],
+  });
   if (!selector) throw new Error('Usage: appliance runtime open <app>');
-  const target = currentWorkspaceTarget(optionValue(args, '--target'));
+  const { app, target } = installedOrError(selector, optionValue(args, '--target')?.trim());
   const startedAtMs = Date.now();
   if (args.includes('--describe')) {
-    console.log(JSON.stringify(describeRuntimeApp(selector, target)));
+    console.log(JSON.stringify(describeRuntimeApp(app.appId, target)));
     return;
   }
   // Whether it runs already or not, all checks are in there. Nothing is read
   // from the bundle before, as that could end this without them, or after, as
   // that could be another one.
   const { openInstalledRuntimeApp } = await import('./appliance-runtime.js');
-  const opened = await openInstalledRuntimeApp(selector, target, publisherAcceptanceIn(args));
+  const opened = await openInstalledRuntimeApp(app.appId, target, publisherAcceptanceIn(args));
   if (args.includes('--print')) {
     console.log(opened.descriptor.url);
     return;
@@ -201,7 +213,7 @@ export function runtimeManifestRequestsEgress(manifest: ApplianceV2): boolean {
 }
 
 /** Asking about an unknown publisher is up to `runtime run`. These options are for that. */
-const PUBLISHER_OPTIONS = [
+export const PUBLISHER_OPTIONS = [
   '--accept-unknown-publisher',
   '--remember-unknown-publisher',
   '--json-question',
@@ -277,12 +289,4 @@ function effectiveEgressHostCount(installed: InstalledApp): number {
 function optionValue(args: string[], option: string): string | undefined {
   const index = args.indexOf(option);
   return index >= 0 ? args[index + 1] : undefined;
-}
-
-function firstPositional(args: string[], valueOptions: string[]): string | undefined {
-  const consumed = new Set<number>();
-  for (let index = 0; index < args.length; index += 1) {
-    if (valueOptions.includes(args[index] ?? '')) consumed.add(index + 1);
-  }
-  return args.find((arg, index) => !arg.startsWith('-') && !consumed.has(index));
 }

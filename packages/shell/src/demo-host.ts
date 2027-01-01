@@ -131,7 +131,7 @@ export class DemoHost implements Host {
   async board(name: string): Promise<Board | null> {
     return structuredClone(this.boards.get(name)) ?? null;
   }
-  async page(_name: string, _block: string, address: string, comments?: PageComments): Promise<string> {
+  async page(...[, , address, comments]: Parameters<Host['page']>): Promise<string> {
     return address.startsWith('http://localhost') && this.sample && comments ? this.sample(comments) : address;
   }
 

@@ -8,12 +8,18 @@ import {
   ApplianceFullInput,
   applianceV2Input,
   ApplianceV2,
+  checkManifest,
   ManifestContext,
+  manifestProblem,
   Result,
+  withoutNotes,
+  withoutSchemaField,
 } from '@appliance.sh/sdk';
 import chalk from 'chalk';
 import { addTrustedProject, isTrustedProject, settingsFilePath } from './settings.js';
 import { evaluateManifest } from '../sandbox/index.js';
+import { ManifestError } from './manifest-error.js';
+import { readManifestFile, writeProjectFile } from './project-file.js';
 
 // Ordered by precedence. First hit wins when the user passes neither
 // --file nor --directory (or --directory without --file). Exported so
@@ -33,7 +39,10 @@ export const MANIFEST_FILENAMES = [
  *  can not be used has another name, and says what is wrong with it. */
 export const NO_MANIFEST = 'File Not Found';
 
-const CODE_EXTENSIONS = new Set(['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs']);
+export const CODE_EXTENSIONS = new Set(['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs']);
+
+/** What a manifest is refused for although it has the right shape. */
+const SECRETS = ['env.secret', 'file.key'];
 
 // Per-process de-dup so a single CLI invocation loading multiple
 // manifests doesn't spam the same warnings.
@@ -44,12 +53,26 @@ export interface ExtractOptions {
   project?: string;
   /** Environment name forwarded into ManifestContext (deploy time only). */
   environment?: string;
+  /** Nobody is there to answer: code in a folder that is not trusted yet is refused. */
+  asksNothing?: boolean;
+}
+
+export interface ApplianceFile {
+  appliance: ApplianceFullInput;
+  /** What the file itself says, with the fields that no command knows. */
+  raw: object;
+  isCode: boolean;
 }
 
 export async function extractApplianceFile(
   cmd: Command,
   opts: ExtractOptions = {}
 ): Promise<Result<ApplianceFullInput>> {
+  const read = await readApplianceFile(cmd, opts);
+  return read.success ? { success: true, data: read.data.appliance } : read;
+}
+
+export async function readApplianceFile(cmd: Command, opts: ExtractOptions = {}): Promise<Result<ApplianceFile>> {
   const filePath = resolveManifestPath(cmd);
   if (!filePath) {
     return {
@@ -58,27 +81,8 @@ export async function extractApplianceFile(
     };
   }
 
-  const ext = path.extname(filePath).toLowerCase();
-  const isCode = CODE_EXTENSIONS.has(ext);
-
-  if (isCode) {
-    const trustCheck = await checkManifestTrust(filePath);
-    if (!trustCheck.trusted) {
-      return { success: false, error: new Error(trustCheck.reason) };
-    }
-    warnOnFirstCodeLoad(filePath);
-  }
-
-  const ctx: ManifestContext = {
-    cwd: process.cwd(),
-    variant: (cmd.getOptionValue('variant') as string | undefined) || undefined,
-    project: opts.project,
-    environment: opts.environment,
-    env: { ...process.env },
-  };
-
   try {
-    const raw = await loadManifest(filePath, ext, ctx);
+    const { raw, isCode } = await loadManifest(cmd, filePath, opts);
     if (isManifestV2(raw)) {
       return {
         success: false,
@@ -94,33 +98,31 @@ export async function extractApplianceFile(
     // storage on the deploy payload.
     const parsed = applianceFullInput.safeParse(raw);
     if (!parsed.success) {
-      // One line per problem, naming the field — mirror the stack
-      // loader's formatting instead of returning Zod's raw issue dump.
-      const issues = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
-      return {
-        success: false,
-        error: new Error(
-          `Invalid manifest ${path.basename(filePath)}: ${issues}. ` +
-            'See the manifest reference in the README, or delete the file and run `appliance configure`.'
-        ),
-      };
+      return { success: false, error: refusalOf(path.basename(filePath), raw, isCode) };
     }
 
-    if (!isCode) {
-      const entropyErr = rejectHighEntropyEnv(parsed.data.env);
-      if (entropyErr) return { success: false, error: entropyErr };
-    }
-    return parsed;
+    // The intent: what looks like a key or a password is given when the app is
+    // deployed, or computed by an appliance.ts, and not kept in the repository.
+    const secrets = isCode ? [] : checkManifest(raw).filter(({ code }) => SECRETS.includes(code));
+    if (secrets.length) return { success: false, error: new ManifestError(path.basename(filePath), secrets) };
+    return { success: true, data: { appliance: parsed.data, raw: raw as object, isCode } };
   } catch (err) {
     return { success: false, error: err as Error };
   }
 }
 
+/** What is wrong with a manifest that a command does not take. */
+export function refusalOf(file: string, raw: unknown, isCode = false): ManifestError {
+  return new ManifestError(file, withoutNotes(checkManifest(raw, { file, isCode })));
+}
+
 /** Parse-only path used by `appliance manifest read`. Runtime/build/deploy
  * consumers deliberately continue through extractApplianceFile's v1 gate. */
 export function parseApplianceManifestForPrint(raw: unknown): Result<ApplianceFullInput | ApplianceV2> {
-  const parsed = isManifestV2(raw) ? applianceV2Input.safeParse(raw) : applianceFullInput.safeParse(raw);
-  if (!parsed.success) return { success: false, error: parsed.error };
+  const parsed = isManifestV2(raw)
+    ? applianceV2Input.safeParse(withoutSchemaField(raw))
+    : applianceFullInput.safeParse(raw);
+  if (!parsed.success) return { success: false, error: refusalOf('appliance.json', raw) };
   return { success: true, data: parsed.data };
 }
 
@@ -197,10 +199,7 @@ export function hasManifest(cmd: Command): boolean {
 
 /** What to do in a folder where a command needs a manifest and there is none. */
 export function missingManifest(dir: string, purpose: string): string {
-  return (
-    `There is no appliance.json in ${dir}, so there is nothing to ${purpose}.\n` +
-    'Next: run `appliance configure` there. It asks a few questions and writes the file.'
-  );
+  return manifestProblem('file.missing', [], dir, purpose).message;
 }
 
 /** The manifest that a command reads, or null when the folder has none. */
@@ -267,7 +266,7 @@ interface TrustResult {
   reason: string;
 }
 
-async function checkManifestTrust(filePath: string): Promise<TrustResult> {
+async function checkManifestTrust(filePath: string, asksNothing = false): Promise<TrustResult> {
   if (process.env.APPLIANCE_TRUST_MANIFEST === '1') {
     return { trusted: true, reason: 'env var' };
   }
@@ -279,7 +278,7 @@ async function checkManifestTrust(filePath: string): Promise<TrustResult> {
 
   const rel = path.basename(filePath);
 
-  if (process.stdin.isTTY && process.stdout.isTTY) {
+  if (!asksNothing && process.stdin.isTTY && process.stdout.isTTY) {
     console.warn(
       chalk.yellow(
         `\n⚠  ${rel} executes arbitrary code from ${manifestDir}.\n` +
@@ -330,73 +329,38 @@ function warnOnFirstCodeLoad(filePath: string) {
   );
 }
 
-// Reject high-entropy hardcoded env values in JSON manifests. The
-// intent: if you want an environment variable that looks like a
-// secret (API key, connection string with password), you must
-// compute it at load time from an appliance.ts — not bake it into
-// the repo as a string. TS manifests bypass this check because
-// they can read from process.env, Secrets Manager, etc.
-function rejectHighEntropyEnv(env?: Record<string, string>): Error | null {
-  if (!env) return null;
-  const flagged: string[] = [];
-  for (const [key, value] of Object.entries(env)) {
-    if (looksLikeSecret(value)) flagged.push(key);
+/** What the file says, or what its code gives back. Code runs only in a folder that is trusted. */
+async function loadManifest(
+  cmd: Command,
+  filePath: string,
+  opts: ExtractOptions = {}
+): Promise<{ raw: unknown; isCode: boolean }> {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.json') return { raw: readManifestFile(filePath), isCode: false };
+  if (!CODE_EXTENSIONS.has(ext)) {
+    throw new Error(manifestProblem('file.extension', [], path.basename(filePath)).message);
   }
-  if (flagged.length === 0) return null;
-  return new Error(
-    `Manifest env contains high-entropy value(s) that look like secrets: ${flagged.join(', ')}. ` +
-      `Hardcoded secrets in JSON manifests are rejected. ` +
-      `Use a TypeScript manifest (appliance.ts) that reads the value at load time, or resolve the secret at deploy time via --env-file.`
-  );
-}
 
-// Shannon entropy per character. A length floor avoids flagging
-// short random-looking strings; the entropy floor avoids flagging
-// ordinary config values (URLs, mode names, port numbers).
-function looksLikeSecret(value: string): boolean {
-  if (value.length < 20) return false;
-  const entropy = shannonEntropy(value);
-  return entropy >= 4.0;
-}
-
-function shannonEntropy(s: string): number {
-  if (s.length === 0) return 0;
-  const counts = new Map<string, number>();
-  for (const ch of s) counts.set(ch, (counts.get(ch) ?? 0) + 1);
-  let h = 0;
-  for (const n of counts.values()) {
-    const p = n / s.length;
-    h -= p * Math.log2(p);
-  }
-  return h;
-}
-
-async function loadManifest(filePath: string, ext: string, ctx: ManifestContext): Promise<unknown> {
-  if (ext === '.json') {
-    // Name the file in parse errors: a bare "Unexpected token } at
-    // position 42" gives a non-developer nothing to act on.
-    try {
-      return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-    } catch (err) {
-      throw new Error(
-        `${path.basename(filePath)} is not valid JSON (${err instanceof Error ? err.message : String(err)}). ` +
-          'Fix the syntax (a JSON-aware editor highlights the spot), or delete the file and run `appliance configure`.'
-      );
-    }
-  }
-  if (CODE_EXTENSIONS.has(ext)) {
-    // Programmatic manifests run inside a QuickJS sandbox (see
-    // src/sandbox/). Only `@appliance.sh/sdk` is resolvable; fs,
-    // process, fetch, and arbitrary npm modules are not.
-    return evaluateManifest(filePath, ctx);
-  }
-  throw new Error(`Unsupported manifest extension: ${ext}`);
+  const trustCheck = await checkManifestTrust(filePath, opts.asksNothing);
+  if (!trustCheck.trusted) throw new Error(trustCheck.reason);
+  warnOnFirstCodeLoad(filePath);
+  const ctx: ManifestContext = {
+    cwd: process.cwd(),
+    variant: (cmd.getOptionValue('variant') as string | undefined) || undefined,
+    project: opts.project,
+    environment: opts.environment,
+    env: { ...process.env },
+  };
+  // Programmatic manifests run inside a QuickJS sandbox (see
+  // src/sandbox/). Only `@appliance.sh/sdk` is resolvable; fs,
+  // process, fetch, and arbitrary npm modules are not.
+  return { raw: await evaluateManifest(filePath, ctx), isCode: true };
 }
 
 /** `isNew`: there was no such file, so one that is there by now is an error. */
 export function saveApplianceFile(
   filePath: string,
-  appliance: Appliance,
+  appliance: Appliance & { $schema?: unknown },
   options: { isNew?: boolean } = {}
 ): Result<void> {
   const ext = path.extname(filePath).toLowerCase();
@@ -409,7 +373,7 @@ export function saveApplianceFile(
     return { success: true, data: undefined };
   }
   try {
-    fs.writeFileSync(filePath, JSON.stringify(appliance, null, 2), { flag: options.isNew ? 'wx' : 'w' });
+    writeProjectFile(filePath, JSON.stringify(appliance, null, 2), options.isNew);
     return { success: true, data: undefined };
   } catch (err) {
     return { success: false, error: err as Error };

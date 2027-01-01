@@ -96,6 +96,12 @@ export interface PageComments {
 }
 
 /**
+ * Hears which server a page wanted in a frame, and was not given: another one of this computer. `document`
+ * is the path of the page. With `null` that one is loaded now, and what was said of it before is over.
+ */
+export type Framed = (document: string, server: string | null) => void;
+
+/**
  * Appliance's own source. An agent changes a copy of it in the appliance
  * `SELF`. As Appliance runs with all you can do on this computer, a change is
  * read by a person before any of it runs here.
@@ -241,7 +247,7 @@ export interface Host {
    * address is a server inside the appliance, never one of this computer's.
    * Without `comments` the page is as it came.
    */
-  page(name: string, block: string, address: string, comments?: PageComments): Promise<string>;
+  page(name: string, block: string, address: string, comments?: PageComments, framed?: Framed): Promise<string>;
   /** Write a text file in the appliance, at a path in its folder. */
   write(name: string, path: string, text: string): Promise<void>;
   /** Read one, or null if there is none. */
