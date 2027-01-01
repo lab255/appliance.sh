@@ -1,12 +1,13 @@
-// What the pages of one store find of another's, in a window of the built Aluminium, through all that is between it
-// and src/desktop.ts:
+// What the pages of one store find of another's at the same address, in a window of a Mac app that
+// scripts/package.mjs made: its own Node, its own Aluminium and its own Info.plist, and macOS keeps the stores as
+// those of that app.
 //
-//   node --test app/stores.test.mjs
+//   APP=<Appliance.app> node --test app/stores.test.mjs
 //
-// Only for CI's own computers, as it opens windows. What else a store keeps is tested in Aluminium, without one.
+// It needs nothing of this package, so it also runs where the app was not made: on an older macOS. Only for CI's own computers, as it opens windows. What else a store keeps is tested in Aluminium, without one.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -16,6 +17,8 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isHosted } from './ci.mjs';
 
+const { APP: app } = process.env;
+if (!app) throw new Error('Which app? APP=<Appliance.app>');
 if (!isHosted(process.env)) throw new Error('This opens windows. It is for CI.');
 const A = '6f1f2f4e-1111-4111-8111-00000000000a';
 const B = '6f1f2f4e-1111-4111-8111-00000000000b';
@@ -24,6 +27,8 @@ const PAGE = `<!doctype html><title>Keeps</title><script>
   document.cookie = 'kept=1; max-age=3600';
   localStorage.kept = 'too';
 </script>`;
+const read = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
+const node = read('plutil', '-extract', 'ApplianceNode', 'raw', join(app, 'Contents/Info.plist'));
 const home = mkdtempSync(join(tmpdir(), 'appliance-stores-'));
 const server = createServer((_, to) => to.writeHead(200, { 'content-type': 'text/html' }).end(PAGE));
 before(() => once(server.listen(0, '127.0.0.1'), 'listening'));
@@ -34,8 +39,9 @@ after(() => {
 
 /** A window that shows these, one after the other, and then removes those. */
 async function shows(stores, remove = []) {
-  const at = (path) => fileURLToPath(new URL(path, import.meta.url));
-  const child = spawn(process.execPath, [at('../bin/window.mjs'), at('stores-app.mjs')], {
+  const inside = (path) => join(app, 'Contents', path);
+  const shown = fileURLToPath(new URL('stores-app.mjs', import.meta.url));
+  const child = spawn(inside(`MacOS/${node}`), [inside('Resources/shell/bin/window.mjs'), shown], {
     env: {
       ...process.env,
       CFFIXED_USER_HOME: home,
@@ -52,10 +58,12 @@ async function shows(stores, remove = []) {
   await once(child, 'close');
   const lines = said.trim().split('\n');
   assert.equal(lines.shift(), 'stores true', `${said}\n${wrong}`);
+  assert.equal(lines.length, stores.length + remove.length, `${said}\n${wrong}`);
   return lines;
 }
 
-test('a page finds what its own store has, and nothing of another’s', async () => {
+test('a page finds what its own store has, and nothing of another’s', async (t) => {
+  t.diagnostic(`on macOS ${read('sw_vers', '-productVersion')}`);
   const both = 'kept=1 too';
   assert.deepEqual(await shows(['shared', A, B, A, 'shared']), [
     'found shared nothing',

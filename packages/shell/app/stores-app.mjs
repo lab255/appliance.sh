@@ -5,7 +5,8 @@ import { capabilities, Column, Dyn, removeWebStore, run, signal, ui } from 'alum
 
 const { SITE, STORES, REMOVE } = process.env;
 const [stores, remove] = [STORES, REMOVE].map((list) => (list ? list.split(' ') : []));
-const say = (...what) => process.stdout.write(`${what.join(' ')}\n`);
+// Aluminium writes this at once. Anything else waits until the window is closed.
+const say = (...what) => console.log(what.join(' '));
 const name = (store) => (store === 'shared' ? undefined : store);
 
 async function end() {

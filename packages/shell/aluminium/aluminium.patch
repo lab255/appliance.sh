@@ -350,10 +350,10 @@ index 1fa4dda..bf0b744 100644
      }
      let mut ask = Some(ask);
 diff --git a/crates/aluminium-apple-web/tests/web_kit.rs b/crates/aluminium-apple-web/tests/web_kit.rs
-index 631ab10..5099aa2 100644
+index 631ab10..e6b9a26 100644
 --- a/crates/aluminium-apple-web/tests/web_kit.rs
 +++ b/crates/aluminium-apple-web/tests/web_kit.rs
-@@ -20,6 +20,21 @@ fn main() {
+@@ -20,6 +20,24 @@ fn main() {
      if filters.peek().is_some() && !filters.any(|f| "web_kit".contains(f.as_str())) {
          return println!("test result: ok. 0 passed; web_kit filtered out");
      }
@@ -362,8 +362,11 @@ index 631ab10..5099aa2 100644
 +    const HOME: &str = "CFFIXED_USER_HOME";
 +    #[cfg(target_os = "macos")]
 +    if std::env::var_os(HOME).is_none() {
-+        let home = std::env::temp_dir().join(format!("alu-web-kit-home-{}", std::process::id()));
-+        std::fs::create_dir_all(&home).unwrap();
++        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
++        let name = format!("alu-web-kit-home-{}-{now}", std::process::id());
++        let home = std::env::temp_dir().join(name);
++        // Never one that is there already, as it is removed at the end.
++        std::fs::create_dir(&home).unwrap();
 +        let ended = std::process::Command::new(std::env::current_exe().unwrap())
 +            .args(std::env::args_os().skip(1))
 +            .env(HOME, &home)
@@ -375,7 +378,7 @@ index 631ab10..5099aa2 100644
      apple::run();
      println!("test result: ok. web_kit passed");
  }
-@@ -31,11 +46,12 @@ mod apple {
+@@ -31,11 +49,12 @@ mod apple {
      use std::time::{Duration, Instant};
  
      use aluminium_apple_web::{
@@ -391,7 +394,7 @@ index 631ab10..5099aa2 100644
      };
      use block2::DynBlock;
      use objc2::rc::Retained;
-@@ -709,6 +725,259 @@ mod apple {
+@@ -709,6 +728,259 @@ mod apple {
          host.events.borrow_mut().clear();
      }
  
@@ -651,7 +654,7 @@ index 631ab10..5099aa2 100644
      pub fn run() {
          let mtm = MainThreadMarker::new().expect("the main thread");
          let dir = std::env::temp_dir().join(format!("alu-apple-web-{}", std::process::id()));
-@@ -721,7 +990,7 @@ mod apple {
+@@ -721,7 +993,7 @@ mod apple {
  
          let host = Rc::new(OneView::default());
          let shared: Rc<dyn Host> = host.clone();
@@ -660,7 +663,7 @@ index 631ab10..5099aa2 100644
          let ui = Ui::alloc(mtm).set_ivars(Rc::downgrade(&shared));
          // SAFETY: `NSObject`'s `init` on an allocated instance with ivars.
          let ui: Retained<Ui> = unsafe { msg_send![super(ui), init] };
-@@ -807,6 +1076,8 @@ mod apple {
+@@ -807,6 +1079,8 @@ mod apple {
          a_process_that_ends_during_a_look(&host, &url("one"), &url("two"));
          a_look_is_no_user(mtm, &host, &dir);
  
@@ -669,7 +672,7 @@ index 631ab10..5099aa2 100644
          // An address with characters that WebKit's URL must escape.
          host.with(|web| web.load("data:text/html,<title>a b</title>\"x\""));
          host.title("a b");
-@@ -824,6 +1095,7 @@ mod apple {
+@@ -824,6 +1098,7 @@ mod apple {
          a_view_that_goes_during_a_look(&host, &url("one"), &url("two"));
          assert!(!post_message(&*host, ID, "gone".into()));
          assert!(!decide_navigation(&*host, ID, 1, true));

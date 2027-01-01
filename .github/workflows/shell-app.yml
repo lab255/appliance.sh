@@ -68,8 +68,6 @@ jobs:
         if: steps.aluminium.outputs.cache-hit != 'true'
         working-directory: packages/shell/.aluminium
         run: cargo test --locked -p aluminium-apple-web
-      - name: Check that pages of different stores stay apart
-        run: node --test app/stores.test.mjs
 
       - name: Make the app
         id: made
@@ -92,6 +90,12 @@ jobs:
         env:
           APP: .package/Appliance.app
         run: node --test app/previews.test.mjs
+      - name: Check that pages of different stores stay apart
+        if: ${{ !cancelled() && steps.made.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          APP: .package/Appliance.app
+        run: node --test app/stores.test.mjs
       - name: Check the launcher
         if: ${{ !cancelled() }}
         run: node --test app/rights.test.mjs app/oldest.test.mjs app/launcher.test.mjs
@@ -164,6 +168,12 @@ jobs:
         env:
           APP: ${{ runner.temp }}/Appliance.app
         run: node --test app/previews.test.mjs
+      - name: Check that pages of different stores stay apart
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        env:
+          APP: ${{ runner.temp }}/Appliance.app
+        run: node --test app/stores.test.mjs
       - name: Upload the pictures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
