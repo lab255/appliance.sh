@@ -19,10 +19,13 @@ impl Drop for Home {
     }
 }
 
-/// As the engine writes its files. It refuses a `vm.json` of another owner, and
-/// on Windows a plain file of an administrator belongs to the whole group.
+/// As the engine writes its files. It refuses a `vm.json` when that or its
+/// folder is of another owner, and on Windows all that an administrator makes
+/// plainly belongs to the whole group.
 fn write(path: &Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let folder = path.parent().unwrap();
+    std::fs::create_dir_all(folder).unwrap();
+    appliance_credential_store::restrict_to_current_user(folder).unwrap();
     appliance_credential_store::write_secret_file(path, text.as_bytes()).unwrap();
 }
 
