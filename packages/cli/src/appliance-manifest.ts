@@ -1,11 +1,13 @@
 import { Command } from 'commander';
 import path from 'node:path';
 import * as fs from 'node:fs';
-import { type ManifestContext } from '@appliance.sh/sdk';
+import { manifestProblem, type ManifestContext } from '@appliance.sh/sdk';
 import { z } from 'zod';
-import { MANIFEST_FILENAMES, parseApplianceManifestForPrint, rejectHighEntropyEnv } from './utils/common.js';
+import { MANIFEST_FILENAMES, parseApplianceManifestForPrint, secretsIn } from './utils/common.js';
 import { printCliError } from './utils/errors.js';
+import { ManifestError } from './utils/manifest-error.js';
 import { evaluateProjectCode } from './utils/project-code.js';
+import { readManifestFile } from './utils/project-file.js';
 
 // `appliance manifest read` evaluates a programmatic manifest in the
 // QuickJS sandbox and prints the resolved object as JSON on stdout.
@@ -33,7 +35,7 @@ program
 
       let raw: unknown;
       if (ext === '.json') {
-        raw = JSON.parse(fs.readFileSync(resolved, 'utf-8'));
+        raw = readManifestFile(resolved);
       } else {
         raw = await evaluateProjectCode(resolved, ctx, {
           timeoutMs: opts.timeout ? Number(opts.timeout) : undefined,
@@ -44,7 +46,13 @@ program
       if (opts.validate !== false) {
         const parsed = parseApplianceManifestForPrint(raw);
         if (!parsed.success) {
-          fail({ ok: false, kind: 'validation', error: parsed.error.message, path: resolved });
+          fail({
+            ok: false,
+            kind: 'validation',
+            error: parsed.error.message,
+            problems: of(parsed.error),
+            path: resolved,
+          });
         }
         emit({ ok: true, path: resolved, manifest: parsed.data });
       } else {
@@ -52,7 +60,7 @@ program
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      fail({ ok: false, kind: 'runtime', error: message });
+      fail({ ok: false, kind: 'runtime', error: message, problems: of(err) });
     }
   });
 
@@ -73,8 +81,8 @@ program
       const raw = await evaluateProjectCode(code, names);
       const parsed = parseApplianceManifestForPrint(raw);
       if (!parsed.success) throw new Error(`${name} gives no valid manifest: ${parsed.error.message}`);
-      const secret = 'env' in parsed.data ? rejectHighEntropyEnv(parsed.data.env) : null;
-      if (secret) throw secret;
+      const secrets = secretsIn(raw);
+      if (secrets.length) throw new ManifestError(name, secrets);
       writeNew(target, `${JSON.stringify(raw, null, 2)}\n`);
 
       console.log(`Wrote ${target}`);
@@ -89,6 +97,9 @@ program
     }
   });
 
+/** Each problem of a manifest for itself, as `appliance check --json` prints them. */
+const of = (error: unknown) => (error instanceof ManifestError ? error.problems : undefined);
+
 function resolveManifestPath(pathArg: string | undefined): string {
   const cwd = process.cwd();
   if (!pathArg) {
@@ -100,7 +111,8 @@ function resolveManifestPath(pathArg: string | undefined): string {
   }
 
   const resolved = path.isAbsolute(pathArg) ? pathArg : path.resolve(cwd, pathArg);
-  const stat = fs.statSync(resolved);
+  const stat = fs.statSync(resolved, { throwIfNoEntry: false });
+  if (!stat) throw new ManifestError('', [manifestProblem('file.not-found', [], resolved)]);
   if (stat.isDirectory()) {
     for (const name of MANIFEST_FILENAMES) {
       const candidate = path.join(resolved, name);

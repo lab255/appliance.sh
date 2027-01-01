@@ -25,6 +25,8 @@ interface Widget {
   parent: { surface?: number; scroll?: number; split?: number };
 }
 type Role = 'Normal' | 'Default' | 'Cancel' | 'Destructive';
+/** Of the button that does what can't be undone: a Mac draws that role so that it can hardly be read. */
+export const DOES_HARM: Role = systemOf(navigator.platform) === 'mac' ? 'Normal' : 'Destructive';
 interface Alert {
   title: string;
   message: string;

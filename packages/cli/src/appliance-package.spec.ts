@@ -107,6 +107,14 @@ describe('Workbench packaging protocol (real CLI)', () => {
     );
     return dir;
   }
+  /** A key lies outside the project: `package` refuses a folder that holds one. */
+  function keyFile(content: string | Buffer) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'workbench-key-'));
+    dirs.push(dir);
+    const key = path.join(dir, 'developer.pem');
+    fs.writeFileSync(key, content, { mode: 0o600 });
+    return key;
+  }
   function run(dir: string, extra: string[] = []) {
     const out = path.join(dir, 'review.appliance.zip');
     const process = spawnSync(
@@ -146,10 +154,7 @@ describe('Workbench packaging protocol (real CLI)', () => {
     const { generateKeyPairSync } = await import('node:crypto');
     const { readDevSigningKey } = await import('./utils/bundle-sign.js');
     const dir = binaryWorkspace();
-    const key = path.join(dir, 'developer.pem');
-    fs.writeFileSync(key, generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }), {
-      mode: 0o600,
-    });
+    const key = keyFile(generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }));
     const { process, events, out } = run(dir, ['--sign', key]);
     expect(process.status, process.stderr).toBe(0);
     const artifact = events.at(-1).result;
@@ -175,10 +180,9 @@ describe('Workbench packaging protocol (real CLI)', () => {
   });
   it('fails closed on an invalid configured signing key', () => {
     const dir = binaryWorkspace();
-    const key = path.join(dir, 'invalid.pem');
-    fs.writeFileSync(key, 'not a key');
-    const { process, events, out } = run(dir, ['--sign', key]);
+    const { process, events, out } = run(dir, ['--sign', keyFile('not a key')]);
     expect(process.status).toBe(1);
+    expect(events.at(-1).error).toContain('Signing key must be');
     expect(events.at(-1).type).toBe('error');
     expect(events.some((e) => e.type === 'result')).toBe(false);
     expect(fs.existsSync(out)).toBe(false);

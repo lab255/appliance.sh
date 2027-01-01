@@ -268,6 +268,8 @@ trap - EXIT HUP INT TERM
 
 const CONTROL_PLANE_ARTIFACT_AGENT_HEADER: &str = r#"#!/bin/busybox sh
 set -eu
+# Only for the computer that this VM runs on, which always has the address 2.
+[ "${SOCAT_PEERADDR:-}" = 2 ] || { echo "no"; exit 1; }
 # BusyBox ash `read` consumes the header one byte at a time. That invariant is
 # what leaves every artifact byte untouched on the same raw stream.
 IFS=' ' read -r SLOT EXPECTED_SIZE EXPECTED_SHA EXTRA

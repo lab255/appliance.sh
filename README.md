@@ -49,7 +49,8 @@ appliance dev         # builds and runs the app, shows its logs, builds again on
 ```
 
 The first start downloads a few components, so it can take some minutes.
-`appliance configure` is needed once for each app that has no manifest yet. For a
+`appliance configure` is needed once for each app that has no manifest yet, and
+`appliance check` says what is wrong with one. For a
 Python app, choose `python` as the framework: `auto` takes an app for Python only
 if it has a `requirements.txt`, `Pipfile` or `pyproject.toml`, and no
 `package.json`. Your app is then at `http://<app>-dev.appliance.localhost:8081`,

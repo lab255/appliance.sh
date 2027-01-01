@@ -17,7 +17,9 @@ export function requireClient() {
   if (!credentials) {
     console.error(chalk.red('Not logged in — no credentials for the active profile.'));
     console.error(
-      chalk.dim('Run `appliance login`, or start the local runtime with `appliance init` (which saves a profile).')
+      chalk.dim(
+        'Run `appliance login`, or start the local runtime with `appliance vm up --cluster` (which saves a profile).'
+      )
     );
     process.exit(1);
   }

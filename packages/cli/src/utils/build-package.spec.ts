@@ -3,9 +3,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
-import { applianceFullInput } from '@appliance.sh/sdk';
+import { applianceFullInput, checkFolder, filesToBuild } from '@appliance.sh/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildApplianceZip } from './build-package.js';
+import { buildApplianceZip, hostContexts } from './build-package.js';
+import { projectFolder } from './project-file.js';
 import { withTempFolder } from './temp-folder.js';
 
 // What `appliance build` puts in the zip, and what it leaves alone.
@@ -209,6 +210,130 @@ describe.skipIf(process.platform === 'win32')('the zip before', () => {
     const listed = filesOf('release.zip').map(([name]) => name);
     expect(listed.includes('Release.zip')).toBe(names.length === 2);
     expect(fs.readdirSync('.').sort()).toEqual([...names, 'index.js'].sort());
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('a link that leads out of the project', () => {
+  const container = { type: 'container', port: 8080 };
+
+  it.each<[string, object]>([
+    ['Dockerfile', container],
+    ['.dockerignore', container],
+    ['Dockerfile.dockerignore', container],
+    ['package.json', node],
+    ['requirements.txt', { type: 'framework', framework: 'python' }],
+  ])('is not read as the %s', async (name, manifest) => {
+    write('Dockerfile', 'FROM scratch');
+    write('index.js', 'app');
+    write(path.join(out, 'theirs'), 'SECRET');
+    fs.rmSync(name, { force: true });
+    fs.symlinkSync(path.join(out, 'theirs'), name);
+
+    await expect(build(manifest)).rejects.toThrow(`${name} is a link to a place outside this folder`);
+    expect(fs.readdirSync(out)).toEqual(['theirs']);
+  });
+
+  it('is in the zip as a link, without what it leads to', async () => {
+    write('index.js', 'app');
+    write(path.join(out, 'theirs/file'), 'SECRET');
+    fs.symlinkSync(path.join(out, 'theirs/file'), 'file');
+    fs.symlinkSync(path.join(out, 'theirs'), 'folder');
+
+    const files = await build(node);
+
+    expect(files.map(([name]) => name)).not.toContain('folder/file');
+    expect(JSON.stringify(files)).not.toContain('SECRET');
+  });
+
+  it.each(['Dockerfile', '.dockerignore'])('is not the %s of an image', (name) => {
+    write('server/Dockerfile', 'FROM scratch');
+    write(path.join(out, 'theirs'), 'FROM scratch');
+    fs.rmSync(path.join('server', name), { force: true });
+    fs.symlinkSync(path.join(out, 'theirs'), path.join('server', name));
+    const buildImage = vi.fn(async () => {});
+
+    const run = () => hostContexts(dir, buildImage)({ context: 'server' }, 'linux/arm64', path.join(out, 'i.tar'));
+
+    expect(run).toThrow(`${name} is a link to a place outside this folder`);
+    expect(buildImage).not.toHaveBeenCalled();
+  });
+});
+
+describe('the zip of a project with a Dockerfile', () => {
+  const container = { type: 'container', port: 8080 };
+  const FILES = ['dev.key', 'src/a.js', 'src/deep/b.key', 'keys/c.key', 'web/node_modules/d.js', 'node_modules/e.js'];
+
+  // The keys are what `check` names, so both have to go by the same files.
+  it.each<[string, Record<string, string>, string[]]>([
+    ['none', {}, ['dev.key', 'keys/c.key', 'src/a.js', 'src/deep/b.key', 'web/node_modules/d.js']],
+    ['a slash before a name', { '.dockerignore': '/dev.key' }, FILES.slice(1, 5)],
+    ['a folder without a slash', { '.dockerignore': 'keys\nsrc' }, ['dev.key', 'web/node_modules/d.js']],
+    ['a pattern for the top only', { '.dockerignore': '*.key\nweb' }, FILES.slice(1, 4)],
+    ['what is taken back', { '.dockerignore': '*\n!src\nsrc/deep' }, ['src/a.js']],
+    [
+      'the list of the Dockerfile itself',
+      { '.dockerignore': '*', 'Dockerfile.dockerignore': '**/*.key\nDocker*' },
+      ['src/a.js', 'web/node_modules/d.js'],
+    ],
+  ])('leaves out what Docker does: %s', async (_, lists, expected) => {
+    for (const name of [...FILES, '.env', '.aws/credentials', 'image.tar'])
+      write(name, name.endsWith('.key') ? 'x' : '');
+    write('Dockerfile', 'FROM scratch');
+    for (const [name, text] of Object.entries(lists)) write(name, text);
+
+    const files = (await build(container))
+      .map(([name]) => name)
+      .filter((name) => !/^(?:Docker|appliance\.json)/.test(name));
+    expect(files.sort()).toEqual([...expected].sort());
+    const keys = checkFolder({ manifest: 'v1', ...container }, projectFolder(dir), []);
+    expect(keys.map(({ message }) => message.split(' ')[0]).sort()).toEqual(
+      expected.filter((name) => name.endsWith('.key')).sort()
+    );
+  });
+
+  // Windows has no such rights, and nothing is closed to the root user.
+  const canClose = process.platform !== 'win32' && process.getuid?.() !== 0;
+  it.skipIf(!canClose).each(['.dockerignore', 'Dockerfile.dockerignore', 'src', 'src/deep'])(
+    'is not made when %s cannot be read, and neither is an image',
+    async (closed) => {
+      write('Dockerfile', 'FROM scratch');
+      write('.dockerignore', 'local.txt');
+      write('Dockerfile.dockerignore', 'local.txt');
+      write('local.txt', '');
+      write('src/deep/start.js', '');
+      write(path.join(out, 'a.zip'), 'before');
+      fs.chmodSync(closed, 0);
+      try {
+        await expect(build(container)).rejects.toThrow(/EACCES.*(?:dockerignore|src)/);
+        expect(fs.readFileSync(path.join(out, 'a.zip'), 'utf8')).toBe('before');
+        const image = vi.fn(async () => {});
+        expect(() => hostContexts(dir, image)({ context: '.' }, 'linux/arm64', 'i.tar')).toThrow(/EACCES/);
+        expect(image).not.toHaveBeenCalled();
+      } finally {
+        fs.chmodSync(closed, 0o755);
+      }
+    }
+  );
+
+  it('is not made with a folder in the place of .dockerignore', async () => {
+    write('Dockerfile', 'FROM scratch');
+    fs.mkdirSync('.dockerignore');
+    await expect(build(container)).rejects.toThrow('.dockerignore is no file that can be read.');
+  });
+
+  it('holds no folder that is left out, and the files in it that are taken back', async () => {
+    write('Dockerfile', 'FROM scratch');
+    write('.dockerignore', '*\n!README\n!src/a.js');
+    for (const name of ['README', 'lib/b.js', 'src/a.js', 'src/b.js']) write(name, '');
+    const names = filesToBuild(projectFolder(dir));
+    expect(names.sort()).toEqual(['Dockerfile', 'README', 'src/a.js']);
+  });
+
+  it('has the Dockerfile and the manifest, whatever is left out', async () => {
+    write('Dockerfile', 'FROM scratch');
+    write('.dockerignore', '*');
+    fs.mkdirSync('empty');
+    expect((await build(container)).map(([name]) => name).sort()).toEqual(['Dockerfile', 'appliance.json']);
   });
 });
 

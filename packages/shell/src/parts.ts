@@ -464,6 +464,9 @@ export function hearShellEvents(): () => void {
  * Ask before doing something. `action.title` is the button's own verb. It is
  * `destructive` if it ends what is running, deletes or undoes something, or may:
  * Cancel is then the default. Otherwise the action is. Escape always cancels.
+ *
+ * A Mac draws the title of a destructive button red on red, which can hardly be read.
+ * There it looks like any other, and is still not what Return does.
  */
 export function ask(
   question: string,
@@ -485,7 +488,7 @@ export function ask(
         // role without choosing anything, which is not a yes either.
         buttons: action.destructive
           ? [
-              { title: action.title, role: 'Destructive' },
+              { title: action.title, role: systemOf(navigator.platform) === 'mac' ? 'Normal' : 'Destructive' },
               { title: words.cancel, role: 'Default' },
             ]
           : [

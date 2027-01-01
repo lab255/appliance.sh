@@ -7,7 +7,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
-import { alert, button, BUILDS, click, finish, has, home, press, start, ui, until } from './driver.ts';
+import { alert, button, BUILDS, click, DOES_HARM, finish, has, home, press, start, ui, until } from './driver.ts';
 
 const go = new BroadcastChannel('shell-go');
 const events = new BroadcastChannel('shell-events');
@@ -70,7 +70,7 @@ test('it warns first, and neither Return nor Escape is a yes', async () => {
     // One that is turned off by itself does not start with it.
     assert.match(alert()!.message, /already here will be used too: 1 plugin with code \(coded\)\.\n/);
     assert.deepEqual(alert()!.buttons, [
-      { title: 'Turn On', role: 'Destructive' },
+      { title: 'Turn On', role: DOES_HARM },
       { title: 'Cancel', role: 'Default' },
     ]);
     await press(key);

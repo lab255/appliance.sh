@@ -603,8 +603,8 @@ const VZ_ARTIFACT_PROVISION: &str = r#"if [ -n "${CONTROL_PLANE_ROOT:-}" ] && co
 fi
 "#;
 
-/// The dev-server port agent (`ports.rs`): dev VMs only, vsock only, so
-/// nothing but this computer can reach it.
+/// The port agent (`ports.rs`): dev servers, and what `host_services`
+/// forwards. vsock only, so nothing but this computer can reach it.
 const VZ_PORTS_PROVISION: &str = r#"if command -v socat >/dev/null 2>&1; then
   socat -b 262144 -t 30 VSOCK-LISTEN:__PORTS_VSOCK_PORT__,backlog=1024,reuseaddr,fork \
     EXEC:/usr/local/bin/appliance-port-agent \
@@ -617,11 +617,17 @@ fi
 /// port. IPv4 when something listens there, else IPv6 — Node resolves
 /// `localhost` to `::1` on some setups and binds only that.
 ///
+/// `node <port>` is a pipe to that port at the VM's own address. A NodePort
+/// and the ingress have no listener that `tcp` could find: the kernel
+/// redirects them, and not for loopback.
+///
 /// `put <name> <bytes>` and `get <name>` carry a file through
 /// `/persist/transfer`, which the shell cannot: it is a terminal, and
 /// rewrites what passes. Lengths are stated so a cut connection is
 /// never mistaken for a short file.
 const PORT_AGENT: &str = r#"#!/bin/sh
+# Only for the computer that this VM runs on, which always has the address 2.
+[ "${SOCAT_PEERADDR:-}" = 2 ] || { echo "no"; exit 1; }
 IFS= read -r REQUEST
 FILES=/persist/transfer
 case "$REQUEST" in
@@ -645,12 +651,16 @@ case "$REQUEST" in
     chown "$OWNER" "$FILE"
     echo "ok $3"
     exit 0;;
-  "tcp "*) PORT="${REQUEST#tcp }";;
+  "tcp "*|"node "*) PORT="${REQUEST#* }";;
   *) echo "no"; exit 1;;
 esac
 case "$PORT" in ''|*[!0-9]*|??????*) echo "no"; exit 1;; esac
 HEX=$(printf '%04X' "$PORT")
-if grep -q ":$HEX 00000000:0000 0A" /proc/net/tcp; then TARGET="TCP4:127.0.0.1:$PORT"
+if [ "$REQUEST" = "node $PORT" ]; then
+  ETH0_IP=$(ip -4 -o addr show dev eth0 | awk '{ split($4, address, "/"); print address[1]; exit }')
+  [ -n "$ETH0_IP" ] || { echo "no"; exit 1; }
+  TARGET="TCP4:$ETH0_IP:$PORT"
+elif grep -q ":$HEX 00000000:0000 0A" /proc/net/tcp; then TARGET="TCP4:127.0.0.1:$PORT"
 elif grep -q ":$HEX 0*:0000 0A" /proc/net/tcp6; then TARGET="TCP6:[::1]:$PORT"
 else echo "no"; exit 1
 fi
@@ -1465,7 +1475,21 @@ pub(crate) const APISERVER_SEED_VERIFY: &str = r#"  EXPECTED_BINARY_SHA=$(awk '$
   RELEASE_GENERATION=$(awk -F= '$1 == "generation" { print $2; exit }' "$RELEASE_PROPERTIES" 2>/dev/null)
   SIDECAR_ARCH=$(awk -F= '$1 == "arch" { print $2; exit }' "$RELEASE_PROPERTIES" 2>/dev/null)
   if [ -z "$RELEASE_KEY_ID" ] || [ "$RELEASE_KEY_ID" != "__PINNED_RELEASE_KEY_ID__" ] || [ -z "$RELEASE_VERSION" ] || [ -z "$RELEASE_GENERATION" ] || [ "$SIDECAR_ARCH" != "$RELEASE_ARCH" ] || [ -z "$EXPECTED_BINARY_SHA" ] || [ -z "$ACTUAL_BINARY_SHA" ] || [ "$EXPECTED_BINARY_SHA" != "$ACTUAL_BINARY_SHA" ] || [ "$EXPECTED_BINARY_SIZE" != "$ACTUAL_BINARY_SIZE" ]; then
-    SEED_ERROR="signed control-plane seed digest/size mismatch; api-server start refused"
+    # Refused in any case. This only says why.
+    if [ -z "__PINNED_RELEASE_KEY_ID__" ]; then
+      SEED_ERROR="this VM has no pinned release key to compare the signed control-plane seed with"
+    elif [ "$RELEASE_KEY_ID" != "__PINNED_RELEASE_KEY_ID__" ]; then
+      SEED_ERROR="signed control-plane seed names another release key than the one this VM has pinned"
+    elif [ -z "$RELEASE_VERSION" ] || [ -z "$RELEASE_GENERATION" ] || [ -z "$EXPECTED_BINARY_SHA" ] || [ -z "$ACTUAL_BINARY_SHA" ]; then
+      SEED_ERROR="signed control-plane seed or its evidence cannot be read"
+    elif [ "$SIDECAR_ARCH" != "$RELEASE_ARCH" ]; then
+      SEED_ERROR="signed control-plane seed is for another processor"
+    elif [ "$EXPECTED_BINARY_SHA" != "$ACTUAL_BINARY_SHA" ]; then
+      SEED_ERROR="signed control-plane seed digest mismatch"
+    else
+      SEED_ERROR="signed control-plane seed size mismatch"
+    fi
+    SEED_ERROR="$SEED_ERROR; api-server start refused"
     SEED_OK=0
   fi
 "#;
@@ -2092,6 +2116,8 @@ const SHELL_AGENT: &str = r#"#!/bin/sh
 # appliance-vm shell agent — one login shell per vsock connection.
 # Runs as root (socat EXEC), sizes the PTY, then drops to `appliance`
 # unless the caller appended a `root` token to the size line.
+# Only for the computer that this VM runs on, which always has the address 2.
+[ "${SOCAT_PEERADDR:-}" = 2 ] || { echo "no"; exit 1; }
 stty -echo 2>/dev/null
 IFS= read -r __SZ
 # Protocol v2 (new hosts only): a `v2` prefix and key=value tokens ahead of
@@ -3623,6 +3649,8 @@ fn build_apkovl_for_readiness(
         gate.validate()?;
     }
     let agent_only = readiness == HostReadiness::Agent;
+    // Dev servers, the cluster, or the agent runtime's readiness marker.
+    let reached_by_port = dev || matches!(readiness, HostReadiness::K3s | HostReadiness::Agent);
     let runtime = readiness == HostReadiness::Runtime;
     let cluster = readiness == HostReadiness::K3s;
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -3754,7 +3782,7 @@ fn build_apkovl_for_readiness(
                 "__ARTIFACT_PROVISION__",
                 if cluster && release_gate.is_some() { VZ_ARTIFACT_PROVISION } else { "" },
             )
-            .replace("__PORTS_PROVISION__", if dev { VZ_PORTS_PROVISION } else { "" })
+            .replace("__PORTS_PROVISION__", if reached_by_port { VZ_PORTS_PROVISION } else { "" })
             // vz boot media: arm the guest-side probe for the
             // platform-images media. Harmless when the media wasn't
             // attached (the probe finds no label and k3s pulls from the
@@ -3801,7 +3829,10 @@ fn build_apkovl_for_readiness(
     // The vsock shell agent (socat EXEC target). Always present — every
     // VM gets a k3s-independent host shell.
     file("usr/local/bin/appliance-shell-agent", 0o755, SHELL_AGENT.as_bytes())?;
-    if dev {
+    // Nothing inside talks to the agents, so vsock within the VM stays off.
+    // BusyBox's modprobe reads `blacklist`, and no `install`.
+    file("etc/modprobe.d/appliance.conf", 0o644, b"blacklist vsock_loopback\n")?;
+    if reached_by_port {
         file("usr/local/bin/appliance-port-agent", 0o755, PORT_AGENT.as_bytes())?;
     }
     let artifact_agent = crate::backend::runtime_guest::control_plane_artifact_agent();
@@ -4241,13 +4272,16 @@ pub fn host_services(
     spec: &crate::spec::VmSpec,
     vm_dir: &Path,
     netstack: Option<&crate::netstack::Netstack>,
+    // Binds `127.0.0.1:<first>` (0: any free port, which it returns) and
+    // takes its connections to port `<second>` of the guest.
+    forward: impl Fn(u16, u16) -> Result<u16>,
     // Whether this boot's media embeds the api-server binary (captured
     // at media-build time; see `BootMedia::apiserver_staged`).
     apiserver_staged: bool,
     // Set when the VM is stopping.
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
     // The plan encodes the agent-only invariants (Sasha #1: guest-ip
@@ -4264,64 +4298,31 @@ pub fn host_services(
         )
     };
 
-    // Discover the guest address and wire the inbound forwards. The two
-    // links differ only here: NAT routes `TcpStream::connect` over the
-    // framework subnet; the netstack assigns the lease (so the IP is
-    // known a-priori) and dials the guest *through* the userspace stack.
-    let (guest_ip, handoff_host, handoff_port) = match netstack {
-        Some(ns) => {
-            // Sasha #1: the netstack assigns the deterministic lease
-            // regardless of agent-only — guest_ip is known a-priori. The
-            // broker's exact-lease peer-pin and the netstack boundary's
-            // lease attribution depend on it, so the lease is NEVER skipped;
-            // only the k3s-specific forwards are.
-            let guest_ip = IpAddr::V4(ns.guest_ip());
-            if plan.wire_k3s_forwards {
-                crate::net::spawn_proxy_netstack(spec.api_port, 6443, ns.clone())
-                    .map_err(|e| anyhow::anyhow!("{}\n{e:#}", bind_hint(spec.api_port, "kubernetes api")))?;
-                crate::net::spawn_proxy_netstack(spec.host_port, 80, ns.clone())
-                    .map_err(|e| anyhow::anyhow!("{}\n{e:#}", bind_hint(spec.host_port, "ingress")))?;
-                crate::net::spawn_proxy_netstack(spec.registry_port, REGISTRY_NODEPORT, ns.clone())
-                    .map_err(|e| anyhow::anyhow!("{}\n{e:#}", bind_hint(spec.registry_port, "registry")))?;
-                crate::net::spawn_proxy_netstack(spec.buildkit_port, BUILDKITD_GUEST_PORT, ns.clone())
-                    .map_err(|e| anyhow::anyhow!("{}\n{e:#}", bind_hint(spec.buildkit_port, "buildkit")))?;
-                for port in 30000..=30050u16 {
-                    let _ = crate::net::spawn_proxy_netstack(port, port, ns.clone());
-                }
-            }
-            // The readiness markers have no OS route under the
-            // netstack — forward it onto a loopback port and fetch from
-            // there. RETAINED in agent-only mode (Quinn gap #4b): the
-            // agent-ready sentinel is served over it too.
-            let hport = crate::net::spawn_proxy_netstack_ephemeral(KUBECONFIG_PORT, ns.clone())?;
-            (guest_ip, IpAddr::V4(Ipv4Addr::LOCALHOST), hport)
-        }
-        None => {
-            // Sasha #1: discover_guest_ip writes the NAT lease the broker's
-            // exact-lease peer-pin reads — preserved in agent-only mode;
-            // only the k3s forwards below are skipped.
-            let guest_ip = crate::net::discover_guest_ip(&spec.mac, Duration::from_secs(120))?;
-            if plan.wire_k3s_forwards {
-                crate::net::spawn_proxy(spec.api_port, SocketAddr::new(guest_ip, 6443))
-                    .map_err(|e| anyhow::anyhow!("{}\n{e:#}", bind_hint(spec.api_port, "kubernetes api")))?;
-                crate::net::spawn_proxy(spec.host_port, SocketAddr::new(guest_ip, 80))
-                    .map_err(|e| anyhow::anyhow!("{}\n{e:#}", bind_hint(spec.host_port, "ingress")))?;
-                crate::net::spawn_proxy(spec.registry_port, SocketAddr::new(guest_ip, REGISTRY_NODEPORT))
-                    .map_err(|e| anyhow::anyhow!("{}\n{e:#}", bind_hint(spec.registry_port, "registry")))?;
-                crate::net::spawn_proxy(spec.buildkit_port, SocketAddr::new(guest_ip, BUILDKITD_GUEST_PORT))
-                    .map_err(|e| anyhow::anyhow!("{}\n{e:#}", bind_hint(spec.buildkit_port, "buildkit")))?;
-                // The deterministic-NodePort window KubernetesDeploymentService
-                // assigns from — forwarded so the "direct" URLs in deploy
-                // results work exactly as they do on k3d.
-                for port in 30000..=30050u16 {
-                    let _ = crate::net::spawn_proxy(port, SocketAddr::new(guest_ip, port));
-                }
-            }
-            // Under NAT the handoff httpd is reachable directly at the guest
-            // IP (progress or agent-ready) — no loopback forward needed.
-            (guest_ip, guest_ip, KUBECONFIG_PORT)
-        }
+    // Sasha #1: the lease is NEVER skipped, whatever the VM is for. The
+    // netstack assigns it, so it is known a-priori; under NAT it is looked
+    // up. Only the k3s-specific forwards depend on the plan. Nothing here
+    // connects to the address: macOS would first ask the person about the
+    // local network, and hold every connection back until they answer.
+    let guest_ip = match netstack {
+        Some(ns) => IpAddr::V4(ns.guest_ip()),
+        None => crate::net::discover_guest_ip(&spec.mac, Duration::from_secs(120))?,
     };
+    if plan.wire_k3s_forwards {
+        for (port, guest, what) in [
+            (spec.api_port, 6443, "kubernetes api"),
+            (spec.host_port, 80, "ingress"),
+            (spec.registry_port, REGISTRY_NODEPORT, "registry"),
+            (spec.buildkit_port, BUILDKITD_GUEST_PORT, "buildkit"),
+        ] {
+            forward(port, guest).map_err(|e| anyhow::anyhow!("{}\n{e:#}", bind_hint(port, what)))?;
+        }
+        // The deterministic-NodePort window KubernetesDeploymentService
+        // assigns from — forwarded so the "direct" URLs in deploy
+        // results work exactly as they do on k3d.
+        for port in crate::spec::NODEPORT_FORWARD_RANGE {
+            let _ = forward(port, port);
+        }
+    }
 
     // Sasha #1 (acceptance criterion): agent-only STILL writes guest-ip —
     // NAT and the netstack lease attribution depend on it. The forwards are
@@ -4355,6 +4356,10 @@ pub fn host_services(
         crate::bringup::set(vm_dir, crate::bringup::Phase::Ready, None);
         return Ok(());
     }
+
+    // The readiness markers (progress or agent-ready), on a port of ours.
+    let handoff_host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let handoff_port = forward(0, KUBECONFIG_PORT)?;
 
     if plan.readiness == HostReadiness::Agent {
         // Agent-only: no k3s control plane. Gate on the agent runtime — the
@@ -4581,23 +4586,63 @@ mod tests {
         assert!(start.contains("/persist/.dev-ready"));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn only_dev_vms_carry_the_port_agent() {
-        let ovl = |dev| build_apkovl(5052, None, dev, false, false, 5053, false, "", 8081, "", false).unwrap();
-        let (dev, plain) = (ovl(true), ovl(false));
-        let start = apkovl_file(&dev, "etc/local.d/appliance.start").unwrap();
-        // socat holds 5 waiting connections by default; a page opens far more.
-        assert!(start.contains(&format!("VSOCK-LISTEN:{PORTS_VSOCK_PORT},backlog=1024,")));
-        // Reaches servers on the guest's own loopback, IPv4 or IPv6, and
-        // hands on the server's close (STDIO would swallow it).
-        let agent = apkovl_file(&dev, "usr/local/bin/appliance-port-agent").unwrap();
-        for part in ["TCP4:127.0.0.1:", "TCP6:[::1]:", "FD:0,shut-down", "/persist/transfer", "[!A-Za-z0-9._-]"] {
-            assert!(agent.contains(part), "{part}");
+    fn the_agents_answer_only_this_computer() {
+        let artifact_agent = crate::backend::runtime_guest::control_plane_artifact_agent();
+        // Each gets a request that ends it before it does anything.
+        for (agent, request, answer) in [
+            (PORT_AGENT, "tcp x", "no\n"),
+            (SHELL_AGENT, "v2 winch=! rows 1 cols 1", "invalid session key"),
+            (artifact_agent.as_str(), "x 1 y", "invalid artifact slot"),
+        ] {
+            let ask = |caller: Option<&str>| {
+                let mut shell = std::process::Command::new("sh");
+                shell.args(["-c", &format!("printf '{request}\\n' | (\nset -x\n{agent}\n) 2>&1")]).env_remove("SOCAT_PEERADDR");
+                if let Some(caller) = caller {
+                    shell.env("SOCAT_PEERADDR", caller);
+                }
+                String::from_utf8(shell.output().unwrap().stdout).unwrap()
+            };
+            for caller in [None, Some("1"), Some("3"), Some("22")] {
+                let said = ask(caller);
+                // Not even the request is read.
+                assert!(said.contains("\nno\n") && !said.contains("read"), "{caller:?}: {said}");
+            }
+            let said = ask(Some("2"));
+            assert!(said.contains("read") && said.contains(answer), "{said}");
         }
-        let start = apkovl_file(&plain, "etc/local.d/appliance.start").unwrap();
-        assert!(!start.contains("appliance-port-agent"));
-        assert!(!start.contains("_PORTS_"), "markers must be substituted");
-        assert!(apkovl_file(&plain, "usr/local/bin/appliance-port-agent").is_none());
+        for readiness in [HostReadiness::Core, HostReadiness::K3s, HostReadiness::Agent, HostReadiness::Runtime] {
+            let ovl = build_apkovl_for_readiness(5052, None, false, false, false, 5053, readiness, "", 8081, "", None).unwrap();
+            let modules = apkovl_file(&ovl, "etc/modprobe.d/appliance.conf").unwrap();
+            assert_eq!(modules, "blacklist vsock_loopback\n");
+        }
+    }
+
+    #[test]
+    fn vms_that_are_reached_by_port_carry_the_port_agent() {
+        let ovl = |dev, readiness| {
+            build_apkovl_for_readiness(5052, None, dev, false, false, 5053, readiness, "", 8081, "", None).unwrap()
+        };
+        for (dev, readiness) in [(true, HostReadiness::Core), (false, HostReadiness::K3s), (true, HostReadiness::Agent)] {
+            let ovl = ovl(dev, readiness);
+            let start = apkovl_file(&ovl, "etc/local.d/appliance.start").unwrap();
+            // socat holds 5 waiting connections by default; a page opens far more.
+            assert!(start.contains(&format!("VSOCK-LISTEN:{PORTS_VSOCK_PORT},backlog=1024,")), "{readiness:?}");
+            // Reaches servers on the guest's own loopback, IPv4 or IPv6, and
+            // hands on the server's close (STDIO would swallow it).
+            let agent = apkovl_file(&ovl, "usr/local/bin/appliance-port-agent").unwrap();
+            for part in ["TCP4:127.0.0.1:", "TCP6:[::1]:", "TCP4:$ETH0_IP:", "FD:0,shut-down", "/persist/transfer", "[!A-Za-z0-9._-]"] {
+                assert!(agent.contains(part), "{part}");
+            }
+        }
+        for readiness in [HostReadiness::Core, HostReadiness::Runtime] {
+            let ovl = ovl(false, readiness);
+            let start = apkovl_file(&ovl, "etc/local.d/appliance.start").unwrap();
+            assert!(!start.contains("appliance-port-agent"), "{readiness:?}");
+            assert!(!start.contains("_PORTS_"), "markers must be substituted");
+            assert!(apkovl_file(&ovl, "usr/local/bin/appliance-port-agent").is_none());
+        }
     }
 
     #[test]
@@ -4787,6 +4832,7 @@ mod tests {
         let mut child = std::process::Command::new("sh")
             .arg(&script)
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("SOCAT_PEERADDR", "2")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -5088,7 +5134,7 @@ mod tests {
         assert!(start.contains("control-plane-release.properties"));
         assert!(!start.contains("jq "), "the minimal api-server guest does not install jq");
         assert!(start.contains(&format!("RELEASE_KEY_ID\" != \"{pinned_key_id}")));
-        assert!(start.contains("signed control-plane seed digest/size mismatch; api-server start refused"));
+        assert!(start.contains("signed control-plane seed digest mismatch"));
         // Token auth against the local k3s: bun's fetch can't carry the
         // kubeconfig's client certificates, so the server gets its own
         // ServiceAccount token + the k3s CA via NODE_EXTRA_CA_CERTS.
@@ -5323,6 +5369,46 @@ mod tests {
         let rejected = run("0");
         assert!(rejected.status.success(), "tampered seed was accepted: {}", String::from_utf8_lossy(&rejected.stderr));
 
+        // Each refusal names its own reason, and nothing passes that did not before.
+        let good = fs::read_to_string(&checksums).unwrap();
+        let why = |pin: &str, checksums: &str, sidecar_arch: &str| {
+            fs::write(root.join("case.sha256"), checksums).unwrap();
+            fs::write(
+                root.join("case.properties"),
+                format!("keyId={key_id}\nversion=1.57.0\ngeneration=225\narch={sidecar_arch}\n"),
+            )
+            .unwrap();
+            let script = APISERVER_SEED_VERIFY.replace("__PINNED_RELEASE_KEY_ID__", pin);
+            let out = Command::new(&shell)
+                .arg("-c")
+                .arg(format!("SEED_OK=1\nSEED_ERROR=\n{script}\necho \"$SEED_OK $SEED_ERROR\""))
+                .env("PATH", &restricted_path)
+                .env("APISERVER_SRC", &source_path)
+                .env("RELEASE_CHECKSUMS", shell_path(&shell, &root.join("case.sha256")))
+                .env("RELEASE_PROPERTIES", shell_path(&shell, &root.join("case.properties")))
+                .env("RELEASE_ARCH", arch)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        fs::write(&source, b"verified-binary").unwrap();
+        let other_key = format!("ed25519:sha256:{}", "c".repeat(64));
+        let other_size = good.replace("appliance-api-server  15", "appliance-api-server  16");
+        let other_digest = good.replace(&digest, &"d".repeat(64));
+        assert_eq!(why(&key_id, &good, arch), "1");
+        for (said, expected) in [
+            (why("", &good, arch), "this VM has no pinned release key"),
+            (why(&other_key, &good, arch), "names another release key"),
+            (why(&key_id, "", arch), "its evidence cannot be read"),
+            (why(&key_id, &good, "riscv"), "is for another processor"),
+            (why(&key_id, &other_digest, arch), "seed digest mismatch"),
+            (why(&key_id, &other_size, arch), "seed size mismatch"),
+        ] {
+            assert!(said.starts_with("0 ") && said.contains(expected), "{said}");
+            assert!(said.ends_with("; api-server start refused"), "{said}");
+        }
+        fs::write(&source, b"tampered-binary").unwrap();
+
         // Exercise the complete copy/refusal path as well as the verification
         // fragment: a digest mismatch must remove any previously installed
         // binary and persist the warning marker the host doctor reads.
@@ -5362,7 +5448,7 @@ mod tests {
         );
         assert!(!destination.exists(), "tampered seed must remove the installed api-server");
         let marker_text = fs::read_to_string(&marker).unwrap();
-        assert!(marker_text.contains("digest/size mismatch"));
+        assert!(marker_text.contains("signed control-plane seed digest mismatch"), "{marker_text}");
         assert!(marker_text.contains("api-server start refused"));
 
         // A missing/corrupt current pointer may re-enter the seed path, but

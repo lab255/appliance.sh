@@ -5,7 +5,7 @@
 
 ## Summary
 
-This RFC describes the v1 manifest format, build process, and application packaging. For the proposed v2 manifest that separates appliance type (server, desktop, worker) from image format (container, zip, framework, binary), see [RFC 0008: Manifest v2](./0008-manifest-v2.md). For composing multiple appliances into a single deployable unit, see [RFC 0009: Appliance Stacks](./0009-appliance-stacks.md).
+This RFC describes the v1 manifest format, build process, and application packaging. An earlier proposal for a v2 manifest, [RFC 0008](./0008-manifest-v2.md), is withdrawn; for one project file that is both run and packaged, see [RFC 0021](./0021-one-project-file.md). For composing multiple appliances into a single deployable unit, see [RFC 0009: Appliance Stacks](./0009-appliance-stacks.md).
 
 ## Application Types
 

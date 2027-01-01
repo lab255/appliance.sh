@@ -1,5 +1,195 @@
+diff --git a/crates/aluminium-apple-web/src/navigation.rs b/crates/aluminium-apple-web/src/navigation.rs
+index c1e4fc0..8fb8bec 100644
+--- a/crates/aluminium-apple-web/src/navigation.rs
++++ b/crates/aluminium-apple-web/src/navigation.rs
+@@ -56,7 +56,7 @@ impl NavigationAsk {
+         }
+     }
+ 
+-    /// The navigation of an iframe, which loads without asking.
++    /// The navigation of an iframe, about which the core is not asked.
+     pub fn is_subframe(&self) -> bool {
+         self.subframe
+     }
+@@ -79,7 +79,7 @@ impl NavigationAsk {
+         }
+     }
+ 
+-    fn url(&self) -> String {
++    pub fn url(&self) -> String {
+         self.request
+             .URL()
+             .map(|u| url_string(&u))
+diff --git a/crates/aluminium-apple-web/src/web_view.rs b/crates/aluminium-apple-web/src/web_view.rs
+index 1fa4dda..1084104 100644
+--- a/crates/aluminium-apple-web/src/web_view.rs
++++ b/crates/aluminium-apple-web/src/web_view.rs
+@@ -8,7 +8,8 @@
+ //! `NavigationRequested`; the core answers in that event's batch with
+ //! `DecideNavigation`, which calls the handler. A redirect is a policy
+ //! request while a main-frame navigation is still provisional. Subframes
+-//! (iframes) load without asking.
++//! (iframes) load without asking, save those of another server of this
++//! computer (`WebViewFailure::of_frame`).
+ //!
+ //! **New windows.** A request for a new window — a link with
+ //! `target="_blank"` (a policy request with no target frame) or
+@@ -221,6 +222,8 @@ pub struct WebView {
+     /// A page has committed, and its process has not ended since: only then
+     /// can an address be a fragment of the page shown.
+     alive: bool,
++    /// The address of the page that committed last.
++    page: String,
+     /// Messages waiting for the page to finish loading, in order.
+     queued: Vec<Post>,
+     /// How many load failures this view has reported (test driver
+@@ -403,6 +406,7 @@ define_class!(
+                 web.loaded = false;
+                 web.document_ready = false;
+                 web.alive = true;
++                web.page.clone_from(&url);
+                 web.failed = None;
+                 // What ends the target's process from here on ends the page
+                 // it became, not the request for it.
+@@ -788,6 +792,7 @@ impl WebView {
+             loaded: false,
+             document_ready: false,
+             alive: false,
++            page: String::new(),
+             queued: Vec::new(),
+             failures_reported: 0,
+             pending_failure: None,
+@@ -1196,14 +1201,22 @@ pub fn script_result(
+ }
+ 
+ /// WebKit asks about a navigation or a new window: let the backend's own
+-/// loads and subframes through, and hold the rest for the core.
++/// loads and the subframes that may load through, and hold the rest for the
++/// core.
+ fn navigation_action(host: &Weak<dyn Host>, id: WidgetId, ask: NavigationAsk) {
+     let Some(host) = host.upgrade() else {
+         ask.cancel();
+         return;
+     };
+     if ask.is_subframe() {
+-        ask.allow();
++        let page = with_web(&*host, id, |web| web.page.clone()).unwrap_or_default();
++        match WebViewFailure::of_frame(id, &page, &ask.url()) {
++            Some(failure) => {
++                ask.cancel();
++                host.dispatch(Event::WebViewLoadFailed(failure));
++            }
++            None => ask.allow(),
++        }
+         return;
+     }
+     let mut ask = Some(ask);
+diff --git a/crates/aluminium-apple-web/tests/web_kit.rs b/crates/aluminium-apple-web/tests/web_kit.rs
+index 631ab10..35c566e 100644
+--- a/crates/aluminium-apple-web/tests/web_kit.rs
++++ b/crates/aluminium-apple-web/tests/web_kit.rs
+@@ -35,7 +35,8 @@ mod apple {
+         CommitOrigin, Host, ScriptDialog, WKWebView, WebView,
+     };
+     use aluminium_core::protocol::{
+-        Event, NavigationKind, NavigationRequest, WidgetId, DEFAULT_WEB_VIEW_RESTARTS,
++        Event, NavigationKind, NavigationRequest, WebViewFailureReason, WidgetId,
++        DEFAULT_WEB_VIEW_RESTARTS,
+     };
+     use block2::DynBlock;
+     use objc2::rc::Retained;
+@@ -709,6 +710,80 @@ mod apple {
+         host.events.borrow_mut().clear();
+     }
+ 
++    /// A page has its own server in its frames, and no other one of this
++    /// computer: not by a redirect, and not in a frame of a frame.
++    fn frames_of_this_computer(host: &Rc<OneView>) {
++        use std::io::{Read, Write};
++        use std::sync::{Arc, Mutex};
++        /// Answers with `page` of the path, and keeps which were asked for.
++        fn serve(
++            page: impl Fn(&str) -> String + Send + 'static,
++        ) -> (String, Arc<Mutex<Vec<String>>>) {
++            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++            let at = server.local_addr().unwrap().to_string();
++            let asked = Arc::new(Mutex::new(Vec::new()));
++            let all = asked.clone();
++            std::thread::spawn(move || {
++                for mut stream in server.incoming().flatten() {
++                    let mut request = [0; 4096];
++                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
++                    let read = stream.read(&mut request).unwrap_or(0);
++                    let request = String::from_utf8_lossy(&request[..read]).into_owned();
++                    if let Some(path) = request.split(' ').nth(1) {
++                        all.lock().unwrap().push(path.to_string());
++                        let _ = stream.write_all(page(path).as_bytes());
++                    }
++                }
++            });
++            (at, asked)
++        }
++        let html = |body: &str| {
++            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n{body}")
++        };
++        let (other, reached) = serve(move |_| html("<p>Another"));
++        let away = other.clone();
++        let port = other.rsplit(':').next().unwrap().to_string();
++        let (own, asked) = serve(move |path| match path {
++            "/frames" => html(&format!(
++                "<title>frames</title><iframe src='/own'></iframe><iframe src='/hop'></iframe>\
++                 <iframe src='http://{away}/plain'></iframe>\
++                 <iframe srcdoc=\"<iframe src='http://{away}/deep'></iframe>\"></iframe>\
++                 <object data='http://{away}/object' type='text/html'></object>\
++                 <embed src='http://{away}/embed' type='text/html'>\
++                 <iframe src='http://2130706433:{port}/number'></iframe>\
++                 <iframe src='http://0x7f.1:{port}/hex'></iframe>\
++                 <iframe src='http://[::ffff:127.0.0.1]:{port}/mapped'></iframe>"
++            )),
++            "/hop" => format!(
++                "HTTP/1.1 302 Found\r\nLocation: http://{away}/hop\r\n\
++                 Content-Length: 0\r\nConnection: close\r\n\r\n"
++            ),
++            _ => html("<p>Its own"),
++        });
++        host.with(|web| web.load(&format!("http://{own}/frames")));
++        let mut refused: Vec<_> = (0..8)
++            .map(|_| {
++                host.next("a frame refused", |e| match e {
++                    Event::WebViewLoadFailed(f) => Some((f.url.clone(), f.reason)),
++                    _ => None,
++                })
++            })
++            .collect();
++        refused.sort_by(|a, b| a.0.cmp(&b.0));
++        // As WebKit writes each of them, whatever the page did.
++        let port = other.rsplit(':').next().unwrap();
++        let all: Vec<_> = ["deep", "embed", "hex", "hop", "number", "object", "plain"]
++            .map(|path| format!("http://{other}/{path}"))
++            .into_iter()
++            .chain([format!("http://[::ffff:7f00:1]:{port}/mapped")])
++            .map(|url| (url, WebViewFailureReason::FrameRefused))
++            .collect();
++        assert_eq!(refused, all);
++        host.turn(0.5);
++        assert!(asked.lock().unwrap().contains(&"/own".to_string()));
++        assert!(reached.lock().unwrap().is_empty(), "{reached:?}");
++    }
++
+     pub fn run() {
+         let mtm = MainThreadMarker::new().expect("the main thread");
+         let dir = std::env::temp_dir().join(format!("alu-apple-web-{}", std::process::id()));
+@@ -807,6 +882,8 @@ mod apple {
+         a_process_that_ends_during_a_look(&host, &url("one"), &url("two"));
+         a_look_is_no_user(mtm, &host, &dir);
+ 
++        frames_of_this_computer(&host);
++
+         // An address with characters that WebKit's URL must escape.
+         host.with(|web| web.load("data:text/html,<title>a b</title>\"x\""));
+         host.title("a b");
 diff --git a/crates/aluminium-capi/src/driver.rs b/crates/aluminium-capi/src/driver.rs
-index c35cfef..91f30e3 100644
+index c35cfef..0fbfc55 100644
 --- a/crates/aluminium-capi/src/driver.rs
 +++ b/crates/aluminium-capi/src/driver.rs
 @@ -43,7 +43,7 @@
@@ -11,7 +201,15 @@ index c35cfef..91f30e3 100644
  //! | `alert` | `title`, `button` (an index, a title, or `null`) | answers the alert with this title | `null` |
  //! | `alertKey` | `title`, `key` (`Enter` or `Escape`) | presses a key in the alert | whether it ended it |
  //! | `alertSuppress` | `title` | flips the alert's "Don't ask again" checkbox | `null` |
-@@ -166,6 +166,7 @@ fn alerts(ui: &HeadlessUi) -> Value {
+@@ -68,6 +68,7 @@
+ //! | `scrollCells` | as for `cells`, `line` | scrolls a cell grid to a line | `null` |
+ //! | `scroll` | `label` or `id`, `y` (optional) | scrolls a scroll view to `y` | how far it is scrolled |
+ //! | `typeCells` | as for `cells`, `text` | focuses a cell grid and types in it | `null` |
++//! | `follow` | `of` or `id`, `url`, `newWindow` or `frame` | follows a link in a web view, or loads a frame of its page | whether it loads |
+ //! | `pointer` | `label` or `id`, `phase` (`down`, `move`, `up`), `dx`, `dy` | the primary button at a widget's centre, moved by that | `null` |
+ //! | `focus` | `label` or `id` | gives the widget the keyboard | `null` |
+ //! | `focused` | | | the focused widget, or `null` |
+@@ -166,6 +167,7 @@ fn alerts(ui: &HeadlessUi) -> Value {
                  "window": a.window.map(|w| w.0),
                  "behavior": format!("{:?}", a.behavior),
                  "buttons": a.buttons.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(),
@@ -19,6 +217,47 @@ index c35cfef..91f30e3 100644
              })
          })
          .collect()
+diff --git a/crates/aluminium-capi/src/driver/parts.rs b/crates/aluminium-capi/src/driver/parts.rs
+index 5da7163..9e8c58b 100644
+--- a/crates/aluminium-capi/src/driver/parts.rs
++++ b/crates/aluminium-capi/src/driver/parts.rs
+@@ -3,7 +3,7 @@
+ 
+ use super::{field, number, reachable, text, unblocked, widget, window};
+ use aluminium_core::headless::{FakeWidget, HeadlessUi};
+-use aluminium_core::protocol::{NativeMenu, NativeMenuEntry, ToolbarItemKind};
++use aluminium_core::protocol::{NativeMenu, NativeMenuEntry, NavigationKind, ToolbarItemKind};
+ use aluminium_core::{Modifiers, PointerButton, WidgetId, WidgetKind};
+ use serde::de::DeserializeOwned;
+ use serde_json::{json, Value};
+@@ -41,6 +41,10 @@ const TABLE: Takes = Takes {
+     what: "table",
+     test: |w| w.kind == WidgetKind::Table,
+ };
++const WEB_VIEW: Takes = Takes {
++    what: "web view",
++    test: |w| w.kind == WidgetKind::WebView,
++};
+ const CELL_GRID: Takes = Takes {
+     what: "cell grid",
+     test: |w| w.kind == WidgetKind::CellGrid,
+@@ -332,6 +336,16 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
+             let id = named(ui, command, CONTROL)?;
+             ui.focus(id);
+         }
++        // A link in a web view, or a frame. Answers whether that loads.
++        "follow" => {
++            let id = only(ui, command, WEB_VIEW)?;
++            if command.get("frame").and_then(Value::as_bool) == Some(true) {
++                return Ok(json!(ui.load_frame(id, text(command, "url")?)));
++            }
++            let window = command.get("newWindow").and_then(Value::as_bool);
++            let (to, kind) = (text(command, "url")?, NavigationKind::LinkActivated);
++            return Ok(json!(ui.navigate(id, to, kind, window.unwrap_or(false))));
++        }
+         "focused" => return Ok(json!(ui.focused().map(|id| id.0))),
+         "editing" => {
+             let editing = |id: WidgetId| {
 diff --git a/crates/aluminium-capi/src/platform.rs b/crates/aluminium-capi/src/platform.rs
 index 5ee59df..51151dd 100644
 --- a/crates/aluminium-capi/src/platform.rs
@@ -705,6 +944,100 @@ index 3e7e260..fcb3284 100644
  #[test]
  fn a_themed_switch_reports_its_state() {
      let on = signal(true);
+diff --git a/crates/aluminium-core/src/headless/chrome.rs b/crates/aluminium-core/src/headless/chrome.rs
+index 052834e..c656108 100644
+--- a/crates/aluminium-core/src/headless/chrome.rs
++++ b/crates/aluminium-core/src/headless/chrome.rs
+@@ -903,6 +903,18 @@ impl HeadlessUi {
+         allow
+     }
+ 
++    /// A frame in the page is to show `url`. Returns whether it loads: what
++    /// does not is reported, and the page stays.
++    pub fn load_frame(&mut self, id: WidgetId, url: &str) -> bool {
++        let page = &self.widgets[&id].chrome.current_url;
++        let failure = WebViewFailure::of_frame(id, page, url);
++        let loads = failure.is_none();
++        if let Some(failure) = failure {
++            self.event(Event::WebViewLoadFailed(failure));
++        }
++        loads
++    }
++
+     /// The web view fails to load `url`: the page shown before stays.
+     pub fn fail_load(&mut self, id: WidgetId, url: &str, reason: WebViewFailureReason) {
+         let w = self.widgets.get_mut(&id).expect("unknown widget");
+diff --git a/crates/aluminium-core/src/protocol.rs b/crates/aluminium-core/src/protocol.rs
+index 751d0bb..a6e86f1 100644
+--- a/crates/aluminium-core/src/protocol.rs
++++ b/crates/aluminium-core/src/protocol.rs
+@@ -5083,6 +5083,13 @@ pub enum WebViewFailureReason {
+     /// cannot read): see [`WebViewFailure::detail`].
+     #[default]
+     Other,
++    /// The page led to an address that the app does not open here. The
++    /// page that was there stays. Only the core says this, for a client
++    /// that chose what a web view opens.
++    Refused,
++    /// A frame in the page would have shown another server of this computer
++    /// (see [`WebViewFailure::of_frame`]). The page stays, without it.
++    FrameRefused,
+ }
+ 
+ /// A page a web view could not load, or lost
+@@ -5114,6 +5121,52 @@ impl WebViewFailure {
+         self.detail = detail.into();
+         self
+     }
++
++    /// Why a frame at `url` may not load in a page at `page`, both as an
++    /// engine writes them, or `None` if it may: what this computer serves is
++    /// only for the pages of that same server. An engine that tells a frame
++    /// from the page asks this before it loads one, however deep it is.
++    pub fn of_frame(id: WidgetId, page: &str, url: &str) -> Option<Self> {
++        let there = web_origin(url)?;
++        (is_this_computer(&there) && web_origin(page).as_ref() != Some(&there))
++            .then(|| Self::new(id, url, WebViewFailureReason::FrameRefused))
++    }
++}
++
++/// The scheme, host and port of an `http` or `https` address. Whoever is named
++/// before an `@` makes it another.
++pub(crate) fn web_origin(url: &str) -> Option<String> {
++    let (scheme, rest) = url.split_once("://")?;
++    let host = rest.split(['/', '?', '#', '\\']).next()?;
++    let port = match &scheme.to_ascii_lowercase()[..] {
++        "http" => ":80",
++        "https" => ":443",
++        _ => return None,
++    };
++    let all = format!("{scheme}://{}", host.strip_suffix(port).unwrap_or(host));
++    (!host.is_empty()).then(|| all.to_ascii_lowercase())
++}
++
++/// Whether what [`web_origin`] found is a server of this computer, by any of
++/// the names and numbers that always mean it.
++pub(crate) fn is_this_computer(origin: &str) -> bool {
++    use std::net::{IpAddr, Ipv6Addr};
++    let host = origin.split_once("://").map_or(origin, |(_, rest)| rest);
++    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
++    if let Some(inner) = host.strip_prefix('[') {
++        let address = inner.split(']').next().unwrap_or_default();
++        return address.parse::<Ipv6Addr>().is_ok_and(|ip| {
++            let ip = ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4);
++            ip.is_loopback() || ip.is_unspecified()
++        });
++    }
++    let host = host.split(':').next().unwrap_or_default();
++    let host = host.strip_suffix('.').unwrap_or(host);
++    host == "localhost"
++        || host.ends_with(".localhost")
++        || host
++            .parse::<std::net::Ipv4Addr>()
++            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+ }
+ 
+ // ---- Status items and app activation -------------------------------------------
 diff --git a/crates/aluminium-core/src/runtime/client.rs b/crates/aluminium-core/src/runtime/client.rs
 index 74c7d2f..47bcf13 100644
 --- a/crates/aluminium-core/src/runtime/client.rs
@@ -972,8 +1305,71 @@ index 4446711..73fe8c8 100644
      .takes_context_menu();
  
  // --- Tabs -----------------------------------------------------------------------
+diff --git a/crates/aluminium-core/src/tree/composite/kinds/views.rs b/crates/aluminium-core/src/tree/composite/kinds/views.rs
+index 744b574..d6599bc 100644
+--- a/crates/aluminium-core/src/tree/composite/kinds/views.rs
++++ b/crates/aluminium-core/src/tree/composite/kinds/views.rs
+@@ -181,6 +181,21 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
+     if let Value::Int(restarts) = c.value("maxRestarts") {
+         web = web.max_restarts(restarts.clamp(0, u32::MAX as i64) as u32);
+     }
++    if c.choice("opens") != "Anything" {
++        let (own, secure) = (c.text("url"), c.choice("opens") == "Https");
++        let refused = c.emitter_with(|url| NodeEventKind::LoadFailed {
++            url,
++            reason: crate::protocol::WebViewFailureReason::Refused,
++            detail: String::new(),
++        });
++        web = web.on_navigation(move |to| {
++            let may = may_open(&own, &to.url, secure);
++            if !may {
++                refused(to.url.clone());
++            }
++            may && !to.new_window
++        });
++    }
+     web.handle(&handle)
+         .on_navigated(c.emitter_with(NodeEventKind::Navigated))
+         .on_title_changed(c.emitter_with(NodeEventKind::TitleChanged))
+@@ -213,6 +228,18 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
+         "Each write of `true` loads the page again, in order with `postMessage`.",
+     )
+     .stream(),
++    PropSpec::choice(
++        "opens",
++        &["Anything", "SameOrigin", "Https"],
++        "Anything",
++        "Where a link, a form, a script or a redirect may lead the page: to the scheme, host \
++         and port of `url` only, or to those, any `https` address that is not on this computer and \
++         what it makes itself (`about:`, `data:`, `blob:`). Anything else does not load, and is \
++         a `LoadFailed` with the reason `Refused`. WebKitGTK does not tell a frame in the page \
++         from the page, so there this is for its frames, too. Elsewhere a frame loads, whatever \
++         this says, unless it is of another server of this computer than the page is: that is \
++         a `LoadFailed` with the reason `FrameRefused`, and the page stays.",
++    ),
+     PropSpec::new(
+         "maxRestarts",
+         PropType::Int,
+@@ -265,6 +292,17 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
+     "DownloadChanged",
+ ]);
+ 
++/// Whether a page at `own` may lead to `to`, both as an engine writes them.
++fn may_open(own: &str, to: &str, secure: bool) -> bool {
++    use crate::protocol::{is_this_computer, web_origin};
++    let Some(there) = web_origin(to) else {
++        let made = |scheme: &str| to.to_ascii_lowercase().starts_with(scheme);
++        return secure && ["about:", "data:", "blob:"].iter().any(|s| made(s));
++    };
++    (secure && there.starts_with("https://") && !is_this_computer(&there))
++        || web_origin(own) == Some(there)
++}
++
+ pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view::LogView", |c| {
+     // Kept across renders: it holds what was appended before the log was
+     // shown, and re-renders keep its widget and lines.
 diff --git a/crates/aluminium-core/src/tree/composite/tests.rs b/crates/aluminium-core/src/tree/composite/tests.rs
-index 05dfbe3..618520f 100644
+index 05dfbe3..dfac3e4 100644
 --- a/crates/aluminium-core/src/tree/composite/tests.rs
 +++ b/crates/aluminium-core/src/tree/composite/tests.rs
 @@ -3143,6 +3143,87 @@ fn a_sidebar_reports_the_users_choice_not_the_clients() {
@@ -1064,6 +1460,148 @@ index 05dfbe3..618520f 100644
  /// Tabs show the selected tab's content, keep the others, and report the
  /// user's switch.
  #[test]
+@@ -4327,6 +4408,141 @@ fn a_web_view_reloads_once_per_write() {
+     assert_eq!(ui.widget(web(&ui)).chrome.reloads, 0, "the new one");
+ }
+ 
++/// Where a page may lead is `opens`'s to say. What may not load is reported,
++/// and what the page showed stays.
++#[test]
++fn a_web_view_opens_only_what_it_may() {
++    use crate::protocol::{NavigationKind, WebViewFailureReason};
++    let own = "http://[::1]:4100/basket?a=b";
++    let same = [
++        "http://[::1]:4100/",
++        "HTTP://[::1]:4100?x",
++        "http://[::1]:4100/a#b",
++    ];
++    let other = [
++        "http://[::1]:4101/",
++        "http://[::1]:41000/",
++        "http://[::1]/",
++        "http://127.0.0.1:4100/",
++        "http://localhost:4100/",
++        "http://[::1]:4100@example.com/",
++        "http://[::1]:4100.example.com/",
++        "http://example.com/?http://[::1]:4100/",
++        "https://[::1]:4100/",
++        "file:///etc/hosts",
++        "http://",
++        "",
++    ];
++    let secure = [
++        "https://example.com/",
++        "https://example.com:8443/a",
++        "about:blank",
++        "data:text/html,x",
++        "blob:http://[::1]:4100/x",
++    ];
++    for opens in ["Anything", "SameOrigin", "Https"] {
++        let mut ui = client(&[
++            create(1, "WebView"),
++            prop(1, "url", text(own)),
++            prop(1, "opens", text(opens)),
++            Op::Listen {
++                id: NodeId(1),
++                events: EventMask::CONTENT,
++            },
++            open(1),
++        ]);
++        let web = ui.only(WidgetKind::WebView);
++        let all = same
++            .iter()
++            .map(|url| (url, true))
++            .chain(other.iter().map(|url| (url, opens == "Anything")))
++            .chain(secure.iter().map(|url| (url, opens != "SameOrigin")));
++        for (url, may) in all {
++            for kind in [NavigationKind::LinkActivated, NavigationKind::Redirect] {
++                ui.core().take_app_events();
++                let before = ui.widget(web).chrome.current_url.clone();
++                assert_eq!(ui.navigate(web, url, kind, false), may, "{opens}: {url}");
++                let said: Vec<_> = ui.core().take_app_events();
++                let [AppEvent::Node { kind, .. }] = &said[..] else {
++                    panic!("{opens}: {url}: {said:?}");
++                };
++                if may {
++                    assert_eq!(kind, &NodeEventKind::Navigated(url.to_string()));
++                    continue;
++                }
++                assert_eq!(
++                    kind,
++                    &NodeEventKind::LoadFailed {
++                        url: url.to_string(),
++                        reason: WebViewFailureReason::Refused,
++                        detail: String::new(),
++                    }
++                );
++                assert_eq!(ui.widget(web).chrome.current_url, before);
++            }
++        }
++        // What this computer serves is for the pages of that same server, in
++        // every mode, and wherever in the page it is.
++        let here = [
++            "127.0.0.1",
++            "127.9.9.9",
++            "0.0.0.0",
++            "[::1]",
++            "[::]",
++            "[::ffff:7f00:1]",
++            "localhost",
++            "LocalHost.",
++            "notes.appliance.localhost",
++            "somebody@localhost",
++        ];
++        let frames = here
++            .iter()
++            .flat_map(|host| ["http", "https"].map(|s| (format!("{s}://{host}:4101/a?b"), false)))
++            .chain(same.iter().map(|url| (url.to_string(), true)))
++            .chain(
++                [
++                    "http://192.168.1.2:4100/",
++                    "https://localhost.example.com/",
++                    "https://example.com/?http://localhost/",
++                    "about:srcdoc",
++                    "data:text/html,x",
++                ]
++                .map(|url| (url.to_string(), true)),
++            );
++        for (url, may) in frames {
++            ui.core().take_app_events();
++            let back = ui.navigate(web, own, NavigationKind::LinkActivated, false);
++            assert!(back, "{opens}");
++            ui.core().take_app_events();
++            assert_eq!(ui.load_frame(web, &url), may, "{opens}: {url}");
++            let said: Vec<_> = ui.core().take_app_events();
++            match &said[..] {
++                [] => assert!(may, "{opens}: {url}"),
++                [AppEvent::Node { kind, .. }] => assert_eq!(
++                    kind,
++                    &NodeEventKind::LoadFailed {
++                        url: url.clone(),
++                        reason: WebViewFailureReason::FrameRefused,
++                        detail: String::new(),
++                    }
++                ),
++                _ => panic!("{opens}: {url}: {said:?}"),
++            }
++            assert_eq!(ui.widget(web).chrome.current_url, own);
++            if url.starts_with("https") && !may {
++                let went = ui.navigate(web, &url, NavigationKind::LinkActivated, false);
++                assert_eq!(went, opens == "Anything", "{opens}: {url}");
++            }
++        }
++        // No page opens a window. The client hears of one that led elsewhere.
++        for (url, told) in [(same[0], 0), (other[0], usize::from(opens != "Anything"))] {
++            ui.core().take_app_events();
++            assert!(!ui.navigate(web, url, NavigationKind::LinkActivated, true));
++            assert_eq!(ui.core().take_app_events().len(), told, "{opens}: {url}");
++        }
++    }
++}
++
+ /// A split view's detail, its widths and what they build match the Rust
+ /// builder; stacked, `detailShown` chooses the pane and the Back button
+ /// writes it back and reports it.
 diff --git a/crates/aluminium-core/src/tree/mod.rs b/crates/aluminium-core/src/tree/mod.rs
 index a4f7ddc..8c6a1c6 100644
 --- a/crates/aluminium-core/src/tree/mod.rs
@@ -1148,7 +1686,7 @@ index 98fc463..919c617 100644
          self.attach(root, NativeParent::Window(window), window);
          self.layout_dirty = true;
 diff --git a/crates/aluminium-core/src/tree/wire/tags.rs b/crates/aluminium-core/src/tree/wire/tags.rs
-index 620de98..01ce63a 100644
+index 620de98..79a233e 100644
 --- a/crates/aluminium-core/src/tree/wire/tags.rs
 +++ b/crates/aluminium-core/src/tree/wire/tags.rs
 @@ -50,6 +50,7 @@ pub(super) fn index_op(value: &Op) -> u8 {
@@ -1167,7 +1705,16 @@ index 620de98..01ce63a 100644
      }
  }
  
-@@ -1031,8 +1033,12 @@ fn every_variant_encodes_as_its_declaration_index() {
+@@ -847,6 +849,8 @@ fn index_web_view_failure_reason(value: &WebViewFailureReason) -> u8 {
+         WebViewFailureReason::ProcessEnded => 4,
+         WebViewFailureReason::EngineUnavailable => 5,
+         WebViewFailureReason::Other => 6,
++        WebViewFailureReason::Refused => 7,
++        WebViewFailureReason::FrameRefused => 8,
+     }
+ }
+ 
+@@ -1031,8 +1035,12 @@ fn every_variant_encodes_as_its_declaration_index() {
              message: String::new(),
              priority: AnnouncementPriority::Polite,
          },
@@ -1181,7 +1728,7 @@ index 620de98..01ce63a 100644
      for (i, value) in samples.iter().enumerate() {
          assert_eq!(
              index_op(value) as usize,
-@@ -1175,8 +1181,9 @@ fn every_variant_encodes_as_its_declaration_index() {
+@@ -1175,8 +1183,9 @@ fn every_variant_encodes_as_its_declaration_index() {
              download: 1,
              state: WebDownloadState::Cancelled,
          },
@@ -1192,7 +1739,21 @@ index 620de98..01ce63a 100644
      for (i, value) in samples.iter().enumerate() {
          assert_eq!(
              index_node_event_kind(value) as usize,
-@@ -3852,6 +3859,12 @@ fn download_payloads() {
+@@ -2751,10 +2760,12 @@ fn every_variant_encodes_as_its_declaration_index() {
+         WebViewFailureReason::ProcessEnded,
+         WebViewFailureReason::EngineUnavailable,
+         WebViewFailureReason::Other,
++        WebViewFailureReason::Refused,
++        WebViewFailureReason::FrameRefused,
+     ];
+     assert_eq!(
+         samples.len(),
+-        7,
++        9,
+         "one sample per variant of WebViewFailureReason"
+     );
+     for (i, value) in samples.iter().enumerate() {
+@@ -3852,6 +3863,12 @@ fn download_payloads() {
          },
          &[24, 33, 1, 2, 1, b'm', 1],
      );
@@ -1510,6 +2071,18 @@ index b0a3787..329f1b4 100644
              AccessibilityRole::Button => (NSAccessibilityButtonRole, None),
              AccessibilityRole::Link => (NSAccessibilityLinkRole, None),
              AccessibilityRole::Checkbox => (NSAccessibilityCheckBoxRole, None),
+diff --git a/crates/aluminium-macos/src/appkit/app.rs b/crates/aluminium-macos/src/appkit/app.rs
+index 90133d0..ae03535 100644
+--- a/crates/aluminium-macos/src/appkit/app.rs
++++ b/crates/aluminium-macos/src/appkit/app.rs
+@@ -697,6 +697,7 @@ impl Shared {
+             self.rebuild_key_loops();
+         }
+         self.finish_focus();
++        self.sync_list_ring();
+         for (window, appearance) in appearances {
+             self.report_appearance(window, appearance);
+         }
 diff --git a/crates/aluminium-macos/src/appkit/context_menu.rs b/crates/aluminium-macos/src/appkit/context_menu.rs
 index 1c4a0d2..a1a23a3 100644
 --- a/crates/aluminium-macos/src/appkit/context_menu.rs
@@ -1547,6 +2120,39 @@ index 1c4a0d2..a1a23a3 100644
      )
  }
  
+diff --git a/crates/aluminium-macos/src/appkit/focus.rs b/crates/aluminium-macos/src/appkit/focus.rs
+index 3a4ae50..fff1eda 100644
+--- a/crates/aluminium-macos/src/appkit/focus.rs
++++ b/crates/aluminium-macos/src/appkit/focus.rs
+@@ -387,6 +387,28 @@ impl Shared {
+         }
+     }
+ 
++    /// Give the focused list its ring, or none (see
++    /// [`ring_unless_selection_shows`](super::surface::ring_unless_selection_shows)).
++    /// Called once a batch is applied, where a moved focus and a new
++    /// selection both end, and with the row step, after rows have scrolled.
++    pub(super) fn sync_list_ring(&self) {
++        let (surface, table) = {
++            let st = self.state.borrow();
++            let entry = st.focused.and_then(|id| st.widgets.get(&id));
++            match entry.map(|entry| &entry.widget) {
++                Some(NativeWidget::Surface(surface)) => (Some(surface.retain()), None),
++                Some(NativeWidget::Table(table)) => (None, Some(table.view.retain())),
++                _ => return,
++            }
++        };
++        if let Some(surface) = surface {
++            super::surface::ring_unless_selection_shows(&surface);
++        }
++        if let Some(table) = table {
++            table.ring_unless_selection_shows();
++        }
++    }
++
+     /// Make `id`'s view the first responder of its window, and that window
+     /// the focus window.
+     fn request_focus(self: &Rc<Self>, id: WidgetId) {
 diff --git a/crates/aluminium-macos/src/appkit/menu.rs b/crates/aluminium-macos/src/appkit/menu.rs
 index a256154..c96003f 100644
 --- a/crates/aluminium-macos/src/appkit/menu.rs
@@ -1757,6 +2363,137 @@ index a256154..c96003f 100644
      #[test]
      fn shortcuts_map_to_key_equivalents() {
          let (key, mask) = key_equivalent(Shortcut::new(
+diff --git a/crates/aluminium-macos/src/appkit/row_step.rs b/crates/aluminium-macos/src/appkit/row_step.rs
+index 13a6f38..33f24ca 100644
+--- a/crates/aluminium-macos/src/appkit/row_step.rs
++++ b/crates/aluminium-macos/src/appkit/row_step.rs
+@@ -110,6 +110,7 @@ impl Shared {
+             self.core.run_row_step();
+             // The native tables' rounds (`table/`, W6-G).
+             self.tables_step();
++            self.sync_list_ring();
+         }
+     }
+ }
+diff --git a/crates/aluminium-macos/src/appkit/surface.rs b/crates/aluminium-macos/src/appkit/surface.rs
+index d0127cf..76920ab 100644
+--- a/crates/aluminium-macos/src/appkit/surface.rs
++++ b/crates/aluminium-macos/src/appkit/surface.rs
+@@ -1565,6 +1565,51 @@ fn shape_mask(path: &CGPath, bounds: NSRect) -> Retained<CALayer> {
+     Retained::into_super(mask)
+ }
+ 
++/// Whether at least half the height of `row` is in `visible`, in the same
++/// coordinates: less of a selected row is easily missed.
++pub(super) fn mostly_in_sight(row: NSRect, visible: NSRect) -> bool {
++    let top = row.origin.y.max(visible.origin.y);
++    let bottom = (row.origin.y + row.size.height).min(visible.origin.y + visible.size.height);
++    visible.size.width > 0.0 && bottom > top && bottom - top >= row.size.height / 2.0
++}
++
++/// Whether a selected row of the list `list` is in sight. A list in one of
++/// its rows has a selection of its own.
++fn shows_selected_row(list: &NSView) -> bool {
++    list.subviews().iter().any(|view| {
++        if view.isHidden() {
++            return false;
++        }
++        let role = view
++            .downcast_ref::<SurfaceView>()
++            .and_then(|surface| surface.ivars().explicit_role.get());
++        match role {
++            Some(AccessibilityRole::ListItem) => {
++                view.isAccessibilitySelected() && mostly_in_sight(view.bounds(), view.visibleRect())
++            }
++            Some(AccessibilityRole::List) => false,
++            _ => shows_selected_row(&view),
++        }
++    })
++}
++
++/// The system's own lists show where the keyboard is by their selected row,
++/// and have no ring round them. So a list has its ring only while no
++/// selected row is in sight, when there is nothing else to see.
++pub(super) fn ring_unless_selection_shows(list: &SurfaceView) {
++    if list.ivars().explicit_role.get() != Some(AccessibilityRole::List) {
++        return;
++    }
++    let ring = if shows_selected_row(list) {
++        NSFocusRingType::None
++    } else {
++        NSFocusRingType::Default
++    };
++    if list.focusRingType() != ring {
++        list.setFocusRingType(ring);
++    }
++}
++
+ /// Whether `view` sits in a list row: its nearest surface ancestor has the
+ /// `ListItem` role (a `List`'s rows; see `icons::ROW_ICON_BOX`).
+ pub(super) fn in_list_row(view: &NSView) -> bool {
+diff --git a/crates/aluminium-macos/src/appkit/table/view.rs b/crates/aluminium-macos/src/appkit/table/view.rs
+index 3732b5a..86bec45 100644
+--- a/crates/aluminium-macos/src/appkit/table/view.rs
++++ b/crates/aluminium-macos/src/appkit/table/view.rs
+@@ -23,9 +23,9 @@ use objc2::{
+ };
+ use objc2_app_kit::{
+     NSBackgroundStyle, NSBezierPath, NSClipView, NSColor, NSControlTextEditingDelegate, NSEvent,
+-    NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
+-    NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
+-    NSView,
++    NSFocusRingType, NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableRowView,
++    NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea,
++    NSTrackingAreaOptions, NSView,
+ };
+ use objc2_foundation::{
+     NSIndexSet, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+@@ -337,6 +337,7 @@ define_class!(
+ 
+         #[unsafe(method(tableViewSelectionDidChange:))]
+         fn selection_did_change(&self, _notification: &NSNotification) {
++            self.ring_unless_selection_shows();
+             if !self.ivars().syncing.get() {
+                 super::native_selection_changed(self);
+             }
+@@ -574,6 +575,37 @@ impl AluTableView {
+         self.ivars().syncing.set(was);
+     }
+ 
++    /// As in the system's own lists, the selected row says by its colour that
++    /// the list has the keyboard, and no ring is drawn round the list. Only
++    /// while no selected row is in sight is the ring all there is to see.
++    pub(in super::super) fn ring_unless_selection_shows(&self) {
++        let mut visible = self.visibleRect();
++        // The header lies over the rows.
++        let header = super::native_header_height(self);
++        if let Some(scroll) = self.enclosingScrollView() {
++            let under = scroll.contentView().bounds().origin.y + header - visible.origin.y;
++            if under > 0.0 {
++                visible.origin.y += under;
++                visible.size.height = (visible.size.height - under).max(0.0);
++            }
++        }
++        let rows = self.rowsInRect(visible);
++        let shows = (rows.location..rows.location + rows.length)
++            .map(|row| row as NSInteger)
++            .any(|row| {
++                self.isRowSelected(row)
++                    && super::super::surface::mostly_in_sight(self.rectOfRow(row), visible)
++            });
++        let ring = if shows {
++            NSFocusRingType::None
++        } else {
++            NSFocusRingType::Default
++        };
++        if self.focusRingType() != ring {
++            self.setFocusRingType(ring);
++        }
++    }
++
+     /// The native selection, as ranges.
+     pub(super) fn native_ranges(&self) -> Vec<RowRange> {
+         index_set_ranges(&self.selectedRowIndexes())
 diff --git a/crates/aluminium-macos/src/appkit/toolbar.rs b/crates/aluminium-macos/src/appkit/toolbar.rs
 index 0cfdd28..98dbf52 100644
 --- a/crates/aluminium-macos/src/appkit/toolbar.rs
@@ -2107,6 +2844,174 @@ index 0cfdd28..98dbf52 100644
              }
          }
      }
+diff --git a/crates/aluminium-macos/tests/native/macos/sidebar.rs b/crates/aluminium-macos/tests/native/macos/sidebar.rs
+index 762c25d..f95b289 100644
+--- a/crates/aluminium-macos/tests/native/macos/sidebar.rs
++++ b/crates/aluminium-macos/tests/native/macos/sidebar.rs
+@@ -6,7 +6,8 @@
+ 
+ use std::cell::RefCell;
+ 
+-use aluminium_core::inspect::BackendTestDriver;
++use aluminium_core::components::shell::{NavigationSplit, Sidebar, SidebarItem, SidebarSection};
++use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+ use aluminium_core::prelude::*;
+ use aluminium_core::{
+     Icon, Pane, SplitChange, SplitView, Toolbar, ToolbarItem, ToolbarPlacement, WidgetKind,
+@@ -17,12 +18,12 @@ use aluminium_macos::MacosTestDriver;
+ use objc2::rc::Retained;
+ use objc2::MainThreadMarker;
+ use objc2_app_kit::{
+-    NSSplitViewController, NSSplitViewItem, NSSplitViewItemBehavior, NSView, NSWindowStyleMask,
+-    NSWindowTitleVisibility,
++    NSFocusRingType, NSSplitViewController, NSSplitViewItem, NSSplitViewItemBehavior, NSView,
++    NSWindowStyleMask, NSWindowTitleVisibility,
+ };
+ use objc2_foundation::{NSPoint, NSRect};
+ 
+-use super::common::{driver, find_text, make_key, only, QUIET, SETTLE};
++use super::common::{click_native, driver, find_text, make_key, only, QUIET, SETTLE};
+ 
+ pub const TESTS: &[(&str, fn())] = &[
+     (
+@@ -89,6 +90,10 @@ pub const TESTS: &[(&str, fn())] = &[
+         "sidebar::closing_the_window_removes_the_layouts_observer",
+         closing_the_window_removes_the_layouts_observer,
+     ),
++    (
++        "sidebar::a_sidebar_has_a_ring_only_while_no_selected_row_is_in_sight",
++        a_sidebar_has_a_ring_only_while_no_selected_row_is_in_sight,
++    ),
+ ];
+ 
+ thread_local! {
+@@ -962,3 +967,73 @@ fn a_window_resize_keeps_three_panes_dividers() {
+     let changes = take_changes();
+     assert!(changes.is_empty(), "the resize is reported: {changes:?}");
+ }
++
++/// A sidebar's selected row shows where the keyboard is, as in the system's
++/// own sidebars; the ring round its list is for when there is none.
++fn a_sidebar_has_a_ring_only_while_no_selected_row_is_in_sight() {
++    let place = signal(None::<usize>);
++    let app = App::new().window(
++        Window::new("Main", move || {
++            NavigationSplit::new(
++                move || {
++                    let rows = (1..40).map(|n| SidebarItem::new(n, format!("Row {n}")));
++                    let home = SidebarSection::untitled().item(SidebarItem::new(0, "Home"));
++                    Sidebar::new(place).section(rows.fold(home, |section, row| section.item(row)))
++                },
++                move || Button::new("Clear").on_click(move || place.set(None)),
++            )
++            .into()
++        })
++        .size(900.0, 400.0),
++    );
++    let mut driver = driver(app);
++    make_key(&mut driver, WindowId(1));
++    let mut list = None;
++    for _ in 0..8 {
++        driver
++            .key_press(WindowId(1), Key::Tab, Modifiers::NONE)
++            .unwrap();
++        driver.pump(SETTLE);
++        list = driver.widget_ids().into_iter().find(|&id| {
++            let snapshot = driver.snapshot(id).unwrap();
++            snapshot.focused && snapshot.a11y_role.as_deref() == Some("AXList")
++        });
++        if list.is_some() {
++            break;
++        }
++    }
++    let list = driver.view(list.expect("Tab reaches the list")).unwrap();
++    assert_eq!(list.focusRingType(), NSFocusRingType::Default);
++    driver
++        .key_press(WindowId(1), Key::ArrowDown, Modifiers::NONE)
++        .unwrap();
++    driver.pump(SETTLE);
++    assert!(place.get().is_some(), "an arrow key chooses a row");
++    assert_eq!(list.focusRingType(), NSFocusRingType::None);
++    let clear = only(&driver, WidgetKind::Button);
++    driver.perform(clear, NativeAction::Click);
++    driver.pump(SETTLE);
++    assert_eq!(place.get(), None);
++    assert_eq!(list.focusRingType(), NSFocusRingType::Default);
++
++    // A click chooses a row and gives its list the keyboard at once.
++    let home = find_text(&driver, "Home");
++    let home = driver.view(home).unwrap();
++    click_native(&mut driver, &home);
++    driver.pump(SETTLE);
++    assert_eq!(place.get(), Some(0));
++    assert_eq!(list.focusRingType(), NSFocusRingType::None);
++
++    // Scrolled away the row shows nothing, until it is back.
++    let scroll = home.enclosingScrollView().expect("the sidebar scrolls");
++    let clip = scroll.contentView();
++    for (y, ring) in [
++        (400.0, NSFocusRingType::Default),
++        (0.0, NSFocusRingType::None),
++    ] {
++        clip.scrollToPoint(NSPoint::new(0.0, y));
++        scroll.reflectScrolledClipView(&clip);
++        driver.pump(SETTLE);
++        assert_eq!(list.focusRingType(), ring, "scrolled to {y}");
++    }
++}
+diff --git a/crates/aluminium-macos/tests/native/macos/table.rs b/crates/aluminium-macos/tests/native/macos/table.rs
+index 28b8941..1516fa2 100644
+--- a/crates/aluminium-macos/tests/native/macos/table.rs
++++ b/crates/aluminium-macos/tests/native/macos/table.rs
+@@ -19,7 +19,8 @@ use objc2::rc::Retained;
+ use objc2::runtime::AnyObject;
+ use objc2::{msg_send, MainThreadOnly, Message};
+ use objc2_app_kit::{
+-    NSEvent, NSEventModifierFlags, NSEventType, NSScrollView, NSScrollerStyle, NSTableView, NSView,
++    NSEvent, NSEventModifierFlags, NSEventType, NSFocusRingType, NSScrollView, NSScrollerStyle,
++    NSTableView, NSView,
+ };
+ use objc2_foundation::{NSArray, NSNumber, NSPoint, NSString};
+ 
+@@ -38,6 +39,10 @@ pub const TESTS: &[(&str, fn())] = &[
+         "table::shift_click_extends_from_the_anchor_and_command_click_toggles",
+         shift_click_extends_from_the_anchor_and_command_click_toggles,
+     ),
++    (
++        "table::a_list_has_a_ring_only_while_no_selected_row_is_in_sight",
++        a_list_has_a_ring_only_while_no_selected_row_is_in_sight,
++    ),
+     (
+         "table::space_continues_a_typed_prefix_and_toggles_nothing",
+         space_continues_a_typed_prefix_and_toggles_nothing,
+@@ -387,6 +392,27 @@ fn shift_click_extends_from_the_anchor_and_command_click_toggles() {
+     assert!(has(&d, id, 7) && has(&d, id, 9));
+ }
+ 
++/// The selected row shows where the keyboard is, as in the system's own
++/// lists; the ring round the list is for when there is none.
++fn a_list_has_a_ring_only_while_no_selected_row_is_in_sight() {
++    let mut d = driver(machines(50, true));
++    let id = table_of(&d);
++    let ring = |d: &MacosTestDriver| table_view(d, id).focusRingType();
++    assert_eq!(ring(&d), NSFocusRingType::Default);
++    d.click_table_row(id, 3, Modifiers::NONE).unwrap();
++    assert_eq!(ring(&d), NSFocusRingType::None);
++    // Scrolled away the row shows nothing, until it is back.
++    d.scroll_table(id, 30).unwrap();
++    d.pump(SETTLE);
++    assert_eq!(ring(&d), NSFocusRingType::Default);
++    d.scroll_table(id, 0).unwrap();
++    d.pump(SETTLE);
++    assert_eq!(ring(&d), NSFocusRingType::None);
++    d.click_table_row(id, 3, Modifiers::META).unwrap();
++    assert!(!has(&d, id, 3));
++    assert_eq!(ring(&d), NSFocusRingType::Default);
++}
++
+ /// On macOS Space toggles nothing (§3.5: Ctrl-Space toggles on Windows and
+ /// GNOME only): it continues a typed prefix, and alone it passes.
+ fn space_continues_a_typed_prefix_and_toggles_nothing() {
 diff --git a/crates/aluminium-node/src/lib.rs b/crates/aluminium-node/src/lib.rs
 index dbef2e6..edf00fb 100644
 --- a/crates/aluminium-node/src/lib.rs
@@ -3236,6 +4141,51 @@ index 801faed..12ca40f 100644
  #[test]
  fn without_wrap_a_long_line_stays_one_line_and_scrolls_sideways() {
      let _serial = serial();
+diff --git a/crates/aluminium-windows/src/win32/web_view.rs b/crates/aluminium-windows/src/win32/web_view.rs
+index 412dc0a..5a284ae 100644
+--- a/crates/aluminium-windows/src/win32/web_view.rs
++++ b/crates/aluminium-windows/src/win32/web_view.rs
+@@ -1149,6 +1149,10 @@ fn controller_ready(
+             &NavigationStartingEventHandler::create(handler(&weak, id, navigation_starting)),
+             &mut token,
+         );
++        let _ = webview.add_FrameNavigationStarting(
++            &NavigationStartingEventHandler::create(handler(&weak, id, frame_starting)),
++            &mut token,
++        );
+         let _ = webview.add_ContentLoading(
+             &ContentLoadingEventHandler::create(handler(&weak, id, content_loading)),
+             &mut token,
+@@ -1530,6 +1534,29 @@ fn navigation_starting(
+     }
+ }
+ 
++/// A frame in the page, however deep, is about to load. The core is not
++/// asked: see [`WebViewFailure::of_frame`].
++fn frame_starting(
++    shared: &Rc<Shared>,
++    id: WidgetId,
++    args: ICoreWebView2NavigationStartingEventArgs,
++) {
++    let (mut uri, mut page) = (PWSTR::null(), PWSTR::null());
++    // SAFETY: out-parameters of a live event's arguments and its view.
++    unsafe {
++        let _ = args.Uri(&mut uri);
++        if let Some(webview) = webview(shared, id) {
++            let _ = webview.Source(&mut page);
++        }
++    }
++    let failure = WebViewFailure::of_frame(id, &take_string(page), &take_string(uri));
++    if let Some(failure) = failure {
++        // SAFETY: the event's arguments are live for the handler.
++        let _ = unsafe { args.SetCancel(true) };
++        report_failure(shared, failure);
++    }
++}
++
+ /// Why a navigation that completed without success failed, if it did: a
+ /// load that was stopped (a newer one, `window.stop()`, a download) has
+ /// not, nor has one the server answered, whatever its status.
 diff --git a/crates/aluminium-windows/src/win32/widgets.rs b/crates/aluminium-windows/src/win32/widgets.rs
 index 5f3a3de..d4a5af4 100644
 --- a/crates/aluminium-windows/src/win32/widgets.rs
@@ -3682,10 +4632,33 @@ index f15c716..36f1d71 100644
          refused();
          rejectedRequests(event.Rejected.error);
 diff --git a/packages/aluminium-ts/schema.js b/packages/aluminium-ts/schema.js
-index 149ad9b..2396f87 100644
+index 149ad9b..6968567 100644
 --- a/packages/aluminium-ts/schema.js
 +++ b/packages/aluminium-ts/schema.js
-@@ -6260,9 +6260,10 @@ export const schema = {
+@@ -5055,6 +5055,22 @@ export const schema = {
+           "stream": true,
+           "type": "Bool"
+         },
++        {
++          "bound": false,
++          "default": "Anything",
++          "doc": "Where a link, a form, a script or a redirect may lead the page: to the scheme, host and port of `url` only, or to those, any `https` address that is not on this computer and what it makes itself (`about:`, `data:`, `blob:`). Anything else does not load, and is a `LoadFailed` with the reason `Refused`. WebKitGTK does not tell a frame in the page from the page, so there this is for its frames, too. Elsewhere a frame loads, whatever this says, unless it is of another server of this computer than the page is: that is a `LoadFailed` with the reason `FrameRefused`, and the page stays.",
++          "fields": [],
++          "name": "opens",
++          "names": [
++            "Anything",
++            "SameOrigin",
++            "Https"
++          ],
++          "reportedBy": null,
++          "required": false,
++          "stream": false,
++          "type": "Enum"
++        },
+         {
+           "bound": false,
+           "default": null,
+@@ -6260,9 +6276,10 @@ export const schema = {
          "Hidden"
        ],
        "contextMenu": true,
@@ -3698,7 +4671,7 @@ index 149ad9b..2396f87 100644
        ],
        "name": "Sidebar",
        "outerLayout": true,
-@@ -6994,7 +6995,8 @@ export const schema = {
+@@ -6994,7 +7011,8 @@ export const schema = {
      "AccessibilityAdjusted",
      "RowMenuShown",
      "DownloadRequested",
@@ -3708,7 +4681,7 @@ index 149ad9b..2396f87 100644
    ],
    "nodeIdReserved": "9223372036854775808",
    "nodeKinds": [
-@@ -9490,6 +9492,18 @@ export const schema = {
+@@ -9490,6 +9508,18 @@ export const schema = {
              ]
            }
          },
@@ -3727,7 +4700,7 @@ index 149ad9b..2396f87 100644
          "4": {
            "ValueChanged": {
              "NEWTYPE": "F64"
-@@ -10102,6 +10116,24 @@ export const schema = {
+@@ -10102,6 +10132,24 @@ export const schema = {
              ]
            }
          },
@@ -3752,11 +4725,33 @@ index 149ad9b..2396f87 100644
          "4": {
            "RemoveNode": {
              "STRUCT": [
+@@ -12090,6 +12138,12 @@ export const schema = {
+         },
+         "6": {
+           "Other": "UNIT"
++        },
++        "7": {
++          "Refused": "UNIT"
++        },
++        "8": {
++          "FrameRefused": "UNIT"
+         }
+       }
+     },
 diff --git a/packages/aluminium-ts/ui.d.ts b/packages/aluminium-ts/ui.d.ts
-index 502a51c..7ff99e9 100644
+index 502a51c..9adc70a 100644
 --- a/packages/aluminium-ts/ui.d.ts
 +++ b/packages/aluminium-ts/ui.d.ts
-@@ -1518,11 +1518,13 @@ export interface SidebarProps extends CommonProps, LayoutProps {
+@@ -1206,6 +1206,8 @@ export interface WebViewProps extends CommonProps, LayoutProps {
+   onDownload?: import('./index.js').DownloadHandler;
+   /** The page's address. */
+   url: Dynamic<string>;
++  /** Where a link, a form, a script or a redirect may lead the page: to the scheme, host and port of `url` only, or to those, any `https` address that is not on this computer and what it makes itself (`about:`, `data:`, `blob:`). Anything else does not load, and is a `LoadFailed` with the reason `Refused`. WebKitGTK does not tell a frame in the page from the page, so there this is for its frames, too. Elsewhere a frame loads, whatever this says, unless it is of another server of this computer than the page is: that is a `LoadFailed` with the reason `FrameRefused`, and the page stays. Default: `'anything'`. */
++  opens?: Dynamic<'anything' | 'sameOrigin' | 'https'>;
+   /** How many times in a row the page starts again after its process ended (the platform view's default, 3, when unset). */
+   maxRestarts?: Dynamic<number>;
+   /** Download policy. */
+@@ -1518,11 +1520,13 @@ export interface SidebarProps extends CommonProps, LayoutProps {
    footerAction?: SlotChild;
    /** The user changed the selection. */
    onSelect?: (key: string | null) => void;
@@ -3772,7 +4767,7 @@ index 502a51c..7ff99e9 100644
  
  /** Props of {@link Tabs}. */
 diff --git a/packages/aluminium-ts/wire.d.ts b/packages/aluminium-ts/wire.d.ts
-index 65c4784..e17a220 100644
+index 65c4784..84a92e0 100644
 --- a/packages/aluminium-ts/wire.d.ts
 +++ b/packages/aluminium-ts/wire.d.ts
 @@ -766,6 +766,10 @@ export type NodeEventKind =
@@ -3797,3 +4792,14 @@ index 65c4784..e17a220 100644
    } };
  
  export type OpError =
+@@ -1456,7 +1464,9 @@ export type WebViewFailureReason =
+   | 'Certificate'
+   | 'ProcessEnded'
+   | 'EngineUnavailable'
+-  | 'Other';
++  | 'Other'
++  | 'Refused'
++  | 'FrameRefused';
+ 
+ export type WidgetId = number;
+ 

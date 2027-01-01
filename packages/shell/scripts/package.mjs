@@ -424,6 +424,9 @@ plist(inside('Info.plist'), {
       'appliance.localhost': { NSExceptionAllowsInsecureHTTPLoads: true, NSIncludesSubdomains: true },
     },
   },
+  // macOS shows this when it asks about the local network. The ports of a VM do not go through it.
+  NSLocalNetworkUsageDescription:
+    'Appliance needs this only when you, a project or an app connects to a server on your network.',
   NSHighResolutionCapable: true,
   NSHumanReadableCopyright: 'Copyright © Appliance',
   ApplianceNode: nodeName,

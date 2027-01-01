@@ -1,3 +1,43 @@
+## 1.81.1 (2027-01-01)
+
+### Bug Fixes
+
+- **shell:** send comments to bb when its server is another computer ([#389](https://github.com/lab255/appliance.sh/pull/389))
+- **shell:** no focus ring round a list whose selected row shows the focus ([#390](https://github.com/lab255/appliance.sh/pull/390))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
+## 1.81.0 (2027-01-01)
+
+### Features
+
+- **cli:** check an appliance.json and say what to change ([#375](https://github.com/lab255/appliance.sh/pull/375))
+- **shell:** of this computer, a page has only its own server in its frames ([#386](https://github.com/lab255/appliance.sh/pull/386))
+
+### Bug Fixes
+
+- start VMs whose cluster is from before the release key was kept with them ([#377](https://github.com/lab255/appliance.sh/pull/377))
+- **cli:** sign the separate command for Mac ([#372](https://github.com/lab255/appliance.sh/pull/372))
+- **cli:** let the first deploy to a VM with a name start its cluster ([#379](https://github.com/lab255/appliance.sh/pull/379))
+- **cli:** say what is really missing for images and for the VM engine ([#381](https://github.com/lab255/appliance.sh/pull/381))
+- **cli:** installed apps stay when another machine becomes the active one ([#385](https://github.com/lab255/appliance.sh/pull/385))
+- **desktop:** let the command in the Mac app compile while it runs ([#373](https://github.com/lab255/appliance.sh/pull/373))
+- **shell:** show the pages of projects in the Mac app ([#378](https://github.com/lab255/appliance.sh/pull/378))
+- **shell:** what a card's output is pressed for, a readable Install Anyway, and how an app is now ([#384](https://github.com/lab255/appliance.sh/pull/384))
+- **shell:** a preview stays at its own address ([#383](https://github.com/lab255/appliance.sh/pull/383))
+- **vm:** reach the ports of a VM on macOS without its network address ([#380](https://github.com/lab255/appliance.sh/pull/380))
+- **vm:** let every agent in a VM answer this computer only ([#382](https://github.com/lab255/appliance.sh/pull/382))
+
+### Documentation
+
+- **rfc:** one project file for running and packaging (RFC 0021) ([#374](https://github.com/lab255/appliance.sh/pull/374))
+
+### ❤️ Thank You
+
+- Eliot Lim @eliotlim
+
 ## 1.80.0 (2027-01-01)
 
 ### Features

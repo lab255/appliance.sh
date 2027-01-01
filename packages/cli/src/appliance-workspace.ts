@@ -5,11 +5,12 @@ import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { ensureHelperBinOnPath } from '@appliance.sh/helper';
-import { applianceV2Input } from '@appliance.sh/sdk';
 import { adapterForType, connectAgent, installCommandFor, readAgentKey, supportedAgentTypes } from './utils/agent.js';
-import { packageRunnableAppliance } from './utils/build-package.js';
+import { noteSecrets, packableManifest, packageRunnableAppliance } from './utils/build-package.js';
+import { parseManifestText, readManifestFile } from './utils/project-file.js';
 import { type EngineCapability, engineCapabilities } from './utils/engine-capabilities.js';
 import { guestContext, vmImages } from './utils/image-build.js';
+import { savedClusterArgs } from './utils/microvm-up.js';
 import {
   DEFAULT_SANDBOX_VM,
   readVmSpec,
@@ -229,26 +230,28 @@ function stop(vm: string, name: string): void {
 
 async function packageProject(name: string, opts: PackageOpts): Promise<void> {
   parseName(name);
-  const text = opts.manifest
-    ? fs.readFileSync(path.resolve(opts.manifest), 'utf8')
-    : guest(opts.vm, `cat ${projectDir(name)}/appliance.json`, `read ${name}'s appliance.json`, true);
-  const parsed = applianceV2Input.safeParse(JSON.parse(text));
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`);
-    throw new Error(`The app manifest is not valid:\n  ${issues.join('\n  ')}`);
-  }
+  const file = opts.manifest && path.resolve(opts.manifest);
+  const raw = file
+    ? readManifestFile(file)
+    : parseManifestText(
+        guest(opts.vm, `cat ${projectDir(name)}/appliance.json`, `read ${name}'s appliance.json`, true)
+      );
+  const manifest = packableManifest(raw, file && path.dirname(file), file && path.basename(file), {
+    isBuilt: false, // in the VM, and not from this folder
+  });
   const result = await packageRunnableAppliance({
-    manifest: parsed.data,
+    manifest,
     // Files the manifest names besides images, such as an icon, sit
     // beside it on this computer.
     projectDir: opts.manifest ? path.dirname(path.resolve(opts.manifest)) : process.cwd(),
-    outputPath: path.resolve(opts.out ?? `${parsed.data.name}.appliance.zip`),
+    outputPath: path.resolve(opts.out ?? `${manifest.name}.appliance.zip`),
     signingKeyPath: opts.sign ? path.resolve(opts.sign) : undefined,
     images: opts.image,
     builds: opts.build,
     buildImage: vmImages(opts.vm, guestContext(`/persist/workspace/${name}`)),
     onStage: step,
   });
+  for (const note of noteSecrets(manifest)) console.log(note);
   console.log(chalk.green(`Packaged ${result.outputPath} (${(result.sizeBytes / 1024 / 1024).toFixed(0)} MB)`));
   console.log(`  Install   appliance runtime install ${result.outputPath}`);
 }
@@ -344,7 +347,7 @@ async function ensureVm(vm: string, opts: OpenOpts, vmSize?: EngineCapability): 
     must(runVm(['create', vm, '--dev', '--docker', ...size.map(String)]), `create VM '${vm}'`);
   }
   if (!vmStatus(vm)?.running) {
-    must(runVm(['up', vm, '--dev']), `start VM '${vm}'`);
+    must(runVm(['up', vm, '--dev', ...(await savedClusterArgs(vm))]), `start VM '${vm}'`);
   } else if (spec && !spec.dev) {
     throw new Error(`VM '${vm}' is running without its development tools.\n${restartHint(vm)}`);
   }

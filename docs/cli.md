@@ -6,16 +6,62 @@ Appliance has two command namespaces. Existing Builder commands remain available
 
 `appliance builder <verb>` routes to the existing command implementation for:
 
-`build`, `package`, `configure`, `deploy`, `deployment`, `destroy`, `dev`, `down`, `env`, `init`, `install`, `link`, `logs`, `manifest`, `open`, `shell`, `stack`, `test`, `unlink`, and `up`.
+`build`, `check`, `package`, `configure`, `deploy`, `deployment`, `destroy`, `dev`, `down`, `env`, `init`, `install`, `link`, `logs`, `manifest`, `open`, `shell`, `stack`, `test`, `unlink`, and `up`.
 
 Use `appliance builder --help` for the descriptions. The top-level `list`, `logs`, and `open` commands retain their existing application/deployment behavior.
+
+### `check`
+
+`appliance check` reads the `appliance.json` of a folder and says what is wrong with it, field by field, with what to write instead. It starts no VM, runs nothing from the folder, opens no connection and writes nothing.
+
+```sh
+appliance check                 # the appliance.json of this folder
+appliance check -d api          # the one of another folder
+appliance check --json          # the same problems, for programs
+appliance check --schema        # the JSON Schema of appliance.json
+```
+
+It ends with exit code 0 when there is no problem, and with 1 when there is one or the file cannot be read. A note says what is worth a look and does not count as a problem. `package` and, for a manifest v1, `dev`, `deploy` and `build` refuse a file with the same sentences.
+
+With `--json` it prints one object. `code` is stable, and the words of `message` can change:
+
+```json
+{
+  "ok": false,
+  "file": "/projects/shop/appliance.json",
+  "manifest": "v2",
+  "problems": [
+    {
+      "code": "version.invalid",
+      "level": "problem",
+      "path": "version",
+      "message": "\"one\" is not a version. Write three numbers, like 0.1.0."
+    }
+  ]
+}
+```
+
+In a project folder Appliance reads only files that are inside it: a link to a place outside is not followed, and neither is one in the place of a file that it writes. A private key is a problem: in the project file, near the top of the folder, in each file that goes into the app, and, for a container, in each file that the image is built from. Keep keys outside the folder. `.dockerignore` takes a file out of the build, and `check` and `package` go by it. Where there is a `<Dockerfile>.dockerignore` too, name the file in both. Any other value that looks like a secret, in `env` or in the arguments of a program of a manifest v2, is a note, which `package` prints, too: everyone who installs the app receives it. An `appliance.json` can be 256 KB at most. A manifest that is code, such as `appliance.ts`, is not checked, because `check` runs no code.
+
+The schema is in the package `@appliance.sh/sdk` as `@appliance.sh/sdk/schema/appliance.json`. It describes the shape of both kinds of file, and not what the fields have to do with each other. A file can name its schema in `$schema`. That is a hint for editors only: Appliance never fetches it, and an app file never has it.
+
+### `configure`
+
+`appliance configure` asks a few questions and writes `appliance.json`. Each question has an option, which answers it: `--name`, `--type`, `--framework`, `--port` and `--platform`. Without a terminal, `--yes` asks nothing and takes what the folder says for the rest:
+
+```sh
+appliance configure --yes
+appliance configure --yes --type container --port 3000
+```
+
+With `--yes` it does not change a file that is there, unless `--force` is given too. It keeps every field that it has no option for, and changes nothing in a file that has a mistake. It never asks to trust a manifest that is code.
 
 ### `builder package`
 
 `appliance builder package` turns a manifest v2 project into a runnable bundle. `appliance package` is the identical top-level alias.
 
 ```sh
-appliance builder package [--out my-app.appliance.zip] [--sign ./dev-key.pem]
+appliance builder package [--out my-app.appliance.zip] [--sign ../dev-key.pem]
 ```
 
 Container manifests are built for every declared Linux platform with the local Docker/buildkit engine and exported as OCI image-layout tar files. For a prebuilt image or a CI fixture, bypass the build with a repeatable `--image` selector:
@@ -72,7 +118,7 @@ the saved lists after a failed check.
 
 - `appliance deploy` keeps the existing target selection: it uses `--profile`, `APPLIANCE_PROFILE`, or the active cluster (usually a cloud cluster), falling back to the local cluster when none is selected.
 - `appliance install` uses the same deploy engine but defaults to the local VM cluster. It ignores `APPLIANCE_PROFILE` and the active cluster; use `--cluster <name>` to install to another registered cluster (`--profile <name>` remains accepted for compatibility).
-- `appliance runtime install <path|url>` installs a packaged app into the current workspace target (see [docs/runtime.md](runtime.md#run-or-install-a-bundle)); unlike the top-level `install`, it honours `APPLIANCE_PROFILE`.
+- `appliance runtime install <path|url>` installs a packaged app into the current workspace target, or updates it in the workspace that has it (see [docs/runtime.md](runtime.md#run-or-install-a-bundle)); unlike the top-level `install`, it honours `APPLIANCE_PROFILE`.
 
 ## cloud update
 

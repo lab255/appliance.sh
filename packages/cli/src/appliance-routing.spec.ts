@@ -48,6 +48,7 @@ describe('appliance umbrella routing', () => {
     expect(listedVerbs(result.stdout)).toMatchInlineSnapshot(`
       [
         "build",
+        "check",
         "configure",
         "deploy",
         "deployment",

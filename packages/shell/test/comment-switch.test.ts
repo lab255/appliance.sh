@@ -280,6 +280,30 @@ test('a button of a card or a row marks that, whatever it lies over, and the com
   }
 });
 
+test('what a command said is pressed as its card is, and can be selected again after that', async () => {
+  await reset();
+  desk.go('appliance:corner-shop');
+  await settle();
+  await press('block.tests.run');
+  const cover = () => named('block.tests.beside');
+  assert.equal(cover(), undefined, 'the text is not covered');
+  desk.pick(true);
+  await settle();
+  assert.equal(is('block.tests.beside').Clickable, true);
+  await press('block.tests.beside');
+  assert.equal(open(), 'block.tests');
+  assert.equal(desk.thread.peek()!.spot?.element, 'block.tests');
+  await reset();
+  assert.equal(cover(), undefined);
+  // The text of a note is the system's own to select, too.
+  const note = () => [...drawn.values()].find(({ Text: text }) => String(text).startsWith('Run the tests, then'))!;
+  assert.equal(note().Selectable, true);
+  desk.pick(true);
+  await settle();
+  assert.equal(note().Selectable, false);
+  await reset();
+});
+
 test('what an app is called reaches no agent', () => {
   const board = newBoard('Appliance');
   addNote(board, 'desktop', 'Larger', { page: 'browse', element: 'home.ours.notes-suite.get', shows: '' });
@@ -376,6 +400,12 @@ test('an app’s own page is not marked, and that is said', async () => {
   await until('its page', () => desk.shelf.page.peek());
   await until('the tip', () => desk.hint.peek());
   await settle();
+  const told = ops.flatMap((op) => (op.SetCompositeProp?.name === 'opens' ? [op.SetCompositeProp.value] : []));
+  assert.deepEqual(
+    told.at(-1),
+    { Text: 'Https' },
+    'it may lead to the web, to sign in, and to nothing else on this computer'
+  );
   assert.notEqual(named('comments.how.close'), undefined, 'the tip stays where it is');
   assert.ok(said().includes('Comment is on. Choose what to comment on, outside the app’s own page.'));
   // In the line above it, as nothing is drawn over it.

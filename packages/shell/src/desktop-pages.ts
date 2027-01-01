@@ -11,7 +11,7 @@ import { lookup } from 'node:dns/promises';
 import { createServer, request, type IncomingMessage, type OutgoingHttpHeaders, type Server } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
-import type { PageComments } from './host.ts';
+import type { Framed, PageComments } from './host.ts';
 import { parsePoint, parseSpot } from './model.ts';
 import { HERE, proxyScript } from './page-comments.ts';
 import { cssRoles, systemOf, type Marks } from './tokens.ts';
@@ -20,6 +20,15 @@ const SCRIPT = `${HERE}.js`;
 /** Past this much without a `<head>`, a page has none. */
 const HEAD_WITHIN = 65_536;
 const LONGEST = 16_384;
+/**
+ * What a page may have in a frame: itself, and pages of the web. Not another server of this computer, such as
+ * another project's. It goes beside the server's own policy: both count, and each can only forbid more.
+ */
+const FRAMED = '/.appliance/framed';
+const frames = (document: number) =>
+  `frame-src 'self' https: data: blob:; object-src 'self'; report-uri ${FRAMED}?${document}`;
+/** Of so many documents it is known which they were. */
+const MOST = 1000;
 
 /** Where a page really comes from. */
 export interface Upstream {
@@ -58,6 +67,16 @@ export const direct = (socketPath: string, port: number): Promise<Duplex | null>
     const refused = () => reject(new Error(`Nothing answers at localhost:${port} yet.`));
     socket.on('readable', hear).on('close', refused);
   });
+
+/** All that a request has to say, or null if that is too much. */
+async function body(from: IncomingMessage): Promise<string | null> {
+  let all = '';
+  for await (const chunk of from.setEncoding('utf8')) {
+    all += chunk;
+    if (all.length > LONGEST) return null;
+  }
+  return all;
+}
 
 const escaped = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 const waiting = (why: string) => `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="2">
@@ -98,9 +117,12 @@ export class Page {
   private readonly upstream: Upstream;
   private readonly comments?: PageComments;
   private origin = '';
+  /** The last time that each was served, by its path. */
+  private readonly documents = new Map<string, number>();
+  private count = 0;
 
   /** `marks` is asked each time a page is loaded, because a person can change the accent. */
-  constructor(upstream: Upstream, comments: PageComments | undefined, marks?: () => Marks) {
+  constructor(upstream: Upstream, comments: PageComments | undefined, marks?: () => Marks, framed?: Framed) {
     this.upstream = upstream;
     this.comments = comments;
     this.server = createServer((from, to) => {
@@ -120,17 +142,24 @@ export class Page {
         );
         return;
       }
+      // A page here has no service worker.
+      if (from.headers['service-worker']) return void to.writeHead(403).end();
+      if (path === FRAMED) return void this.hear(from, framed).then((code) => to.writeHead(code).end());
       if (path === HERE) return void this.add(from).then((code) => to.writeHead(code).end());
       void this.pass(from).then(
         (request) => {
           request.on('response', (answer) => {
             const headers = this.back(answer.headers);
+            const document = this.documentOf(from, answer, framed);
+            const nonce = /'nonce-([\w+/=-]+)'/.exec(headers['content-security-policy'] ?? '')?.[1];
+            Object.assign(headers, {
+              'content-security-policy': [headers['content-security-policy'] ?? [], frames(document)].flat(),
+            });
             if (!comments || !/^text\/html\b/i.test(answer.headers['content-type'] ?? '') || from.method === 'HEAD') {
               to.writeHead(answer.statusCode!, headers);
               return void answer.pipe(to);
             }
             delete headers['content-length'];
-            const nonce = /'nonce-([\w+/=-]+)'/.exec(String(headers['content-security-policy'] ?? ''))?.[1];
             const into = new Injector(`<script src="${SCRIPT}"${nonce ? ` nonce="${nonce}"` : ''}></script>`);
             to.writeHead(answer.statusCode!, headers);
             answer.on('data', (chunk: Buffer) => {
@@ -172,12 +201,21 @@ export class Page {
 
   /**
    * Returns where to see it. Browsers share cookies between the ports of one
-   * name, so `name` keeps an appliance's sign-ins from another's.
+   * name, so `name` keeps a project's sign-ins from another's. An installed app
+   * has none: it is at 127.0.0.1, as on its own page, and so are all of them.
+   *
+   * On a Mac no project has a name either. The web view there asks the system for
+   * it, which may ask the network, and gives a cookie for `localhost` to all names
+   * under it. Projects are at the other address of this computer, which shares no
+   * cookies with the apps. They do share them with each other.
    */
-  async start(path: string, name?: string): Promise<string> {
+  async start(path: string, name?: string, system = systemOf(navigator.platform)): Promise<string> {
+    const six = !!name && system === 'mac';
     await new Promise<void>((resolve, reject) => {
-      this.server.once('error', reject).listen(0, '127.0.0.1', resolve);
+      this.server.once('error', reject).listen(0, six ? '::1' : '127.0.0.1', resolve);
     });
+    const { port } = this.server.address() as AddressInfo;
+    if (six) return (this.origin = `http://[::1]:${port}`) + path;
     const own = name && `${name}.localhost`;
     // Not every system knows such names; browsers ask it for them.
     const known =
@@ -186,7 +224,7 @@ export class Page {
         ({ address }) => /^(127\.|::1$)/.test(address),
         () => false
       ));
-    this.origin = `http://${known ? own : '127.0.0.1'}:${(this.server.address() as AddressInfo).port}`;
+    this.origin = `http://${known ? own : '127.0.0.1'}:${port}`;
     return this.origin + path;
   }
 
@@ -235,18 +273,46 @@ export class Page {
     });
   }
 
+  /**
+   * Which document this answer is, or is a part of. A browser says what it asks for: one of its own
+   * frames belongs to the document that asked.
+   */
+  private documentOf(from: IncomingMessage, answer: IncomingMessage, framed?: Framed): number {
+    const asked = from.headers['sec-fetch-dest'] ?? 'document';
+    const code = answer.statusCode!;
+    const stays = [204, 205].includes(code) || (code >= 300 && code < 400);
+    if (asked === 'document' && !stays && !/^attachment/i.test(answer.headers['content-disposition'] ?? '')) {
+      if (this.documents.size >= MOST) this.documents.clear();
+      this.documents.set(from.url!, ++this.count);
+      framed?.(from.url!, null);
+    }
+    const parent = String(from.headers.referer ?? '').replace(this.origin, '');
+    return this.documents.get(asked === 'document' ? from.url! : parent) ?? 0;
+  }
+
+  /** What the page did not get in a frame, as the browser tells. The page can say it too, so it is no more than a host. */
+  private async hear(from: IncomingMessage, framed?: Framed): Promise<number> {
+    try {
+      const said = JSON.parse((await body(from)) ?? '') as { 'csp-report'?: { 'blocked-uri'?: unknown } };
+      const { protocol, host } = new URL(String(said['csp-report']?.['blocked-uri']));
+      // One that was loaded again since then, and may not have that frame now, is not among them.
+      const [at] = [...this.documents].find(([, n]) => String(n) === from.url!.split('?')[1]) ?? [];
+      if (at !== undefined && /^https?:$/.test(protocol) && host.length < 100) framed?.(at, host);
+      return 204;
+    } catch {
+      return 400;
+    }
+  }
+
   /** A comment from the page. Another site's page can't leave one: the browser says whose it is. */
   private async add(from: IncomingMessage): Promise<number> {
     if (from.method !== 'POST' || from.headers.origin !== this.origin) return 403;
     if (from.headers['content-type'] !== 'application/json') return 415;
-    let body = '';
-    for await (const chunk of from.setEncoding('utf8')) {
-      body += chunk;
-      if (body.length > LONGEST) return 413;
-    }
+    const all = await body(from);
+    if (all === null) return 413;
     try {
       const { point, add } = this.comments ?? {};
-      const said = JSON.parse(body) as { text?: unknown; spot: unknown };
+      const said = JSON.parse(all) as { text?: unknown; spot: unknown };
       if (point) {
         // Not even beside a place: nothing that this page writes is a comment.
         if (Object.keys(said).join() !== 'spot') return 400;

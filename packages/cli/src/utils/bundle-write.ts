@@ -2,9 +2,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import archiver from 'archiver';
-import { applianceV2Input, type ApplianceV2 } from '@appliance.sh/sdk';
+import { applianceV2Input, checkManifest, withoutNotes, type ApplianceV2 } from '@appliance.sh/sdk';
+import { isPathContained } from './bundle-read.js';
 import { canonicalJsonBytes, computeBundleDigest, type BundleDigestEntry } from './bundle-digest.js';
 import { readDevSigningKey, signEnvelope } from './bundle-sign.js';
+import { ManifestError } from './manifest-error.js';
+import { leadsOut } from './project-file.js';
 import { replaceFile } from './temp-folder.js';
 
 export interface BundleFileInput {
@@ -20,6 +23,8 @@ export interface WriteBundleOptions {
   signingKeyPath?: string;
   /** Looks at the written file before it takes the place of `outputPath`. */
   check?: (file: string) => void;
+  /** The folder of the project, when the file goes there: no link leads it out. */
+  within?: string;
 }
 
 export interface WriteBundleResult {
@@ -38,10 +43,8 @@ export async function writeBundle(options: WriteBundleOptions): Promise<WriteBun
     : options.manifest;
   const parsed = applianceV2Input.safeParse(manifestWithPublisherKey);
   if (!parsed.success) {
-    const issues = parsed.error.issues
-      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-      .join('; ');
-    throw new Error(`Invalid runnable manifest: ${issues}`);
+    const problems = withoutNotes(checkManifest(manifestWithPublisherKey, { isAppFile: true }));
+    throw new ManifestError('appliance.json', problems);
   }
 
   // Zod defaults leave optional properties present with value undefined in a
@@ -80,7 +83,7 @@ export async function writeBundle(options: WriteBundleOptions): Promise<WriteBun
   if (signature) {
     archive.append(`${canonicalJsonBytes(signature).toString('utf8')}\n`, { name: 'signature.sig', mode: 0o600 });
   }
-  await writeArchive(archive, outputPath, options.check);
+  await writeArchive(archive, outputPath, options);
 
   return {
     outputPath,
@@ -91,12 +94,32 @@ export async function writeBundle(options: WriteBundleOptions): Promise<WriteBun
   };
 }
 
+function refuseOutputOutside(folder: string, file: string): void {
+  if (!leadsOut(folder, file)) return;
+  throw new Error(
+    `${file} is a link to a place outside this folder, so nothing is written there. Choose another output file.`
+  );
+}
+
+/** The folder that an output file has to stay in: the project's, when it is named to be there. */
+export function outputFolder(projectDir: string, outputPath: string): string | undefined {
+  const file = path.resolve(outputPath);
+  const isThere = [path.resolve(projectDir), fs.realpathSync.native(projectDir)].some((folder) =>
+    isPathContained(folder, file)
+  );
+  if (!isThere) return undefined;
+  refuseOutputOutside(projectDir, file);
+  return projectDir;
+}
+
 /** Finish an archive as `destination`, which is replaced only by a whole one. */
 export async function writeArchive(
   archive: archiver.Archiver,
   destination: string,
-  check?: (file: string) => void
+  { check, within }: Pick<WriteBundleOptions, 'check' | 'within'> = {}
 ): Promise<void> {
+  // Looked at now, and not before a build that takes minutes.
+  if (within) refuseOutputOutside(within, destination);
   await replaceFile(destination, async (file) => {
     const output = fs.createWriteStream(file);
     const closed = new Promise<void>((resolve) => output.once('close', () => resolve()));

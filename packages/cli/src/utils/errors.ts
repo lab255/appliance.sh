@@ -13,7 +13,7 @@ export function isPromptCancel(error: unknown): boolean {
  *  catch-all so each failure points at the exact fix. */
 export function remediationHint(message: string, apiUrl?: string, profile?: string): string | null {
   if (/not logged in|no credentials|no active profile|credentials not found/i.test(message)) {
-    return 'Not logged in — run `appliance login` (or `appliance vm up` for the local runtime), then retry.';
+    return 'Not logged in — run `appliance login` (or `appliance vm up --cluster` for the local runtime), then retry.';
   }
   if (/\b401\b|unauthoriz|signature|invalid key/i.test(message)) {
     return 'Authentication failed — run `appliance login` to refresh credentials, or check the active profile with `appliance whoami`.';

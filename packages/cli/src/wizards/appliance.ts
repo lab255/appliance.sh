@@ -1,44 +1,68 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import chalk from 'chalk';
 import * as prompts from '@inquirer/prompts';
 import { ApplianceFramework, ApplianceInput, AppliancePlatform, ApplianceType, dnsName } from '@appliance.sh/sdk';
+import { hasProjectFile, writeProjectFile } from '../utils/project-file.js';
 import { dnsLabel, parseExposedPort } from '../utils/sandbox.js';
 
 /** What the folder itself says about its app: the first answers to offer. */
 export function guessManifest(dir: string): Partial<ApplianceInput> {
   const app = { manifest: 'v1' as const, name: dnsLabel(path.basename(dir)) };
   const dockerfile = path.join(dir, 'Dockerfile');
-  if (!fs.existsSync(dockerfile)) {
+  if (!hasProjectFile(dir, 'Dockerfile')) {
     // `auto` knows Python only by its list of packages, and takes the rest for Node.
-    const isPython = !fs.existsSync(path.join(dir, 'package.json')) && fs.existsSync(path.join(dir, 'app.py'));
+    const isPython = !hasProjectFile(dir, 'package.json') && hasProjectFile(dir, 'app.py');
     const framework = isPython ? ApplianceFramework.Python : ApplianceFramework.Auto;
     return { ...app, type: ApplianceType.framework, framework };
   }
   return { ...app, type: ApplianceType.container, port: parseExposedPort(dockerfile) ?? 8080 };
 }
 
-/** Asks for what `appliance.json` holds, with `current` as the answers to offer. */
-export async function askForManifest(current: Partial<ApplianceInput>): Promise<ApplianceInput> {
-  const name = await promptForApplianceName(current);
-  const type = await promptForApplianceType(current);
+/** Answers that are there before a question is asked: what the flags of `configure` say, as it was typed. */
+export interface Answers {
+  name?: string;
+  type?: string;
+  framework?: string;
+  port?: number | string;
+  platform?: string;
+}
+
+/**
+ * Asks for what `appliance.json` holds, with `current` as the answers to offer.
+ * It asks nothing that `given` answers. That is not checked here.
+ */
+export async function askForManifest(current: Partial<ApplianceInput>, given: Answers = {}): Promise<ApplianceInput> {
+  const name = given.name ?? (await promptForApplianceName(current));
+  const type = given.type ?? (await promptForApplianceType(current));
+  const extra = given.port === undefined ? {} : { port: given.port };
   if (type === ApplianceType.framework) {
-    const framework = await promptForApplianceFramework(current);
-    const platform = await promptForAppliancePlatform(current);
-    return { ...current, name, type, framework, platform } as ApplianceInput;
+    const framework = given.framework ?? (await promptForApplianceFramework(current));
+    const platform = given.platform ?? (await promptForAppliancePlatform(current));
+    return { ...current, name, type, framework, platform, ...extra } as ApplianceInput;
   }
   if (type === ApplianceType.container) {
-    const port = await promptForAppliancePort(current);
-    const platform = await promptForAppliancePlatform(current);
+    const port = given.port ?? (await promptForAppliancePort(current));
+    const platform = given.platform ?? (await promptForAppliancePlatform(current));
     const manifest = { ...current, name, type, port, platform } as ApplianceInput & { framework?: string };
-    delete manifest.framework; // means nothing for a container
+    // Of a project that was none. Another field of this name is not ours.
+    if (current.type !== ApplianceType.container) delete manifest.framework;
     return manifest;
   }
-  if (type === ApplianceType.other) return { ...current, name, type } as ApplianceInput;
+  if (given.type || type === ApplianceType.other) return { ...current, name, type } as ApplianceInput;
   // promptForApplianceType only offers framework/container/other
   // today. Desktop appliances are configured by hand (or via a
   // future wizard that knows about platforms + builder).
   throw new Error(`Interactive configuration for type '${type}' is not implemented`);
+}
+
+/** The same without a question: `current` is the answer to what `given` leaves open. */
+export function fillManifest(current: Partial<ApplianceInput>, given: Answers): ApplianceInput {
+  const type = given.type ?? current.type;
+  const port = type === ApplianceType.container ? { port: 8080 } : {};
+  const manifest = { ...port, ...current, ...given } as ApplianceInput & { framework?: string };
+  const isSwitched = type === ApplianceType.container && current.type !== ApplianceType.container;
+  if (isSwitched && given.framework === undefined) delete manifest.framework;
+  return manifest;
 }
 
 /**
@@ -51,11 +75,7 @@ export async function offerManifest(dir: string): Promise<boolean> {
   console.log(`There is no appliance.json in ${dir}. It tells Appliance how to run your app.`);
   if (!(await prompts.confirm({ message: `Write ${file} now?`, default: true }))) return false;
   const text = JSON.stringify(await askForManifest(guessManifest(dir)), null, 2);
-  // On Windows `wx` follows a link to a file that is not there, and creates that one.
-  if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    throw new Error(`${file} is a link to a file that does not exist. Nothing was written.`);
-  }
-  fs.writeFileSync(file, `${text}\n`, { flag: 'wx' });
+  writeProjectFile(file, `${text}\n`, true);
   console.log(`${chalk.green('✓')} wrote ${file}`);
   console.log(chalk.dim(text));
   return true;
