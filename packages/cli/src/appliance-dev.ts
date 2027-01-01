@@ -23,6 +23,7 @@ import {
   type StackDeployResult,
 } from './utils/stack-deploy.js';
 import { ensureLocalRuntime, LOCAL_PROFILE } from './utils/microvm-up.js';
+import { startVmOfProfile } from './utils/vm-of-profile.js';
 import { createDevChanges, createRebuildQueue, watchMember } from './utils/dev-watch.js';
 import { LogMux } from './utils/log-mux.js';
 import { BRAND } from './utils/progress.js';
@@ -181,6 +182,13 @@ async function runDev(environmentArg: string | undefined, opts: DevOptions): Pro
   if (!pinnedProfile || pinnedProfile === LOCAL_PROFILE) {
     await ensureLocalRuntime();
     setActiveProfileOverride(LOCAL_PROFILE);
+  } else {
+    try {
+      await startVmOfProfile(pinnedProfile);
+    } catch (error) {
+      printCliError(error, { profile: pinnedProfile });
+      process.exit(1);
+    }
   }
   const { client, apiUrl } = requireClient();
 

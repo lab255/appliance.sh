@@ -19,6 +19,7 @@ import chalk from 'chalk';
 import { ensureLocalRuntime, LEGACY_MICROVM_PROFILE, LOCAL_PROFILE } from './utils/microvm-up.js';
 import { readProfiles } from './utils/profile-store.js';
 import { selectDeployCluster } from './utils/cluster-registry.js';
+import { startVmOfProfile } from './utils/vm-of-profile.js';
 
 // Thin commander wrapper around the shared deploy engine in
 // utils/deploy-core.ts. In a stack folder (appliance.stack.json) a
@@ -141,8 +142,14 @@ registerManifestOptions(program)
     if (!selectedProfile || selectedProfile === LOCAL_PROFILE || selectedProfile === LEGACY_MICROVM_PROFILE) {
       await ensureLocalRuntime();
       setActiveProfileOverride(LOCAL_PROFILE);
-    } else if (command === 'install') {
-      setActiveProfileOverride(selectedProfile);
+    } else {
+      if (command === 'install') setActiveProfileOverride(selectedProfile);
+      try {
+        await startVmOfProfile(selectedProfile);
+      } catch (error) {
+        printCliError(error, { profile: selectedProfile });
+        process.exit(1);
+      }
     }
 
     await maybeDeployStack({
@@ -170,7 +177,7 @@ registerManifestOptions(program)
       console.error(chalk.red('Not logged in — no credentials for the active profile.'));
       console.error(
         chalk.dim(
-          'Run `appliance login` to authenticate, or start the local runtime with `appliance vm up` ' +
+          'Run `appliance login` to authenticate, or start the local runtime with `appliance vm up --cluster` ' +
             '(which saves a profile for you). `appliance whoami` shows the active profile; `appliance doctor` checks the host prerequisites.'
         )
       );
