@@ -6,17 +6,18 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
 import { connect, createServer as createSocket, type AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DesktopHost } from '../src/desktop-host.ts';
-import { direct, Injector } from '../src/desktop-pages.ts';
+import { direct, Injector, Page, published } from '../src/desktop-pages.ts';
 import type { PageComments } from '../src/host.ts';
 import { newBoard, type Note, type Spot } from '../src/model.ts';
-import { REFERENCE, type Marks } from '../src/tokens.ts';
+import { REFERENCE, systemOf, type Marks } from '../src/tokens.ts';
 
 const cli = [process.execPath, fileURLToPath(new URL('./appliance-stand-in.mjs', import.meta.url))];
+const MAC = systemOf(navigator.platform) === 'mac';
 const BIG = 'é'.repeat(300_000);
 let home: string;
 let host: DesktopHost;
@@ -85,7 +86,7 @@ after(async () => {
 });
 
 test('a page comes from inside the appliance, with our script first in its head', async () => {
-  assert.match(page, /^http:\/\/(shop\.localhost|127\.0\.0\.1):\d+\/start\?a=1$/);
+  assert.equal(new URL(page).pathname + new URL(page).search, '/start?a=1');
   const text = await (await fetch(page, { headers: { accept: 'text/html' } })).text();
   assert.equal(
     text,
@@ -284,6 +285,47 @@ test('goes straight to the engine where it has a way in, and says when nothing a
   }
 });
 
-test('gives each appliance’s pages a name of its own, so sign-ins stay apart', () => {
-  assert.match(new URL(page).hostname, /^(shop\.localhost|127\.0\.0\.1)$/);
+test('a page of a project is where no installed app is, and on a Mac at an address that nobody is asked for', async () => {
+  assert.match(new URL(page).hostname, MAC ? /^\[::1\]$/ : /^(shop\.localhost|127\.0\.0\.1)$/);
+  process.env.JOURNAL_URL = `${at.replace('localhost', '127.0.0.1')}/`;
+  assert.equal(new URL(await host.page('shop', 'app', 'app:journal', comments)).hostname, '127.0.0.1');
+  for (const [system, where] of [
+    ['mac', /^http:\/\/\[::1\]:\d+\/x$/],
+    ['windows', /^http:\/\/(shop\.localhost|127\.0\.0\.1):\d+\/x$/],
+    ['linux', /^http:\/\/(shop\.localhost|127\.0\.0\.1):\d+\/x$/],
+  ] as const) {
+    const one = new Page(published(Number(new URL(at).port)), undefined);
+    assert.match(await one.start('/x', 'shop', system), where);
+    one.close();
+  }
+});
+
+test('the network does not reach a page of a project, nor does another address of this computer', async (t) => {
+  const own = Object.values(networkInterfaces()).flatMap((all) => all ?? []);
+  if (!own.some(({ address }) => address === '::1')) return t.skip('this computer has no ::1');
+  const one = new Page(published(Number(new URL(at).port)), undefined);
+  const url = new URL(await one.start('/', 'shop', 'mac'));
+  const answers = (host: string) =>
+    new Promise<boolean>((resolve) => {
+      const there = connect({ host, port: Number(url.port), timeout: 2000 });
+      const end = (is: boolean) => (there.destroy(), resolve(is));
+      there
+        .on('connect', () => end(true))
+        .on('error', () => end(false))
+        .on('timeout', () => end(false));
+    });
+  try {
+    assert.ok(await answers('::1'));
+    for (const { address, scopeid, family } of own) {
+      if (address === '::1') continue;
+      const zone =
+        process.platform === 'win32'
+          ? scopeid
+          : Object.entries(networkInterfaces()).find(([, all]) => all?.some((its) => its.address === address))![0];
+      const host = family === 'IPv6' && scopeid ? `${address}%${zone}` : address;
+      assert.equal(await answers(host), false, `it answers at ${host}`);
+    }
+  } finally {
+    one.close();
+  }
 });

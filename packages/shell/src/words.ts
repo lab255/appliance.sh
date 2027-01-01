@@ -504,6 +504,25 @@ export function wordsFor(system: System) {
       rename: 'Rename',
     },
 
+    /** A web page that did not load, in a card or as an installed app's own. */
+    web: {
+      /** Below a project's page, where that is so. */
+      shared:
+        'Previews of different projects share their cookies. An agent in one project can read and change another’s.',
+      failed: 'This page didn’t load',
+      /** For assistive technology, wherever the person is by then. */
+      failedIn: (name: string) => `A page in “${name}” didn’t load`,
+      why: {
+        hostNotFound: 'Its address wasn’t found.',
+        unreachable: 'Nothing answered at its address.',
+        timedOut: 'It took too long to answer.',
+        certificate: 'A secure connection to it couldn’t be made.',
+        processEnded: 'It stopped working several times.',
+        engineUnavailable: 'The part of this computer that shows web pages is missing, or didn’t start.',
+        other: 'The details say why.',
+      },
+    },
+
     terminal: {
       inside: 'Commands run inside this project, not on your computer.',
       title: 'Terminal',
@@ -629,6 +648,8 @@ export function wordsFor(system: System) {
       ask: 'Ask before running',
       addressHelp:
         'http://localhost:5173 is a server inside this project. app:journal is an app installed on this computer.',
+      cookiesHelp:
+        'In the page of a project’s own server, a script can’t read a cookie that the server sets. The server gets it back as usual.',
       needsTitle: 'Give it a title.',
       needsCommand: 'Enter the command to run.',
       needsAddress: 'Enter an address starting with http:// or https://, or app: and an installed app’s name.',

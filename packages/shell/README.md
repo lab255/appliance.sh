@@ -243,7 +243,8 @@ undone with `--original`.
 
 A preview of `http://localhost:5173` shows that port inside the project, never
 one of your computer's. `app:journal` starts and shows an app installed with
-`appliance runtime install`. Both go through a server on `127.0.0.1` that adds
+`appliance runtime install`. Both go through a server of this computer's own
+that the network does not reach. It adds
 one script to their pages, and reach into the machine through a shell in it, so
 the machine needs Node, which its developer tools include. Any other address is
 opened as it is, without comments inside it.

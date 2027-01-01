@@ -677,3 +677,11 @@ test('nothing opens if what asked for it ended before', unix, async () => {
   // It is this that stops them.
   assert.equal(await orphan([keeper, 'catalogue'], 'NOTHING'), 'opened\n');
 });
+
+test('an installed app is opened at 127.0.0.1 alone, as the pages of projects are at ::1 and share no cookies with it', async () => {
+  const at = (url: string) =>
+    new DesktopStore([process.execPath, '-e', `console.log(${JSON.stringify(url)})`, '--'], refusal()).open('journal');
+  assert.equal(await at('http://127.0.0.1:4555/'), 'http://127.0.0.1:4555/');
+  for (const url of ['http://[::1]:4555/', 'http://localhost:4555/', 'http://shop.localhost:4555/'])
+    await assert.rejects(at(url), Error, url);
+});

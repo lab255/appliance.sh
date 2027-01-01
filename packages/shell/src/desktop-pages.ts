@@ -172,12 +172,21 @@ export class Page {
 
   /**
    * Returns where to see it. Browsers share cookies between the ports of one
-   * name, so `name` keeps an appliance's sign-ins from another's.
+   * name, so `name` keeps a project's sign-ins from another's. An installed app
+   * has none: it is at 127.0.0.1, as on its own page, and so are all of them.
+   *
+   * On a Mac no project has a name either. The web view there asks the system for
+   * it, which may ask the network, and gives a cookie for `localhost` to all names
+   * under it. Projects are at the other address of this computer, which shares no
+   * cookies with the apps. They do share them with each other.
    */
-  async start(path: string, name?: string): Promise<string> {
+  async start(path: string, name?: string, system = systemOf(navigator.platform)): Promise<string> {
+    const six = !!name && system === 'mac';
     await new Promise<void>((resolve, reject) => {
-      this.server.once('error', reject).listen(0, '127.0.0.1', resolve);
+      this.server.once('error', reject).listen(0, six ? '::1' : '127.0.0.1', resolve);
     });
+    const { port } = this.server.address() as AddressInfo;
+    if (six) return (this.origin = `http://[::1]:${port}`) + path;
     const own = name && `${name}.localhost`;
     // Not every system knows such names; browsers ask it for them.
     const known =
@@ -186,7 +195,7 @@ export class Page {
         ({ address }) => /^(127\.|::1$)/.test(address),
         () => false
       ));
-    this.origin = `http://${known ? own : '127.0.0.1'}:${(this.server.address() as AddressInfo).port}`;
+    this.origin = `http://${known ? own : '127.0.0.1'}:${port}`;
     return this.origin + path;
   }
 

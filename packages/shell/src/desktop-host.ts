@@ -340,7 +340,7 @@ export class DesktopHost implements Host {
     this.closePage(key);
     const page = new Page(upstream, comments, this.marks);
     this.pages.set(key, page);
-    return page.start(url.pathname + url.search + url.hash, name);
+    return page.start(url.pathname + url.search + url.hash, app ? undefined : name);
   }
 
   private async reachPort(machine: string, port: number): Promise<Duplex> {

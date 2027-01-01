@@ -415,6 +415,11 @@ jobs:
       - name: Check it
         working-directory: packages/shell
         run: node --test app/rights.test.mjs app/launcher.test.mjs app/both.test.mjs
+      - name: Check that it may load the pages of projects
+        working-directory: packages/shell
+        env:
+          APP: .package/Appliance.app
+        run: node --test app/previews.test.mjs
 
       - name: Write the checksums
         if: env.SIGNED == 'true'

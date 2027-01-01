@@ -630,6 +630,10 @@ export class Desk {
   );
   /** For a Cancel on a page: only one button at a time is what Escape presses. */
   readonly cancels = () => (this.takesEscape.get() ? 'normal' : 'cancel');
+  /** A command is being typed. Return runs it, and is for no button as well. */
+  readonly commanding = signal(false);
+  /** For a default button that can be on the page with the command line. */
+  readonly returns = () => (this.commanding.get() ? 'normal' : 'default');
   private now(): Live | null {
     return this.all.peek().find((l) => `appliance:${l.name}` === this.place.peek()) ?? null;
   }
